@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       # Pinned to a commit SHA; Dependabot (github-actions ecosystem) bumps
       # SHA pins that carry a version comment.
-      - uses: trufflesecurity/trufflehog@31ce31ee1abbcc7dc8eee5764c17121c3044c8b2 # v3.99.7
+      - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
           # The action runs `docker run ghcr.io/trufflesecurity/trufflehog:<version>`
           # and defaults to `latest`. Pin the scanner image too. Dependabot does
