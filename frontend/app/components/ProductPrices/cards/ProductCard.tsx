@@ -8,8 +8,10 @@ import EraNumberBadge from "../shared/EraNumberBadge";
 import VariantBadge from "../shared/VariantBadge";
 import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
+import LocalDateTime from "../shared/LocalDateTime";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
+import { formatDateOnly } from "../../../lib/formatDate";
 
 interface ProductCardProps {
   product: Product;
@@ -74,15 +76,12 @@ const ProductCard = memo(function ProductCard({
   const generation = product.sets?.generations?.name || "Unknown Generation";
   const setCode = product.sets?.code || "N/A";
   const eraNumber = product.sets?.era_number ?? null;
-  const releaseDate = product.sets?.release_date
-    ? new Date(product.sets.release_date + "T00:00:00Z").toLocaleDateString()
-    : "Unknown";
-  const lastUpdated = product.last_updated
-    ? new Date(product.last_updated + "Z").toLocaleString(undefined, {
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        timeZoneName: "short",
-      })
-    : "Unknown";
+  const releaseDate = formatDateOnly(product.sets?.release_date);
+  const lastUpdated = product.last_updated ? (
+    <LocalDateTime iso={product.last_updated + "Z"} />
+  ) : (
+    "Unknown"
+  );
 
   const accentClass = getAccentClass(product.returns?.["1M"]);
 
