@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
+import LocalDateTime from "./components/ProductPrices/shared/LocalDateTime";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
   getCachedExchangeRate,
@@ -9,6 +11,13 @@ import {
   getCachedVolumeMetrics,
 } from "./lib/serverMarketData";
 import { Product } from "./components/ProductPrices/types";
+
+const LAST_REFRESHED_FORMAT: Intl.DateTimeFormatOptions = {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+};
 
 function sevenDayReturn(product: Product): number | null {
   return product.returns?.["7D"] ?? null;
@@ -87,7 +96,7 @@ function StatCard({
   sub,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   sub?: string;
 }) {
   return (
@@ -174,21 +183,16 @@ export default async function Home() {
     if (!p.last_updated) return latest;
     return !latest || p.last_updated > latest ? p.last_updated : latest;
   }, "");
-  let latestUpdateLabel = "Unknown";
+  // last_updated is UTC but usually stored without an offset. Spell the offset
+  // out and leave the formatting to the browser: formatted here it would be in
+  // the server's zone, which showed visitors a time hours ahead of their own.
+  let latestUpdateIso: string | null = null;
   if (latestUpdateRaw) {
     const hasTz =
       latestUpdateRaw.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(latestUpdateRaw);
-    const parsed = new Date(
-      hasTz ? latestUpdateRaw : `${latestUpdateRaw.replace(" ", "T")}Z`
-    );
-    if (!Number.isNaN(parsed.getTime())) {
-      latestUpdateLabel = parsed.toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-    }
+    latestUpdateIso = hasTz
+      ? latestUpdateRaw
+      : `${latestUpdateRaw.replace(" ", "T")}Z`;
   }
 
   return (
@@ -316,7 +320,19 @@ export default async function Home() {
                 : undefined
             }
           />
-          <StatCard label="Last Refreshed" value={latestUpdateLabel} />
+          <StatCard
+            label="Last Refreshed"
+            value={
+              latestUpdateIso ? (
+                <LocalDateTime
+                  iso={latestUpdateIso}
+                  format={LAST_REFRESHED_FORMAT}
+                />
+              ) : (
+                "Unknown"
+              )
+            }
+          />
         </div>
       </section>
 
