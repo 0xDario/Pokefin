@@ -1,6 +1,7 @@
 import CardRinkPromo from "../components/CardRinkPromo";
 import StickyHeaderTable from "../components/StickyHeaderTable";
 import { getCachedSetAnalytics } from "../lib/serverMarketData";
+import { formatDateOnly } from "../lib/formatDate";
 
 const STAT_TOOLTIPS = {
   rank: "Rank based on composite Invest Score (higher is better).",
@@ -46,11 +47,6 @@ function StatHeader({ label, tooltip }: { label: string; tooltip: string }) {
       <InfoIcon text={tooltip} />
     </span>
   );
-}
-
-function formatReleaseDate(releaseDate?: string | null) {
-  if (!releaseDate) return "Unknown";
-  return new Date(`${releaseDate}T00:00:00Z`).toLocaleDateString();
 }
 
 function formatScore(value: number | null) {
@@ -183,8 +179,8 @@ export default async function StatsPage() {
                           {set.generation} · <span className="font-mono">{set.code}</span>
                         </div>
                       </td>
-                      <td className="px-3 py-3 text-xs text-slate-500">
-                        {formatReleaseDate(set.releaseDate)}
+                      <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap">
+                        {formatDateOnly(set.releaseDate)}
                       </td>
                       <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{set.productCount}</td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.avg90} /></td>
@@ -242,7 +238,7 @@ export default async function StatsPage() {
                           {set.generation} · <span className="font-mono">{set.code}</span>
                         </div>
                       </td>
-                      <td className="px-3 py-3 text-xs text-slate-500">{formatReleaseDate(set.releaseDate)}</td>
+                      <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap">{formatDateOnly(set.releaseDate)}</td>
                       <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{set.daysSinceRelease ?? "--"}</td>
                       <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{set.productCount}</td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.avg30} /></td>

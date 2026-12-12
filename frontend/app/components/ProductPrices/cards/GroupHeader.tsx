@@ -1,5 +1,6 @@
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
+import { formatDateOnly } from "../../../lib/formatDate";
 
 interface GroupHeaderProps {
   setName: string;
@@ -18,10 +19,6 @@ export default function GroupHeader({
   expansionType,
   releaseDate,
 }: GroupHeaderProps) {
-  const formattedDate = releaseDate
-    ? new Date(releaseDate + "T00:00:00Z").toLocaleDateString()
-    : "Unknown";
-
   return (
     <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -40,7 +37,7 @@ export default function GroupHeader({
       </div>
 
       <span className="text-xs text-slate-500">
-        Released <span className="font-semibold text-slate-700">{formattedDate}</span>
+        Released <span className="font-semibold text-slate-700">{formatDateOnly(releaseDate)}</span>
       </span>
     </div>
   );

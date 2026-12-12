@@ -1,5 +1,12 @@
 const nextJest = require('next/jest');
 
+// Run every test in a zone behind UTC. CI machines sit on UTC, where a
+// date-only value formatted in the local zone happens to print the right day;
+// here it prints the day before, as it does for visitors in the Americas.
+// Set before the workers start, because a test cannot change its own zone:
+// Jest hands each test a copy of process.env.
+process.env.TZ = 'America/Toronto';
+
 const createJestConfig = nextJest({
   // Provide the path to your Next.js app to load next.config.js and .env files
   dir: './',
