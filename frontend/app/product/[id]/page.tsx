@@ -25,6 +25,7 @@ import {
 import { getCachedProductDetail } from "../../lib/serverMarketData";
 import { Product } from "../../components/ProductPrices/types";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
+import { formatDateOnly } from "../../lib/formatDate";
 import ProductDetailChart from "./ProductDetailChart";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -43,20 +44,6 @@ function getReleaseMs(releaseDate?: string | null): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
   const [year, month, day] = dateKey.split("-").map(Number);
   return Date.UTC(year, month - 1, day);
-}
-
-function formatDate(releaseDate?: string | null): string {
-  const ms = getReleaseMs(releaseDate);
-  if (ms === null) return "Unknown";
-  return new Date(ms).toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    // getReleaseMs builds this from Date.UTC, so it must be read back in UTC.
-    // Formatting in the viewer's zone printed the day before for every visitor
-    // west of Greenwich — a 2026-05-08 price row rendered as "May 7, 2026".
-    timeZone: "UTC",
-  });
 }
 
 function formatUsd(value: number | null | undefined): string {
@@ -270,7 +257,7 @@ export default async function ProductPage({
           {!hasCurrentPrice(product) && (
             <p className="mt-1 text-xs text-slate-500">
               {product.price_recorded_at
-                ? `No current price — last recorded ${formatDate(
+                ? `No current price — last recorded ${formatDateOnly(
                     product.price_recorded_at
                   )}`
                 : "No current price — this product has never been priced"}
@@ -280,7 +267,7 @@ export default async function ProductPage({
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2">
             <MetricTile label="Release Date">
               <span className="font-semibold text-slate-900">
-                {formatDate(product.sets?.release_date)}
+                {formatDateOnly(product.sets?.release_date)}
               </span>
             </MetricTile>
             <MetricTile label="Days Since Release">

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { utcMidnightMs } from "../lib/marketPulse";
+import { formatDateOnly } from "../lib/formatDate";
 
 type ShopifyProduct = {
   sku: string;
@@ -221,12 +222,6 @@ function getReleaseUtcMs(releaseDate: string | null | undefined): number | null 
 
   const ms = Date.parse(`${dateKey}T00:00:00Z`);
   return Number.isNaN(ms) ? null : ms;
-}
-
-function formatReleaseDate(releaseDate: string | null | undefined): string {
-  const releaseMs = getReleaseUtcMs(releaseDate);
-  if (releaseMs === null) return "Unknown";
-  return new Date(releaseMs).toLocaleDateString();
 }
 
 function getTodayUtcStartMs() {
@@ -551,7 +546,7 @@ export default function CompareDashboardPage() {
                 </span>
                 {exchangeRateDate && (
                   <span>
-                    Updated: {new Date(exchangeRateDate).toLocaleDateString()}
+                    Updated: {formatDateOnly(exchangeRateDate)}
                   </span>
                 )}
                 {loadingMarket && <span>Loading market data…</span>}
@@ -1033,8 +1028,8 @@ export default function CompareDashboardPage() {
                       >
                         {row.title}
                       </td>
-                      <td className="px-3 py-3 text-slate-500">
-                        {formatReleaseDate(row.releaseDate)}
+                      <td className="px-3 py-3 text-slate-500 whitespace-nowrap">
+                        {formatDateOnly(row.releaseDate)}
                       </td>
                       {showUsd && (
                         <td className="px-3 py-3 text-right text-slate-500">
