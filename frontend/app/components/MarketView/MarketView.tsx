@@ -15,6 +15,7 @@ import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConvers
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import { getVolumeTrendPercent, utcMidnightMs } from "../../lib/marketPulse";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
+import { formatDateOnly } from "../../lib/formatDate";
 import {
   filterProducts,
   getAvailableGenerations,
@@ -110,11 +111,6 @@ interface MarketViewProps {
 // Module-level so the "no server data" default keeps a stable identity across
 // renders instead of handing useProductData a fresh array every time.
 const EMPTY_PRODUCTS: Product[] = [];
-
-function formatReleaseDate(releaseDate?: string | null) {
-  if (!releaseDate) return "Unknown";
-  return new Date(`${releaseDate}T00:00:00Z`).toLocaleDateString();
-}
 
 function renderReturnValue(value: number | null) {
   if (value === null || Number.isNaN(value)) {
@@ -482,8 +478,8 @@ export default function MarketView({
                   {formatPrice(product.usd_price)}
                 </td>
                 {showAllColumns && (
-                  <td className="px-3 py-4 text-right text-slate-600">
-                    {formatReleaseDate(product.sets?.release_date)}
+                  <td className="px-3 py-4 text-right text-slate-600 whitespace-nowrap">
+                    {formatDateOnly(product.sets?.release_date)}
                   </td>
                 )}
                 {showAllColumns && (
