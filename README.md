@@ -146,6 +146,7 @@ Same environment requirement as above — `set -a && source ~/.config/pokefin/en
 
 ```bash
 python backfill_historical_prices.py --gaps-only   # fill holes in price history
+python backfill_historical_prices.py --products 503,504   # only these product ids (newly added products)
 python backfill_sales_volume.py                    # seed a year of volume history
 python backfill_thumbnails.py                      # generate image thumbnails
 ```
