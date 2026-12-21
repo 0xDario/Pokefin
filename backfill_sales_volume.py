@@ -73,6 +73,7 @@ RATE_LIMIT_CONFIG = {
     'session_recycle_after': 100,  # Recycle API session after N products
     'max_retries': 3,        # Maximum retry attempts per product
     'retry_backoff_base': 2, # Base for exponential backoff (seconds)
+    'max_backoff': 60,       # Ceiling for the error backoff (seconds)
     'timeout': 20,           # Request timeout (seconds)
 }
 
@@ -241,7 +242,12 @@ class RateLimiter:
 
         # Add exponential backoff if there were recent errors
         if self.consecutive_errors > 0:
-            backoff = self.config['retry_backoff_base'] ** self.consecutive_errors
+            # Capped: uncapped, this doubles on every failed attempt and
+            # reaches minutes per request after a few failed products.
+            backoff = min(
+                self.config['retry_backoff_base'] ** self.consecutive_errors,
+                self.config['max_backoff'],
+            )
             delay = base_delay + backoff
             logger.debug(f"Rate limiting with backoff: {delay:.2f}s (errors: {self.consecutive_errors})")
         else:

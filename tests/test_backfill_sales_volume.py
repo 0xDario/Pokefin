@@ -55,3 +55,16 @@ class TestExtractSalesHistoryApi:
         rows, ok = _run({"annual": _payload([_bucket("2026-11-16")]), "month": None})
         assert ok is False
         assert len(rows) == 1
+
+
+class TestRateLimiter:
+    def test_error_backoff_is_capped(self):
+        limiter = bsv.RateLimiter()
+        limiter.consecutive_errors = 20
+        limiter.last_request_time = 1000.0
+        with patch('time.time', return_value=1000.0), patch('time.sleep') as sleep:
+            limiter.wait()
+
+        waited = sleep.call_args[0][0]
+        cap = bsv.RATE_LIMIT_CONFIG['max_backoff']
+        assert cap < waited <= bsv.RATE_LIMIT_CONFIG['max_delay'] + cap

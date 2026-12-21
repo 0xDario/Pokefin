@@ -25,6 +25,9 @@ Usage:
   Terminal 1: python backfill_historical_prices.py --forward
   Terminal 2: python backfill_historical_prices.py --reverse
 
+  # Only specific products (DB ids), e.g. ones just added:
+  python backfill_historical_prices.py --products 503,504,505
+
   # Resume from checkpoint after interruption:
   python backfill_historical_prices.py --resume checkpoint_20250109_143022.json
 """
@@ -61,6 +64,8 @@ RATE_LIMIT_CONFIG = {
     'session_recycle_after': 100,  # Recycle API session after N products
     'max_retries': 3,        # Maximum retry attempts per product
     'retry_backoff_base': 2, # Base for exponential backoff (seconds)
+    'max_backoff': 60,       # Ceiling for the error backoff (seconds)
+    'max_consecutive_failures': 5,  # Stop the run after N products in a row get no API response
     'timeout': 20,           # Page load timeout (seconds)
 }
 
@@ -231,7 +236,7 @@ class RateLimiter:
 
         # Add exponential backoff if there were recent errors
         if self.consecutive_errors > 0:
-            backoff = self.config['retry_backoff_base'] ** self.consecutive_errors
+            backoff = self.backoff_seconds()
             delay = base_delay + backoff
             logger.debug(f"Rate limiting with backoff: {delay:.2f}s (errors: {self.consecutive_errors})")
         else:
@@ -243,6 +248,19 @@ class RateLimiter:
             time.sleep(sleep_time)
 
         self.last_request_time = time.time()
+
+    def backoff_seconds(self):
+        """Extra delay owed to recent errors, capped at max_backoff.
+
+        Uncapped, base ** consecutive_errors doubles on every failed attempt
+        and reached 8+ minutes per request after four failed products.
+        """
+        if self.consecutive_errors <= 0:
+            return 0
+        return min(
+            self.config['retry_backoff_base'] ** self.consecutive_errors,
+            self.config['max_backoff'],
+        )
 
     def record_error(self):
         """Record an error for backoff calculation"""
@@ -283,24 +301,31 @@ def _api_headers(referer=None):
     return headers
 
 
-def fetch_price_history_json(session, product_id, range_key, referer=None, timeout=15):
+def _request_price_history(session, product_id, range_key, referer=None, timeout=15):
+    """Returns (data, failure_reason). data is None when the request failed
+    (transport error, non-200, bad JSON) and failure_reason says why."""
     url = f"https://infinite-api.tcgplayer.com/price/history/{product_id}/detailed?range={range_key}"
     headers = _api_headers(referer)
     try:
         response = session.get(url, headers=headers, timeout=timeout)
     except requests.RequestException as e:
         logger.debug(f"API request failed for range={range_key}: {e}")
-        return None
+        return None, type(e).__name__
 
     if response.status_code != 200:
         logger.debug(f"API response {response.status_code} for range={range_key}")
-        return None
+        return None, f"HTTP {response.status_code}"
 
     try:
-        return response.json()
+        return response.json(), None
     except ValueError as e:
         logger.debug(f"API JSON decode failed for range={range_key}: {e}")
-        return None
+        return None, "invalid JSON"
+
+
+def fetch_price_history_json(session, product_id, range_key, referer=None, timeout=15):
+    data, _ = _request_price_history(session, product_id, range_key, referer=referer, timeout=timeout)
+    return data
 
 
 def _select_api_result(data, preferred_variant=None, preferred_language=None):
@@ -412,7 +437,11 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
                                   ranges=None):
     """
     Fetch historical prices from TCGPlayer's infinite-api and expand bucketed data to daily prices.
-    Returns list of dicts with {date, price}.
+    Returns (entries, all_ranges_ok): a list of dicts with {date, price}, and
+    a flag that is True only when every requested range got a usable API
+    response. Callers need the flag to tell "TCGPlayer has no price history
+    for this product" (no entries, all_ranges_ok) from a blocked or failed
+    request (no entries, not all_ranges_ok); only the second is worth a retry.
 
     ranges defaults to every entry in API_RANGE_CONFIG. Pass a shorter prefix
     (see ranges_covering) to skip requests that cannot contain any date you
@@ -420,29 +449,33 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
     and relies on finer granularity arriving first.
     """
     if not product_id:
-        return []
+        return [], False
 
     session = session or _create_session()
 
     deduped = {}
+    all_ranges_ok = True
 
     for range_config in (ranges if ranges is not None else API_RANGE_CONFIG):
         data = None
         used_key = None
+        failure_reason = None
         for key in range_config["keys"]:
-            data = fetch_price_history_json(
+            data, failure_reason = _request_price_history(
                 session=session,
                 product_id=product_id,
                 range_key=key,
                 referer=referer,
                 timeout=RATE_LIMIT_CONFIG['timeout'],
             )
-            if data:
+            if data is not None:
                 used_key = key
                 break
 
-        if not data:
-            logger.debug(f"API data missing for {range_config['label']}")
+        if data is None:
+            # Transport error, non-200 or bad JSON: a real failure, retry.
+            logger.warning(f"   No usable API response for {range_config['label']} ({failure_reason})")
+            all_ranges_ok = False
             continue
 
         result = _select_api_result(
@@ -451,7 +484,12 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
             preferred_language=preferred_language,
         )
         if not result:
-            logger.debug(f"No matching API result for {range_config['label']}")
+            # A 200 with an empty `result` is TCGPlayer's answer for a
+            # product with no sales in the window (every range for an
+            # out-of-stock vintage box). That is a complete answer with zero
+            # prices, not a failure; treating it as one retried such
+            # products three times each and grew the backoff without limit.
+            logger.debug(f"No prices reported for {range_config['label']} (empty API result)")
             continue
 
         buckets = result.get("buckets") or []
@@ -470,7 +508,7 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
             f"{len(expanded)} daily entries (deduped total: {len(deduped)})"
         )
 
-    return list(deduped.values())
+    return list(deduped.values()), all_ranges_ok
 
 
 def fetch_products_paginated(batch_size=500):
@@ -482,8 +520,12 @@ def fetch_products_paginated(batch_size=500):
     offset = 0
 
     while True:
+        # Explicit order: PostgREST row order is otherwise unspecified, and
+        # the --forward/--reverse split slices this list by index — two
+        # parallel runs must see the same ordering or products get missed.
         response = supabase.table("products")\
             .select("id, url, variant, set_id, sets(release_date)")\
+            .order("id")\
             .range(offset, offset + batch_size - 1)\
             .execute()
 
@@ -566,7 +608,7 @@ def batch_insert_price_history(entries, batch_size=100):
 
 
 def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, checkpoint_file=None,
-                    gaps_only=False):
+                    gaps_only=False, product_ids=None):
     """
     Main function to backfill historical prices for all products with robust error handling
     Checks for last N days of data, accounting for product release dates
@@ -577,6 +619,8 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
         reverse: If True, process products in reverse order
         days: Number of days to backfill (default: 365, max supported by TCGPlayer)
         checkpoint_file: Path to checkpoint file for resume capability
+        product_ids: Optional iterable of DB product ids; when given, only
+            those products are processed (index range is ignored)
     """
     # Validate days parameter
     if days > 365:
@@ -605,8 +649,15 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
     # Get all products from database using pagination
     all_products = fetch_products_paginated()
 
-    # Apply index range if specified
-    if start_idx is not None or end_idx is not None:
+    # Apply explicit product ids or index range if specified
+    if product_ids:
+        wanted = set(product_ids)
+        products = [p for p in all_products if p["id"] in wanted]
+        missing = sorted(wanted - {p["id"] for p in products})
+        if missing:
+            logger.warning(f"Product ids not found in products table: {missing}")
+        range_info = f" (ids {sorted(wanted)})"
+    elif start_idx is not None or end_idx is not None:
         start = start_idx or 0
         end = end_idx or len(all_products)
         products = all_products[start:end]
@@ -634,6 +685,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
     products_processed = 0
     session_product_count = 0
+    consecutive_failed_products = 0
     api_session = None
 
     try:
@@ -732,7 +784,11 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                 # Continue with API fetch if check fails
 
             # === Retry logic for API fetch ===
+            # Only a request that got no usable response is retried. An
+            # empty answer from every range means TCGPlayer has no price
+            # history for the product, and asking again changes nothing.
             historical_data = None
+            ranges_ok = False
             for attempt in range(1, RATE_LIMIT_CONFIG['max_retries'] + 1):
                 try:
                     # Apply rate limiting before request
@@ -750,7 +806,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                             f"instead of all {len(API_RANGE_CONFIG)} ranges"
                         )
 
-                    historical_data = extract_historical_prices_api(
+                    historical_data, ranges_ok = extract_historical_prices_api(
                         ranges=fetch_ranges,
                         product_id=tcgplayer_product_id,
                         referer=url,
@@ -761,29 +817,44 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                         session=api_session,
                     )
 
-                    if historical_data:
+                    if historical_data or ranges_ok:
                         rate_limiter.reset_errors()
                         break
                     else:
-                        logger.warning(f"   No data extracted on attempt {attempt}")
+                        logger.warning(f"   No API response on attempt {attempt}")
                         if attempt < RATE_LIMIT_CONFIG['max_retries']:
+                            # rate_limiter.wait() applies the backoff before
+                            # the next attempt; no second sleep here.
                             rate_limiter.record_error()
-                            backoff_time = RATE_LIMIT_CONFIG['retry_backoff_base'] ** attempt
-                            logger.info(f"   Retrying in {backoff_time}s...")
-                            time.sleep(backoff_time)
+                            logger.info(f"   Retrying in about {rate_limiter.backoff_seconds()}s...")
 
                 except Exception as e:
                     logger.error(f"   Unexpected error on attempt {attempt}: {e}")
                     rate_limiter.record_error()
-                    if attempt < RATE_LIMIT_CONFIG['max_retries']:
-                        time.sleep(RATE_LIMIT_CONFIG['retry_backoff_base'] ** attempt)
                     continue
+
+            if not historical_data and ranges_ok:
+                logger.info(f"   TCGPlayer returned no prices for product {product_id} (empty API result), skipping")
+                checkpoint.mark_processed(product_id)
+                checkpoint.update_stats(skipped=1)
+                consecutive_failed_products = 0
+                continue
 
             if not historical_data:
                 logger.error(f"   Failed to extract data for product {product_id} after {RATE_LIMIT_CONFIG['max_retries']} attempts")
                 checkpoint.mark_failed(product_id)
                 checkpoint.update_stats(failed=1)
+                consecutive_failed_products += 1
+                if consecutive_failed_products >= RATE_LIMIT_CONFIG['max_consecutive_failures']:
+                    logger.error(
+                        f"{consecutive_failed_products} products in a row got no API response; "
+                        f"TCGPlayer is probably blocking or down. Stopping."
+                    )
+                    logger.info(f"Resume with: python backfill_historical_prices.py --resume {checkpoint.checkpoint_file}")
+                    break
                 continue
+
+            consecutive_failed_products = 0
 
             # Filter to only dates in our target range (respecting release date)
             filtered_data = [
@@ -872,6 +943,9 @@ Examples:
   Terminal 1: python backfill_historical_prices.py --forward
   Terminal 2: python backfill_historical_prices.py --reverse
 
+  # Only specific products (DB ids):
+  python backfill_historical_prices.py --products 503,504,505
+
   # Resume from checkpoint:
   python backfill_historical_prices.py --resume checkpoint_20250109_143022.json
 
@@ -886,6 +960,8 @@ Examples:
                         help="Process second half of products in reverse order")
     parser.add_argument("--resume", type=str, default=None,
                         help="Resume from checkpoint file")
+    parser.add_argument("--products", type=str, default=None,
+                        help="Comma-separated DB product ids to process (overrides --forward/--reverse)")
     parser.add_argument("--gaps-only", action="store_true",
                         help="Only request the API ranges needed to reach each "
                              "product's oldest missing date (far fewer requests "
@@ -902,8 +978,20 @@ Examples:
     # Always use maximum 365 days
     days = 365
 
+    product_ids = None
+    if args.products:
+        try:
+            product_ids = [int(x) for x in args.products.split(",") if x.strip()]
+        except ValueError:
+            parser.error("--products must be comma-separated integer ids")
+
     # Determine range based on flags
-    if args.forward or args.reverse:
+    if product_ids:
+        start_idx = None
+        end_idx = None
+        reverse = False
+        logger.info(f"PRODUCTS MODE: Processing {len(product_ids)} product id(s)")
+    elif args.forward or args.reverse:
         # Get total product count first to calculate midpoint
         response = supabase.table("products").select("id", count="exact").execute()
         total_count = response.count or len(response.data)
@@ -935,4 +1023,5 @@ Examples:
         days=days,
         checkpoint_file=args.resume,
         gaps_only=args.gaps_only,
+        product_ids=product_ids,
     )
