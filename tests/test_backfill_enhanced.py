@@ -669,5 +669,166 @@ class TestErrorHandling:
         assert attempts == max_retries
 
 
+# === Empty API answers vs failed requests ===
+def _price_payload(buckets):
+    return {"count": 1, "result": [{"variant": "Normal", "language": "English", "buckets": buckets}]}
+
+
+def _price_bucket(date_str, price="10.00"):
+    return {"bucketStartDate": date_str, "marketPrice": price}
+
+
+EMPTY_ANSWER = ({"count": 0, "result": []}, None)
+BLOCKED = (None, "HTTP 403")
+
+
+class TestExtractHistoricalPricesApi:
+    """A 200 with an empty result is an answer; only a failed request is not."""
+
+    def _extract(self, response_for):
+        import backfill_historical_prices as bhp
+
+        with patch.object(bhp, '_request_price_history',
+                          side_effect=lambda session, product_id, range_key, **kw: response_for(range_key)) as request:
+            entries, ok = bhp.extract_historical_prices_api("95284", session=MagicMock())
+        return entries, ok, request
+
+    def test_empty_result_on_every_range_is_complete_with_no_prices(self):
+        entries, ok, request = self._extract(lambda key: EMPTY_ANSWER)
+
+        assert entries == []
+        assert ok is True
+        # One request per range: an empty answer must not fall through to
+        # the alternate range keys.
+        assert request.call_count == 4
+
+    def test_failed_request_marks_incomplete(self):
+        entries, ok, _ = self._extract(lambda key: BLOCKED)
+
+        assert entries == []
+        assert ok is False
+
+    def test_empty_month_does_not_hide_prices_from_longer_ranges(self):
+        """No sales in the last 30 days, but the quarter range has prices."""
+        def response_for(key):
+            if key == "quarter":
+                return _price_payload([_price_bucket("2026-10-01"), _price_bucket("2026-10-04")]), None
+            return EMPTY_ANSWER
+
+        entries, ok, _ = self._extract(response_for)
+
+        assert ok is True
+        assert [e["date"] for e in entries] == ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]
+
+
+class TestRateLimiterBackoffCap:
+    def test_backoff_is_capped(self):
+        from backfill_historical_prices import RateLimiter, RATE_LIMIT_CONFIG
+
+        limiter = RateLimiter()
+        assert limiter.backoff_seconds() == 0
+
+        limiter.record_error()
+        assert limiter.backoff_seconds() == 2
+
+        for _ in range(20):
+            limiter.record_error()
+        assert limiter.backoff_seconds() == RATE_LIMIT_CONFIG['max_backoff']
+
+    def test_wait_uses_the_capped_backoff(self):
+        from backfill_historical_prices import RateLimiter, RATE_LIMIT_CONFIG
+
+        limiter = RateLimiter()
+        limiter.consecutive_errors = 20
+        limiter.last_request_time = 1000.0
+        with patch('time.time', return_value=1000.0), patch('time.sleep') as sleep:
+            limiter.wait()
+
+        waited = sleep.call_args[0][0]
+        assert RATE_LIMIT_CONFIG['max_backoff'] < waited <= RATE_LIMIT_CONFIG['max_delay'] + RATE_LIMIT_CONFIG['max_backoff']
+
+
+class TestBackfillPricesLoop:
+    """backfill_prices end to end with Supabase, TCGPlayer and sleeps mocked."""
+
+    def _run(self, products, response_for, **kwargs):
+        import backfill_historical_prices as bhp
+
+        checkpoint = MagicMock()
+        checkpoint.is_processed.return_value = False
+        checkpoint.checkpoint_file = "checkpoint_test.json"
+        checkpoint.data = {'stats': {'total_inserted': 0, 'total_failed': 0, 'total_skipped': 0}}
+        limiter = bhp.RateLimiter()
+
+        with patch.object(bhp, 'CheckpointManager', return_value=checkpoint), \
+             patch.object(bhp, 'RateLimiter', return_value=limiter), \
+             patch.object(bhp, 'fetch_products_paginated', return_value=products), \
+             patch.object(bhp, 'fetch_existing_price_dates', return_value=set()), \
+             patch.object(bhp, 'batch_insert_price_history',
+                          side_effect=lambda entries: (len(entries), 0)) as insert, \
+             patch.object(bhp, '_create_session', return_value=MagicMock()), \
+             patch.object(bhp, '_request_price_history',
+                          side_effect=lambda session, product_id, range_key, **kw: response_for(product_id)) as request, \
+             patch('time.sleep'):
+            bhp.backfill_prices(**kwargs)
+
+        return checkpoint, limiter, insert, request
+
+    @staticmethod
+    def _product(db_id, tcg_id):
+        return {"id": db_id, "url": f"https://www.tcgplayer.com/product/{tcg_id}", "variant": None, "sets": None}
+
+    def test_product_without_price_history_is_skipped_not_retried(self):
+        checkpoint, limiter, insert, request = self._run(
+            [self._product(229, 95284)], lambda tcg_id: EMPTY_ANSWER)
+
+        checkpoint.mark_processed.assert_called_once_with(229)
+        checkpoint.mark_failed.assert_not_called()
+        insert.assert_not_called()
+        assert request.call_count == 4  # one pass over the four ranges, no retries
+        assert limiter.consecutive_errors == 0
+
+    def test_empty_products_do_not_slow_down_the_ones_after_them(self):
+        """The stall: dead products grew the backoff for every later product."""
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+
+        def response_for(tcg_id):
+            if tcg_id == "704191":
+                return _price_payload([_price_bucket(yesterday)]), None
+            return EMPTY_ANSWER
+
+        products = [self._product(i, 90000 + i) for i in range(1, 6)] + [self._product(503, 704191)]
+        checkpoint, limiter, insert, _ = self._run(products, response_for)
+
+        assert limiter.consecutive_errors == 0
+        insert.assert_called_once()
+        assert insert.call_args[0][0][0]["product_id"] == 503
+        checkpoint.mark_failed.assert_not_called()
+
+    def test_blocked_requests_are_retried_then_the_run_stops(self):
+        import backfill_historical_prices as bhp
+
+        products = [self._product(i, 90000 + i) for i in range(1, 21)]
+        checkpoint, limiter, insert, _ = self._run(products, lambda tcg_id: BLOCKED)
+
+        limit = bhp.RATE_LIMIT_CONFIG['max_consecutive_failures']
+        assert checkpoint.mark_failed.call_count == limit
+        checkpoint.mark_processed.assert_not_called()
+        insert.assert_not_called()
+        assert limiter.backoff_seconds() == bhp.RATE_LIMIT_CONFIG['max_backoff']
+
+    def test_product_ids_limit_the_run(self):
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        products = [self._product(i, 90000 + i) for i in (501, 502, 503, 504)]
+
+        checkpoint, _, insert, request = self._run(
+            products, lambda tcg_id: (_price_payload([_price_bucket(yesterday)]), None),
+            product_ids=[503, 504, 999])
+
+        assert {c.kwargs["product_id"] for c in request.call_args_list} == {"90503", "90504"}
+        assert [c[0][0] for c in checkpoint.mark_processed.call_args_list] == [503, 504]
+        assert insert.call_count == 2
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
