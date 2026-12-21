@@ -128,7 +128,7 @@ class TestFetchProductsPaginated:
             {"id": 1, "url": "https://example.com/1"},
             {"id": 2, "url": "https://example.com/2"},
         ]
-        mock_supabase.table.return_value.select.return_value.range.return_value.execute.return_value = mock_response
+        mock_supabase.table.return_value.select.return_value.order.return_value.range.return_value.execute.return_value = mock_response
 
         from backfill_historical_prices import fetch_products_paginated
 
@@ -146,7 +146,7 @@ class TestFetchProductsPaginated:
         batch2 = [{"id": i} for i in range(11, 16)]  # 5 items
 
         responses = [MagicMock(data=batch1), MagicMock(data=batch2)]
-        mock_supabase.table.return_value.select.return_value.range.return_value.execute.side_effect = responses
+        mock_supabase.table.return_value.select.return_value.order.return_value.range.return_value.execute.side_effect = responses
 
         from backfill_historical_prices import fetch_products_paginated
 
@@ -161,7 +161,7 @@ class TestFetchProductsPaginated:
         """Should handle empty response"""
         mock_response = MagicMock()
         mock_response.data = []
-        mock_supabase.table.return_value.select.return_value.range.return_value.execute.return_value = mock_response
+        mock_supabase.table.return_value.select.return_value.order.return_value.range.return_value.execute.return_value = mock_response
 
         from backfill_historical_prices import fetch_products_paginated
 
@@ -174,7 +174,7 @@ class TestFetchProductsPaginated:
         """Should use custom batch size"""
         mock_response = MagicMock()
         mock_response.data = [{"id": 1}]
-        mock_chain = mock_supabase.table.return_value.select.return_value.range.return_value
+        mock_chain = mock_supabase.table.return_value.select.return_value.order.return_value.range.return_value
         mock_chain.execute.return_value = mock_response
 
         from backfill_historical_prices import fetch_products_paginated
@@ -182,7 +182,7 @@ class TestFetchProductsPaginated:
         fetch_products_paginated(batch_size=100)
 
         # Verify range was called with correct parameters (0, 99 for batch_size=100)
-        mock_supabase.table.return_value.select.return_value.range.assert_called_with(0, 99)
+        mock_supabase.table.return_value.select.return_value.order.return_value.range.assert_called_with(0, 99)
 
     @patch('backfill_historical_prices.supabase')
     def test_fetch_products_paginated_stops_at_last_page(self, mock_supabase):
@@ -193,7 +193,7 @@ class TestFetchProductsPaginated:
         batch2 = [{"id": i} for i in range(5, 8)]
 
         responses = [MagicMock(data=batch1), MagicMock(data=batch2)]
-        mock_supabase.table.return_value.select.return_value.range.return_value.execute.side_effect = responses
+        mock_supabase.table.return_value.select.return_value.order.return_value.range.return_value.execute.side_effect = responses
 
         from backfill_historical_prices import fetch_products_paginated
 
