@@ -9,6 +9,7 @@ jest.mock("@supabase/supabase-js", () => ({
 jest.mock("../logger", () => ({
   logSupabaseError: jest.fn(),
   logCaughtError: jest.fn(),
+  logWarning: jest.fn(),
 }));
 
 type CacheOptions = { revalidate?: number; tags?: string[] };

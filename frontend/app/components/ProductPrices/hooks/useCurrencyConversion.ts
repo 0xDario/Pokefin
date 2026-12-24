@@ -5,6 +5,7 @@ import { fetchLatestExchangeRateClient } from "../../../lib/exchangeRate";
 import { Currency } from "../types";
 import { formatMoney } from "../../../lib/format";
 import { logCaughtError } from "../../../lib/logger";
+import { DEFAULT_EXCHANGE_RATE } from "../../../lib/marketData";
 
 /**
  * Hook to manage currency conversion and exchange rates
@@ -13,40 +14,31 @@ import { logCaughtError } from "../../../lib/logger";
  */
 export function useCurrencyConversion(initialExchangeRate?: number, initialCurrency: Currency = "CAD") {
   const [selectedCurrency, setSelectedCurrency] = useState<Currency>(initialCurrency);
-  const [exchangeRate, setExchangeRate] = useState(initialExchangeRate ?? 1.36);
-  const [exchangeRateLoading, setExchangeRateLoading] = useState(!initialExchangeRate);
+  // Rate fetched in the browser when the server did not supply one; null until
+  // the request settles. A server-supplied rate is read straight from the
+  // argument, so nothing is copied into state inside an effect
+  // (react-hooks/set-state-in-effect).
+  const [fetchedRate, setFetchedRate] = useState<number | null>(null);
+  const serverRate = initialExchangeRate ? initialExchangeRate : null;
 
-  // Fetch exchange rate on mount
   useEffect(() => {
-    if (initialExchangeRate) {
-      setExchangeRate(initialExchangeRate);
-      setExchangeRateLoading(false);
-      return;
-    }
-
+    if (serverRate !== null) return;
     let cancelled = false;
-
-    async function loadExchangeRate() {
-      setExchangeRateLoading(true);
-      try {
-        const result = await fetchLatestExchangeRateClient();
-        if (!cancelled) {
-          setExchangeRate(result.rate);
-        }
-      } catch (error) {
+    fetchLatestExchangeRateClient()
+      .then((result) => {
+        if (!cancelled) setFetchedRate(result.rate);
+      })
+      .catch((error: unknown) => {
         logCaughtError("exchange_rate_load_failed", error);
-      } finally {
-        if (!cancelled) {
-          setExchangeRateLoading(false);
-        }
-      }
-    }
-    loadExchangeRate();
-
+        if (!cancelled) setFetchedRate(DEFAULT_EXCHANGE_RATE);
+      });
     return () => {
       cancelled = true;
     };
-  }, [initialExchangeRate]);
+  }, [serverRate]);
+
+  const exchangeRate = serverRate ?? fetchedRate ?? DEFAULT_EXCHANGE_RATE;
+  const exchangeRateLoading = serverRate === null && fetchedRate === null;
 
   // Helper function to convert prices based on selected currency - memoized
   const convertPrice = useCallback((usdPrice: number | null | undefined): number => {

@@ -30,7 +30,7 @@ const ANON_CLIENT_FORBIDDEN_FILES = [
   "app/api/box-recipes/**/*.ts",
 ];
 
-export default [
+const eslintConfig = [
   {
     ignores: [
       ".next/**",
@@ -145,4 +145,27 @@ export default [
       ],
     },
   },
+  // WP17 (review F108): application code logs only through app/lib/logger.ts,
+  // which sanitizes Supabase errors and reports to Sentry when a DSN is set.
+  {
+    files: [
+      "app/**/*.{ts,tsx}",
+      "proxy.ts",
+      "instrumentation.ts",
+      "instrumentation-client.ts",
+    ],
+    ignores: ["app/lib/logger.ts", "**/__tests__/**"],
+    rules: {
+      "no-console": "error",
+    },
+  },
+  // Build and maintenance scripts talk to a terminal; console is their UI.
+  {
+    files: ["scripts/**/*.{js,mjs,cjs,ts}"],
+    rules: {
+      "no-console": "warn",
+    },
+  },
 ];
+
+export default eslintConfig;

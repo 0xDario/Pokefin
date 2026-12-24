@@ -64,6 +64,19 @@ test("a holding can be added, edited and deleted", async () => {
   assert.equal(holdingsOf(user.id), "");
 });
 
+test("the sort buttons keep keyboard focus, so a second Enter flips the order", async () => {
+  const { page } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText("Holdings (1)"));
+  const value = page.getByRole("button", { name: /^Value/ });
+  const focused = () => page.evaluate(() => document.activeElement?.textContent);
+  await value.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await focused(), "Value↓");
+  await page.keyboard.press("Enter");
+  assert.equal(await focused(), "Value↑");
+});
+
 test("retrying an add whose response was lost saves it once", async () => {
   const { page, user } = await openPortfolio();
   // The request reaches the server and is saved; only the answer is lost.

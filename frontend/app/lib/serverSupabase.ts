@@ -3,6 +3,7 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { hardenCookieOptions } from "./cookieOptions";
+import { logWarning } from "./logger";
 
 // Placeholder fallbacks so module load succeeds during page-data
 // collection. Runtime calls fail loudly when env vars are absent.
@@ -15,9 +16,9 @@ if (
   !process.env.NEXT_PUBLIC_SUPABASE_URL ||
   !process.env.NEXT_PUBLIC_SUPABASE_KEY
 ) {
-  // eslint-disable-next-line no-console
-  console.warn(
-    "[serverSupabase] NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_KEY is unset; using placeholders, runtime calls will fail."
+  logWarning(
+    "server_supabase_env_missing",
+    "NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_KEY is unset; using placeholders, runtime calls will fail."
   );
 }
 

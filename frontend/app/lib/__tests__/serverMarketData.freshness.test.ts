@@ -23,6 +23,7 @@ jest.mock("@supabase/supabase-js", () => ({
 jest.mock("../logger", () => ({
   logSupabaseError: jest.fn(),
   logCaughtError: jest.fn(),
+  logWarning: jest.fn(),
 }));
 
 jest.mock("next/cache", () => ({

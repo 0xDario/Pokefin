@@ -289,7 +289,7 @@ async function fetchSupportedProducts(): Promise<ProductSearchResult[]> {
 /**
  * Match a Collectr CSV row to a product in the database
  */
-function matchProduct(
+export function matchProduct(
   csvRow: CollectrCSVRow,
   products: ProductSearchResult[]
 ): {

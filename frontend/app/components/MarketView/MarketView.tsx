@@ -13,8 +13,7 @@ import ControlBar from "../ProductPrices/controls/ControlBar";
 import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
-import { getVolumeTrendPercent, utcMidnightMs } from "../../lib/marketPulse";
-import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
+import { utcMidnightMs } from "../../lib/marketPulse";
 import { formatDateOnly, formatMoney } from "../../lib/format";
 import {
   filterProducts,
@@ -44,31 +43,18 @@ import StickyHeaderTable from "../StickyHeaderTable";
 import MiniSparkline from "./MiniSparkline";
 import { useLoadingProductIds } from "../ProductPrices/hooks/historyLoadingStore";
 import {
-  getCagrPercent,
-  getMaxDrawdownPercent,
-  getReturnPercent,
-  getVolatilityPercent,
-} from "./returns";
+  DAY_MS,
+  RETURN_WINDOWS,
+  buildMarketRows,
+  getReleaseMs,
+  type ReturnWindowLabel,
+} from "./buildRows";
 import {
   compareSortValues,
   getDefaultSortDirection,
   type SortDirection,
   type SortValue,
 } from "./sorting";
-
-const RETURN_WINDOWS = [
-  { label: "7D", days: 7 },
-  { label: "1M", days: 30 },
-  { label: "3M", days: 90 },
-  { label: "6M", days: 180 },
-  { label: "1Y", days: 365 },
-] as const;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-type ReturnWindowLabel = (typeof RETURN_WINDOWS)[number]["label"];
-
-type ReturnMap = Record<ReturnWindowLabel, number | null>;
 
 type SortKey =
   | "product"
@@ -181,15 +167,6 @@ function renderSetCell(product: Product) {
   );
 }
 
-function getReleaseMs(releaseDate?: string | null) {
-  if (!releaseDate) return null;
-  const dateKey = releaseDate.split("T")[0].split(" ")[0];
-  const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
-  if (!isoDateRegex.test(dateKey)) return null;
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return Date.UTC(year, month - 1, day);
-}
-
 export default function MarketView({
   initialProducts = EMPTY_PRODUCTS,
   initialExchangeRate,
@@ -274,85 +251,17 @@ export default function MarketView({
     });
   }, [products, selectedGeneration, deferredSearchTerm, ageFilterMinDays]);
 
-  const rows = useMemo(() => {
-    const todayUtcMs = utcMidnightMs();
-
-    return filteredProducts.map((product) => {
-      const history = priceHistory[product.id];
-      // `??` cannot tell "withheld" from "not supplied", so recomputing from
-      // raw history here would resurrect every return the guard nulled — and
-      // now that the producers null the whole returns object when the price
-      // is withheld, all five windows would fall through at once. A product
-      // with no current price has nothing to measure a return from, so the
-      // recompute is skipped entirely rather than per-window.
-      //
-      // The same goes for one null window in a returns object the server did
-      // send: it withheld that return (0028: no price near the start of the
-      // window), and measuring it here once the chart loads the history would
-      // turn "--" into a figure covering a different period.
-      const priced = hasCurrentPrice(product);
-      const measured = product.returns;
-      const returns: ReturnMap = !priced
-        ? { "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null }
-        : measured
-          ? {
-              "7D": measured["7D"] ?? null,
-              "1M": measured["1M"] ?? null,
-              "3M": measured["3M"] ?? null,
-              "6M": measured["6M"] ?? null,
-              "1Y": measured["1Y"] ?? null,
-            }
-          : {
-              "7D": getReturnPercent(history, 7, convertPrice),
-              "1M": getReturnPercent(history, 30, convertPrice),
-              "3M": getReturnPercent(history, 90, convertPrice),
-              "6M": getReturnPercent(history, 180, convertPrice),
-              "1Y": getReturnPercent(history, 365, convertPrice),
-            };
-      const releaseMs = getReleaseMs(product.sets?.release_date ?? null);
-      const daysSinceRelease =
-        releaseMs === null
-          ? null
-          : Math.max(0, Math.floor((todayUtcMs - releaseMs) / DAY_MS));
-      const price = derivedFromPrice(product, () =>
-        convertPrice(product.usd_price as number)
-      );
-      const pricePerDay =
-        price !== null && daysSinceRelease && daysSinceRelease > 0
-          ? price / daysSinceRelease
-          : null;
-      // CAGR is a return like any other — its end point is the newest history
-      // row, which for a stale product is the price this row renders as "--".
-      // Max drawdown and volatility stay ungated: they describe the recorded
-      // series rather than measuring from it to today.
-      const cagr = derivedFromPrice(product, () =>
-        getCagrPercent(history, convertPrice)
-      );
-      const maxDrawdown = getMaxDrawdownPercent(history, convertPrice);
-      const volatility30d = getVolatilityPercent(history, convertPrice, 30);
-      const productVolume = volumeMetrics[product.id];
-      const unitsSold30d = productVolume?.units_sold_30d ?? null;
-      const volumeTrend = getVolumeTrendPercent(
-        unitsSold30d,
-        productVolume?.units_sold_prior_30d ?? null
-      );
-
-      return {
-        product,
-        history,
-        returns,
-        releaseMs,
-        daysSinceRelease,
-        price,
-        pricePerDay,
-        cagr,
-        maxDrawdown,
-        volatility30d,
-        unitsSold30d,
-        volumeTrend,
-      };
-    });
-  }, [filteredProducts, priceHistory, convertPrice, volumeMetrics]);
+  const rows = useMemo(
+    () =>
+      buildMarketRows(
+        filteredProducts,
+        priceHistory,
+        volumeMetrics,
+        convertPrice,
+        utcMidnightMs()
+      ),
+    [filteredProducts, priceHistory, convertPrice, volumeMetrics]
+  );
 
   useEffect(() => {
     if (expandedProductId !== null) {

@@ -91,11 +91,6 @@ function MetricDefinitions() {
   );
 }
 
-function formatScore(value: number | null) {
-  if (value === null || Number.isNaN(value)) return "--";
-  return value.toFixed(2);
-}
-
 function ReturnCell({
   value,
   signed = true,

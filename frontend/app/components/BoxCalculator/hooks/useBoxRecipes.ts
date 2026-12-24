@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
-import { logCaughtError } from "../../../lib/logger";
+import { logCaughtError, logHttpFailure } from "../../../lib/logger";
 import type {
   BoxRecipeRow,
   RecipeWriteBody,
@@ -108,7 +108,7 @@ function toWriteBody(recipe: BoxRecipe): RecipeWriteBody {
 
 async function readRecipe(res: Response): Promise<BoxRecipeRow | null> {
   if (!res.ok) {
-    console.error("recipe_request_failed", { status: res.status });
+    logHttpFailure("recipe_request_failed", res.status);
     return null;
   }
   const body = (await res.json()) as { recipe?: BoxRecipeRow };
@@ -151,7 +151,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
           const body = (await res.json()) as { recipes?: BoxRecipeRow[] };
           loaded = body.recipes ?? [];
         } else {
-          console.error("recipes_load_failed", { status: res.status });
+          logHttpFailure("recipes_load_failed", res.status);
         }
       } catch (error) {
         logCaughtError("recipes_load_failed", error);
@@ -265,7 +265,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
         });
         // 404 means it is already gone; drop it from the list either way.
         if (!res.ok && res.status !== 404) {
-          console.error("recipe_delete_failed", { status: res.status });
+          logHttpFailure("recipe_delete_failed", res.status);
           return false;
         }
         deletedIds.current.add(recipeId);

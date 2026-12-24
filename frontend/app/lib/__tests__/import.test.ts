@@ -12,8 +12,8 @@ jest.mock("../supabase", () => ({
   },
 }));
 
-import { parseCollectrCSV, calculateImportSummary } from "../import";
-import type { ImportMatchResult } from "../../components/Portfolio/types";
+import { matchProduct, parseCollectrCSV, calculateImportSummary } from "../import";
+import type { CollectrCSVRow, ImportMatchResult, ProductSearchResult } from "../../components/Portfolio/types";
 
 describe("parseCollectrCSV", () => {
   it("should parse valid Collectr CSV content", () => {
@@ -171,5 +171,83 @@ describe("calculateImportSummary", () => {
     expect(summary.imported).toBe(0);
     expect(summary.skipped).toBe(0);
     expect(summary.errors).toBe(0);
+  });
+});
+
+describe("matchProduct", () => {
+  function row(set: string, productName: string): CollectrCSVRow {
+    return {
+      portfolioName: "Sealed Product", category: "Pokemon", set, productName,
+      cardNumber: "", rarity: "", variance: "", grade: "", cardCondition: "",
+      averageCostPaid: 100, quantity: 1, marketPrice: 0, priceOverride: 0,
+      watchlist: false, dateAdded: "", notes: "",
+    };
+  }
+  function product(id: number, setName: string, typeLabel: string, variant: string | null = null): ProductSearchResult {
+    return {
+      id, usd_price: 100, image_url: null, variant,
+      sets: { name: setName, code: "X" },
+      product_types: { name: typeLabel.toLowerCase().replace(/\W+/g, "_"), label: typeLabel },
+    };
+  }
+
+  it("rejects unsupported product types", () => {
+    expect(matchProduct(row("Surging Sparks", "Surging Sparks Card Sleeves"), [])).toEqual({
+      product: null, confidence: "none", unmatchedReason: "Unsupported product type",
+    });
+  });
+
+  it("reports an unknown set", () => {
+    const r = matchProduct(row("Unknown Set", "Unknown Set Booster Box"), [product(1, "Surging Sparks", "Booster Box")]);
+    expect(r).toMatchObject({ product: null, confidence: "none", unmatchedReason: "Set not found in database" });
+  });
+
+  it("reports a missing type within a known set", () => {
+    const r = matchProduct(row("Surging Sparks", "Surging Sparks Elite Trainer Box"), [product(1, "Surging Sparks", "Booster Box")]);
+    expect(r.unmatchedReason).toBe("No matching elite trainer boxes for this set");
+  });
+
+  it("matches a single candidate with high confidence, ignoring an SV: prefix", () => {
+    const products = [product(1, "Surging Sparks", "Booster Box"), product(2, "Surging Sparks", "Elite Trainer Box")];
+    expect(matchProduct(row("SV: Surging Sparks", "Surging Sparks Booster Box"), products)).toEqual({
+      product: products[0], confidence: "high",
+    });
+  });
+
+  it("prefers the exact set name among several candidates", () => {
+    const products = [product(3, "Surging Sparks Extra", "Booster Box"), product(1, "Surging Sparks", "Booster Box")];
+    expect(matchProduct(row("Surging Sparks", "Surging Sparks Booster Box"), products)).toEqual({
+      product: products[1], confidence: "exact",
+    });
+  });
+
+  it("uses the Pokemon Center hint to pick the variant", () => {
+    const products = [
+      product(10, "Prismatic Evolutions", "Elite Trainer Box"),
+      product(11, "Prismatic Evolutions", "Elite Trainer Box", "Pokemon Center"),
+    ];
+    expect(
+      matchProduct(row("Prismatic", "Prismatic Evolutions Pokemon Center Elite Trainer Box"), products)
+    ).toEqual({ product: products[1], confidence: "high" });
+    expect(matchProduct(row("Prismatic", "Prismatic Evolutions Elite Trainer Box"), products)).toEqual({
+      product: products[0], confidence: "low",
+    });
+  });
+
+  it("tells a tin from a mini tin", () => {
+    const products = [product(20, "Paldean Fates", "Tin"), product(21, "Paldean Fates", "Mini Tin")];
+    expect(matchProduct(row("Paldean Fates", "Paldean Fates Mini Tin"), products)).toEqual({
+      product: products[1], confidence: "high",
+    });
+    expect(matchProduct(row("Paldean Fates", "Paldean Fates Tin"), products)).toEqual({
+      product: products[0], confidence: "high",
+    });
+  });
+
+  it("matches a 3-pack blister, not a single one", () => {
+    const products = [product(30, "Stellar Crown", "3-Pack Blister"), product(31, "Stellar Crown", "Blister")];
+    expect(matchProduct(row("Stellar Crown", "Stellar Crown 3 Pack Blister"), products)).toEqual({
+      product: products[0], confidence: "high",
+    });
   });
 });

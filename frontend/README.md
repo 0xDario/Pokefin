@@ -114,6 +114,16 @@ and break hydration; ESLint rejects it.
 Jest runs in `America/Toronto` unless `TZ` is set. To check another zone:
 `TZ=Asia/Tokyo pnpm exec jest app/lib/__tests__/format.test.ts`.
 
+## Errors and logging
+
+Log through `app/lib/logger.ts`, never `console`; ESLint rejects it. The logger
+prints only safe fields and, once `NEXT_PUBLIC_SENTRY_DSN` is set, also reports
+to Sentry. `app/lib/sentryScrub.ts` decides what a report may contain. The
+Sentry SDK collects request bodies by default, passwords included, so every
+`Sentry.init` must spread `sentryPrivacyOptions` from that file.
+
+`pnpm run lint` must report 0 errors: CI blocks on it.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

@@ -493,7 +493,7 @@ export async function searchProducts(query: string): Promise<ProductSearchResult
   ]);
 
   if (error) {
-    console.error("product_search_failed", { code: error.code });
+    logSupabaseError("product_search_failed", error);
     return [];
   }
 

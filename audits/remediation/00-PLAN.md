@@ -205,7 +205,7 @@ For the Python pipeline, run this from the repo root inside a virtualenv with `r
 python -m pytest tests/ -q
 ```
 
-Lint currently reports 16 pre-existing errors and does not block CI until WP17. Until then, a PR must not add new lint errors in the files it touches.
+Since WP17, lint blocks CI: `pnpm run lint` must report 0 errors. Warnings are allowed only for `@next/next/no-img-element` and `no-console` in `scripts/`.
 
 ## Owner decisions
 

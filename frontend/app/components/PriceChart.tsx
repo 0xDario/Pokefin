@@ -17,6 +17,7 @@ import {
 } from "recharts";
 import { buildVolumeSeries } from "../lib/marketData";
 import type { SalesHistoryEntry } from "./ProductPrices/types";
+import type { ChartTooltipProps } from "./charts/tooltipProps";
 
 type PriceHistoryEntry = {
   usd_price: number;
@@ -61,6 +62,64 @@ function createYAxisTicks(min: number, max: number, tickCount = 5): number[] {
   }
 
   return uniqueTicks;
+}
+
+// Module scope so Recharts gets the same component type on every render
+// (review F056).
+export function PriceTooltip({
+  active,
+  payload,
+  label,
+  currency,
+  hasVolume,
+}: ChartTooltipProps & { currency: Currency; hasVolume: boolean }) {
+  if (!active || !payload || !payload.length) return null;
+
+  // With volume bars enabled the payload gains a "volume" entry, so find
+  // the price entry explicitly instead of relying on payload order.
+  const priceEntry = payload.find((entry) => entry.dataKey === "price");
+  if (!priceEntry || typeof priceEntry.value !== "number") return null;
+
+  const point = (priceEntry.payload ?? {}) as { volume?: unknown; volumeIsWeekly?: boolean };
+  const showVolume = hasVolume && typeof point.volume === "number";
+
+  return (
+    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-blue-500">
+      <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
+      <p className="text-lg font-bold">
+        <span className="text-blue-400">{formatMoney(priceEntry.value, currency)}</span>
+        <span className="text-xs text-slate-400 ml-1">{currency}</span>
+      </p>
+      {showVolume && (
+        <p className="text-xs text-slate-300 mt-1 tabular-nums">
+          {point.volume as number} sold{point.volumeIsWeekly ? " (week)" : ""}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function PriceDot({
+  cx,
+  cy,
+  payload,
+}: {
+  cx?: number;
+  cy?: number;
+  payload?: { price: number | null };
+}) {
+  if (!payload || payload.price === null) return null;
+  return (
+    <circle
+      cx={cx}
+      cy={cy}
+      r={3}
+      fill="#3b82f6"
+      stroke="#fff"
+      strokeWidth={1.5}
+      className="transition-all hover:r-5"
+    />
+  );
 }
 
 /**
@@ -445,52 +504,6 @@ const PriceChart = memo(function PriceChart({
     return { returnPct, cagr, maxDrawdown: Math.abs(maxDrawdown) };
   }, [chartDataWithTrend]);
 
-  // Custom tooltip component with better styling
-  const CustomTooltip = ({ active, payload, label }: any) => {
-    if (!active || !payload || !payload.length) return null;
-
-    // With volume bars enabled the payload gains a "volume" entry, so find
-    // the price entry explicitly instead of relying on payload order.
-    const priceEntry = payload.find((entry: any) => entry.dataKey === "price");
-    if (!priceEntry || priceEntry.value === null) return null;
-
-    const point = priceEntry.payload ?? {};
-    const showVolume = hasVolume && typeof point.volume === "number";
-
-    return (
-      <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-blue-500">
-        <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
-        <p className="text-lg font-bold">
-          <span className="text-blue-400">{formatMoney(priceEntry.value, currency)}</span>
-          <span className="text-xs text-slate-400 ml-1">{currency}</span>
-        </p>
-        {showVolume && (
-          <p className="text-xs text-slate-300 mt-1 tabular-nums">
-            {point.volume} sold{point.volumeIsWeekly ? " (week)" : ""}
-          </p>
-        )}
-      </div>
-    );
-  };
-
-  // Custom dot component for data points
-  const CustomDot = (props: any) => {
-    const { cx, cy, payload } = props;
-    if (payload.price === null) return null;
-
-    return (
-      <circle
-        cx={cx}
-        cy={cy}
-        r={3}
-        fill="#3b82f6"
-        stroke="#fff"
-        strokeWidth={1.5}
-        className="transition-all hover:r-5"
-      />
-    );
-  };
-
   // Check if release date is within the visible chart range
   const releaseDateInfo = useMemo(() => {
     if (!releaseDate) return null;
@@ -642,7 +655,7 @@ const PriceChart = memo(function PriceChart({
 
             {/* Enhanced Tooltip with crosshair */}
             <Tooltip
-              content={<CustomTooltip />}
+              content={<PriceTooltip currency={currency} hasVolume={hasVolume} />}
               cursor={{
                 stroke: "#3b82f6",
                 strokeWidth: 1,
@@ -694,7 +707,7 @@ const PriceChart = memo(function PriceChart({
               dataKey="price"
               stroke="#3b82f6"
               strokeWidth={2.5}
-              dot={range === "7D" ? <CustomDot /> : false}
+              dot={range === "7D" ? <PriceDot /> : false}
               activeDot={{ r: 5, fill: "#3b82f6", stroke: "#fff", strokeWidth: 2 }}
               connectNulls={false}
             />

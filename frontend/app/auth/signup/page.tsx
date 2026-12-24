@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 import { useAuth } from "../../context/AuthContext";
@@ -49,7 +48,6 @@ export default function SignUpPage() {
   const [captchaToken, setCaptchaToken] = useState<string>();
   const turnstileRef = useRef<TurnstileInstance | undefined>(undefined);
   const { signUp } = useAuth();
-  const router = useRouter();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

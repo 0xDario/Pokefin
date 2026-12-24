@@ -144,6 +144,5 @@ export function isValidPastDate(s: unknown, maxDateKey?: string): s is string {
  * valid in user-supplied tokens we then route on.
  */
 export function stripControlChars(s: string): string {
-  // eslint-disable-next-line no-control-regex
   return s.replace(/[\x00-\x1F\x7F]/g, "");
 }
