@@ -64,9 +64,13 @@ jobs:
     # Signed-in features in a real browser against a throwaway local Supabase
     # (frontend/e2e/stack.mjs). Needs no secrets and no hosted project. The
     # Postgres server binaries come with the ubuntu runner image.
-    name: Signed-in features (browser)
+    name: Browser tests (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: frontend
@@ -85,6 +89,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
+        env:
+          E2E_SHARD: ${{ matrix.shard }}/4
+
+  e2e-result:
+    # One stable name for branch protection, whatever the number of shards.
+    name: Signed-in features (browser)
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e.result }}" = "success"
 
   audit:
     name: pnpm audit (high+ severity)

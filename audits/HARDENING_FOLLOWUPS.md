@@ -161,8 +161,8 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
-- **Migrations 0027, 0028 and 0029: pending apply** (WP10, review findings
-  F148, F142, F145). 0027 re-defines `get_market_product_volume_metrics`
+- **Migrations 0027, 0028 and 0029: applied (2026-12-24, via Supabase MCP)**
+  (WP10, review findings F148, F142, F145). 0027 re-defines `get_market_product_volume_metrics`
   (`day_freshness` and `latest_listings` become one index probe per product;
   output proved identical). 0028 makes `get_market_product_metrics`,
   `get_market_product_summaries` and `get_set_analytics` cheap, adds the helper
@@ -187,8 +187,12 @@ All probes should return the expected 401/403/429/redirect results.
   `VACUUM (ANALYZE) public.product_price_history;` once, on its own, so the new
   index can answer without visiting the table. 0029 adds
   `get_portfolio_history(bigint, integer)`, SECURITY INVOKER, not executable
-  by anon. Owner: replace "pending apply" with "applied (YYYY-MM-DD, via
-  Supabase MCP)" and paste the read-only check's result row. Once 0029 is
+  by anon. Result of the
+  read-only check just before applying: metrics_missing 0, metrics_unexplained 0,
+  returns_blanked 9 (4 products, 1 of them visible), summaries_missing 0,
+  summaries_unexplained 0, sets_missing 0, sets_unexplained 0, volume_missing 0,
+  volume_differing 0. VACUUM (ANALYZE) was run after it. In production, summaries
+  went from 472 to 76 ms and set analytics from 453 to 135 ms. Once 0029 is
   confirmed applied and the chart works, delete `getPortfolioHistoryInBrowser`,
   `fetchPortfolioPriceHistory`, the paging constants and the 501 fallback
   branch in `frontend/app/lib/portfolio.ts`.
@@ -226,15 +230,13 @@ All probes should return the expected 401/403/429/redirect results.
   Advisor re-run confirms all critical issues resolved; remaining
   warnings are intentional (reference-table anon SELECT, definer
   functions with internal scoping, Pro+ leaked-password toggle).
-- **Migrations 0024 and 0025: pending apply** (WP01, review findings F020
-  and F134). 0024 re-creates `export_my_data()` without `STABLE` (the
-  `data_exported` audit INSERT made every call fail) and revokes EXECUTE
-  from PUBLIC and anon. 0025 creates `portfolio_holdings_portfolio_id_idx`
-  and `portfolio_lots_holding_id_idx` only where no equivalent btree index
-  exists. Owner: after applying, replace "pending apply" with
-  "applied (YYYY-MM-DD, via Supabase MCP)" or "(..., via SQL editor)", and
-  note which index names 0025 created or skipped (compare pg_indexes
-  before and after the apply).
+- **Migration 0024 applied (2026-12-24, via Supabase MCP); 0025 not needed in
+  production** (WP01, review findings F020 and F134). 0024 re-creates
+  `export_my_data()` without `STABLE` (the `data_exported` audit INSERT made
+  every call fail) and revokes EXECUTE from PUBLIC and anon. 0025 creates
+  `portfolio_holdings_portfolio_id_idx` and `portfolio_lots_holding_id_idx`
+  only where no equivalent btree index exists. Production already has
+  `idx_holdings_portfolio_id` and `idx_lots_holding_id`, so it would do nothing.
 - **Migration 0022 applied** (2026-08-10, via Supabase MCP). Extends the
   staleness guard to the supply metrics: active_listings,
   total_quantity_available and lowest_listing_price go NULL when the newest
