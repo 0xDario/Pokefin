@@ -146,7 +146,8 @@ interface RecipeStore {
 const EMPTY_STORE: RecipeStore = { ownerId: null, rows: NO_ROWS, remaining: 0, failed: false };
 
 export function useBoxRecipes() {
-  const { user, sessionStatus, accountHeaders, accountChanged, refreshSession } = useAuth();
+  const { user, sessionStatus, accountHeaders, accountChanged, refreshSession, sessionEnded } =
+    useAuth();
   const userId = sessionStatus === "authenticated" && user ? user.id : null;
 
   const [store, setStore] = useState<RecipeStore>(EMPTY_STORE);
@@ -302,12 +303,13 @@ export function useBoxRecipes() {
       if (res.ok) return { ok: true, res };
       logHttpFailure(label, res.status);
       if (res.status === 401) {
-        reportRefusal("signedOut");
+        // The login form then says that nothing was changed.
+        sessionEnded();
         return signedOut;
       }
       const refusal = await readRefusal(res);
       if (refusal.code === ACCOUNT_CHANGED_CODE) {
-        reportRefusal("accountChanged");
+        accountChanged();
         return { ok: false, reason: "accountChanged", message: AUTH_MESSAGES.accountChanged };
       }
       return {
@@ -319,7 +321,7 @@ export function useBoxRecipes() {
             : apiFailureMessage(res.status, fallback),
       };
     },
-    [userId, accountHeaders, reportRefusal]
+    [userId, accountHeaders, accountChanged, sessionEnded]
   );
 
   /** POST or PATCH a recipe and put the answer in the list. */

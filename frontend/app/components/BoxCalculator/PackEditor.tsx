@@ -43,14 +43,14 @@ export default function PackEditor({
 
   const priceText = (usd: number) => formatMoney(convertPrice(usd), currency);
 
-  const handleAdd = (event: FormEvent) => {
-    event.preventDefault();
+  const add = (setId: string, quantity: string, alreadyAdded?: Map<number, number>) => {
     const set = sets.find((s) => String(s.id) === setId);
     if (!set) {
       setProblem("Select a set first.");
       return;
     }
-    const added = parseQuantity(quantity);
+    const wanted = parseQuantity(quantity);
+    const added = wanted - (alreadyAdded?.get(set.id) ?? 0);
     const existing = packs.find((pack) => pack.setId === set.id);
     if (added + (existing?.quantity ?? 0) > QUANTITY_MAX) {
       setProblem(`A recipe can hold up to ${formatInteger(QUANTITY_MAX)} packs of one set.`);
@@ -60,8 +60,9 @@ export default function PackEditor({
       setProblem(`A recipe can hold up to ${RECIPE_PACKS_MAX} different sets.`);
       return;
     }
+    alreadyAdded?.set(set.id, wanted);
     onChange((current) =>
-      existing
+      current.some((pack) => pack.setId === set.id)
         ? current.map((pack) =>
             pack.setId === set.id ? { ...pack, quantity: pack.quantity + added } : pack
           )
@@ -71,6 +72,19 @@ export default function PackEditor({
     setQuantity("1");
     setProblem(null);
   };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    add(setId, quantity);
+  };
+  // Only for a press before the scripts are ready. With a function here, React
+  // holds that press back and hands it over once the page is live; the browser
+  // would send the form instead, and load the page again without the visitor's
+  // recipe and without the shared link. Nothing happens on the screen until
+  // then, so a second press for the same set is the same press.
+  const early = useRef(new Map<number, number>());
+  const addEarly = (fields: FormData) =>
+    add(String(fields.get("set") ?? ""), String(fields.get("quantity") ?? ""), early.current);
 
   const setPackQuantity = (id: string, next: number) =>
     onChange((current) => current.map((pack) => (pack.id === id ? { ...pack, quantity: next } : pack)));
@@ -96,13 +110,14 @@ export default function PackEditor({
         </p>
       )}
 
-      <form onSubmit={handleAdd} className="flex flex-col sm:flex-row gap-3">
+      <form onSubmit={handleSubmit} action={addEarly} className="flex flex-col sm:flex-row gap-3">
         <label htmlFor={`${fieldId}-set`} className="sr-only">
           Booster pack set
         </label>
         <select
           ref={setRef}
           id={`${fieldId}-set`}
+          name="set"
           autoComplete="off"
           value={setId}
           onChange={(e) => {
@@ -127,6 +142,7 @@ export default function PackEditor({
           <input
             ref={quantityRef}
             id={`${fieldId}-qty`}
+            name="quantity"
             type="number"
             autoComplete="off"
             min={1}

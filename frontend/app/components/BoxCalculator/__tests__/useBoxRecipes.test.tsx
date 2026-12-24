@@ -9,12 +9,14 @@ const mockAuth: {
   accountHeaders: () => Record<string, string>;
   accountChanged: jest.Mock;
   refreshSession: jest.Mock;
+  sessionEnded: jest.Mock;
 } = {
   user: { id: "u1" },
   sessionStatus: "authenticated",
   accountHeaders: () => ({ "x-pokefin-account": mockAuth.user?.id ?? "" }),
   accountChanged: jest.fn(),
   refreshSession: jest.fn(async () => {}),
+  sessionEnded: jest.fn(),
 };
 
 jest.mock("../../../context/AuthContext", () => ({
@@ -58,6 +60,7 @@ beforeEach(() => {
   mockAuth.sessionStatus = "authenticated";
   mockAuth.accountChanged.mockClear();
   mockAuth.refreshSession.mockClear();
+  mockAuth.sessionEnded.mockClear();
   jest.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -203,7 +206,8 @@ it("lets the site know when a request finds the session ended or changed", async
   await act(async () => {
     expect(await result.current.saveRecipe(NEW)).toMatchObject({ reason: "signedOut" });
   });
-  expect(mockAuth.refreshSession).toHaveBeenCalledTimes(1);
+  // The login form then says that nothing was changed.
+  expect(mockAuth.sessionEnded).toHaveBeenCalledTimes(1);
   fetchMock.mockResolvedValueOnce(jsonResponse({ error: "x", code: "accountChanged" }, 409));
   await act(async () => {
     expect(await result.current.deleteRecipe(3)).toMatchObject({ reason: "accountChanged" });

@@ -25,7 +25,7 @@ export interface RecipeDraft {
   form: RecipeForm;
   /** The account it was made in; null when nobody was signed in. */
   ownerId: string | null;
-  /** The shared recipe it started from. null: the visitor's own. */
+  /** The shared link that shows it, because it started there. null: the visitor's own. */
   sharedCode: string | null;
 }
 
@@ -33,19 +33,28 @@ export const DRAFT_PREFIX = "pokefin.boxDraft.";
 export const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** With one more, the oldest goes. */
 export const DRAFTS_MAX = 10;
-/** In sessionStorage: the entry this tab wrote last. */
-const TAB_KEY = "pokefin.boxDraft.tab";
+/** In sessionStorage, for each address: the entry this tab wrote last there. */
+const tabKey = (address: string | null) => `pokefin.boxDraft.tab.${address ?? ""}`;
 
 type StoredDraft = RecipeDraft & { savedAt: number };
 
-export function writeDraft({ id, form, ownerId, sharedCode }: RecipeDraft): void {
+/** `address`: the shared link, or null for the plain page, where the visitor works on it. */
+export function writeDraft(draft: RecipeDraft, address = draft.sharedCode): void {
+  store(draft);
+  try {
+    window.sessionStorage.setItem(tabKey(address), draft.id);
+  } catch {
+    // Then the newest is first.
+  }
+}
+
+function store({ id, form, ownerId, sharedCode }: RecipeDraft): void {
   try {
     const isNew = window.localStorage.getItem(DRAFT_PREFIX + id) === null;
     window.localStorage.setItem(
       DRAFT_PREFIX + id,
       JSON.stringify({ form, ownerId, sharedCode, savedAt: Date.now() })
     );
-    window.sessionStorage.setItem(TAB_KEY, id);
     if (!isNew) return;
     const others = readAll().filter((draft) => draft.id !== id);
     for (const old of others.slice(DRAFTS_MAX - 1)) clearDraft(old.id);
@@ -66,6 +75,18 @@ export function readDraft(id: string): RecipeDraft | null {
   return read(id);
 }
 
+/** False when the browser stores nothing for this site: a recipe then lasts as long as the page. */
+export function canKeepDrafts(): boolean {
+  try {
+    const key = "pokefin.boxDraftTest";
+    window.localStorage.setItem(key, "1");
+    window.localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What can be shown at an address, the best first. A shared link has the
  * changes made to that recipe. The plain page has everything: the visitor's own
@@ -75,12 +96,12 @@ export function readDraft(id: string): RecipeDraft | null {
 export function draftsFor(sharedCode: string | null): RecipeDraft[] {
   let tab: string | null = null;
   try {
-    tab = window.sessionStorage.getItem(TAB_KEY);
+    tab = window.sessionStorage.getItem(tabKey(sharedCode));
   } catch {
     // Then the newest is first.
   }
   const rank = (draft: RecipeDraft) =>
-    (sharedCode === null && draft.sharedCode !== null ? 2 : 0) + (draft.id === tab ? 0 : 1);
+    draft.id === tab ? 0 : sharedCode === null && draft.sharedCode !== null ? 2 : 1;
   return readAll()
     .filter((draft) => sharedCode === null || draft.sharedCode === sharedCode)
     .sort((a, b) => rank(a) - rank(b));
@@ -184,7 +205,8 @@ export function settleSave(save: SettledSave): void {
   const draft = read(save.draftId);
   if (draft) {
     const form = withSaved(draft.form, save.saved);
-    if (isUnsaved(form)) writeDraft({ ...draft, form });
+    // The visitor's own now: the link stands for the shared recipe again.
+    if (isUnsaved(form)) store({ ...draft, form, sharedCode: null });
     else clearDraft(draft.id);
   }
   for (const listener of listeners) listener(save);

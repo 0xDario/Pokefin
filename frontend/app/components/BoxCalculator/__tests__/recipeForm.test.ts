@@ -13,11 +13,18 @@ import {
 it.each([
   ["", 0], [".", 0], ["0", 0], ["0.", 0], ["0.05", 0.05], [".5", 0.5], ["45", 45], ["45.99", 45.99],
   ["45,99", 45.99], ["1,234", 1234], ["1,234.50", 1234.5], ["1 234,50", 1234.5], ["1\u00a0234,50", 1234.5],
-  ["$45", 45], ["C$45.99", 45.99], ["US$45", 45], ["45 $", 45], ["19.999", 20],
+  ["$45", 45], ["C$45.99", 45.99], ["CA$45", 45], ["US$45", null], ["us $ 45", null], ["45 $", 45], ["19.999", 20],
   ["-5", null], ["abc", null], ["1.234,56", null], ["1e5", null], ["4.5.6", null], ["45,9,9", null],
 ])("reads %p as %p", (text, amount) => {
-  expect(parseAmount(text)).toBe(amount);
+  expect(parseAmount(text, "CAD")).toBe(amount);
 });
+
+it.each([["US$45", 45], ["$45", 45], ["C$45", null], ["CA$45", null]])(
+  "reads %p in a USD field as %p",
+  (text, amount) => {
+    expect(parseAmount(text, "USD")).toBe(amount);
+  }
+);
 
 it.each([["", 1], ["0", 1], ["-3", 1], ["2.7", 2], ["36", 36], ["99999999", 100_000]])(
   "reads the quantity %p as %p",
@@ -41,6 +48,16 @@ it("keeps amounts in their currency while there is no rate", () => {
   expect(withCurrency(typed, "USD", 1.5).amountsCurrency).toBe("USD");
   // Nothing typed: the page follows the site.
   expect(withCurrency(form({ amountsCurrency: "CAD" }), "USD", 1.5).amountsCurrency).toBeNull();
+});
+
+it("takes an amount in the other currency once the form is in that currency", () => {
+  const typed = form({ retail: { text: "US$45", currency: "CAD" }, amountsCurrency: "CAD" });
+  // Not an amount yet, so there is nothing to convert.
+  for (const rate of [1.5, null]) {
+    const switched = withCurrency(typed, "USD", rate);
+    expect(switched).toMatchObject({ retail: { text: "US$45", currency: "USD" }, amountsCurrency: "USD" });
+    expect(recipeFromForm(switched, "USD", rate)).toMatchObject({ retailPrice: 45, currency: "USD" });
+  }
 });
 
 it("saves mixed amounts in the currency that is shown, and others as typed", () => {

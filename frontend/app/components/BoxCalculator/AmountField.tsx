@@ -4,7 +4,7 @@ import { useId, useRef } from "react";
 import type { Currency } from "../../lib/currency";
 import { CURRENCY_SYMBOL } from "../../lib/format";
 import { useEarlyInput } from "./hooks/useEarlyInput";
-import { parseAmount } from "./recipeForm";
+import { namesOtherCurrency, parseAmount } from "./recipeForm";
 
 interface AmountFieldProps {
   label: string;
@@ -24,7 +24,7 @@ export default function AmountField({ label, hint, currency, text, onChange }: A
   const id = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   useEarlyInput(inputRef, onChange);
-  const invalid = parseAmount(text) === null;
+  const invalid = parseAmount(text, currency) === null;
 
   return (
     <div className="bg-white rounded-xl shadow-sm p-5">
@@ -54,7 +54,9 @@ export default function AmountField({ label, hint, currency, text, onChange }: A
       </div>
       {invalid && (
         <p id={`${id}-error`} role="alert" className="mt-2 text-xs text-rose-600">
-          Enter an amount such as 45.99.
+          {namesOtherCurrency(text, currency)
+            ? `This field is in ${currency}. Enter the amount in ${currency}, or switch the currency at the top.`
+            : "Enter an amount such as 45.99."}
         </p>
       )}
     </div>

@@ -229,6 +229,101 @@ test("an unsaved recipe is not lost to typing early, to signing out or to anothe
   assert.equal(recipesOf(user.id), "Second tab|0|0|CAD|false");
 });
 
+test("a save that fails after New is reported, and the recipe is still there", async () => {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+  // The list has the same address as a save. It must not take the failure.
+  await visible(page.getByText("You have no saved recipes yet."));
+  await addPacks(page, 2);
+  await nameField(page).fill("Box one");
+  await page.route("**/api/box-recipes", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  await button(page, "Save").click();
+  await button(page, "New").dblclick();
+  await nameField(page).fill("Box two");
+  await visible(page.getByText(/It was not saved\. We couldn't reach Pokéfin/));
+  await page.getByLabel(/^Retail/).fill("12");
+  await button(page, "Box one").click();
+  await nameIs(page, "Box one");
+  await button(page, "Save").click();
+  await visible(button(page, "Make shareable"));
+  assert.equal(recipesOf(user.id), "Box one|0|0|CAD|false");
+});
+
+test("unsaved work outlives a double click on New, and is offered when its owner signs in in another tab", async () => {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+  await addPacks(page, 5);
+  await nameField(page).fill("Ten minutes of work");
+  await button(page, "New").dblclick();
+  await visible(button(page, "Bring them back"));
+  await page.reload();
+  await nameIs(page, "Ten minutes of work");
+
+  // The session is gone, and the page is opened again before signing in elsewhere.
+  await page.context().clearCookies();
+  await page.reload();
+  await visible(page.getByRole("link", { name: "Sign in to save" }));
+  await nameIs(page, "My Collection Box");
+  const other = await page.context().newPage();
+  await other.goto("/auth/login");
+  await other.getByLabel("Email").fill(user.email);
+  await other.getByLabel("Password").fill(PASSWORD);
+  await other.getByRole("button", { name: "Sign In" }).click();
+  await other.waitForURL("/");
+  await page.bringToFront();
+  await nameIs(page, "Ten minutes of work");
+  await visible(page.getByText(/We kept the recipe you were working on/));
+
+  // Discarding asks, and is for good.
+  await button(page, "New").click();
+  await page.getByLabel(/^Retail/).fill("5");
+  await button(page, "Discard Ten minutes of work").click();
+  await button(page, "Discard recipe").click();
+  await page.getByLabel(/^Retail/).fill("");
+  await page.reload();
+  await visible(button(page, "Save"));
+  assert.equal(await page.getByText(/Ten minutes/).count(), 0);
+});
+
+test("a friend's recipe is kept on every way to an account, and changes to it stay with its link", async () => {
+  const { page: owner, user } = await saveRecipe("Friend box");
+  await button(owner, "Make shareable").click();
+  await visible(button(owner, "Copy share link"));
+  const link = `/box-calculator?recipe=${app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`)}`;
+
+  for (const way of [
+    (page) => page.getByRole("link", { name: "Sign in to save" }),
+    (page) => page.getByRole("banner").getByRole("link", { name: /^Sign Up$/i }),
+  ]) {
+    const page = await app.newPage();
+    await page.goto(link);
+    await nameIs(page, "Friend box");
+    await visible(page.getByRole("link", { name: "Sign in to save" }));
+    await way(page).click();
+    await page.waitForURL("**/auth/**");
+    const tab = await page.context().newPage();
+    await tab.goto("/box-calculator");
+    await nameIs(tab, "Friend box");
+  }
+
+  const page = await app.newPage();
+  await page.goto(link);
+  await nameIs(page, "Friend box");
+  await page.getByLabel(/^Retail/).fill("70");
+  const retailIs = (value) =>
+    page.waitForFunction((v) => document.querySelectorAll('[placeholder="0.00"]')[1]?.value === v, value);
+  await menuLink(page, "Box Calculator").click();
+  await page.waitForURL("**/box-calculator");
+  await retailIs("70");
+  await page.goBack();
+  await page.waitForURL(`**${link}`);
+  await retailIs("70");
+  await visible(page.getByText(/We kept the recipe you were working on/));
+});
+
 test("a shared link leaves the visitor's own recipe alone, and changes to it survive signing up", async () => {
   const { page: owner, user } = await saveRecipe("Friend box");
   await button(owner, "Make shareable").click();
@@ -355,15 +450,25 @@ test("the page does not move while it loads, and keeps what was typed before tha
     await held;
     await route.continue();
   });
-  await page.goto("/box-calculator", { waitUntil: "commit" });
+  const friend = await app.createUser();
+  app.stack.sql(`insert into public.box_recipes (user_id, name, retail_price, promo_value, packs, currency, is_public)
+    values ('${friend.id}', 'Friend box', 75, 0, '[{"set_id": 1, "quantity": 2}]', 'CAD', true)`);
+  const code = app.stack.sql(`select share_code from public.box_recipes where user_id = '${friend.id}'`);
+  await page.goto(`/box-calculator?recipe=${code}`, { waitUntil: "commit" });
   await nameField(page).fill("Typed early");
   await page.getByLabel(/^Retail/).fill("9.99");
   await page.locator("select").selectOption({ index: 1 });
   await page.getByLabel("Qty:").fill("3");
+  // Nothing happens yet, so it is pressed again. That is still one press.
+  await button(page, "Add Packs").click();
+  await button(page, "Add Packs").click();
   letScriptsThrough();
   await visible(page.getByRole("link", { name: "Sign in to save" }));
-  await button(page, "Add Packs").click();
   await visible(page.getByText("Good Deal", { exact: true }));
+  await visible(page.getByText("3", { exact: true }).first());
+  assert.equal(await page.getByRole("button", { name: /^Remove / }).count(), 1);
+  assert.equal(new URL(page.url()).search, `?recipe=${code}`);
+  await visible(button(page, "Open the shared recipe"));
   assert.equal(await nameField(page).inputValue(), "Typed early");
   assert.equal(await page.getByText("C$9.99").count() > 0, true);
 

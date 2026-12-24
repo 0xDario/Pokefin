@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import BoxCalculator from "../BoxCalculator";
 import type { BoxRecipe } from "../types";
+import { currencyWrapper } from "../../../lib/testing/currency";
 
 let mockSearch = new URLSearchParams();
 jest.mock("next/navigation", () => ({ useSearchParams: () => mockSearch }));
@@ -185,6 +186,173 @@ describe("a save whose answer comes late or never", () => {
   });
 });
 
+describe("a save that fails after the visitor went on to another recipe", () => {
+  const lost = { ok: false, reason: "failed", message: "Check your connection and try again." };
+  const goOnTo = async (label: string) => {
+    if (label === "Saved box") fireEvent.click(screen.getByText(/Show saved recipes/));
+    await click(label === "Saved box" ? /^Saved box/ : label);
+    type(retail(), "12");
+  };
+
+  it.each(["New", "Saved box"])("says so by name and keeps the recipe, after %s", async (label) => {
+    const answer = pendingSave();
+    await visit();
+    build("Hard work");
+    await click("Save");
+    await goOnTo(label);
+    // Nothing is wrong yet.
+    expect(screen.queryByText(/Hard work/)).toBeNull();
+    await answer(lost);
+    expect(screen.getByRole("alert")).toHaveTextContent(/It was not saved\. Check your connection/);
+    // It is still said when the visitor types on.
+    type(retail(), "13");
+    expect(screen.getByRole("alert")).toHaveTextContent(/It was not saved/);
+    await click("Hard work");
+    expect(name()).toHaveValue("Hard work");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The same recipe, not a copy.
+    hook.saveRecipe.mockResolvedValue(failed);
+    await click("Save");
+    expect(hook.saveRecipe.mock.calls[1][1]).toBe(hook.saveRecipe.mock.calls[0][1]);
+  });
+
+  it("also for a shared recipe that was saved as it is", async () => {
+    const answer = pendingSave();
+    const page = await visit(CODE);
+    await click("Save");
+    await click("New");
+    await answer(lost);
+    expect(screen.getByRole("button", { name: "Theirs" })).toBeInTheDocument();
+    page.unmount();
+    await visit();
+    expect(name()).toHaveValue("Theirs");
+  });
+
+  it("offers a recipe that was deleted elsewhere as a new one", async () => {
+    await visit();
+    fireEvent.click(screen.getByText(/Show saved recipes/));
+    await click(/^Saved box/);
+    type(retail(), "80");
+    const answer = pendingSave();
+    await click("Update");
+    await click("New");
+    await answer({ ok: false, reason: "gone", message: "" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/deleted in another tab or on another device/);
+    await click("Saved box");
+    expect(retail()).toHaveValue("80");
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  });
+
+  it("says nothing when it worked, but offers what was changed after Save", async () => {
+    let answer = pendingSave();
+    await visit();
+    build("Quick");
+    await click("Save");
+    await click("New");
+    await answer({ ok: true, recipe: { ...SAVED, id: 9, name: "Quick" } });
+    expect(screen.queryByText(/Quick/)).toBeNull();
+    build("Changed");
+    answer = pendingSave();
+    await click("Save");
+    type(retail(), "61");
+    await click("New");
+    await answer({ ok: true, recipe: { ...SAVED, id: 10, name: "Changed" } });
+    await click("Changed");
+    expect(retail()).toHaveValue("61");
+    expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("does not tell the next account about it", async () => {
+    const answer = pendingSave();
+    const page = await visit();
+    build("Hard work");
+    await click("Save");
+    signedIn("u2");
+    page.rerender(<BoxCalculator />);
+    await settle();
+    await answer(lost);
+    expect(screen.queryByText(/Hard work/)).toBeNull();
+  });
+
+  it("keeps it on the page when the browser stores nothing", async () => {
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    const answer = pendingSave();
+    await visit();
+    build("Hard work");
+    await click("Save");
+    await click("New");
+    await answer(lost);
+    await click("Hard work");
+    expect(name()).toHaveValue("Hard work");
+  });
+});
+
+describe("unsaved work stays when the visitor opens another recipe", () => {
+  it("and New is clicked twice", async () => {
+    await visit();
+    build("Ten minutes of work");
+    await click("New");
+    await click("New");
+    await click("Bring them back");
+    expect(name()).toHaveValue("Ten minutes of work");
+  });
+
+  it("and two saved recipes are compared", async () => {
+    hook.savedRecipes = [SAVED, { ...SAVED, id: 4, name: "Second box" }];
+    await visit();
+    build("Unsaved work");
+    fireEvent.click(screen.getByText(/Show saved recipes/));
+    await click(/^Saved box/);
+    await click(/^Second box/);
+    expect(name()).toHaveValue("Second box");
+    await click("Bring them back");
+    expect(name()).toHaveValue("Unsaved work");
+    hook.savedRecipes = [SAVED];
+  });
+
+  it("and the page is reloaded", async () => {
+    const page = await visit();
+    build("Work C");
+    await click("New");
+    page.unmount();
+    await visit();
+    expect(name()).toHaveValue("Work C");
+  });
+
+  it("and the visitor builds the next one", async () => {
+    await visit();
+    build("First");
+    await click("New");
+    build("Second");
+    await click("New");
+    build("Third");
+    await click("First");
+    expect(name()).toHaveValue("First");
+    expect(screen.getByRole("button", { name: "Second" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Third" })).toBeInTheDocument();
+  });
+
+  it("until it is discarded, which asks first", async () => {
+    const page = await visit();
+    build("First");
+    await click("New");
+    type(retail(), "5");
+    await click("Discard First");
+    await click("Cancel");
+    expect(screen.getByRole("button", { name: "First" })).toBeInTheDocument();
+    await click("Discard First");
+    await click("Discard recipe");
+    expect(screen.queryByText(/First/)).toBeNull();
+    page.unmount();
+    window.sessionStorage.clear();
+    await visit();
+    expect(name()).toHaveValue(EMPTY);
+    expect(screen.queryByText(/First/)).toBeNull();
+  });
+});
+
 describe("typing before the kept recipe is back", () => {
   it("offers the kept one, also while the visitor types on", async () => {
     const page = await visit();
@@ -251,6 +419,37 @@ describe("a shared link does not touch the visitor's own recipe", () => {
     expect(name()).toHaveValue("My own work");
   });
 
+  it("and Back shows the changes again, also without an own recipe", async () => {
+    signedIn(null);
+    const page = await visit(CODE);
+    type(retail(), "70");
+    await goHome(page);
+    expect(retail()).toHaveValue("70");
+    goTo(CODE);
+    page.rerender(<BoxCalculator />);
+    await settle();
+    expect(retail()).toHaveValue("70");
+    expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
+  });
+
+  it("and is the shared recipe again after New, or once the changed one is saved", async () => {
+    let page = await visit(CODE);
+    type(retail(), "70");
+    await click("New");
+    page.unmount();
+    page = await visit(CODE);
+    expect(retail()).toHaveValue("150");
+    page.unmount();
+    page = await visit();
+    expect(retail()).toHaveValue("70");
+    hook.saveRecipe.mockResolvedValue({ ok: true, recipe: { ...SAVED, id: 9, name: "Theirs" } });
+    await click("Save");
+    type(retail(), "72");
+    page.unmount();
+    await visit(CODE);
+    expect(retail()).toHaveValue("150");
+  });
+
   it("when New is clicked", async () => {
     const page = await ownThenLink();
     await click("New");
@@ -298,10 +497,14 @@ describe("a shared recipe that a visitor changed before signing up", () => {
     expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
   });
 
-  it("stays too when nothing was changed", async () => {
+  it.each(["Sign up", "Sign in to save", "Sign Up in the header"])("stays too when nothing was changed, after %s", async (label) => {
     signedIn(null);
+    const header = document.body.appendChild(document.createElement("header"));
+    header.innerHTML = '<a href="/auth/signup"><span>Sign Up in the header</span></a>';
+    header.addEventListener("click", (event) => event.preventDefault());
     const page = await visit(CODE);
-    fireEvent.click(screen.getByRole("link", { name: "Sign up" }));
+    fireEvent.click(screen.getByText(label));
+    header.remove();
     page.unmount();
     signedIn("u1");
     await visit();
@@ -336,6 +539,110 @@ describe("an unsaved recipe waits for its owner", () => {
     await settle();
     expect(name()).toHaveValue("Unsaved find");
   });
+});
+
+describe("signing in elsewhere while the calculator is open", () => {
+  const signInElsewhere = async (page: ReturnType<typeof render>) => {
+    signedIn("u1");
+    page.rerender(<BoxCalculator />);
+    await settle();
+  };
+  const buildAndSignOut = async () => {
+    const page = await visit();
+    build("Mine");
+    signedIn(null, true);
+    page.rerender(<BoxCalculator />);
+    await settle();
+    expect(screen.queryByText(/Mine/)).toBeNull();
+    return page;
+  };
+
+  it("brings the recipe back after signing out here", async () => {
+    const page = await buildAndSignOut();
+    await signInElsewhere(page);
+    expect(name()).toHaveValue("Mine");
+    expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
+  });
+
+  it("brings it back after a session that had expired", async () => {
+    const first = await visit();
+    build("Mine");
+    first.unmount();
+    signedIn(null);
+    const page = await visit();
+    expect(name()).toHaveValue(EMPTY);
+    await signInElsewhere(page);
+    expect(name()).toHaveValue("Mine");
+  });
+
+  it("offers it when the visitor has started another one", async () => {
+    const page = await buildAndSignOut();
+    build("Next");
+    await signInElsewhere(page);
+    expect(name()).toHaveValue("Next");
+    await click("Mine");
+    expect(name()).toHaveValue("Mine");
+  });
+
+  it("does not load a shared recipe again, and offers the changes made to it", async () => {
+    const first = await visit(CODE);
+    type(retail(), "70");
+    first.unmount();
+    signedIn(null);
+    const page = await visit(CODE);
+    expect(retail()).toHaveValue("150");
+    hook.loadSharedRecipe.mockClear();
+    await signInElsewhere(page);
+    expect(retail()).toHaveValue("150");
+    expect(hook.loadSharedRecipe).not.toHaveBeenCalled();
+    await click("Theirs");
+    expect(retail()).toHaveValue("70");
+  });
+
+  it("does not offer it to another account, after a session that ended by itself", async () => {
+    const page = await visit();
+    build("Mine");
+    signedIn(null);
+    page.rerender(<BoxCalculator />);
+    await settle();
+    await click("New");
+    type(retail(), "5");
+    expect(screen.getByRole("button", { name: "Mine" })).toBeInTheDocument();
+    signedIn("u2");
+    page.rerender(<BoxCalculator />);
+    await settle();
+    expect(screen.queryByText(/Mine/)).toBeNull();
+    expect(retail()).toHaveValue("5");
+  });
+
+  it("does not undo New", async () => {
+    signedIn(null);
+    const page = await visit();
+    build("Put aside");
+    await click("New");
+    await signInElsewhere(page);
+    expect(name()).toHaveValue(EMPTY);
+    await click("Bring them back");
+    expect(name()).toHaveValue("Put aside");
+  });
+});
+
+it("does not count US dollars as Canadian ones", async () => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+  await settle();
+  build("Pasted price");
+  type(retail(), "US$50.00");
+  expect(screen.getByRole("alert")).toHaveTextContent(/This field is in CAD/);
+  expect(screen.queryByText("C$50.00")).toBeNull();
+  await click("Save");
+  expect(hook.saveRecipe).not.toHaveBeenCalled();
+  // The other currency, as the message says.
+  await click(/USD/);
+  expect(retail()).toHaveValue("US$50.00");
+  expect(screen.queryByRole("alert")).toBeNull();
+  hook.saveRecipe.mockResolvedValue(failed);
+  await click("Save");
+  expect(hook.saveRecipe.mock.calls[0][0]).toMatchObject({ retailPrice: 50, currency: "USD" });
 });
 
 it("does not save an amount that it cannot convert, and says why", async () => {

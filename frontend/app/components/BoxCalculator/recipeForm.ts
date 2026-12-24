@@ -40,12 +40,17 @@ export interface RecipeForm {
 
 const NO_AMOUNT: TypedAmount = { text: "", currency: "CAD" };
 
+/** Whether the text names a currency that is not the field's: "US$45" in a CAD field. */
+export const namesOtherCurrency = (text: string, currency: Currency): boolean =>
+  (currency === "CAD" ? /^\s*US\s*\$/i : /^\s*CA?\s*\$/i).test(text);
+
 /**
  * What an amount field holds, rounded to cents. 0 when it is empty, null when
- * it is not an amount. Takes what people type or paste in Canada: "45.99",
- * "45,99", "1,234.50", "1 234,50", "$45" and "C$45".
+ * it is not an amount in the field's currency. Takes what people type or paste
+ * in Canada: "45.99", "45,99", "1,234.50", "1 234,50", "$45" and "C$45".
  */
-export function parseAmount(text: string): number | null {
+export function parseAmount(text: string, currency: Currency): number | null {
+  if (namesOtherCurrency(text, currency)) return null;
   let value = text.replace(/\s/g, "").replace(/^(?:US|CA?)?\$|\$$/i, "");
   if (/^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(value)) value = value.replace(/,/g, "");
   else if (/^\d*,\d{0,2}$/.test(value)) value = value.replace(",", ".");
@@ -54,7 +59,7 @@ export function parseAmount(text: string): number | null {
   return Math.round(Number(value) * 100) / 100;
 }
 
-const amountOf = (typed: TypedAmount): number => parseAmount(typed.text) ?? 0;
+const amountOf = (typed: TypedAmount): number => parseAmount(typed.text, typed.currency) ?? 0;
 
 /** A stored amount as text for its field. */
 function amountText(amount: number): string {
@@ -88,19 +93,26 @@ export const typedMoney = (typed: TypedAmount): string =>
  * they are shown in: relabelling them would change what the box costs.
  */
 export function withCurrency(form: RecipeForm, next: Currency, rate: number | null): RecipeForm {
-  const amountsCurrency =
-    amountOf(form.promo) === 0 && amountOf(form.retail) === 0
-      ? null
-      : rate === null
-        ? form.amountsCurrency
-        : next;
-  return amountsCurrency === form.amountsCurrency ? form : { ...form, amountsCurrency };
+  const isEmpty = ({ promo, retail }: Pick<RecipeForm, "promo" | "retail">) =>
+    amountOf(promo) === 0 && amountOf(retail) === 0;
+  if (rate === null && !isEmpty(form)) return form;
+  // What is no amount yet has no value to convert. "US$45" becomes one in a USD field.
+  const moved = (typed: TypedAmount): TypedAmount =>
+    typed.currency !== next && parseAmount(typed.text, typed.currency) === null
+      ? { ...typed, currency: next }
+      : typed;
+  const promo = moved(form.promo);
+  const retail = moved(form.retail);
+  const amountsCurrency = isEmpty({ promo, retail }) ? null : next;
+  return promo === form.promo && retail === form.retail && amountsCurrency === form.amountsCurrency
+    ? form
+    : { ...form, promo, retail, amountsCurrency };
 }
 
 /** Compares equal for two forms that would save the same recipe. */
 function contentOf(form: Pick<RecipeForm, "name" | "packs" | "promo" | "retail">): string {
   const amount = (typed: TypedAmount) => {
-    const value = parseAmount(typed.text);
+    const value = parseAmount(typed.text, typed.currency);
     return value === 0 ? 0 : [value ?? typed.text, typed.currency];
   };
   return JSON.stringify([
@@ -129,6 +141,15 @@ export type SavedVersion = Pick<RecipeForm, "shareCode" | "baseline"> & { id: nu
 export const withSaved = (form: RecipeForm, saved: SavedVersion): RecipeForm => ({
   ...form,
   ...saved,
+});
+
+/** `form` as a recipe that was never saved: the saved one is gone. */
+export const asNew = (form: RecipeForm): RecipeForm => ({
+  ...form,
+  id: undefined,
+  shareCode: null,
+  saveKey: undefined,
+  baseline: "",
 });
 
 /** `form`, with what it holds now as its saved version. */
@@ -197,10 +218,10 @@ export function formProblem(form: RecipeForm, recipe: BoxRecipe | null): string 
   if (recipe === null) {
     return "We could not get the exchange rate, so amounts in two currencies cannot be saved together. Enter both in the same currency, or try again later.";
   }
-  if (parseAmount(form.retail.text) === null || recipe.retailPrice > PRICE_MAX) {
+  if (parseAmount(form.retail.text, form.retail.currency) === null || recipe.retailPrice > PRICE_MAX) {
     return `Enter a retail price between 0 and ${formatInteger(PRICE_MAX)}.`;
   }
-  if (parseAmount(form.promo.text) === null || recipe.promoValue > PRICE_MAX) {
+  if (parseAmount(form.promo.text, form.promo.currency) === null || recipe.promoValue > PRICE_MAX) {
     return `Enter a promo value between 0 and ${formatInteger(PRICE_MAX)}.`;
   }
   return null;
