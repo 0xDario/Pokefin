@@ -2,23 +2,32 @@ import {
   buildComparisonRows,
   calculateMargin,
   calculateProfit,
+  createRowMatcher,
   filterComparisonRows,
   getPriceStatus,
+  pickKey,
   summarizeComparison,
   type ComparisonRow,
+  type Picks,
 } from "../compareMath";
 import type { MarketProduct } from "../marketProducts";
-import type { ShopifyProduct } from "../shopifyCsv";
+import type { ShopifyRow } from "../shopifyCsv";
+import { CATALOGUE } from "../testing/catalogue";
 
 const TODAY = Date.UTC(2026, 8, 28);
 
-function shopify(sku: string, price: number | null, cost: number | null, title = sku): ShopifyProduct {
-  return { sku, title, shopifyPrice: price, shopifyCost: cost };
+let line = 1;
+function shopify(sku: string, price: number | null, cost: number | null, title = sku): ShopifyRow {
+  line += 1;
+  return { line, sku, title, shopifyPrice: price, shopifyCost: cost };
 }
 
-function market(sku: string, usd: number | null, releaseDate: string | null = null): MarketProduct {
-  return { sku, marketPriceUsd: usd, releaseDate };
+function market(sku: string, usd_price: number | null, release_date: string | null = null): MarketProduct {
+  return { id: ++line, sku, usd_price, sets: { name: `Set ${sku}`, release_date }, product_types: null };
 }
+
+const compare = (rows: ShopifyRow[], products: MarketProduct[], rate: number | null = 1.4, picks: Picks = {}) =>
+  buildComparisonRows(createRowMatcher(products)(rows, picks), rate, TODAY);
 
 describe("calculateProfit / calculateMargin", () => {
   it("profit is price minus cost, null when either is missing", () => {
@@ -35,13 +44,100 @@ describe("calculateProfit / calculateMargin", () => {
   });
 });
 
+describe("matching", () => {
+  const match = (row: ShopifyRow, picks: Picks = {}) => compare([row], CATALOGUE, 1.4, picks)[0];
+
+  it("matches by sku first, whatever the title and the case of the sku", () => {
+    expect(match(shopify("pf-3", 700, 500, "My favourite box"))).toMatchObject({
+      status: "compared",
+      matchedBy: "SKU",
+      productName: "Destined Rivals Booster Box",
+      marketPriceUsd: 100,
+    });
+  });
+
+  it("matches a shop's own sku, or none at all, by title", () => {
+    for (const sku of ["BOX-002", ""]) {
+      expect(match(shopify(sku, 700, 500, "Destined Rivals Booster Box"))).toMatchObject({
+        status: "compared",
+        matchedBy: "title",
+        productName: "Destined Rivals Booster Box",
+      });
+    }
+  });
+
+  it("does not compare a guess: it asks, and shows no market figure", () => {
+    expect(match(shopify("X", 700, 500, "Destined Rivals Booster Box damaged"))).toMatchObject({
+      status: "check",
+      productName: "Destined Rivals Booster Box",
+      marketPriceUsd: null,
+      marketPriceCad: null,
+      differencePct: null,
+      marketMargin: null,
+    });
+  });
+
+  it.each([
+    ["Destined Rivals Booster Box case of six", /case or several units/],
+    ["Destined Rivals Booster Pack", /title reads like Destined Rivals Booster Pack/],
+    ["Japanese Destined Rivals Booster Box", /another language/],
+    ["Destined Rivals ETB", /title reads like Destined Rivals Elite Trainer Box/],
+    ["Obsidian Flames Booster Box", /reads like another product/],
+  ])("asks when our sku sits on %p", (title, reason) => {
+    expect(match(shopify("PF-3", 700, 500, title))).toMatchObject({ status: "check", reason: expect.stringMatching(reason) });
+  });
+
+  it("trusts the sku when the title only leaves something out", () => {
+    expect(match(shopify("PF-12", 700, 500, "Paradox Rift ETB")).status).toBe("compared");
+    expect(match(shopify("PF-18", 700, 500, "Sword & Shield Evolvng Skies Booster Box")).status).toBe("compared");
+  });
+
+  it("follows the seller's pick, and leaves a row out on request", () => {
+    const row = shopify("X", 700, 500, "Paradox Rift ETB");
+    expect(match(row).status).toBe("check");
+    expect(match(row, { [pickKey(row)]: 13 })).toMatchObject({
+      status: "compared",
+      matchedBy: "you",
+      productName: "Paradox Rift Elite Trainer Box (Iron Valiant)",
+    });
+    expect(match(row, { [pickKey(row)]: null })).toMatchObject({ status: "leftOut", product: null });
+  });
+
+  it("gives every row one status and a reason", () => {
+    const unreadable = { ...shopify("PF-3", null, 5, "A box"), unreadablePrice: "US$5" };
+    const rows = compare(
+      [
+        shopify("PF-3", 700, 500),
+        shopify("PF-31", 700, 500),
+        unreadable,
+        shopify("PF-3", null, 5),
+        shopify("Z", 10, 5, "Umbreon VMAX 215/203"),
+      ],
+      CATALOGUE
+    );
+    expect(rows.map((row) => row.status)).toEqual([
+      "compared", "noMarketPrice", "noStorePrice", "noStorePrice", "unmatched",
+    ]);
+    expect(rows[0].reason).toBe("");
+    expect(rows[1].reason).toMatch(/no current market price/);
+    expect(rows[2].reason).toContain('"US$5"');
+    expect(rows[3].reason).toBe("The file has no price for this row.");
+    expect(rows[4].reason).toMatch(/does not name a sealed product/);
+    // The store's own margin needs no market price.
+    expect(rows[1].shopifyProfit).toBe(200);
+  });
+
+  it("compares each of two rows with the same sku", () => {
+    const rows = compare([shopify("PF-3", 700, 500, "Box"), shopify("PF-3", 690, 500, "Open box")], CATALOGUE);
+    expect(rows.map((row) => [row.status, row.shopifyPrice])).toEqual([["compared", 700], ["compared", 690]]);
+  });
+});
+
 describe("buildComparisonRows", () => {
   it("joins on sku, converts the market price to CAD and derives every figure", () => {
-    const rows = buildComparisonRows(
-      { A: shopify("A", 150, 100) },
-      { A: market("A", 100, "2026-09-18") },
-      1.4,
-      TODAY
+    const rows = compare(
+      [shopify("A", 150, 100)],
+      [market("A", 100, "2026-09-18")]
     );
     expect(rows).toHaveLength(1);
     const [row] = rows;
@@ -57,42 +153,26 @@ describe("buildComparisonRows", () => {
     expect(row.releaseDateMs).toBe(Date.UTC(2026, 8, 18));
   });
 
-  it("skips skus missing from the market and market items without a price", () => {
-    const rows = buildComparisonRows(
-      { A: shopify("A", 10, 5), B: shopify("B", 10, 5) },
-      { B: market("B", null) },
-      1.4,
-      TODAY
-    );
-    expect(rows).toEqual([]);
-  });
-
   it("keeps the CSV order", () => {
-    const rows = buildComparisonRows(
-      { Z: shopify("Z", 10, 5), A: shopify("A", 10, 5) },
-      { A: market("A", 5), Z: market("Z", 5) },
-      1.4,
-      TODAY
+    const rows = compare(
+      [shopify("Z", 10, 5), shopify("A", 10, 5)],
+      [market("A", 5), market("Z", 5)]
     );
     expect(rows.map((row) => row.sku)).toEqual(["Z", "A"]);
   });
 
   it("has no profit per day without a release date or on release day", () => {
-    const rows = buildComparisonRows(
-      { A: shopify("A", 150, 100), B: shopify("B", 150, 100) },
-      { A: market("A", 100, null), B: market("B", 100, "2026-09-28") },
-      1.4,
-      TODAY
+    const rows = compare(
+      [shopify("A", 150, 100), shopify("B", 150, 100)],
+      [market("A", 100, null), market("B", 100, "2026-09-28")]
     );
     expect(rows.map((row) => row.marketProfitPerDay)).toEqual([null, null]);
   });
 
   it("leaves cost-derived figures null when the cost is missing", () => {
-    const [row] = buildComparisonRows(
-      { A: shopify("A", 150, null) },
-      { A: market("A", 100, "2026-01-01") },
-      1.4,
-      TODAY
+    const [row] = compare(
+      [shopify("A", 150, null)],
+      [market("A", 100, "2026-01-01")]
     );
     expect(row.shopifyProfit).toBeNull();
     expect(row.shopifyMargin).toBeNull();
@@ -103,7 +183,7 @@ describe("buildComparisonRows", () => {
   });
 
   it("has no difference % when the market price is 0", () => {
-    const [row] = buildComparisonRows({ A: shopify("A", 10, 5) }, { A: market("A", 0) }, 1.4, TODAY);
+    const [row] = compare([shopify("A", 10, 5)], [market("A", 0)]);
     expect(row.difference).toBe(10);
     expect(row.differencePct).toBeNull();
   });
@@ -121,15 +201,10 @@ describe("getPriceStatus", () => {
 
 describe("summarizeComparison", () => {
   it("counts buckets and missing costs (missing cost counts even without a status)", () => {
-    const base = buildComparisonRows(
-      {
-        below: shopify("below", 80, 50),
-        above: shopify("above", 120, 50),
-        ok: shopify("ok", 101, null),
-      },
-      { below: market("below", 100), above: market("above", 100), ok: market("ok", 100) },
-      1,
-      TODAY
+    const base = compare(
+      [shopify("below", 80, 50), shopify("above", 120, 50), shopify("ok", 101, null)],
+      [market("below", 100), market("above", 100), market("ok", 100)],
+      1
     );
     const noStatus: ComparisonRow = { ...base[0], sku: "none", differencePct: null, shopifyCost: null };
     expect(summarizeComparison([...base, noStatus], 5)).toEqual({
@@ -143,16 +218,19 @@ describe("summarizeComparison", () => {
 });
 
 describe("filterComparisonRows", () => {
-  const rows = buildComparisonRows(
-    { "SV-151-BB": shopify("SV-151-BB", 10, 5, "151 Booster Bundle"), "PE-ETB": shopify("PE-ETB", 10, 5, "Prismatic ETB") },
-    { "SV-151-BB": market("SV-151-BB", 5), "PE-ETB": market("PE-ETB", 5) },
-    1,
-    TODAY
+  const rows = compare(
+    [shopify("SV-151-BB", 10, 5, "Pokémon 151 Booster Bundle"), shopify("PE-ETB", 10, 5, "Prismatic ETB")],
+    [market("SV-151-BB", 5), market("PE-ETB", 5)]
   );
 
   it("matches sku or title, case-insensitive, trimmed", () => {
     expect(filterComparisonRows(rows, "  prismatic ").map((r) => r.sku)).toEqual(["PE-ETB"]);
     expect(filterComparisonRows(rows, "sv-151").map((r) => r.sku)).toEqual(["SV-151-BB"]);
+  });
+
+  it("ignores accents and word order, and finds the matched product's name", () => {
+    expect(filterComparisonRows(rows, "bundle pokemon").map((r) => r.sku)).toEqual(["SV-151-BB"]);
+    expect(filterComparisonRows(rows, "set pe-etb").map((r) => r.sku)).toEqual(["PE-ETB"]);
   });
 
   it("returns the same array for a blank term", () => {

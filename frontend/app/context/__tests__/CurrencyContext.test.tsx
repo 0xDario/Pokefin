@@ -17,7 +17,8 @@ jest.mock("../../lib/exchangeRate", () => ({
 }));
 jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
-const RATE = { rate: 1.4, date: "2026-09-25T16:00:00" };
+// As stored: the Bank of Canada day at midnight, with no time zone.
+const RATE = { rate: 1.4, date: "2026-09-25T00:00:00" };
 const NOTICE = /could not get the exchange rate/;
 
 function page(initialRate: typeof RATE | null = RATE) {

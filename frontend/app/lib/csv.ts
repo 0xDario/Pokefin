@@ -2,7 +2,8 @@
  * The one CSV parser for the app (Shopify export on /compare, Collectr
  * import on /portfolio). RFC 4180:
  *
- * - fields separated by commas, records by LF or CRLF;
+ * - fields separated by commas (or by `delimiter`: spreadsheets set to French
+ *   write semicolons), records by LF or CRLF;
  * - a field that STARTS with a double quote is quoted: commas, line breaks
  *   and "" (an escaped quote) inside it are data;
  * - a quote in the middle of an unquoted field is a literal character, so a
@@ -12,7 +13,7 @@
  * Returns raw fields: no trimming, no header handling, and a blank line comes
  * back as [""]. Callers decide those (import.ts trims every field).
  */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -51,7 +52,7 @@ export function parseCsv(text: string): string[][] {
       continue;
     }
 
-    if (char === ",") {
+    if (char === delimiter) {
       endField();
       continue;
     }

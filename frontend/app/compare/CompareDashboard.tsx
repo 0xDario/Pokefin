@@ -1,22 +1,27 @@
 "use client";
 
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
+import { formatInteger } from "../lib/format";
 import { logCaughtError } from "../lib/logger";
 import { utcMidnightMs } from "../lib/marketPulse";
+import { compareSortValues } from "../lib/sorting";
 import SortableTable, { type SortState } from "../components/SortableTable/SortableTable";
-import { buildMarketProductMap, type MarketProduct } from "./marketProducts";
-import { parseShopifyCsv, type ShopifyProduct } from "./shopifyCsv";
+import { toMarketProducts, type MarketProduct } from "./marketProducts";
 import {
   buildComparisonRows,
+  createRowMatcher,
   filterComparisonRows,
+  pickKey,
   summarizeComparison,
+  type ComparisonRow,
 } from "./compareMath";
 import {
   buildCompareColumns,
   buildMarketMarginColumns,
+  buildNotComparedColumns,
   buildShopifyMarginColumns,
   compareTitles,
   comparisonRowKey,
@@ -24,116 +29,138 @@ import {
   createFormatCad,
   type CompareSortKey,
   type MarketMarginSortKey,
+  type NotComparedSortKey,
   type ShopifyMarginSortKey,
 } from "./compareColumns";
 import CompareTabs, {
   COMPARE_TABS,
   comparePanelDomId,
   compareTabDomId,
-  type CompareTabId,
 } from "./CompareTabs";
+import ProductPicker from "./ProductPicker";
+import { setPicks, setSort, updateSellerSession, useSellerSession } from "./sellerSession";
+import SkuListButton from "./SkuListButton";
+import UploadBox from "./UploadBox";
+import UploadSummary from "./UploadSummary";
 
-const MARKET_DATA_UNAVAILABLE =
-  "We couldn't load current market prices. Refresh the page to try again.";
+/** Rows drawn at once. A shop can have thousands, and drawing them all freezes the tab. */
+const PAGE_ROWS = 200;
+const NO_PRODUCTS: MarketProduct[] = [];
+
+// Module scope, so the memoised tables see the same functions on every render.
+const sortComparison = (sort: SortState<CompareSortKey>) => setSort("comparison", sort);
+const sortShopifyMargin = (sort: SortState<ShopifyMarginSortKey>) => setSort("shopifyMargin", sort);
+const sortMarketMargin = (sort: SortState<MarketMarginSortKey>) => setSort("marketMargin", sort);
+const sortNotCompared = (sort: SortState<NotComparedSortKey>) => setSort("notCompared", sort);
+const acceptSuggestion = (row: ComparisonRow) => {
+  if (row.product) setPicks({ [pickKey(row.row)]: row.product.id });
+};
 
 type CompareDashboardProps = {
   /**
-   * sku map built on the server (buildMarketProductMap). Absent when the
-   * server had no catalog (failed read or empty stub): fetched in the
-   * browser. Present but empty means "the catalog has no sku products", which
-   * a browser fetch would not change.
+   * The catalogue read on the server (toMarketProducts). Absent when the server
+   * had none (failed read or empty stub): fetched in the browser.
    */
-  initialMarketProducts?: Record<string, MarketProduct>;
+  initialMarketProducts?: MarketProduct[];
 };
+
+/** The catalogue: from the server, or else fetched here, with a way to try again. */
+function useMarketProducts(initial: MarketProduct[] | undefined) {
+  const [fetched, setFetched] = useState<MarketProduct[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const needed = initial === undefined && fetched === null;
+
+  useEffect(() => {
+    if (!needed) return;
+    let cancelled = false;
+    fetchMarketProductsClient()
+      .then((products) => {
+        if (products.length === 0) throw new Error("The catalogue came back empty.");
+        if (!cancelled) setFetched(toMarketProducts(products));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        // Never show err.message: it carries PostgREST / fetch wording.
+        logCaughtError("compare_market_data_failed", err);
+        setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needed, attempt]);
+
+  return {
+    /** null while there is no catalogue. */
+    products: initial ?? fetched,
+    failed: needed && failed,
+    retry: () => {
+      setFailed(false);
+      setAttempt((count) => count + 1);
+    },
+  };
+}
 
 export default function CompareDashboard({ initialMarketProducts }: CompareDashboardProps) {
   const { currency, exchangeRate, exchangeRateStatus } = useCurrency();
   // The store's prices are CAD, so without a rate that is what they stay in.
   const displayCurrency = exchangeRate === null ? "CAD" : currency;
-  const [shopifyProducts, setShopifyProducts] = useState<
-    Record<string, ShopifyProduct>
-  >({});
-  // page.tsx passes undefined when it had no catalog at all (the stub build,
-  // or the summaries failed), so only then does the browser fetch. Do not
-  // gate on the map being empty: a catalog with no sku products legitimately
-  // builds {}, and refetching it in every browser would bring back F143.
-  const needsProducts = initialMarketProducts === undefined;
+  const market = useMarketProducts(initialMarketProducts);
+  const { upload, picks, search, thresholdPct, usdColumnOn, tab, sorts } = useSellerSession();
+  const [choosing, setChoosing] = useState<number | null>(null);
+  const [shownRows, setShownRows] = useState(PAGE_ROWS);
+  const tablesRef = useRef<HTMLElement>(null);
 
-  const [marketProducts, setMarketProducts] = useState<
-    Record<string, MarketProduct>
-  >(() => initialMarketProducts ?? {});
-  const [loadingMarket, setLoadingMarket] = useState(needsProducts);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [usdColumnOn, setUsdColumnOn] = useState(false);
-  const [thresholdPct, setThresholdPct] = useState(5);
-  const [activeTab, setActiveTab] = useState<CompareTabId>("comparison");
-
-  const [compareSort, setCompareSort] = useState<SortState<CompareSortKey>>({
-    key: "differencePct",
-    direction: "asc",
-  });
-  const [shopifyMarginSort, setShopifyMarginSort] = useState<
-    SortState<ShopifyMarginSortKey>
-  >({ key: "shopifyMargin", direction: "asc" });
-  const [marketMarginSort, setMarketMarginSort] = useState<
-    SortState<MarketMarginSortKey>
-  >({ key: "marketMargin", direction: "asc" });
-
-  useEffect(() => {
-    if (!needsProducts) return;
-
-    let cancelled = false;
-
-    const fetchMarketData = async () => {
-      try {
-        const productData = await fetchMarketProductsClient();
-        if (cancelled) return;
-        setMarketProducts(buildMarketProductMap(productData));
-      } catch (err: unknown) {
-        if (cancelled) return;
-        // Never show err.message: it carries PostgREST / fetch wording.
-        logCaughtError("compare_market_data_failed", err);
-        setErrorMessage(MARKET_DATA_UNAVAILABLE);
-      } finally {
-        if (!cancelled) setLoadingMarket(false);
-      }
-    };
-
-    fetchMarketData();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [needsProducts]);
-
-  const comparisonRows = useMemo(
-    () =>
-      buildComparisonRows(
-        shopifyProducts,
-        marketProducts,
-        exchangeRate,
-        utcMidnightMs()
-      ),
-    [shopifyProducts, marketProducts, exchangeRate]
+  const matchRows = useMemo(
+    () => (market.products ? createRowMatcher(market.products) : null),
+    [market.products]
   );
-
-  // The input renders `searchTerm` (urgent), the tables key off the deferred
-  // copy, so typing never waits on filtering, sorting and laying out ~300
-  // rows (F074). SortableTable is memoised, so the urgent render skips it.
-  const deferredSearchTerm = useDeferredValue(searchTerm);
-  const isFiltering = deferredSearchTerm !== searchTerm;
-
-  const filteredRows = useMemo(
-    () => filterComparisonRows(comparisonRows, deferredSearchTerm),
-    [comparisonRows, deferredSearchTerm]
+  const matches = useMemo(
+    () => (upload && matchRows ? matchRows(upload.rows, picks) : []),
+    [matchRows, upload, picks]
   );
-
+  const allRows = useMemo(
+    () => buildComparisonRows(matches, exchangeRate, utcMidnightMs()),
+    [matches, exchangeRate]
+  );
+  const comparedRows = useMemo(() => allRows.filter((row) => row.status === "compared"), [allRows]);
   const summaryStats = useMemo(
-    () => summarizeComparison(comparisonRows, thresholdPct),
-    [comparisonRows, thresholdPct]
+    () => summarizeComparison(comparedRows, thresholdPct),
+    [comparedRows, thresholdPct]
   );
+  const suggestions = allRows.filter((row) => row.status === "check" && row.product);
+
+  const tabRows = useMemo(() => {
+    if (tab === "not-compared") return allRows.filter((row) => row.status !== "compared");
+    if (tab === "shopify-margin") return allRows.filter((row) => row.shopifyPrice !== null);
+    return comparedRows;
+  }, [tab, allRows, comparedRows]);
+
+  // The input renders `search` (urgent), the tables key off the deferred
+  // copy, so typing never waits on filtering, sorting and laying out the
+  // rows (F074). SortableTable is memoised, so the urgent render skips it.
+  const deferredSearch = useDeferredValue(search);
+  const isFiltering = deferredSearch !== search;
+  const filteredRows = useMemo(
+    () => filterComparisonRows(tabRows, deferredSearch),
+    [tabRows, deferredSearch]
+  );
+  const activeSort = {
+    comparison: sorts.comparison,
+    "shopify-margin": sorts.shopifyMargin,
+    "market-margin": sorts.marketMargin,
+    "not-compared": sorts.notCompared,
+  }[tab];
+  // Sorted before the cut, so the first rows shown are the first of the file.
+  const visibleRows = useMemo(() => {
+    if (filteredRows.length <= shownRows) return filteredRows;
+    const { key, direction } = activeSort;
+    return [...filteredRows]
+      .sort((a, b) =>
+        compareSortValues(comparisonSortValue(a, key), comparisonSortValue(b, key), direction, compareTitles)
+      )
+      .slice(0, shownRows);
+  }, [filteredRows, shownRows, activeSort]);
 
   // The extra column repeats the market price in USD next to CAD. Without a
   // rate it is the only market price there is.
@@ -142,51 +169,52 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
     () => createFormatCad(displayCurrency, exchangeRate),
     [displayCurrency, exchangeRate]
   );
-  const compareColumns = useMemo(
-    () => buildCompareColumns({ formatCad, showUsd, thresholdPct }),
-    [formatCad, showUsd, thresholdPct]
-  );
-  const shopifyMarginColumns = useMemo(
-    () => buildShopifyMarginColumns({ formatCad }),
-    [formatCad]
-  );
-  const marketMarginColumns = useMemo(
-    () => buildMarketMarginColumns({ formatCad, showUsd }),
-    [formatCad, showUsd]
-  );
+  const columns = useMemo(() => {
+    const onChoose = (row: ComparisonRow) => setChoosing(row.line);
+    return {
+      comparison: buildCompareColumns({ formatCad, showUsd, thresholdPct, onChoose }),
+      shopifyMargin: buildShopifyMarginColumns({ formatCad, onChoose }),
+      marketMargin: buildMarketMarginColumns({ formatCad, showUsd, onChoose }),
+      notCompared: buildNotComparedColumns({ formatCad, onChoose, onAccept: acceptSuggestion }),
+    };
+  }, [formatCad, showUsd, thresholdPct]);
 
-  const activeTabMeta =
-    COMPARE_TABS.find((tab) => tab.id === activeTab) ?? COMPARE_TABS[0];
+  const activeTabMeta = COMPARE_TABS.find(({ id }) => id === tab) ?? COMPARE_TABS[0];
+  const chosenRow = choosing === null ? undefined : allRows.find((row) => row.line === choosing);
+  const notCompared = allRows.length - comparedRows.length;
 
   // Why the table is empty; only shown when it is.
-  const emptyMessage =
-    fileName === null
-      ? "Upload a Shopify CSV to see matched products."
-      : loadingMarket
-      ? "Loading market data…"
-      : comparisonRows.length > 0
-      ? "No matched product fits your search."
-      : Object.keys(marketProducts).length === 0
-      ? MARKET_DATA_UNAVAILABLE
-      : "None of the SKUs in this file match a product with a current market price.";
+  const emptyMessage = !upload
+    ? "Upload a Shopify CSV to see matched products."
+    : !market.products
+    ? market.failed
+      ? "Your file is loaded. It will be compared once market prices load."
+      : "Loading market data…"
+    : tabRows.length > 0
+    ? "No row fits your search."
+    : tab === "not-compared"
+    ? "Every row of your file is compared."
+    : tab === "shopify-margin"
+    ? "No row of your file has a price we could read."
+    : "No row is compared yet. The Not compared tab says why, row by row.";
 
-  const handleCsvUpload = async (file: File) => {
-    const text = await file.text();
-    const { products, error } = parseShopifyCsv(text);
-    if (error) {
-      setErrorMessage(error);
-      setShopifyProducts({});
-      setFileName(null);
-      return;
-    }
-    setErrorMessage(null);
-    setShopifyProducts(products);
-    setFileName(file.name);
+  const table = {
+    rows: visibleRows,
+    sortValue: comparisonSortValue,
+    rowKey: comparisonRowKey,
+    compareStrings: compareTitles,
+    emptyMessage,
+  };
+
+  const showNotCompared = () => {
+    updateSellerSession({ tab: "not-compared", search: "" });
+    // scrollIntoView is missing in jsdom, hence the optional call.
+    tablesRef.current?.scrollIntoView?.({ block: "start" });
   };
 
   return (
     <main className="min-h-screen bg-[var(--pf-bg)]">
-      <div className="mx-auto max-w-[96rem] space-y-8 px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[96rem] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
             Pokéfin Tools
@@ -194,80 +222,74 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
           <h1 className="mt-1 text-2xl md:text-3xl font-extrabold tracking-tight text-slate-900">
             Seller Tools
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Upload your Shopify export and compare your store prices against the market. Pricing and margin insights surface in sortable tables. The prices and costs in the export are read as Canadian dollars.
+          <p className="mt-1 max-w-3xl text-sm text-slate-600">
+            Upload your Shopify product export and compare your store prices and costs with the
+            market. We match each row to a product by SKU, or by its title when the SKU is your own.
+            Prices and costs in the file are read as Canadian dollars.
           </p>
         </div>
-        <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-          <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-            <div>
-              <CurrencySelector value={displayCurrency} />
-              {exchangeRateStatus === "unavailable" && (
-                <p role="status" className="mt-2 text-xs font-medium text-amber-800">
-                  We could not get the exchange rate, so market prices are in US dollars and cannot
-                  be compared with your CAD prices for now.
-                </p>
-              )}
-              {loadingMarket && <p className="mt-2 text-xs text-slate-500">Loading market data…</p>}
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600 transition hover:border-slate-400 focus-within:ring-2 focus-within:ring-[var(--pf-pokeblue)]">
-                <span className="font-semibold text-slate-700">
-                  Upload Shopify CSV
-                </span>
-                <span className="text-xs">
-                  {fileName ?? "Choose products_export.csv"}
-                </span>
-                <input
-                  type="file"
-                  accept=".csv"
-                  className="sr-only"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) handleCsvUpload(file);
-                    // So a corrected file under the same name counts as a change.
-                    event.target.value = "";
-                  }}
-                />
-              </label>
-              <div className="flex items-center justify-between gap-3">
+
+        <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6">
+          <div className="grid gap-6 lg:grid-cols-2">
+            <UploadBox />
+            <div className="space-y-4">
+              <div>
+                <CurrencySelector value={displayCurrency} />
+                {exchangeRateStatus === "unavailable" && (
+                  <p role="status" className="mt-2 text-xs font-medium text-amber-800">
+                    We could not get the exchange rate, so market prices are in US dollars and cannot
+                    be compared with your CAD prices for now.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <ThresholdInput value={thresholdPct} />
                 {/* Hidden, not removed, when it adds nothing: a USD visitor's page
                     must not move when it switches from the shared CAD one. */}
                 <button
                   type="button"
-                  onClick={() => setUsdColumnOn((prev) => !prev)}
-                  className={`rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 ${
+                  onClick={() => updateSellerSession({ usdColumnOn: !usdColumnOn })}
+                  className={`rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400 ${
                     exchangeRate === null || displayCurrency === "USD" ? "invisible" : ""
                   }`}
                 >
                   {usdColumnOn ? "Hide USD column" : "Show USD column"}
                 </button>
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                  Threshold %
-                  <input
-                    type="number"
-                    min={0}
-                    step={0.5}
-                    value={thresholdPct}
-                    onChange={(event) =>
-                      setThresholdPct(Number(event.target.value) || 0)
-                    }
-                    className="w-16 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
-                  />
-                </label>
               </div>
+              <SkuListButton products={market.products} />
             </div>
           </div>
-          {errorMessage && (
-            <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-              {errorMessage}
-            </div>
+          {!market.products &&
+            (market.failed ? (
+              <div
+                role="alert"
+                className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+              >
+                <span>
+                  We could not load current market prices, so nothing can be compared yet.
+                  {upload && " Your file is kept."}
+                </span>
+                <button
+                  type="button"
+                  onClick={market.retry}
+                  className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-semibold text-rose-700 hover:border-rose-400"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : (
+              <p role="status" className="mt-4 text-sm text-slate-600">
+                Loading market data…
+              </p>
+            ))}
+          {upload && market.products && (
+            <UploadSummary upload={upload} rows={allRows} onShowNotCompared={showNotCompared} />
           )}
         </div>
 
-        <div className="grid gap-4 md:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 md:gap-4">
           {[
-            { label: "Matched", value: summaryStats.total },
+            { label: "Compared", value: summaryStats.total },
             { label: "Below Threshold", value: summaryStats.below },
             { label: "Above Threshold", value: summaryStats.above },
             { label: "Within Threshold", value: summaryStats.ok },
@@ -281,85 +303,160 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                 {item.label}
               </p>
               <p className="mt-2 text-2xl font-semibold text-slate-900">
-                {item.value}
+                {/* Zero would be a result. Before a comparison there is none. */}
+                {upload && market.products ? formatInteger(item.value) : "\u2014"}
               </p>
             </div>
           ))}
         </div>
 
-        <section className="flex flex-col gap-4 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <CompareTabs active={activeTab} onChange={setActiveTab} />
+        <section
+          ref={tablesRef}
+          className="flex scroll-mt-20 flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6"
+        >
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <CompareTabs
+              active={tab}
+              onChange={(next) => {
+                updateSellerSession({ tab: next });
+                setShownRows(PAGE_ROWS);
+              }}
+              notComparedCount={upload && market.products ? notCompared : null}
+            />
             <input
               type="text"
               placeholder="Search SKU or title"
               aria-label="Search by SKU or title"
-              value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] md:w-64"
+              value={search}
+              onChange={(event) => updateSellerSession({ search: event.target.value })}
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] lg:w-64"
             />
           </div>
 
           <div
             role="tabpanel"
-            id={comparePanelDomId(activeTab)}
-            aria-labelledby={compareTabDomId(activeTab)}
+            id={comparePanelDomId(tab)}
+            aria-labelledby={compareTabDomId(tab)}
             tabIndex={0}
           >
             <h2 className="text-lg font-semibold text-slate-900">
               {activeTabMeta.title}
             </h2>
             <p className="text-xs text-slate-500">{activeTabMeta.description}</p>
+            {tab === "not-compared" && suggestions.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPicks(Object.fromEntries(suggestions.map((row) => [pickKey(row.row), row.product!.id])))
+                }
+                className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400"
+              >
+                Say yes to all {formatInteger(suggestions.length)} suggestions
+              </button>
+            )}
             <div
               aria-busy={isFiltering}
               className={`mt-4 transition-opacity ${isFiltering ? "opacity-60" : ""}`}
             >
-              {activeTab === "comparison" && (
+              {tab === "comparison" && (
                 <SortableTable
+                  {...table}
                   caption="Shopify prices compared with market prices"
-                  rows={filteredRows}
-                  columns={compareColumns}
-                  sort={compareSort}
-                  onSortChange={setCompareSort}
-                  sortValue={comparisonSortValue}
-                  rowKey={comparisonRowKey}
-                  compareStrings={compareTitles}
-                  emptyMessage={emptyMessage}
-                  minWidthClassName={showUsd ? "min-w-[64rem]" : "min-w-[57rem]"}
+                  columns={columns.comparison}
+                  sort={sorts.comparison}
+                  onSortChange={sortComparison}
+                  minWidthClassName={showUsd ? "min-w-[68rem]" : "min-w-[61rem]"}
                 />
               )}
-              {activeTab === "shopify-margin" && (
+              {tab === "shopify-margin" && (
                 <SortableTable
+                  {...table}
                   caption="Shopify margin by product"
-                  rows={filteredRows}
-                  columns={shopifyMarginColumns}
-                  sort={shopifyMarginSort}
-                  onSortChange={setShopifyMarginSort}
-                  sortValue={comparisonSortValue}
-                  rowKey={comparisonRowKey}
-                  compareStrings={compareTitles}
-                  emptyMessage={emptyMessage}
-                  minWidthClassName="min-w-[44rem]"
+                  columns={columns.shopifyMargin}
+                  sort={sorts.shopifyMargin}
+                  onSortChange={sortShopifyMargin}
+                  minWidthClassName="min-w-[48rem]"
                 />
               )}
-              {activeTab === "market-margin" && (
+              {tab === "market-margin" && (
                 <SortableTable
+                  {...table}
                   caption="Market margin by product"
-                  rows={filteredRows}
-                  columns={marketMarginColumns}
-                  sort={marketMarginSort}
-                  onSortChange={setMarketMarginSort}
-                  sortValue={comparisonSortValue}
-                  rowKey={comparisonRowKey}
-                  compareStrings={compareTitles}
-                  emptyMessage={emptyMessage}
-                  minWidthClassName={showUsd ? "min-w-[67rem]" : "min-w-[60rem]"}
+                  columns={columns.marketMargin}
+                  sort={sorts.marketMargin}
+                  onSortChange={sortMarketMargin}
+                  minWidthClassName={showUsd ? "min-w-[71rem]" : "min-w-[64rem]"}
                 />
+              )}
+              {tab === "not-compared" && (
+                <SortableTable
+                  {...table}
+                  caption="Rows of your file that are not compared, and why"
+                  columns={columns.notCompared}
+                  sort={sorts.notCompared}
+                  onSortChange={sortNotCompared}
+                  minWidthClassName="min-w-[43rem]"
+                />
+              )}
+              {filteredRows.length > visibleRows.length && (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-sm text-slate-600">
+                  <span>
+                    Showing {formatInteger(visibleRows.length)} of {formatInteger(filteredRows.length)} rows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShownRows((count) => count + PAGE_ROWS)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400"
+                  >
+                    Show {PAGE_ROWS} more
+                  </button>
+                </div>
               )}
             </div>
           </div>
         </section>
       </div>
+
+      {chosenRow && (
+        <ProductPicker
+          key={chosenRow.line}
+          row={chosenRow}
+          products={market.products ?? NO_PRODUCTS}
+          picked={picks[pickKey(chosenRow.row)] !== undefined}
+          onPick={(choice) => {
+            setPicks({ [pickKey(chosenRow.row)]: choice });
+            setChoosing(null);
+          }}
+          onClose={() => setChoosing(null)}
+        />
+      )}
     </main>
+  );
+}
+
+/**
+ * How far from the market still counts as "within". The box keeps what is typed,
+ * so it can be emptied; the tables use the last valid number.
+ */
+function ThresholdInput({ value }: { value: number }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+      Threshold %
+      <input
+        type="text"
+        inputMode="decimal"
+        value={draft ?? String(value)}
+        onChange={(event) => {
+          const text = event.target.value.replace(",", ".");
+          // No letters and no minus sign: a threshold is a distance.
+          if (!/^\d{0,4}(\.\d{0,2})?$/.test(text)) return;
+          setDraft(text);
+          if (/\d/.test(text)) updateSellerSession({ thresholdPct: Number(text) });
+        }}
+        onBlur={() => setDraft(null)}
+        className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
+      />
+    </label>
   );
 }

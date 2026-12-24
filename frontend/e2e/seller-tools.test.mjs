@@ -1,0 +1,92 @@
+// Seller Tools as a shop owner uses it: their own SKUs, their own spreadsheet.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { startApp, visible } from "./app.mjs";
+
+const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
+UPDATE public.products SET sku = 'PF-' || id;
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant, sku) VALUES (1, 3, 90, 'https://example.com/5', 'Cynthia', 'PF-5');
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at) VALUES (5, 90, now() AT TIME ZONE 'utc');
+`;
+
+let app;
+before(async () => {
+  app = await startApp({ seed: SEED });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+// Saved by a spreadsheet set to French (Canada): semicolons, decimal commas
+// and the Windows character set.
+const SHOP = Buffer.from(
+  [
+    "Handle;Title;Option1 Name;Option1 Value;Variant SKU;Variant Price;Image Src;Cost per item",
+    "dri;Pokémon Destined Rivals;Format;Booster Box;MY-1;1 299,99;1.jpg;690,00",
+    "dri;;;Elite Trainer Box;MY-2;250;;200",
+    "dri;;;;;;2.jpg;",
+    "col;Destined Rivals Premium Collection;Title;Default Title;MY-3;80;;50",
+    "jp;Japanese Destined Rivals Booster Box;Title;Default Title;MY-4;200;;150",
+    "sku;Loose item;Title;Default Title;pf-4;14,00;;9",
+  ].join("\r\n"),
+  "latin1"
+);
+const upload = (page, name, buffer) =>
+  page.locator('input[type="file"]').setInputFiles({ name, mimeType: "text/csv", buffer });
+
+test("a shop with its own SKUs gets its products compared, and every row accounted for", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  await upload(page, "boutique.csv", SHOP);
+  const row = (text) => page.getByRole("row").filter({ hasText: text });
+
+  await visible(page.getByText("We read 5 product rows: 3 compared, 1 need your check, 1 not matched to a product."));
+  await visible(row("MY-1").getByText("Pokémon Destined Rivals (Booster Box)"));
+  await visible(row("MY-1").getByText("C$1,299.99"));
+  assert.match(await row("MY-1").innerText(), /Destined Rivals Booster Box, matched by title/);
+  assert.match(await row("pf-4").innerText(), /Destined Rivals Booster Pack, matched by SKU/);
+
+  await page.getByRole("button", { name: "See the 2 rows that are not compared" }).click();
+  await visible(row("MY-3").getByText(/several versions/));
+  await visible(row("MY-4").getByText(/another language/));
+
+  // Two versions fit, so the seller chooses, with the keyboard alone.
+  await page.getByRole("button", { name: "Choose product for Destined Rivals Premium Collection" }).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("cynthia");
+  await visible(page.getByRole("dialog").getByText("1 product found"));
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByRole("tab", { name: "Price comparison" }).click();
+  assert.match(await row("MY-3").innerText(), /\(Cynthia\), chosen by you/);
+
+  // The file, the choice and the settings survive a look at another page.
+  await page.getByRole("textbox", { name: "Threshold %" }).fill("70");
+  await page.getByRole("link", { name: "Market View" }).first().click();
+  await page.waitForURL("**/market");
+  await page.goBack();
+  await visible(page.getByText("boutique.csv", { exact: true }));
+  await visible(row("MY-3"));
+  assert.equal(await page.getByRole("textbox", { name: "Threshold %" }).inputValue(), "70");
+
+  // The browser store would keep the shop's costs on the computer.
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  assert.ok(!stored.includes("MY-1"), stored);
+});
+
+test("the SKU list opens in a spreadsheet and matches on its own", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare", { waitUntil: "networkidle" });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download our SKU list (CSV)" }).click();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "pokefin-skus.csv");
+  const text = readFileSync(await file.path(), "utf8");
+  assert.match(text, /^\uFEFFSKU,Product,Set,/);
+  assert.match(text, /PF-3,Destined Rivals Premium Collection \(Kangaskhan\),Destined Rivals,DRI,.*\/product\/3/);
+
+  const skus = text.trim().split("\r\n").slice(1).map((line) => line.split(",")[0]);
+  await upload(page, "own.csv", Buffer.from(["Variant SKU,Variant Price", ...skus.map((s) => `${s},10`)].join("\n")));
+  await visible(page.getByText("We read 5 product rows: 5 compared."));
+});

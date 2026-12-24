@@ -1,7 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { TextDecoder } from "node:util";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import CompareDashboard from "../CompareDashboard";
-import type { MarketProduct } from "../marketProducts";
+import { resetSellerSessionForTests } from "../sellerSession";
+import { fetchMarketProductsClient } from "../../lib/clientMarketData";
 import { currencyWrapper } from "../../lib/testing/currency";
+import { CATALOGUE, marketProduct } from "../testing/catalogue";
 
 // The server supplies the catalog, so the browser must not fetch it. Mocked so
 // the Supabase client is never constructed under jsdom.
@@ -11,44 +14,68 @@ jest.mock("../../lib/exchangeRate", () => ({
 jest.mock("../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
 }));
+jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
+jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
 
-const MARKET: Record<string, MarketProduct> = {
-  "SKU-A": { sku: "SKU-A", marketPriceUsd: 100, releaseDate: "2026-01-01" },
-  "SKU-B": { sku: "SKU-B", marketPriceUsd: 50, releaseDate: "2026-02-01" },
-};
+// Every browser has it; jsdom does not.
+Object.assign(globalThis, { TextDecoder });
 
+const MARKET = [
+  { ...marketProduct(101, "DRI", "booster_box", 100), sku: "SKU-A" },
+  { ...marketProduct(102, "DRI", "booster_bundle", 50), sku: "SKU-B" },
+  { ...marketProduct(103, "PAR", "etb", 40, "Roaring Moon"), sku: "SKU-C" },
+  { ...marketProduct(104, "PAR", "etb", 60, "Iron Valiant"), sku: "SKU-D" },
+  { ...marketProduct(105, "JTG", "booster_box", null), sku: "SKU-E" },
+];
+
+const HEADER = "Handle,Title,Variant SKU,Variant Price,Cost per item";
 const CSV = [
-  "Handle,Title,Variant SKU,Variant Price,Cost per item",
+  HEADER,
   'a,"Alpha Box, sealed",SKU-A,160,120',
   "b,Beta Bundle,SKU-B,60,",
   "c,Not in catalog,SKU-Z,10,5",
 ].join("\n");
 
-async function upload(csv: string, wrapper = currencyWrapper("CAD", 1.5)) {
-  const { container } = render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper });
-  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-  const file = new File([csv], "products_export.csv", { type: "text/csv" });
-  // jsdom's File may lack text(); the component awaits it.
-  Object.defineProperty(file, "text", { value: () => Promise.resolve(csv) });
+beforeEach(() => resetSellerSessionForTests());
+
+async function choose(text: string, name = "products_export.csv") {
+  const bytes = new Uint8Array(Buffer.from(text));
+  const file = new File([bytes], name, { type: "text/csv" });
+  // jsdom's File has no arrayBuffer().
+  Object.defineProperty(file, "arrayBuffer", { value: () => Promise.resolve(bytes.buffer) });
   await act(async () => {
-    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText(/^Upload Shopify CSV/), { target: { files: [file] } });
   });
 }
 
-async function renderWithUpload() {
-  await upload(CSV);
-  await screen.findByText("SKU-A");
+async function upload(csv: string, wrapper = currencyWrapper("CAD", 1.5)) {
+  const view = render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper });
+  await choose(csv);
+  return view;
 }
+
+const openTab = (name: RegExp) => fireEvent.click(screen.getByRole("tab", { name }));
+const tile = (label: string) => screen.getByText(label).parentElement as HTMLElement;
+const search = (value: string) =>
+  fireEvent.change(screen.getByRole("textbox", { name: /search/i }), { target: { value } });
 
 describe("CompareDashboard tables", () => {
   it("renders exactly one table, the price comparison, after an upload", async () => {
-    await renderWithUpload();
+    await upload(CSV);
     expect(screen.getAllByRole("table")).toHaveLength(1);
     const table = screen.getByRole("table", { name: /compared with market prices/i });
     // SKU-Z is not in the market catalog.
     expect(within(table).queryByText("SKU-Z")).toBeNull();
     // Market CAD = 100 * 1.5.
     expect(within(table).getByText("C$150.00")).toBeInTheDocument();
+  });
+
+  it("says what each row was matched to, and how", async () => {
+    await upload(`${HEADER}\na,Alpha,SKU-A,160,120\nb,Destined Rivals Booster Bundle,MY-1,60,`);
+    const rowOf = (sku: string) => screen.getByText(sku).closest("tr") as HTMLElement;
+    expect(rowOf("SKU-A")).toHaveTextContent("Destined Rivals Booster Box, matched by SKU.");
+    expect(rowOf("MY-1")).toHaveTextContent("Destined Rivals Booster Bundle, matched by title.");
+    expect(within(rowOf("MY-1")).getByRole("link")).toHaveAttribute("href", "/product/102");
   });
 
   it("shows every amount in US dollars for a visitor who chose USD", async () => {
@@ -69,12 +96,20 @@ describe("CompareDashboard tables", () => {
     expect(within(table).getByText("C$160.00")).toBeInTheDocument();
     expect(within(table).getByText("US$100.00")).toBeInTheDocument();
     expect(within(table).getAllByText("N/A")).toHaveLength(2);
-    expect(screen.getByRole("status")).toHaveTextContent(/could not get the exchange rate/);
+    expect(screen.getByText(/could not get the exchange rate/)).toHaveAttribute("role", "status");
+  });
+
+  it("prints no sign on a gap that rounds to zero", async () => {
+    await upload(`${HEADER}\na,A,SKU-A,149.9990,149.9990\nb,B,SKU-B,75.0010,75.0010`);
+    expect(screen.getAllByText("C$0.00")).toHaveLength(2);
+    expect(screen.getAllByText("0.0%")).toHaveLength(2);
+    openTab(/Market margin/);
+    expect(screen.getByRole("table").textContent).not.toMatch(/[-+]C\$0\.00|-0\.0%/);
   });
 
   it("switches tables with the tabs and the arrow keys", async () => {
-    await renderWithUpload();
-    fireEvent.click(screen.getByRole("tab", { name: "Shopify margin" }));
+    await upload(CSV);
+    openTab(/Shopify margin/);
     expect(screen.getByRole("table", { name: /Shopify margin/i })).toBeInTheDocument();
     expect(screen.getAllByRole("table")).toHaveLength(1);
 
@@ -85,44 +120,177 @@ describe("CompareDashboard tables", () => {
     expect(screen.getByRole("table", { name: /Market margin/i })).toBeInTheDocument();
   });
 
-  it("keeps each table's sort when switching tabs", async () => {
-    await renderWithUpload();
+  it("keeps each table's sort when switching tabs, and claims no order", async () => {
+    await upload(CSV);
     fireEvent.click(screen.getByRole("button", { name: "SKU" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Market margin" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Price comparison" }));
-    const header = screen.getAllByRole("columnheader")[0];
-    expect(header).toHaveAttribute("aria-sort", "ascending");
+    openTab(/Market margin/);
+    expect(screen.queryByText(/lowest margin first/)).toBeNull();
+    openTab(/Price comparison/);
+    expect(screen.getAllByRole("columnheader")[0]).toHaveAttribute("aria-sort", "ascending");
   });
 
   it("filters rows from the search box", async () => {
-    await renderWithUpload();
-    fireEvent.change(screen.getByRole("textbox", { name: /search/i }), {
-      target: { value: "beta" },
-    });
+    await upload(CSV);
+    search("beta");
     await waitFor(() => expect(screen.queryByText("SKU-A")).toBeNull());
     expect(screen.getByText("SKU-B")).toBeInTheDocument();
-  });
-
-  it("counts every matched row in the summary tiles, not only the filtered ones", async () => {
-    await renderWithUpload();
-    const matched = screen.getByText("Matched").parentElement as HTMLElement;
-    expect(within(matched).getByText("2")).toBeInTheDocument();
+    // The tiles count every compared row, not only the filtered ones.
+    expect(tile("Compared")).toHaveTextContent("2");
   });
 
   it("says why the table is empty", async () => {
-    render(<CompareDashboard initialMarketProducts={MARKET} />);
-    expect(screen.getByText("Upload a Shopify CSV to see matched products.")).toBeInTheDocument();
-    cleanup();
-
-    await renderWithUpload();
-    fireEvent.change(screen.getByRole("textbox", { name: /search/i }), {
-      target: { value: "no such product" },
-    });
-    expect(await screen.findByText("No matched product fits your search.")).toBeInTheDocument();
+    await upload(`${HEADER}\nc,Not in catalog,SKU-Z,10,`);
+    expect(screen.getByText(/^No row is compared yet/)).toBeInTheDocument();
+    search("no such product");
+    openTab(/Not compared/);
+    expect(await screen.findByText("No row fits your search.")).toBeInTheDocument();
   });
 
-  it("says so when no sku in the file is in the catalog", async () => {
-    await upload("Handle,Title,Variant SKU,Variant Price\nc,Not in catalog,SKU-Z,10");
-    expect(await screen.findByText(/^None of the SKUs in this file match/)).toBeInTheDocument();
+  it("draws a long file in parts", async () => {
+    const rows = Array.from({ length: 450 }, (_, i) => `h${i},Box ${i},SKU-A,${1000 - i},5`);
+    await upload([HEADER, ...rows].join("\n"));
+    expect(screen.getAllByRole("row")).toHaveLength(1 + 200);
+    // The lowest difference first, although it is last in the file.
+    expect(screen.getByText("Box 449")).toBeInTheDocument();
+    expect(screen.getByText("Showing 200 of 450 rows")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 200 more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 200 more" }));
+    expect(screen.getAllByRole("row")).toHaveLength(1 + 450);
+    expect(screen.queryByText(/^Showing/)).toBeNull();
+  });
+});
+
+describe("rows that are not compared", () => {
+  const MIXED = [
+    HEADER,
+    "a,Alpha,SKU-A,160,120",
+    "b,Paradox Rift ETB,X-1,60,30",
+    "c,Destined Rivals Booster Box damaged,X-2,60,30",
+    "d,Journey Together Booster Box,X-3,250,200",
+    "e,Beta,SKU-B,US$5,abc",
+    "f,Umbreon VMAX 215/203,X-4,10,5",
+  ].join("\n");
+
+  it("accounts for every uploaded row", async () => {
+    await upload(MIXED);
+    expect(screen.getByText(/We read 6 product rows/)).toHaveTextContent(
+      "We read 6 product rows: 1 compared, 2 need your check, 1 without a current market price, " +
+        "1 without a price we can read, 1 not matched to a product."
+    );
+    expect(screen.getByText(/could not read the cost in row 6/)).toHaveTextContent('"abc"');
+    fireEvent.click(screen.getByRole("button", { name: "See the 5 rows that are not compared" }));
+    expect(screen.getByRole("tab", { name: "Not compared (5)" })).toHaveAttribute("aria-selected", "true");
+    const reasons = screen.getAllByRole("row").slice(1).map((row) => row.textContent);
+    expect(reasons).toHaveLength(5);
+    // What the seller can act on comes first, what cannot be matched last.
+    expect(reasons[4]).toContain("Umbreon VMAX");
+  });
+
+  it("shows the store's own margin for every row with a price", async () => {
+    await upload(MIXED);
+    openTab(/Shopify margin/);
+    expect(screen.getAllByRole("row")).toHaveLength(1 + 5);
+  });
+
+  it("compares a suggestion once the seller agrees", async () => {
+    await upload(MIXED);
+    openTab(/Not compared/);
+    fireEvent.click(screen.getByRole("button", { name: /^Yes, compare it: Destined Rivals Booster Box damaged is/ }));
+    openTab(/Price comparison/);
+    expect(screen.getByText("X-2").closest("tr")).toHaveTextContent("Destined Rivals Booster Box, chosen by you.");
+    expect(tile("Compared")).toHaveTextContent("2");
+  });
+
+  it("lets the seller choose between versions, change a match and take the choice back", async () => {
+    await upload(MIXED);
+    openTab(/Not compared/);
+    fireEvent.click(screen.getByRole("button", { name: "Choose product for Paradox Rift ETB" }));
+    let dialog = screen.getByRole("dialog", { name: "Choose the product" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Iron Valiant/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    openTab(/Price comparison/);
+    expect(screen.getByText("X-1").closest("tr")).toHaveTextContent("(Iron Valiant), chosen by you.");
+    fireEvent.click(screen.getByRole("button", { name: "Change the product for Paradox Rift ETB" }));
+    dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Search our catalogue"), { target: { value: "dri bundle" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Destined Rivals Booster Bundle/ }));
+    expect(screen.getByText("X-1").closest("tr")).toHaveTextContent("Destined Rivals Booster Bundle, chosen by you.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Change the product for Paradox Rift ETB" }));
+    fireEvent.click(screen.getByRole("button", { name: "Undo my choice" }));
+    expect(screen.queryByText("X-1")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Not compared (5)" })).toBeInTheDocument();
+  });
+
+  it("can leave a row out", async () => {
+    await upload(MIXED);
+    fireEvent.click(screen.getByRole("button", { name: "Change the product for Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    openTab(/Not compared/);
+    expect(screen.getByText("SKU-A").closest("tr")).toHaveTextContent("You left this row out.");
+  });
+});
+
+describe("the uploaded file", () => {
+  it("is still there after a look at another page, with the choices and settings", async () => {
+    const { unmount } = await upload(CSV);
+    openTab(/Shopify margin/);
+    search("alpha");
+    unmount();
+    render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper: currencyWrapper("CAD", 1.5) });
+    expect(screen.getByText("products_export.csv")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Shopify margin" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("textbox", { name: /search/i })).toHaveValue("alpha");
+    expect(screen.getByText("SKU-A")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove the file" }));
+    expect(screen.queryByText("SKU-A")).toBeNull();
+    expect(screen.getByText("Choose products_export.csv")).toBeInTheDocument();
+  });
+
+  it("stays when a second file cannot be used", async () => {
+    await upload(CSV);
+    await choose("Name\nnothing useful", "wrong.csv");
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Missing required columns/);
+    expect(screen.getByText("Could not use wrong.csv")).toBeInTheDocument();
+    expect(screen.getByText("SKU-A")).toBeInTheDocument();
+    await choose(CSV);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not hide that market prices are missing, and is compared once they load", async () => {
+    (fetchMarketProductsClient as jest.Mock).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce(
+      CATALOGUE.map((p) => ({ ...p, url: "", last_updated: "" }))
+    );
+    render(<CompareDashboard />, { wrapper: currencyWrapper("CAD", 1.5) });
+    await choose(`${HEADER}\na,Destined Rivals Booster Box,X,160,120`);
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not load current market prices.*Your file is kept/);
+    expect(screen.queryByText(/^Upload a Shopify CSV to see/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/matched by title/)).toBeInTheDocument();
+  });
+});
+
+describe("the threshold", () => {
+  it("can be emptied and typed again, and never goes negative", async () => {
+    await upload(CSV);
+    const box = screen.getByLabelText("Threshold %");
+    const type = (value: string) => fireEvent.change(box, { target: { value } });
+    // SKU-A is 6.7% above the market.
+    expect(tile("Above Threshold")).toHaveTextContent("1");
+    type("");
+    expect(box).toHaveValue("");
+    expect(tile("Above Threshold")).toHaveTextContent("1");
+    type("10");
+    expect(box).toHaveValue("10");
+    expect(tile("Above Threshold")).toHaveTextContent("0");
+    type("-5");
+    expect(box).toHaveValue("10");
+    type("7,5");
+    expect(box).toHaveValue("7.5");
+    type("");
+    fireEvent.blur(box);
+    expect(box).toHaveValue("7.5");
   });
 });

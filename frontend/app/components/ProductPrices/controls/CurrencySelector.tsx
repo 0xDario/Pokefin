@@ -3,7 +3,7 @@
 import { useId } from "react";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { CURRENCIES, type Currency } from "../../../lib/currency";
-import { formatRecordedDate } from "../../../lib/format";
+import { formatDateOnly } from "../../../lib/format";
 
 interface CurrencySelectorProps {
   /** Only for a page with amounts in its own currency (the box calculator). */
@@ -66,7 +66,8 @@ export default function CurrencySelector({ value, onChange }: CurrencySelectorPr
         {exchangeRate !== null && (
           <span className="text-[11px] font-medium text-slate-500 tabular-nums">
             <span className="whitespace-nowrap">1 USD = {exchangeRate.toFixed(4)} CAD</span>{" "}
-            <span className="whitespace-nowrap">({formatRecordedDate(exchangeRateDate)})</span>
+            {/* The Bank of Canada's business day, stored as midnight: a date, not a moment. */}
+            <span className="whitespace-nowrap">({formatDateOnly(exchangeRateDate)})</span>
           </span>
         )}
         {exchangeRateStatus === "loading" && (
