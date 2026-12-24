@@ -1,30 +1,35 @@
 import { stripControlChars } from "./validation";
 
+// Only for resolving relative paths; never navigated to.
+const BASE = "https://return-to.invalid";
+
+// No address on the site comes close. A very long one makes the server refuse
+// the request, which the visitor would see as an error page.
+const MAX_LENGTH = 2048;
+
 /**
  * Validate a user-supplied redirect target. Returns a same-origin relative
- * path, or "/" for anything else. Moved unchanged from
- * app/auth/callback/route.ts, which still uses it: the callback must accept
- * /auth/... targets because password recovery is routed through
- * next=/auth/reset-password.
+ * path, or "/" for anything else. Also used by app/auth/callback/route.ts,
+ * which must accept /auth/... targets because password recovery is routed
+ * through next=/auth/reset-password.
  */
 export function safeNextPath(raw: string | null | undefined): string {
   if (!raw) return "/";
   // Strip ASCII control characters (CR/LF can split log lines or
   // headers if the value is ever propagated).
   const cleaned = stripControlChars(raw);
-  // Only allow same-origin relative paths beginning with a single
-  // forward slash. Block protocol-relative ("//evil"), URL-encoded
-  // slashes, backslashes, and anything that decodes to a network-path
-  // reference.
-  if (!cleaned.startsWith("/")) return "/";
-  if (cleaned.startsWith("//") || cleaned.startsWith("/\\")) return "/";
+  if (!cleaned.startsWith("/") || cleaned.length > MAX_LENGTH) return "/";
   try {
-    const decoded = decodeURIComponent(cleaned);
-    if (decoded.startsWith("//") || decoded.startsWith("/\\")) return "/";
+    // Judge and return the address the browser would end up at, not the text
+    // we were given: "/.//evil.com" becomes "//evil.com", which is another site.
+    const url = new URL(cleaned, BASE);
+    if (url.origin !== BASE) return "/";
+    // No page has an empty path segment or a backslash, encoded or not.
+    if (/\/\/|\\/.test(decodeURIComponent(url.pathname))) return "/";
+    return url.pathname + url.search + url.hash;
   } catch {
     return "/";
   }
-  return cleaned;
 }
 
 // Never a post-login destination: /auth/* would loop the user back onto the
@@ -37,19 +42,8 @@ const NON_RETURN_PREFIXES = ["/auth", "/api"];
  */
 export function safeReturnToPath(raw: string | null | undefined): string {
   const safe = safeNextPath(raw);
-  if (safe === "/") return "/";
-  let pathOnly: string;
-  try {
-    // URL() drops ?query and #hash and resolves "..", "%2e%2e" and "\" the
-    // way the router will ("/portfolio/../auth/login" is "/auth/login");
-    // decodeURIComponent then catches "/%61uth/login". The base is never
-    // used for navigation.
-    pathOnly = decodeURIComponent(
-      new URL(safe, "https://return-to.invalid").pathname
-    ).toLowerCase();
-  } catch {
-    return "/";
-  }
+  // Decoded, so that "/%61uth/login" is caught too.
+  const pathOnly = decodeURIComponent(safe.split(/[?#]/, 1)[0]).toLowerCase();
   const blocked = NON_RETURN_PREFIXES.some(
     (prefix) => pathOnly === prefix || pathOnly.startsWith(`${prefix}/`)
   );

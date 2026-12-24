@@ -16,6 +16,20 @@ const REJECTED = [
   // Stripping the control characters leaves "///evil.com" and "//evil.com".
   "/\r\n//evil.com",
   "/\t/evil.com",
+  // The browser drops "." and ".." (also written %2e) and is left with
+  // "//evil.com", which leads to another site.
+  "/.//evil.com",
+  "/./\\evil.com",
+  "/%2e//evil.com",
+  "/%2E%2E//evil.com",
+  "/portfolio/..//evil.com",
+  "/portfolio/%2e%2e//evil.com?x=1#y",
+  "/.//evil.com/%2e%2e/",
+  "/%252e//evil.com",
+  "/portfolio/..%2F%2Fevil.com",
+  "/portfolio//evil.com",
+  // Far longer than any address on the site.
+  `/portfolio?x=${"a".repeat(3000)}`,
 ];
 
 describe("safeNextPath", () => {
@@ -29,6 +43,9 @@ describe("safeNextPath", () => {
     ["/port\r\nfolio", "/portfolio"],
     // The OAuth callback routes password recovery through this one.
     ["/auth/reset-password", "/auth/reset-password"],
+    // What comes back is the address the browser would end up at.
+    ["/portfolio/../prices", "/prices"],
+    ["/prices?from=//a\\b#//c", "/prices?from=//a\\b#//c"],
   ])("turns %j into %j", (raw, expected) => {
     expect(safeNextPath(raw)).toBe(expected);
   });
