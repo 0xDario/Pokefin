@@ -40,7 +40,7 @@ export async function PATCH(req: NextRequest, { params }: HoldingRouteContext) {
 
   try {
     const supabase = await createRouteSupabaseClient();
-    const auth = await requireRouteUser(supabase);
+    const auth = await requireRouteUser(supabase, req);
     if (auth.response) return auth.response;
 
     let raw: unknown;
@@ -79,7 +79,7 @@ export async function DELETE(req: NextRequest, { params }: HoldingRouteContext) 
 
   try {
     const supabase = await createRouteSupabaseClient();
-    const auth = await requireRouteUser(supabase);
+    const auth = await requireRouteUser(supabase, req);
     if (auth.response) return auth.response;
 
     const portfolioId = await findPortfolioId(supabase, auth.user.id);

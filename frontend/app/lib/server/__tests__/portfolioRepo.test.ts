@@ -4,6 +4,7 @@ jest.mock("../../serverMarketData", () => ({
   getCachedMarketProductSummaries: jest.fn(),
   fetchNewestPricedAtForProducts: jest.fn(),
 }));
+jest.mock("../dailyRates", () => ({ loadDailyRates: jest.fn(async () => [["2025-07-04", 1.36]]) }));
 jest.mock("../../logger", () => ({ logCaughtError: jest.fn(), logSupabaseError: jest.fn() }));
 
 import { logSupabaseError } from "../../logger";
@@ -151,6 +152,15 @@ describe("loadPortfolioPayload", () => {
     expect(await loadPortfolioPayload(supabase, "user-1")).toBeNull();
   });
 
+  it("reads every page of a portfolio above the row limit of one answer", async () => {
+    const page = (count: number) => ({ data: Array.from({ length: count }, (_, id) => row({ id })) });
+    const [, first, second] = queue({ data: PORTFOLIO }, page(1000), page(100));
+    const payload = await loadPortfolioPayload(supabase, "user-1");
+    expect(payload!.holdings).toHaveLength(1100);
+    expect(payload!.daily_rates).toEqual([["2025-07-04", 1.36]]);
+    expect([argsOf(first, "range"), argsOf(second, "range")]).toEqual([[[0, 999]], [[1000, 1999]]]);
+  });
+
   it("reads only the caller's portfolio", async () => {
     const [, holdings] = queue({ data: PORTFOLIO }, { data: [] });
     await loadPortfolioPayload(supabase, "user-1");
@@ -194,6 +204,21 @@ describe("updateHolding", () => {
   });
 });
 
+describe("before migration 0051", () => {
+  const missing = { error: { code: "PGRST204" } };
+
+  it("still changes a price in USD, and refuses one in CAD", async () => {
+    const [, retry] = queue(missing, { data: row() });
+    const usd = { purchase_currency: "USD", purchase_price_usd: 5 } as const;
+    expect(await updateHolding(supabase, 7, 5, usd)).toMatchObject({ status: "updated" });
+    expect(argsOf(retry, "update")).toEqual([[{ purchase_price_usd: 5 }]]);
+
+    queue(missing);
+    const cad = { purchase_currency: "CAD", purchase_price_native: 5 } as const;
+    expect(await updateHolding(supabase, 7, 5, cad)).toEqual({ status: "error", code: "PGRST204" });
+  });
+});
+
 describe("deleteHolding", () => {
   it("reports whether a row was deleted", async () => {
     const [del] = queue({ data: [{ id: 5 }] });
@@ -215,7 +240,8 @@ describe("insertImportedHoldings", () => {
     const [, insert] = queue({ data: [{ client_idempotency_key: keyOf(1) }] }, {});
     const outcomes = await insertImportedHoldings(supabase, 7, [withKey(1), withKey(2), withKey(2)]);
     expect(outcomes.map((o) => o.status)).toEqual(["duplicate", "imported", "duplicate"]);
-    expect(argsOf(insert, "insert")).toEqual([[[{ portfolio_id: 7, ...withKey(2) }]]]);
+    // A batch can mix rows in USD and in CAD: columns a row does not name keep their default.
+    expect(argsOf(insert, "insert")).toEqual([[[{ portfolio_id: 7, ...withKey(2) }], { defaultToNull: false }]]);
   });
 
   it("falls back to single rows so one bad row cannot sink its neighbours", async () => {

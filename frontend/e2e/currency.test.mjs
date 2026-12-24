@@ -202,7 +202,7 @@ for (const font of FONTS) {
     }
 
     await page.getByRole("button", { name: /^Edit/ }).first().click();
-    const price = page.getByLabel(/^Purchase Price/);
+    const price = page.getByLabel(/^Price Each/);
     assert.equal(await price.inputValue(), "12500.50");
     await fits(page, [320, 340, 360, 390, 640], "the edit dialog");
     await page.keyboard.press("Escape");

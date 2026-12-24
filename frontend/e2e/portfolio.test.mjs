@@ -4,11 +4,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { startApp, visible } from "./app.mjs";
+import { PASSWORD, startApp, visible } from "./app.mjs";
+
+const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+const today = () => daysAgo(0);
 
 let app;
 before(async () => {
-  app = await startApp({ seed: readFileSync(new URL("./seed.sql", import.meta.url), "utf8") });
+  const seed = readFileSync(new URL("./seed.sql", import.meta.url), "utf8");
+  // Past exchange rates besides today's 1.38. The site caches them, so they are there from the start.
+  const rates = `insert into public.exchange_rates (usd_to_cad, recorded_at) values (1.5, '${daysAgo(30)}'), (1.25, '${daysAgo(20)}');`;
+  app = await startApp({ seed: `${seed}\n${rates}` });
 }, { timeout: 180_000 });
 after(() => app?.stop());
 
@@ -28,13 +34,14 @@ async function openPortfolio() {
   return { page, user };
 }
 
+/** Kangaskhan at US$60, which the visitor's page shows in CAD at 1.38. */
 async function fillAddForm(page, { quantity = "2" } = {}) {
   await page.getByRole("button", { name: "Add Holding" }).first().click();
-  const form = page.locator("form").filter({ hasText: "Purchase Price (USD)" });
+  const form = page.locator("form").filter({ hasText: "Price Each" });
   await form.getByPlaceholder("Search for a product…").fill("kanga");
   await form.getByRole("option", { name: /Destined Rivals - Premium Collection \(Kangaskhan\)/ }).click();
   // The form pre-fills the guarded market price.
-  await page.waitForFunction(() => document.querySelectorAll('form input[type="number"]')[1]?.value === "60.00");
+  await page.waitForFunction(() => document.querySelectorAll('form input[type="number"]')[1]?.value === "82.80");
   await form.locator('input[type="number"]').first().fill(quantity);
   return { form, save: () => form.getByRole("button", { name: "Add Holding" }).click() };
 }
@@ -99,7 +106,7 @@ test("retrying an add whose response was lost saves it once", async () => {
   }, { times: 1 });
   const { form, save } = await fillAddForm(page);
   await save();
-  await visible(form.getByText("Network error. Check your connection and try again."));
+  await visible(form.getByText(/^We got no clear answer, so this may already be saved\./));
   assert.equal(holdingsOf(user.id), "3:2");
   await save();
   await visible(page.getByText("Holdings (1)"));
@@ -245,6 +252,202 @@ test("an anonymous visitor is sent to the login page", async () => {
   assert.equal(res.status(), 401);
   const history = await page.request.get("/api/portfolio/history?days=30", { headers: { "x-pokefin-request": "1" } });
   assert.equal(history.status(), 401);
+});
+
+/** Give the user holdings directly in the database: [productId, quantity, unit price in USD, date]. */
+const give = (user, ...rows) =>
+  app.stack.sql(
+    `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
+     select p.id, v.* from public.portfolios p,
+       (values ${rows.map(([product, qty, price, date]) => `(${product}, ${qty}, ${price}::float8, date '${date}')`).join(", ")}) v
+     where p.user_id = '${user.id}'`
+  );
+const storedPrice = (user) =>
+  app.stack.sql(
+    `select purchase_currency || ' ' || coalesce(purchase_price_native::text, '-') || ' ' || purchase_price_usd
+     from public.portfolio_holdings h join public.portfolios p on p.id = h.portfolio_id where p.user_id = '${user.id}'`
+  );
+
+test("a price paid in CAD is kept exactly, and its cost does not follow today's exchange rate", async () => {
+  const { page, user } = await openPortfolio();
+  const { form, save } = await fillAddForm(page, { quantity: "2" });
+  await form.getByLabel("Price Each (CAD)").fill("62.99");
+  await form.getByLabel("Purchase Date").fill(daysAgo(19)); // the rate of the day before
+  await save();
+  await visible(page.getByText("Holdings (1)"));
+  assert.equal(storedPrice(user), "CAD 62.99 50.392");
+  // Two worth US$60 each: C$165.60, minus C$125.98.
+  const text = () => page.locator("body").innerText();
+  assert.match(await text(), /Paid: C\$62\.99 each\s/);
+  assert.match(await text(), /C\$125\.98/);
+  assert.match(await text(), /\+C\$39\.62/);
+  assert.match(await text(), /\+31\.45%/);
+
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  await page.getByTitle("Edit").click();
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  assert.equal(await dialog.getByLabel("Price Each (CAD)").inputValue(), "62.99");
+  assert.equal(await dialog.getByRole("radio", { name: "CAD" }).isChecked(), true);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /USD/ }).first().click();
+  await visible(page.getByText(/^Paid: US\$50\.39 each \(C\$62\.99\)$/));
+  await visible(page.getByText("What you paid in CAD is converted at the exchange rate of the purchase date."));
+});
+
+test("a holding saved in USD by mistake becomes CAD with one click", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 33.3333, today()]);
+  await page.reload();
+  await page.getByTitle("Edit").click();
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  await dialog.getByRole("radio", { name: "CAD" }).check();
+  assert.equal(await dialog.getByLabel("Price Each (CAD)").inputValue(), "33.3333");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(storedPrice(user), "CAD 33.3333 24.154565");
+});
+
+test("editing one field leaves the others as another tab saved them", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 33.3333, today()]);
+  await page.reload();
+  await visible(page.getByText("Qty: 1"));
+  app.stack.sql(
+    `update public.portfolio_holdings h set quantity = 9 from public.portfolios p where p.id = h.portfolio_id and p.user_id = '${user.id}'`
+  );
+  await page.getByTitle("Edit").click();
+  await page.getByLabel("Notes (optional)").fill("shelf 3");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await visible(page.getByText("shelf 3"));
+  await visible(page.getByText("Qty: 9"));
+  assert.equal(holdingsOf(user.id), "3:9");
+  assert.equal(storedPrice(user), "USD - 33.3333");
+});
+
+test("a holding deleted elsewhere leaves the page when it is deleted or edited here", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 50, today()], [1, 1, 500, today()]);
+  await page.reload();
+  await visible(page.getByText("Holdings (2)"));
+  app.stack.sql(`delete from public.portfolio_holdings h using public.portfolios p where p.id = h.portfolio_id and p.user_id = '${user.id}'`);
+  await page.getByRole("button", { name: /^Delete .*Kangaskhan/ }).click();
+  await page.getByRole("button", { name: "Delete holding" }).click();
+  await visible(page.getByText("Holdings (1)"));
+  await page.getByTitle("Edit").click();
+  await page.getByLabel("Quantity").fill("4");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await visible(page.getByText("This holding was already deleted, in another tab or on another device."));
+  await page.keyboard.press("Escape");
+  await visible(page.getByText("No holdings yet"));
+});
+
+test("a delete whose answer was lost clears the row by itself", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 50, today()]);
+  await page.reload();
+  await page.route("**/api/portfolio/holdings/*", async (route) => {
+    await route.fetch();
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  await page.getByTitle("Delete").click();
+  await page.getByRole("button", { name: "Delete holding" }).click();
+  await visible(page.getByText("No holdings yet"));
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+test("deleting after the session ended leads to the login form, which says why", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 50, today()]);
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  app.stack.sql(`delete from auth.sessions where user_id = '${user.id}'`);
+  await page.getByTitle("Delete").click();
+  await page.getByRole("button", { name: "Delete holding" }).click();
+  await visible(page.getByText("Your session has ended, so nothing was saved or changed. Sign in to try again."));
+  assert.equal(holdingsOf(user.id), "3:1");
+});
+
+test("a tab that still shows another account changes nothing", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 50, today()]);
+  await page.reload();
+  await page.getByTitle("Delete").click();
+  // Another account signs in in this browser, without this tab hearing of it.
+  const other = await app.createUser();
+  const quiet = await page.context().newPage();
+  await quiet.addInitScript(() => { window.BroadcastChannel = undefined; });
+  await quiet.goto("/auth/login");
+  await quiet.evaluate(async ({ email, password }) => {
+    await fetch("/api/auth/sign-in", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-pokefin-request": "1" },
+      body: JSON.stringify({ email, password, captchaToken: crypto.randomUUID() }),
+    });
+  }, { email: other.email, password: PASSWORD });
+  await page.getByRole("button", { name: "Delete holding" }).click();
+  await visible(page.getByText("No holdings yet"));
+  await visible(page.getByText(/^You signed in to another account in this browser/));
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(holdingsOf(user.id), "3:1");
+});
+
+test("the first holding shows as a dot, with a line that explains it", async () => {
+  const { page } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText(/^One day has a value so far\./));
+  assert.equal(await page.locator(".recharts-surface circle").count(), 1);
+});
+
+test("the value axis never repeats a label, and ALL reaches back to the first price", async () => {
+  const { page, user } = await openPortfolio();
+  // US$1,080 now, a little less two weeks ago. The first price is 400 days old.
+  app.stack.sql(`insert into public.product_price_history (product_id, usd_price, recorded_at)
+    select 2, 170 + (d % 10), now() at time zone 'utc' - d * interval '1 day' from generate_series(41, 400) d`);
+  give(user, [2, 6, 100, daysAgo(500)]);
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  for (const [range, days, points] of [["1Y", "365", 366], ["ALL", "all", 401]]) {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(`/api/portfolio/history?days=${days}`)),
+      page.getByRole("button", { name: range, exact: true }).click(),
+    ]);
+    const series = (await response.json()).points;
+    assert.equal(series.length, points, range);
+    assert.equal(series[0].priced_products, 1, range);
+    await visible(page.locator("svg text").filter({ hasText: /^C\$/ }).first());
+    const labels = await page.locator("svg text").filter({ hasText: /^C\$/ }).allTextContents();
+    assert.equal(new Set(labels).size, labels.length, labels.join());
+  }
+});
+
+test("a phone 320 px wide shows every chart range and the whole product name", async () => {
+  const { page, user } = await openPortfolio();
+  await page.setViewportSize({ width: 320, height: 640 });
+  give(user, [3, 1, 50, today()]);
+  await page.reload();
+  for (const range of ["7D", "1M", "3M", "6M", "1Y", "ALL"]) {
+    const box = await page.getByRole("button", { name: range, exact: true }).boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 320, `${range}: ${JSON.stringify(box)}`);
+  }
+  await page.getByRole("button", { name: "Add Holding" }).click();
+  await page.getByRole("combobox").fill("kanga");
+  const name = page.getByRole("option").getByText(/Premium Collection \(Kangaskhan\)$/);
+  await visible(name);
+  assert.equal(await name.evaluate((el) => el.scrollWidth > el.clientWidth), false);
+});
+
+test("migration 0051 can run twice, and only its trigger converts", () => {
+  const count = () => app.stack.sql("select count(*) from public.portfolio_holdings where purchase_currency = 'CAD'");
+  const before = count();
+  for (const file of ["0051_portfolio_purchase_currency.sql", "0052_portfolio_first_day.sql"]) app.stack.runMigration(file);
+  assert.equal(count(), before);
+  assert.equal(
+    app.stack.sql(`select has_function_privilege('authenticated', 'public.apply_purchase_currency()', 'EXECUTE')
+      or has_function_privilege('anon', 'public.get_portfolio_first_day(bigint)', 'EXECUTE')`),
+    "f"
+  );
 });
 
 // Runs last: covers everything the tests above did.

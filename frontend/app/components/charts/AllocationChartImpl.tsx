@@ -13,18 +13,35 @@ export interface AllocationChartImplProps {
   groupBy?: "set" | "product_type";
 }
 
+// One per named slice, so no two of them look the same.
 const COLORS = [
   "#3b82f6", // blue
   "#22c55e", // green
   "#f59e0b", // amber
   "#ef4444", // red
   "#8b5cf6", // purple
-  "#ec4899", // pink
   "#06b6d4", // cyan
-  "#f97316", // orange
-  "#84cc16", // lime
-  "#6366f1", // indigo
 ];
+const OTHER_COLOR = "#94a3b8"; // slate
+
+/** The largest groups by name, and the rest together in one grey slice. */
+export function toAllocation(groups: Map<string, number>, noun: string): AllocationItem[] {
+  const sorted = [...groups].sort(([, a], [, b]) => b - a);
+  const total = sorted.reduce((sum, [, value]) => sum + value, 0);
+  const toItem = (name: string, value: number, color: string): AllocationItem => ({
+    name,
+    value,
+    percentage: total > 0 ? (value / total) * 100 : 0,
+    color,
+  });
+  const items = sorted.slice(0, COLORS.length).map(([name, value], i) => toItem(name, value, COLORS[i]));
+  const rest = sorted.slice(COLORS.length);
+  if (rest.length > 0) {
+    const value = rest.reduce((sum, [, v]) => sum + v, 0);
+    items.push(toItem(`${rest.length} other ${noun}${rest.length === 1 ? "" : "s"}`, value, OTHER_COLOR));
+  }
+  return items;
+}
 
 // Module scope so Recharts gets the same component type on every render
 // (review F056). Recharts clones this element and injects active/payload.
@@ -82,18 +99,7 @@ export default function AllocationChartImpl({
       groupMap.set(groupName, existing + value);
     }
 
-    const total = Array.from(groupMap.values()).reduce((sum, val) => sum + val, 0);
-
-    const items: AllocationItem[] = Array.from(groupMap.entries())
-      .map(([name, value], index) => ({
-        name,
-        value,
-        percentage: total > 0 ? (value / total) * 100 : 0,
-        color: COLORS[index % COLORS.length],
-      }))
-      .sort((a, b) => b.value - a.value);
-
-    return { allocationData: items, unpricedCount: unpriced };
+    return { allocationData: toAllocation(groupMap, groupBy === "set" ? "set" : "type"), unpricedCount: unpriced };
   }, [holdings, groupBy, convertPrice]);
 
   // Only an allocation with nothing in it is worth suppressing. An unpriced
@@ -144,36 +150,28 @@ export default function AllocationChartImpl({
           </ResponsiveContainer>
         </div>
 
-        {/* Legend. Focusable, so it can be scrolled with the keyboard. */}
-        <div role="region" aria-label="Allocation legend" tabIndex={0} className="w-full overflow-y-auto max-h-24">
-          <ul className="space-y-1">
-            {allocationData.slice(0, 6).map((item) => (
-              <li key={item.name} className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: item.color }}
-                  ></span>
-                  <span className="text-slate-700 truncate">
-                    {item.name}
-                  </span>
-                </div>
-                <span className="text-slate-500 ml-2 flex-shrink-0">
-                  {item.percentage.toFixed(1)}%
+        <ul aria-label="Allocation legend" className="w-full space-y-1">
+          {allocationData.map((item) => (
+            <li key={item.color} className="flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                  style={{ backgroundColor: item.color }}
+                ></span>
+                <span className="text-slate-700 truncate">
+                  {item.name}
                 </span>
-              </li>
-            ))}
-            {allocationData.length > 6 && (
-              <li className="text-xs text-slate-500">
-                +{allocationData.length - 6} more
-              </li>
-            )}
-          </ul>
-        </div>
+              </div>
+              <span className="text-slate-500 ml-2 flex-shrink-0">
+                {item.percentage.toFixed(1)}%
+              </span>
+            </li>
+          ))}
+        </ul>
 
         {unpricedCount > 0 && (
           <p className="w-full text-xs text-slate-500">
-            {unpricedCount} holding{unpricedCount !== 1 ? "s" : ""} excluded — no
+            {unpricedCount} holding{unpricedCount !== 1 ? "s" : ""} left out: no
             current price
           </p>
         )}

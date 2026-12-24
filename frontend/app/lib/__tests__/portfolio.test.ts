@@ -18,6 +18,7 @@ import {
   calculateHoldingPerformance,
 } from "../portfolio";
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
+import type { MoneyView } from "../purchaseCurrency";
 
 // Helper to create a mock HoldingWithProduct
 function createMockHolding(overrides: Partial<{
@@ -76,14 +77,16 @@ describe("portfolio library functions", () => {
       const result = calculatePortfolioSummary([]);
 
       expect(result).toEqual({
+        currency: "USD",
         total_cost_basis: 0,
         priced_cost_basis: 0,
         total_current_value: 0,
         total_gain_loss: 0,
-        total_gain_loss_percent: 0,
+        total_gain_loss_percent: null,
         holdings_count: 0,
         unpriced_holdings_count: 0,
         unique_products_count: 0,
+        converted_costs: null,
       });
     });
 
@@ -207,7 +210,7 @@ describe("portfolio library functions", () => {
       expect(result.total_cost_basis).toBe(0);
       expect(result.total_current_value).toBe(50);
       expect(result.total_gain_loss).toBe(50);
-      expect(result.total_gain_loss_percent).toBe(0); // Avoid NaN/Infinity
+      expect(result.total_gain_loss_percent).toBeNull(); // Undefined, not 0%
     });
 
     it("should handle break-even scenario", () => {
@@ -323,7 +326,7 @@ describe("portfolio library functions", () => {
       expect(result.cost_basis).toBe(0);
       expect(result.current_value).toBe(100);
       expect(result.gain_loss).toBe(100);
-      expect(result.gain_loss_percent).toBe(0); // Avoid NaN/Infinity
+      expect(result.gain_loss_percent).toBeNull(); // Undefined, not 0%
     });
 
     it("should handle single quantity holding", () => {
@@ -380,6 +383,51 @@ describe("portfolio library functions", () => {
 
       expect(result.gain_loss).toBe(-95);
       expect(result.gain_loss_percent).toBe(-95);
+    });
+  });
+
+  describe("in Canadian dollars", () => {
+    const view: MoneyView = {
+      currency: "CAD",
+      latestRate: { rate: 1.4377, date: "2026-12-23" },
+      dailyRates: [["2025-07-04", 1.36], ["2026-01-15", 1.3888], ["2026-01-16", 1.39]],
+    };
+    const bought = (purchase_date: string, price: Partial<HoldingWithProduct>) => ({
+      ...createMockHolding({ quantity: 2, purchase_price_usd: 300, current_price: 367.936 }),
+      purchase_date,
+      ...price,
+    });
+
+    // The case of bug portfolio-2.
+    it("converts a cost in USD at the rate of the purchase date, and the value at the latest", () => {
+      const result = calculatePortfolioSummary([bought("2026-01-15", {})], view);
+      expect(result.total_cost_basis).toBeCloseTo(833.28, 2);
+      expect(result.total_current_value).toBeCloseTo(1057.96, 2);
+      expect(result.total_gain_loss_percent).toBeCloseTo(26.96, 2);
+      expect(result.converted_costs).toEqual({ paid_in: "USD", earliest_rate_date: null, at_latest_rate: false });
+    });
+
+    it("uses the amount itself for a cost in CAD", () => {
+      const paid = { purchase_currency: "CAD", purchase_price_native: 129.99, purchase_price_usd: 93.6 } as const;
+      const result = calculatePortfolioSummary([bought("2026-01-15", paid)], view);
+      expect(result.total_cost_basis).toBe(259.98);
+      expect(result.converted_costs).toBeNull();
+      // On a page in USD it is the amount the database converted.
+      const usd = calculatePortfolioSummary([bought("2026-01-15", paid)], { ...view, currency: "USD" });
+      expect(usd.total_cost_basis).toBe(187.2);
+      expect(usd.converted_costs).toEqual({ paid_in: "CAD", earliest_rate_date: null, at_latest_rate: false });
+    });
+
+    it("reports purchases before the first known rate", () => {
+      const result = calculatePortfolioSummary([bought("2026-01-15", {}), bought("2024-01-15", {})], view);
+      expect(result.total_cost_basis).toBeCloseTo(833.28 + 600 * 1.36, 2);
+      expect(result.converted_costs?.earliest_rate_date).toBe("2025-07-04");
+    });
+
+    it("reports that today's rate was used when the past ones could not be read", () => {
+      const result = calculatePortfolioSummary([bought("2026-01-15", {})], { ...view, dailyRates: [] });
+      expect(result.total_cost_basis).toBeCloseTo(862.62, 2);
+      expect(result.converted_costs?.at_latest_rate).toBe(true);
     });
   });
 });

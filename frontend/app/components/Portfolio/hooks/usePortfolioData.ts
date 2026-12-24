@@ -2,25 +2,41 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
+import { useCurrency } from "../../../context/CurrencyContext";
+import { AUTH_MESSAGES } from "../../../lib/authErrors";
+import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
-  calculatePortfolioSummary,
-  getPortfolioHistory,
-} from "../../../lib/portfolio";
-import { fetchPortfolio, PortfolioApiError } from "../../../lib/portfolioApi";
+  addHolding as sendNewHolding,
+  deleteHolding as sendDeletion,
+  fetchPortfolio,
+  fetchPortfolioHistory,
+  updateHolding as sendUpdate,
+  PortfolioApiError,
+} from "../../../lib/portfolioApi";
+import { NO_DAILY_RATES, toMoneyView, type MoneyView } from "../../../lib/purchaseCurrency";
 import { logCaughtError } from "../../../lib/logger";
 import type {
-  Portfolio,
   HoldingWithProduct,
+  NewHoldingInput,
+  Portfolio,
+  PortfolioPayload,
   PortfolioSummary,
   PortfolioHistoryError,
   PortfolioHistoryPoint,
   PortfolioTimeframe,
+  UpdateHolding,
 } from "../types";
+
+/** What to tell the visitor when a change was not made, or null when it was. */
+export type WriteResult = Promise<string | null>;
 
 interface UsePortfolioDataReturn {
   portfolio: Portfolio | null;
   holdings: HoldingWithProduct[];
+  /** The currency on screen, with the rates to show costs and past values in it. */
+  view: MoneyView;
   summary: PortfolioSummary;
+  /** In USD, one point per day. */
   history: PortfolioHistoryPoint[];
   /** True only until the first portfolio + holdings load for this user finishes. */
   loading: boolean;
@@ -30,27 +46,34 @@ interface UsePortfolioDataReturn {
   historyError: PortfolioHistoryError | null;
   /** Ask for the current timeframe's history again after a failure. */
   retryHistory: () => void;
+  /** The first load failed: there is nothing to show. */
   error: string | null;
+  /** A later load failed: what is shown may be out of date. */
+  outdated: boolean;
   timeframe: PortfolioTimeframe;
   setTimeframe: (timeframe: PortfolioTimeframe) => void;
   /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
   refresh: () => void;
-  /** Put a holding returned by POST/PATCH into state; no refetch. */
-  applyHoldingSaved: (holding: HoldingWithProduct) => void;
-  applyHoldingDeleted: (holdingId: number) => void;
+  addHolding: (input: NewHoldingInput) => WriteResult;
+  updateHolding: (holdingId: number, updates: UpdateHolding) => WriteResult;
+  deleteHolding: (holdingId: number) => WriteResult;
 }
 
-const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number> = {
+const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
   "7D": 7,
   "1M": 30,
   "3M": 90,
   "6M": 180,
   "1Y": 365,
-  "ALL": 365,
+  "ALL": "all",
 };
 
+const UNCLEAR_ADD_MESSAGE =
+  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice.";
+const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
+
 type CoreState =
-  | { userId: string; status: "ready"; portfolio: Portfolio; holdings: HoldingWithProduct[] }
+  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean }
   | { userId: string; status: "error"; errorText: string };
 
 /** The most recent settled history request, success or failure. */
@@ -80,9 +103,7 @@ const NO_HISTORY: PortfolioHistoryPoint[] = [];
 
 /** Fixed strings only: never show a thrown error's own text to the user. */
 function loadErrorMessage(err: unknown): string {
-  if (err instanceof PortfolioApiError && err.status === 401) {
-    return "Your session has expired. Please sign in again.";
-  }
+  if (err instanceof PortfolioApiError && err.status === 401) return AUTH_MESSAGES.sessionExpired;
   if (err instanceof PortfolioApiError && err.status === 503) {
     return "Service temporarily unavailable. Please try again.";
   }
@@ -98,12 +119,18 @@ function loadErrorMessage(err: unknown): string {
  *    never land after a later 7D one (F053). A range already computed for the
  *    same holdings is served from the cache without a request.
  * `loading` is true only before the first data for this user, so a refresh or
- * a timeframe change never unmounts the dashboard (the table keeps its sort).
+ * a timeframe change never unmounts the dashboard (the table keeps its sort),
+ * and a refresh that fails keeps what is shown and sets `outdated`.
+ *
+ * Every write goes through write(): it says which account the page shows, puts
+ * the answer into state, and lets the rest of the site know when the session
+ * ended or another account signed in.
  * No setState runs synchronously in an effect body
  * (react-hooks/set-state-in-effect is an error in this repo).
  */
 export function usePortfolioData(): UsePortfolioDataReturn {
-  const { user } = useAuth();
+  const { user, accountHeaders, accountChanged, sessionEnded, refreshSession } = useAuth();
+  const { currency, exchangeRate, exchangeRateDate } = useCurrency();
   const userId = user?.id ?? null;
 
   const [core, setCore] = useState<CoreState | null>(null);
@@ -118,26 +145,37 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     if (userId === null) return;
     const controller = new AbortController();
     loadInFlight.current = true;
-    fetchPortfolio(controller.signal).then(
-      ({ portfolio, holdings }) => {
+    fetchPortfolio(controller.signal, accountHeaders()).then(
+      (data) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
-        setCore({ userId, status: "ready", portfolio, holdings });
+        setCore({ userId, status: "ready", data, outdated: false });
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
         logCaughtError("portfolio_data_fetch_failed", err);
-        setCore({ userId, status: "error", errorText: loadErrorMessage(err) });
+        if (err instanceof PortfolioApiError) {
+          // The page's session gate then leads to the login form.
+          if (err.reason === "signedOut") void refreshSession();
+          if (err.reason === "accountChanged") accountChanged();
+        }
+        setCore((prev) =>
+          prev?.status === "ready" && prev.userId === userId
+            ? { ...prev, outdated: true }
+            : { userId, status: "error", errorText: loadErrorMessage(err) }
+        );
       }
     );
     return () => controller.abort();
-  }, [userId, reloadToken]);
+  }, [userId, reloadToken, accountHeaders, accountChanged, refreshSession]);
 
   const current = core !== null && core.userId === userId ? core : null;
-  const portfolio = current?.status === "ready" ? current.portfolio : null;
-  const holdings = current?.status === "ready" ? current.holdings : NO_HOLDINGS;
+  const data = current?.status === "ready" ? current.data : null;
+  const portfolio = data?.portfolio ?? null;
+  const holdings = data?.holdings ?? NO_HOLDINGS;
   const portfolioId = portfolio?.id ?? null;
+  const hasHoldings = holdings.length > 0;
 
   const cachedPoints =
     historyCache !== null &&
@@ -148,9 +186,9 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const cacheHit = cachedPoints !== undefined;
 
   useEffect(() => {
-    if (portfolioId === null || cacheHit) return;
+    if (portfolioId === null || holdings.length === 0 || cacheHit) return;
     const controller = new AbortController();
-    getPortfolioHistory(portfolioId, TIMEFRAME_DAYS[timeframe], holdings, controller.signal).then(
+    fetchPortfolioHistory(TIMEFRAME_DAYS[timeframe], controller.signal, accountHeaders()).then(
       (points) => {
         if (controller.signal.aborted) return;
         setLastHistory({ portfolioId, timeframe, holdings, attempt: historyAttempt, points, error: null });
@@ -171,6 +209,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       (err: unknown) => {
         if (controller.signal.aborted) return;
         logCaughtError("portfolio_history_fetch_failed", err);
+        if (err instanceof PortfolioApiError && err.reason === "accountChanged") accountChanged();
         setLastHistory({
           portfolioId,
           timeframe,
@@ -182,7 +221,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       }
     );
     return () => controller.abort();
-  }, [portfolioId, timeframe, holdings, cacheHit, historyAttempt]);
+  }, [portfolioId, timeframe, holdings, cacheHit, historyAttempt, accountHeaders, accountChanged]);
 
   const lastForPortfolio =
     lastHistory !== null && lastHistory.portfolioId === portfolioId ? lastHistory : null;
@@ -191,9 +230,14 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     lastForPortfolio.timeframe === timeframe &&
     lastForPortfolio.holdings === holdings &&
     lastForPortfolio.attempt === historyAttempt;
-  const historyLoading = portfolioId !== null && !cacheHit && !lastIsCurrent;
+  const historyLoading = hasHoldings && !cacheHit && !lastIsCurrent;
 
-  const summary = useMemo(() => calculatePortfolioSummary(holdings), [holdings]);
+  const dailyRates = data?.daily_rates ?? NO_DAILY_RATES;
+  const view = useMemo(
+    () => toMoneyView({ currency, exchangeRate, exchangeRateDate }, dailyRates),
+    [currency, exchangeRate, exchangeRateDate, dailyRates]
+  );
+  const summary = useMemo(() => calculatePortfolioSummary(holdings, view), [holdings, view]);
 
   const retryHistory = useCallback(() => setHistoryAttempt((attempt) => attempt + 1), []);
 
@@ -211,45 +255,96 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     if (loadInFlight.current) setReloadToken((token) => token + 1);
   }, []);
 
-  const applyHoldingSaved = useCallback((saved: HoldingWithProduct) => {
-    setCore((prev) => {
-      if (prev === null || prev.status !== "ready") return prev;
-      const exists = prev.holdings.some((h) => h.id === saved.id);
-      return {
-        ...prev,
-        holdings: exists
-          ? prev.holdings.map((h) => (h.id === saved.id ? saved : h))
-          : [saved, ...prev.holdings],
-      };
-    });
-    restartPendingLoad();
-  }, [restartPendingLoad]);
+  const changeHoldings = useCallback(
+    (change: (holdings: HoldingWithProduct[]) => HoldingWithProduct[]) => {
+      setCore((prev) =>
+        prev?.status === "ready"
+          ? { ...prev, data: { ...prev.data, holdings: change(prev.data.holdings) } }
+          : prev
+      );
+      restartPendingLoad();
+    },
+    [restartPendingLoad]
+  );
+  const applySaved = useCallback(
+    (saved: HoldingWithProduct) =>
+      changeHoldings((list) =>
+        list.some((h) => h.id === saved.id)
+          ? list.map((h) => (h.id === saved.id ? saved : h))
+          : [saved, ...list]
+      ),
+    [changeHoldings]
+  );
+  const applyDeleted = useCallback(
+    (holdingId: number) => changeHoldings((list) => list.filter((h) => h.id !== holdingId)),
+    [changeHoldings]
+  );
 
-  const applyHoldingDeleted = useCallback((holdingId: number) => {
-    setCore((prev) =>
-      prev === null || prev.status !== "ready"
-        ? prev
-        : { ...prev, holdings: prev.holdings.filter((h) => h.id !== holdingId) }
-    );
-    restartPendingLoad();
-  }, [restartPendingLoad]);
+  const write = useCallback(
+    async <T,>(
+      send: (account: Record<string, string>) => Promise<T>,
+      apply: (answer: T) => void
+    ): Promise<PortfolioApiError | null> => {
+      try {
+        apply(await send(accountHeaders()));
+        return null;
+      } catch (err) {
+        if (!(err instanceof PortfolioApiError)) {
+          logCaughtError("portfolio_write_failed", err);
+          return new PortfolioApiError(WRITE_FAILED_MESSAGE, 0);
+        }
+        if (err.reason === "signedOut") sessionEnded();
+        if (err.reason === "accountChanged") accountChanged();
+        // It may have been saved all the same: show what the server has.
+        if (err.reason === "unclear") refresh();
+        return err;
+      }
+    },
+    [accountHeaders, accountChanged, sessionEnded, refresh]
+  );
+
+  const addHolding = useCallback(
+    async (input: NewHoldingInput) => {
+      const failure = await write((account) => sendNewHolding(input, account), applySaved);
+      return failure && (failure.reason === "unclear" ? UNCLEAR_ADD_MESSAGE : failure.message);
+    },
+    [write, applySaved]
+  );
+  const updateHolding = useCallback(
+    async (holdingId: number, updates: UpdateHolding) => {
+      const failure = await write((account) => sendUpdate(holdingId, updates, account), applySaved);
+      if (failure?.reason === "gone") applyDeleted(holdingId);
+      return failure && failure.message;
+    },
+    [write, applySaved, applyDeleted]
+  );
+  const deleteHolding = useCallback(
+    async (holdingId: number) => {
+      const failure = await write((account) => sendDeletion(holdingId, account), () => applyDeleted(holdingId));
+      return failure && failure.message;
+    },
+    [write, applyDeleted]
+  );
 
   return {
     portfolio,
     holdings,
+    view,
     summary,
     // While a new range loads, keep showing the last settled chart (dimmed by
     // PortfolioChart) instead of blanking it.
-    history: cachedPoints ?? lastForPortfolio?.points ?? NO_HISTORY,
+    history: hasHoldings ? (cachedPoints ?? lastForPortfolio?.points ?? NO_HISTORY) : NO_HISTORY,
     loading: userId !== null && current === null,
     historyLoading,
-    historyError: !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
+    historyError: hasHoldings && !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
     retryHistory,
     error: current?.status === "error" ? current.errorText : null,
+    outdated: current?.status === "ready" && current.outdated,
     timeframe,
     setTimeframe,
     refresh,
-    applyHoldingSaved,
-    applyHoldingDeleted,
+    addHolding,
+    updateHolding,
+    deleteHolding,
   };
 }

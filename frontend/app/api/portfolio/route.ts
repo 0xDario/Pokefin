@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = await createRouteSupabaseClient();
-    const auth = await requireRouteUser(supabase);
+    const auth = await requireRouteUser(supabase, req);
     if (auth.response) return auth.response;
 
     const payload = await loadPortfolioPayload(supabase, auth.user.id);

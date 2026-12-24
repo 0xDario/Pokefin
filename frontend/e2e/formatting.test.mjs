@@ -113,7 +113,7 @@ test("the portfolio chart shows whole labels for a six-figure CAD value", async 
   await page.waitForURL("/");
   await page.goto("/portfolio");
   await page.getByRole("button", { name: /CAD/ }).first().click();
-  const labels = page.locator("svg text").filter({ hasText: /^C\$\d{3}\.\dk$/ });
+  const labels = page.locator("svg text").filter({ hasText: /^C\$\d{3}(\.\d)?k$/ });
   await visible(labels.first());
   const cutOff = await labels.evaluateAll((els) =>
     els

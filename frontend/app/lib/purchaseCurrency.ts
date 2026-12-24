@@ -1,0 +1,163 @@
+/**
+ * What a holding cost, in the currency on screen. The one place that converts
+ * purchase prices; the portfolio, the chart and the import all use it.
+ *
+ * A holding keeps the price in the currency it was paid in. Shown in that
+ * currency, it is the exact amount that was entered. Shown in the other one, it
+ * is converted at the exchange rate of the purchase date, so a past cost never
+ * changes. Current values use the latest rate, like every price on the site.
+ *
+ * The database converts by the same rule when it stores a CAD price
+ * (apply_purchase_currency, migration 0051).
+ */
+import type { Currency, ExchangeRateSnapshot } from "./currency";
+import { formatDateOnly, formatMoney } from "./format";
+
+/** The last rate of each day we have one for: [YYYY-MM-DD, CAD for one USD], oldest first. */
+export type DailyRates = ReadonlyArray<readonly [date: string, rate: number]>;
+
+export const NO_DAILY_RATES: DailyRates = [];
+
+/** A price in the currency it was paid in: what the holding routes accept. */
+export type PurchasePriceInput =
+  | { purchase_currency?: "USD"; purchase_price_usd: number }
+  | { purchase_currency: "CAD"; purchase_price_native: number };
+
+/** The price columns of a stored holding. Both new ones are absent before migration 0051. */
+export type StoredPurchasePrice = {
+  purchase_price_usd: number;
+  purchase_currency?: Currency;
+  purchase_price_native?: number | null;
+  purchase_date: string;
+};
+
+/** The exchange rates the page knows. */
+export type KnownRates = {
+  /** The rate current prices are shown with, or null when none could be read. */
+  latestRate: ExchangeRateSnapshot | null;
+  dailyRates: DailyRates;
+};
+type RatesForCad = KnownRates & { latestRate: ExchangeRateSnapshot };
+
+/** The currency on screen, with every rate needed to show amounts in it. Without a rate it is USD. */
+export type MoneyView = ({ currency: "USD" } & KnownRates) | ({ currency: "CAD" } & RatesForCad);
+
+export const USD_VIEW: MoneyView = { currency: "USD", latestRate: null, dailyRates: NO_DAILY_RATES };
+
+/** A MoneyView from what useCurrency() knows and the daily rates of GET /api/portfolio. */
+export function toMoneyView(
+  { currency, exchangeRate, exchangeRateDate }: {
+    currency: Currency;
+    exchangeRate: number | null;
+    exchangeRateDate: string | null;
+  },
+  dailyRates: DailyRates
+): MoneyView {
+  const latestRate =
+    exchangeRate !== null && exchangeRateDate !== null
+      ? { rate: exchangeRate, date: exchangeRateDate }
+      : null;
+  return currency === "CAD" && latestRate
+    ? { currency, latestRate, dailyRates }
+    : { currency: "USD", latestRate, dailyRates };
+}
+
+export type DayRate = ExchangeRateSnapshot & {
+  /**
+   * - "day": the rate of that day, or of the last business day before it.
+   * - "earliest": the day is before our first rate, so this is that first one.
+   * - "latest": the past rates could not be loaded, so this is today's.
+   */
+  basis: "day" | "earliest" | "latest";
+};
+
+/** The exchange rate to use for something that happened on `day`, or null when none is known. */
+export function rateForDay(day: string, rates: RatesForCad): DayRate;
+export function rateForDay(day: string, rates: KnownRates): DayRate | null;
+export function rateForDay(day: string, { latestRate, dailyRates }: KnownRates): DayRate | null {
+  // The newest rate comes from the page, so that a purchase of today and its
+  // current value are converted alike.
+  if (latestRate && day >= latestRate.date) return { ...latestRate, basis: "day" };
+  if (dailyRates.length === 0) return latestRate && { ...latestRate, basis: "latest" };
+  if (day < dailyRates[0][0]) {
+    return { date: dailyRates[0][0], rate: dailyRates[0][1], basis: "earliest" };
+  }
+  let low = 0;
+  let high = dailyRates.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (dailyRates[middle][0] <= day) low = middle;
+    else high = middle - 1;
+  }
+  return { date: dailyRates[low][0], rate: dailyRates[low][1], basis: "day" };
+}
+
+/** The price of one unit as it was entered. */
+export function paidPrice(holding: StoredPurchasePrice): { amount: number; currency: Currency } {
+  return holding.purchase_currency === "CAD" && typeof holding.purchase_price_native === "number"
+    ? { amount: holding.purchase_price_native, currency: "CAD" }
+    : { amount: holding.purchase_price_usd, currency: "USD" };
+}
+
+/** What the routes expect for a price a person typed. */
+export function toPurchasePriceInput(amount: number, currency: Currency): PurchasePriceInput {
+  return currency === "CAD"
+    ? { purchase_currency: "CAD", purchase_price_native: amount }
+    : { purchase_currency: "USD", purchase_price_usd: amount };
+}
+
+export type ShownPrice = {
+  /** In the currency on screen. */
+  amount: number;
+  /** The rate it was converted with. Null when it is the amount that was entered, or the rate is unknown. */
+  convertedAt: DayRate | null;
+};
+
+/** The price of one unit in the currency on screen. */
+export function purchasePriceIn(holding: StoredPurchasePrice, view: MoneyView): ShownPrice {
+  const paid = paidPrice(holding);
+  if (paid.currency === view.currency) return { amount: paid.amount, convertedAt: null };
+  if (view.currency === "CAD") {
+    const rate = rateForDay(holding.purchase_date, view);
+    return { amount: paid.amount * rate.rate, convertedAt: rate };
+  }
+  // The database converted a CAD purchase when it was saved, never at today's rate.
+  const rate = rateForDay(holding.purchase_date, view);
+  return {
+    amount: holding.purchase_price_usd,
+    convertedAt: rate?.basis === "latest" ? null : rate,
+  };
+}
+
+/** A US dollar value of a past day in the currency on screen, at the rate of that day. */
+export function valueOnDay(usd: number | null, day: string, view: MoneyView): number | null {
+  if (usd === null || view.currency === "USD") return usd;
+  return usd * rateForDay(day, view).rate;
+}
+
+/** A current US dollar price in the currency on screen, at the latest rate. */
+export function currentValueIn(usd: number | null, view: MoneyView): number | null {
+  if (usd === null || view.currency === "USD") return usd;
+  return usd * view.latestRate.rate;
+}
+
+/** "Jan 15, 2026 rate", or what stands in for it. */
+export function describeRate(rate: DayRate): string {
+  if (rate.basis === "latest") return "today's rate";
+  const text = `the ${formatDateOnly(rate.date)} rate`;
+  return rate.basis === "earliest" ? `${text}, the earliest we have` : text;
+}
+
+/** "About US$93.60 at the Jan 15, 2026 rate", for a price typed in another currency. Null without a rate. */
+export function conversionHint(
+  amount: number,
+  from: Currency,
+  day: string,
+  rates: KnownRates
+): string | null {
+  const rate = rateForDay(day, rates);
+  if (!rate) return null;
+  const [to, converted]: [Currency, number] =
+    from === "CAD" ? ["USD", amount / rate.rate] : ["CAD", amount * rate.rate];
+  return `About ${formatMoney(converted, to)} at ${describeRate(rate)}.`;
+}

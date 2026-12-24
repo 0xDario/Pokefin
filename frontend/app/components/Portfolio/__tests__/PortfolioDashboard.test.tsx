@@ -21,14 +21,15 @@ const mockHookState = {
   loading: false,
   historyLoading: false,
   error: null,
+  outdated: false,
   timeframe: "1M",
   setTimeframe: jest.fn(),
   refresh: jest.fn(),
-  applyHoldingSaved: jest.fn(),
-  applyHoldingDeleted: jest.fn(),
+  addHolding: jest.fn(),
+  updateHolding: jest.fn(),
+  deleteHolding: jest.fn(),
 };
 jest.mock("../hooks", () => ({ usePortfolioData: () => mockHookState }));
-jest.mock("../../../lib/portfolioApi", () => ({ deleteHolding: jest.fn() }));
 jest.mock("../shared/PortfolioSummaryCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/PortfolioChart", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/AllocationChart", () => ({ __esModule: true, default: () => null }));
@@ -37,25 +38,28 @@ jest.mock("../cards/EditHoldingModal", () => ({ __esModule: true, default: () =>
 jest.mock("../cards/ImportHoldingsModal", () => ({ __esModule: true, default: () => null }));
 jest.mock("../cards/HoldingsTable", () => ({
   __esModule: true,
-  default: ({ onDelete }: { onDelete: (id: number) => void }) => {
+  default: ({ holdings, onDelete }: { holdings: unknown[]; onDelete: (holding: unknown) => void }) => {
     const React = jest.requireActual<typeof import("react")>("react");
     return React.createElement(
       "button",
-      { type: "button", onClick: () => onDelete(1) },
+      { type: "button", onClick: () => onDelete(holdings[0]) },
       "Delete row 1"
     );
   },
 }));
 
-import { deleteHolding } from "../../../lib/portfolioApi";
 import PortfolioDashboard from "../PortfolioDashboard";
 
-const deleteHoldingMock = deleteHolding as jest.Mock;
+const deleteHoldingMock = mockHookState.deleteHolding;
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockHookState.holdings = [mockHolding];
+  mockHookState.outdated = false;
+});
 
-it("confirms in a dialog, then deletes and updates local state", async () => {
-  deleteHoldingMock.mockResolvedValue(true);
+it("confirms in a dialog, then deletes", async () => {
+  deleteHoldingMock.mockResolvedValue(null);
   render(<PortfolioDashboard />);
   fireEvent.click(screen.getByRole("button", { name: "Delete row 1" }));
   const dialog = screen.getByRole("dialog", { name: "Delete this holding?" });
@@ -63,7 +67,6 @@ it("confirms in a dialog, then deletes and updates local state", async () => {
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete holding" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(deleteHoldingMock).toHaveBeenCalledWith(1);
-  expect(mockHookState.applyHoldingDeleted).toHaveBeenCalledWith(1);
 });
 
 it("does nothing when the dialog is cancelled", () => {
@@ -77,7 +80,7 @@ it("does nothing when the dialog is cancelled", () => {
 
 it("shows a failure inside the dialog instead of alert()", async () => {
   const alertSpy = jest.spyOn(window, "alert").mockImplementation(() => {});
-  deleteHoldingMock.mockResolvedValue(false);
+  deleteHoldingMock.mockResolvedValue("We couldn't delete this holding. Please try again.");
   render(<PortfolioDashboard />);
   fireEvent.click(screen.getByRole("button", { name: "Delete row 1" }));
   const dialog = screen.getByRole("dialog", { name: "Delete this holding?" });
@@ -85,7 +88,6 @@ it("shows a failure inside the dialog instead of alert()", async () => {
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
     "We couldn't delete this holding. Please try again."
   );
-  expect(mockHookState.applyHoldingDeleted).not.toHaveBeenCalled();
   expect(alertSpy).not.toHaveBeenCalled();
   alertSpy.mockRestore();
 });
@@ -95,4 +97,25 @@ it("renders no second heading or tagline", () => {
   expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   expect(screen.queryByText(/Track your Pok/)).toBeNull();
   expect(screen.getByRole("button", { name: /Add Holding/ })).toBeInTheDocument();
+});
+
+it("closes the question when the holding turns out to be gone", async () => {
+  // The answer got lost, and the refresh that followed no longer lists it.
+  deleteHoldingMock.mockResolvedValue("We couldn't reach Pokéfin.");
+  const { rerender } = render(<PortfolioDashboard />);
+  fireEvent.click(screen.getByRole("button", { name: "Delete row 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete holding" }));
+  await screen.findByRole("alert");
+  mockHookState.holdings = [];
+  rerender(<PortfolioDashboard />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps the page and offers a retry when a refresh failed", () => {
+  mockHookState.outdated = true;
+  render(<PortfolioDashboard />);
+  expect(screen.getByRole("alert")).toHaveTextContent("this page may be out of date");
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+  expect(mockHookState.refresh).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Delete row 1" })).toBeInTheDocument();
 });

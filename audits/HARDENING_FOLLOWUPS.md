@@ -214,12 +214,23 @@ All probes should return the expected 401/403/429/redirect results.
   route client. Portfolio reads and writes now go through /api/portfolio,
   /api/portfolio/holdings, /api/portfolio/holdings/[id] and
   /api/portfolio/import (WP05). Portfolio history now comes from GET
-  /api/portfolio/history (RPC get_portfolio_history, migration 0029, WP10);
-  the anonymous-client computation remains only as the fallback for a
-  database without 0029. Box recipes go through /api/box-recipes
+  /api/portfolio/history (RPC get_portfolio_history, migration 0029, WP10).
+  Box recipes go through /api/box-recipes
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migrations 0051_portfolio_purchase_currency and 0052_portfolio_first_day:
+  pending apply.** 0051 keeps the currency and the price a holding was bought in
+  (`purchase_currency`, `purchase_price_native`), with the names and the trigger
+  of WP36 but reading `exchange_rates`, because `fx_daily` does not exist yet.
+  Differences from WP36: `purchase_price_native` is NULL for a USD price, a
+  purchase before the first known rate (2025-07-04) uses that rate instead of
+  being refused, and `portfolio_lots` is unchanged. All conversion on the site is
+  in `app/lib/purchaseCurrency.ts`. `export_my_data()` does not return the two
+  columns yet: the next migration that redefines it must add them. 0052 lets the
+  chart's ALL range start at the first priced day. The site works before and
+  after both: until 0051, a price in CAD is refused with a message and costs in
+  CAD use today's rate, with a note.
 - **Migration 0031_user_table_write_limits: pending apply** (WP21, review
   finding F133). A signed-in user can only change their own username, cannot
   write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
@@ -285,10 +296,8 @@ All probes should return the expected 401/403/429/redirect results.
   returns_blanked 9 (4 products, 1 of them visible), summaries_missing 0,
   summaries_unexplained 0, sets_missing 0, sets_unexplained 0, volume_missing 0,
   volume_differing 0. VACUUM (ANALYZE) was run after it. In production, summaries
-  went from 472 to 76 ms and set analytics from 453 to 135 ms. Once 0029 is
-  confirmed applied and the chart works, delete `getPortfolioHistoryInBrowser`,
-  `fetchPortfolioPriceHistory`, the paging constants and the 501 fallback
-  branch in `frontend/app/lib/portfolio.ts`.
+  went from 472 to 76 ms and set analytics from 453 to 135 ms. The
+  in-browser fallback for the portfolio chart is gone since then.
 - **Open (review F080, clustered into F142): market RPCs still compute on
   read and stay executable by anon.** 0028 bounds each call's cost, which
   removes the amplification that grew with history, but nothing limits how

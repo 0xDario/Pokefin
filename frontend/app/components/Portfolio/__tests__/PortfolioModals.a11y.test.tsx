@@ -16,6 +16,7 @@ jest.mock("../hooks", () => {
         searchQuery,
         setSearchQuery,
         results: searchQuery.length >= 2 ? mockResults : [],
+        total: 2,
         loading: false,
         error: null,
         retry: jest.fn(),
@@ -23,7 +24,6 @@ jest.mock("../hooks", () => {
     },
   };
 });
-jest.mock("../../../lib/portfolioApi", () => ({ addHolding: jest.fn(), updateHolding: jest.fn() }));
 jest.mock("../../../lib/import", () => ({
   ...jest.requireActual("../../../lib/import"),
   processCollectrImport: jest.fn(),
@@ -33,7 +33,7 @@ jest.mock("../../../lib/import", () => ({
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
 import { importHoldings, processCollectrImport } from "../../../lib/import";
-import { addHolding, updateHolding } from "../../../lib/portfolioApi";
+import { USD_VIEW } from "../../../lib/purchaseCurrency";
 import AddHoldingModal from "../cards/AddHoldingModal";
 import EditHoldingModal from "../cards/EditHoldingModal";
 import ImportHoldingsModal from "../cards/ImportHoldingsModal";
@@ -61,9 +61,9 @@ describe("AddHoldingModal", () => {
 
   function renderAdd() {
     const onClose = jest.fn();
-    const onSuccess = jest.fn();
-    const view = render(<AddHoldingModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-    return { ...view, onClose, onSuccess };
+    const onAdd = jest.fn();
+    const view = render(<AddHoldingModal isOpen onClose={onClose} onAdd={onAdd} view={USD_VIEW} />);
+    return { ...view, onClose, onAdd };
   }
 
   function pick(presses: number) {
@@ -77,7 +77,7 @@ describe("AddHoldingModal", () => {
     expect(screen.getByRole("dialog", { name: "Add Holding" })).toBeInTheDocument();
     expect(combobox()).toHaveFocus();
     expect(screen.getByLabelText("Quantity")).toHaveAttribute("type", "number");
-    expect(screen.getByLabelText("Purchase Price (USD)")).toHaveAttribute("type", "number");
+    expect(screen.getByLabelText("Price Each (USD)")).toHaveAttribute("type", "number");
     expect(screen.getByLabelText("Purchase Date")).toHaveAttribute("type", "date");
     expect(screen.getByLabelText("Notes (optional)").tagName).toBe("TEXTAREA");
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
@@ -87,7 +87,7 @@ describe("AddHoldingModal", () => {
 
   it("fills in the product's price, and clears it for a product without one", () => {
     renderAdd();
-    const price = () => screen.getByLabelText("Purchase Price (USD)");
+    const price = () => screen.getByLabelText("Price Each (USD)");
     pick(1);
     expect(price()).toHaveValue(100);
     fireEvent.click(screen.getByRole("button", { name: /^Clear selected product/ }));
@@ -101,15 +101,15 @@ describe("AddHoldingModal", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Please select a product");
   });
 
-  it("closed while saving: the holding is shown, but the answer closes nothing", async () => {
+  it("closed while saving: the answer closes nothing", async () => {
     const save = deferred();
-    (addHolding as jest.Mock).mockReturnValue(save.promise);
-    const { onClose, onSuccess, unmount } = renderAdd();
+    const { onClose, onAdd, unmount } = renderAdd();
+    onAdd.mockReturnValue(save.promise);
     pick(1);
     fireEvent.click(screen.getByRole("button", { name: "Add Holding" }));
     unmount();
-    await act(async () => save.resolve({ status: "inserted", holding: { id: 5 } }));
-    expect(onSuccess).toHaveBeenCalledWith({ id: 5 });
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    await act(async () => save.resolve(null));
     expect(onClose).not.toHaveBeenCalled();
   });
 });
@@ -126,9 +126,11 @@ describe("EditHoldingModal", () => {
 
   function renderEdit() {
     const onClose = jest.fn();
-    const onSuccess = jest.fn();
-    const view = render(<EditHoldingModal holding={holding} isOpen onClose={onClose} onSuccess={onSuccess} />);
-    return { ...view, onClose, onSuccess };
+    const onSave = jest.fn();
+    const view = render(
+      <EditHoldingModal holding={holding} isOpen onClose={onClose} onSave={onSave} view={USD_VIEW} />
+    );
+    return { ...view, onClose, onSave };
   }
 
   it("is a named dialog that starts in the filled-in quantity field", () => {
@@ -137,21 +139,22 @@ describe("EditHoldingModal", () => {
     const quantity = screen.getByLabelText<HTMLInputElement>("Quantity");
     expect(quantity).toHaveFocus();
     expect(quantity.value).toBe("2");
-    expect(screen.getByLabelText<HTMLInputElement>("Purchase Price (USD)").value).toBe("12.50");
+    expect(screen.getByLabelText<HTMLInputElement>("Price Each (USD)").value).toBe("12.50");
     expect(screen.getByLabelText("Purchase Date")).toHaveValue("2026-01-02");
     expect(screen.getByLabelText("Notes (optional)")).toHaveValue("");
     escape(quantity);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("closed while saving: the change is shown, but the answer closes nothing", async () => {
+  it("closed while saving: the answer closes nothing", async () => {
     const save = deferred();
-    (updateHolding as jest.Mock).mockReturnValue(save.promise);
-    const { onClose, onSuccess, unmount } = renderEdit();
+    const { onClose, onSave, unmount } = renderEdit();
+    onSave.mockReturnValue(save.promise);
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     unmount();
-    await act(async () => save.resolve({ ok: true, holding }));
-    expect(onSuccess).toHaveBeenCalledWith(holding);
+    expect(onSave).toHaveBeenCalledWith(7, { quantity: 3 });
+    await act(async () => save.resolve(null));
     expect(onClose).not.toHaveBeenCalled();
   });
 });

@@ -78,7 +78,7 @@ test("a holding can be added with the keyboard alone", async () => {
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await waitForFocus(page, dialog.getByRole("button", { name: /^Clear selected product/ }), "the clear button");
-  assert.equal(await dialog.getByLabel("Purchase Price (USD)").inputValue(), "60.00");
+  assert.equal(await dialog.getByLabel("Price Each (CAD)").inputValue(), "82.80");
   await dialog.getByLabel("Quantity").focus();
   await page.keyboard.press("Enter");
   await visible(page.getByText("Holdings (1)"));

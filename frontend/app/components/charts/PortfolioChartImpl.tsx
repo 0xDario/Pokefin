@@ -11,8 +11,10 @@ import {
   Line,
   ComposedChart,
 } from "recharts";
-import { useCurrency } from "../../context/CurrencyContext";
-import { CURRENCY_SYMBOL, formatMoney, formatMonthDay } from "../../lib/format";
+import { formatDateOnly, formatMoney, formatMonthDay } from "../../lib/format";
+import { describeRate, rateForDay, valueOnDay, type DayRate, type MoneyView } from "../../lib/purchaseCurrency";
+import ChartHeader from "../Portfolio/shared/ChartHeader";
+import { moneyAxis } from "./moneyAxis";
 import type {
   PortfolioHistoryPoint,
   PortfolioTimeframe,
@@ -20,7 +22,9 @@ import type {
 import type { ChartTooltipProps } from "./tooltipProps";
 
 export interface PortfolioChartImplProps {
+  /** In USD. */
   data: PortfolioHistoryPoint[];
+  view: MoneyView;
   timeframe: PortfolioTimeframe;
   onTimeframeChange: (timeframe: PortfolioTimeframe) => void;
   height?: number;
@@ -37,25 +41,29 @@ export function PortfolioTooltip({
   const value = payload?.[0]?.value;
   if (!active || typeof value !== "number") return null;
   const point = payload?.[0]?.payload as
-    | { isPartial?: boolean; pricedProducts?: number; heldProducts?: number }
+    | { rate?: DayRate | null; isPartial?: boolean; pricedProducts?: number; heldProducts?: number }
     | undefined;
   return (
     <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-emerald-500">
       <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-lg font-bold">
         <span className="text-emerald-400">{formatMoney(value, currency)}</span>
-        {currency === "CAD" && (
-          <span className="text-xs text-slate-400 ml-1">at today&apos;s rate</span>
-        )}
       </p>
+      {point?.rate && <p className="text-xs text-slate-400">at {describeRate(point.rate)}</p>}
       {point?.isPartial && (
         <p className="text-xs text-amber-300 mt-1">
-          {point.pricedProducts} of {point.heldProducts} products priced —
-          not comparable to fully priced days
+          {point.pricedProducts} of {point.heldProducts} products priced,
+          so this day does not compare with the others
         </p>
       )}
     </div>
   );
+}
+
+/** A line needs two points: a day between two gaps, or the only day, is drawn as a dot. */
+function LonelyPoint({ cx, cy, payload }: { cx?: number; cy?: number; payload?: { isLonely?: boolean } }) {
+  if (!payload?.isLonely || cx == null || cy == null) return null;
+  return <circle cx={cx} cy={cy} r={4} fill="#22c55e" stroke="#fff" strokeWidth={2} />;
 }
 
 /**
@@ -65,18 +73,19 @@ export function PortfolioTooltip({
  */
 export default function PortfolioChartImpl({
   data,
+  view,
   timeframe,
   onTimeframeChange,
   height = 250,
 }: PortfolioChartImplProps) {
-  const { currency, convertPrice } = useCurrency();
-  const currencySymbol = CURRENCY_SYMBOL[currency];
-
   const chartData = useMemo(() => {
-    return data.map((point) => ({
-      date: formatMonthDay(point.date),
-      value: convertPrice(point.value),
-      timestamp: point.date,
+    // A year or more: without the year, two days would have the same name.
+    const formatDay = data.length > 365 ? formatDateOnly : formatMonthDay;
+    return data.map((point, i) => ({
+      date: formatDay(point.date),
+      value: valueOnDay(point.value, point.date, view),
+      rate: view.currency === "CAD" ? rateForDay(point.date, view) : null,
+      isLonely: (data[i - 1]?.value ?? null) === null && (data[i + 1]?.value ?? null) === null,
       pricedProducts: point.priced_products,
       heldProducts: point.held_products,
       // A day valued from only some of the holdings is not comparable to a day
@@ -90,68 +99,28 @@ export default function PortfolioChartImpl({
         point.held_products !== undefined &&
         point.priced_products < point.held_products,
     }));
-  }, [data, convertPrice]);
+  }, [data, view]);
 
   const partialDays = useMemo(
     () => chartData.filter((point) => point.isPartial).length,
     [chartData]
   );
 
-  const priceStats = useMemo(() => {
-    const values = chartData
-      .map((d) => d.value)
-      .filter((value): value is number => value !== null && value > 0);
-    if (values.length === 0) return { min: 0, max: 100 };
+  const values = useMemo(
+    () => chartData.map((d) => d.value).filter((value): value is number => value !== null),
+    [chartData]
+  );
+  const axis = useMemo(() => moneyAxis(values, view.currency), [values, view.currency]);
 
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const padding = (max - min) * 0.1;
-
-    return {
-      min: Math.max(0, min - padding),
-      max: max + padding,
-    };
-  }, [chartData]);
-
-  const timeframes: PortfolioTimeframe[] = ["7D", "1M", "3M", "6M", "1Y", "ALL"];
-
-  // A series of points that are all null is not an empty series: it plots a
-  // blank canvas against the synthetic 0-100 fallback axis, which reads as a
-  // rendering fault rather than as "nothing here could be valued". Checked
-  // separately from length so a genuine zero still charts.
-  const hasAnyValue = chartData.some((point) => point.value !== null);
-
-  if (chartData.length === 0 || !hasAnyValue) {
+  // A series of points that are all null is not an empty series: it would plot
+  // a blank canvas, which reads as a rendering fault rather than as "nothing
+  // here could be valued".
+  if (values.length === 0) {
     return (
       <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Portfolio Value
-          </h2>
-          {/* The timeframe buttons live only in this header, so omitting them
-              here strands the user: picking a range with no valuations would
-              remove the control that selects a different one, and only a
-              reload would get them back. */}
-          <div className="flex gap-1">
-            {timeframes.map((tf) => (
-              <button
-                key={tf}
-                onClick={() => onTimeframeChange(tf)}
-                className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
-                  timeframe === tf
-                    ? "bg-emerald-100 text-emerald-700"
-                    : "text-slate-500 hover:bg-slate-100"
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
-        </div>
+        <ChartHeader timeframe={timeframe} onTimeframeChange={onTimeframeChange} />
         <div className="h-48 flex items-center justify-center text-slate-500">
-          {chartData.length === 0
-            ? "No historical data available yet"
-            : "No current prices for this period"}
+          No current prices for this period
         </div>
       </div>
     );
@@ -159,26 +128,7 @@ export default function PortfolioChartImpl({
 
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <h2 className="text-lg font-semibold text-slate-900">
-          Portfolio Value
-        </h2>
-        <div className="flex gap-1">
-          {timeframes.map((tf) => (
-            <button
-              key={tf}
-              onClick={() => onTimeframeChange(tf)}
-              className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
-                timeframe === tf
-                  ? "bg-emerald-100 text-emerald-700"
-                  : "text-slate-500 hover:bg-slate-100"
-              }`}
-            >
-              {tf}
-            </button>
-          ))}
-        </div>
-      </div>
+      <ChartHeader timeframe={timeframe} onTimeframeChange={onTimeframeChange} />
 
       <ResponsiveContainer width="100%" height={height}>
         <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
@@ -206,18 +156,17 @@ export default function PortfolioChartImpl({
           />
 
           <YAxis
-            domain={[priceStats.min, priceStats.max]}
+            domain={axis.domain}
+            ticks={axis.ticks}
             tick={{ fill: "#64748b", fontSize: 11 }}
             tickLine={{ stroke: "#cbd5e1" }}
             axisLine={{ stroke: "#cbd5e1" }}
-            tickFormatter={(value) =>
-              `${currencySymbol}${value >= 1000 ? `${(value / 1000).toFixed(1)}k` : value.toFixed(0)}`
-            }
+            tickFormatter={axis.format}
             width={68}
           />
 
           <Tooltip
-            content={<PortfolioTooltip currency={currency} />}
+            content={<PortfolioTooltip currency={view.currency} />}
             cursor={{
               stroke: "#22c55e",
               strokeWidth: 1,
@@ -238,17 +187,24 @@ export default function PortfolioChartImpl({
             dataKey="value"
             stroke="#22c55e"
             strokeWidth={2.5}
-            dot={false}
+            dot={LonelyPoint}
             activeDot={{ r: 5, fill: "#22c55e", stroke: "#fff", strokeWidth: 2 }}
           />
         </ComposedChart>
       </ResponsiveContainer>
 
+      {values.length === 1 && (
+        <p className="mt-2 text-sm text-slate-600">
+          One day has a value so far. The line starts on the day you bought your first
+          holding and grows every day.
+        </p>
+      )}
+
       {partialDays > 0 && (
         <p className="mt-2 text-xs text-slate-500">
-          {partialDays} {partialDays === 1 ? "day is" : "days are"} valued from
-          only part of the portfolio — hover for the coverage. Movement across
-          those points reflects what could be priced, not a change in holdings.
+          On {partialDays} {partialDays === 1 ? "day" : "days"}, only part of the
+          portfolio had a price. A jump there comes from the missing prices, not from
+          the market. Tap or hover over a day to see how much was priced.
         </p>
       )}
     </div>

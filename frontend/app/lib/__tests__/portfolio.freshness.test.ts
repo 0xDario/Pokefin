@@ -8,31 +8,18 @@
  * describe at all.
  */
 
-jest.mock("../supabase", () => ({
-  supabase: {
-    from: jest.fn(),
-  },
-}));
+jest.mock("../supabase", () => ({ supabase: {} }));
 
 jest.mock("../clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
   fetchNewestPricedAtClient: jest.fn(),
 }));
 
-jest.mock("../logger", () => ({
-  logCaughtError: jest.fn(),
-  logSupabaseError: jest.fn(),
-}));
+jest.mock("../logger", () => ({ logCaughtError: jest.fn() }));
 
-import { supabase } from "../supabase";
-import { logSupabaseError } from "../logger";
-import {
-  calculatePortfolioSummary,
-  getPortfolioHistoryInBrowser,
-} from "../portfolio";
+import { calculatePortfolioSummary } from "../portfolio";
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
 
-const fromMock = supabase.from as jest.Mock;
 function makeHolding(
   overrides: Partial<{
     id: number;
@@ -73,52 +60,6 @@ function makeHolding(
     },
   } as HoldingWithProduct;
 }
-
-/** UTC date key `offset` days from today, matching the chart's date series. */
-function dateKeyDaysAgo(offset: number): string {
-  const now = new Date();
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - offset)
-  )
-    .toISOString()
-    .split("T")[0];
-}
-
-/**
- * Serve price-history rows through the paged call shape the loader uses.
- * `.range(from, to)` slices, so a test can hand over more than one page and
- * check that every page is stitched back together.
- */
-function mockPriceHistoryRows(
-  rows: Array<{ product_id: number; usd_price: number; recorded_at: string }>
-) {
-  fromMock.mockImplementation((table: string) => {
-    if (table !== "product_price_history") {
-      throw new Error(`unexpected table in this test: ${table}`);
-    }
-    return {
-      select: () => ({
-        in: () => ({
-          gte: () => ({
-            order: () => ({
-              order: () => ({
-                range: (from: number, to: number) =>
-                  Promise.resolve({
-                    data: rows.slice(from, to + 1),
-                    error: null,
-                  }),
-              }),
-            }),
-          }),
-        }),
-      }),
-    };
-  });
-}
-
-beforeEach(() => {
-  jest.clearAllMocks();
-});
 
 describe("calculatePortfolioSummary with a partially priced portfolio", () => {
   it("values the priced holdings and counts the rest instead of blanking everything", () => {
@@ -164,119 +105,5 @@ describe("calculatePortfolioSummary with a partially priced portfolio", () => {
     expect(result.total_gain_loss).toBeNull();
     expect(result.total_gain_loss_percent).toBeNull();
     expect(result.unpriced_holdings_count).toBe(2);
-  });
-});
-
-describe("getPortfolioHistoryInBrowser coverage", () => {
-  it("charts the priced holdings on a day when another has no price yet", async () => {
-    const holdings = [
-      makeHolding({ id: 1, product_id: 1, quantity: 2 }),
-      makeHolding({ id: 2, product_id: 2, quantity: 1 }),
-    ];
-
-    // Product 1 is priced daily; product 2 has no history at all, the shape of
-    // a holding bought before the scraper started tracking it.
-    // Oldest first, as the real query orders them.
-    mockPriceHistoryRows(
-      [4, 3, 2, 1, 0].map((offset) => ({
-        product_id: 1,
-        usd_price: 10,
-        recorded_at: `${dateKeyDaysAgo(offset)}T09:00:00`,
-      }))
-    );
-
-    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
-
-    expect(history.length).toBeGreaterThan(0);
-    for (const point of history) {
-      expect(point.value).toBe(20);
-      expect(point.priced_products).toBe(1);
-      expect(point.held_products).toBe(2);
-    }
-  });
-
-  it("pages past the 1000-row response cap to reach the newest history", async () => {
-    // PostgREST returns at most 1000 rows per request and this query is
-    // ordered oldest-first, so a single page stops well short of today: 23
-    // held products over a 1Y chart is ~8,200 rows. Everything after the cut
-    // would fail the freshness check and the recent chart would read as
-    // unpriced. Here the newest row sits past the first page boundary.
-    const holdings = [makeHolding({ id: 1, product_id: 1, quantity: 2 })];
-
-    const filler = Array.from({ length: 1200 }, () => ({
-      product_id: 999,
-      usd_price: 1,
-      recorded_at: `${dateKeyDaysAgo(300)}T09:00:00`,
-    }));
-    const recent = [4, 3, 2, 1, 0].map((offset) => ({
-      product_id: 1,
-      usd_price: 10,
-      recorded_at: `${dateKeyDaysAgo(offset)}T09:00:00`,
-    }));
-    mockPriceHistoryRows([...filler, ...recent]);
-
-    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
-
-    expect(history.length).toBeGreaterThan(0);
-    for (const point of history) {
-      expect(point.value).toBe(20);
-      expect(point.priced_products).toBe(1);
-    }
-  });
-
-  it("returns null for a day on which nothing could be priced", async () => {
-    const holdings = [makeHolding({ id: 1, product_id: 1, quantity: 2 })];
-
-    // A price far past the staleness tolerance is not a current price.
-    mockPriceHistoryRows([
-      {
-        product_id: 1,
-        usd_price: 10,
-        recorded_at: `${dateKeyDaysAgo(400)}T09:00:00`,
-      },
-    ]);
-
-    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
-
-    expect(history.length).toBeGreaterThan(0);
-    for (const point of history) {
-      expect(point.value).toBeNull();
-      expect(point.priced_products).toBe(0);
-      expect(point.held_products).toBe(1);
-    }
-  });
-});
-
-describe("getPortfolioHistoryInBrowser date series (F111)", () => {
-  afterEach(() => jest.useRealTimers());
-
-  async function datesAt(now: string) {
-    jest.useFakeTimers({ now: new Date(now), doNotFake: ["nextTick", "queueMicrotask"] });
-    mockPriceHistoryRows([]);
-    return (await getPortfolioHistoryInBrowser(1, 7, [makeHolding({ product_id: 1 })])).map((p) => p.date);
-  }
-
-  // The DST cases only tell old and new code apart in a zone west of UTC;
-  // jest.config.js runs every test in America/Toronto.
-  it.each([
-    ["on an ordinary evening", "2026-09-26T00:30:00Z", "2026-09-19", "2026-09-26"],
-    ["across the November DST change", "2026-11-04T00:30:00Z", "2026-10-28", "2026-11-04"],
-    ["across the March DST change", "2027-03-15T23:30:00Z", "2027-03-08", "2027-03-15"],
-  ])("is contiguous UTC days %s", async (_label, now, first, last) => {
-    const dates = await datesAt(now);
-    expect(dates).toHaveLength(8);
-    expect(dates[0]).toBe(first);
-    expect(dates.at(-1)).toBe(last);
-    for (let i = 1; i < dates.length; i++) {
-      expect(Date.parse(dates[i]) - Date.parse(dates[i - 1])).toBe(86_400_000);
-    }
-  });
-
-  it("returns nothing, silently, when already aborted", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    expect(await getPortfolioHistoryInBrowser(1, 7, [makeHolding()], controller.signal)).toEqual([]);
-    expect(fromMock).not.toHaveBeenCalled();
-    expect(logSupabaseError).not.toHaveBeenCalled();
   });
 });
