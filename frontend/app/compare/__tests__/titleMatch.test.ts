@@ -8,6 +8,8 @@ it.each([
   ["Pokémon TCG: Scarlet & Violet - Destined Rivals Booster Display Box (36 Packs)", 3],
   ["SV10 Destined Rivals Booster Box - English - Factory Sealed", 3],
   ["Destined Rivals (Booster Bundle)", 2],
+  ["Destined Rivals ETB Elite Trainer Box with 9 Booster Packs", 1],
+  ["Pokemon Center ETB - Destined Rivals Elite Trainer Box", 5],
   ["DRI Destined Rivals ETB", 1],
   ["Destined Rivals Elite Trainer Box (Pokemon Center Exclusive)", 5],
   ["Prismatic Evolutions PC ETB", 8],
@@ -36,9 +38,12 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals Booster Box Case (6 boxes)", 3, /case or several units/],
   ["Destined Rivals Booster Box x2", 3, /case or several units/],
   ["Destined Rivals Booster Bundle Display", 2, /case or several units/],
+  ["Destined Rivals ETB + Pokemon Center ETB", null, /names more than one product/],
+  ["Destined Rivals Booster Box & Destined Rivals Booster Box", null, /names more than one product/],
+  ["Destined Rivals 3-Pack Blister Kangaskhan plus Booster Pack", null, /names more than one product/],
   ["Japanese Black Bolt Booster Box", null, /another language/],
   ["Destined Rivals ETB (damaged)", 1, /also says "damaged"/],
-  ["Destined Rivals Booster Box and Elite Trainer Box", 1, /also says/],
+  ["Destined Rivals Booster Box and Elite Trainer Box", null, /names more than one product/],
   // The version matters.
   ["Paradox Rift Elite Trainer Box", null, /several versions/],
   ["Mega Evolution Elite Trainer Box", 26, /does not say "Mega Lucario"/],
@@ -56,9 +61,13 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
 ])("does not claim to be sure of %p", (title, suggestion, reason) => {
   const result = match(title);
   // A guess to confirm, unless the title names nothing we track.
-  expect(result.kind).toBe(/several|says|exactly|does not say/.test(result.reason) ? "doubtful" : "none");
+  expect(result.kind).toBe(/several|more than one|says|exactly|does not say/.test(result.reason) ? "doubtful" : "none");
   expect(result.product?.id ?? null).toBe(suggestion);
   expect(result.reason).toMatch(reason);
+});
+
+it("offers each product a title names together", () => {
+  expect(match("Destined Rivals ETB + Pokemon Center ETB").candidates.map((p) => p.id)).toEqual([1, 5]);
 });
 
 it("offers the versions to choose from", () => {

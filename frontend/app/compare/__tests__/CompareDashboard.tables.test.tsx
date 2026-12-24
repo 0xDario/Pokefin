@@ -223,6 +223,13 @@ describe("rows that are not compared", () => {
     expect(screen.getByRole("tab", { name: "Not compared (5)" })).toBeInTheDocument();
   });
 
+  it("leaves out one of two rows that look the same, not both", async () => {
+    await upload([HEADER, "a,Same box,SKU-A,160,120", "a,Same box,SKU-A,150,120"].join("\n"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Change the product for Same box" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    expect(screen.getByRole("status")).toHaveTextContent("We read 2 product rows: 1 compared, 1 left out by you.");
+  });
+
   it("can leave a row out", async () => {
     await upload(MIXED);
     fireEvent.click(screen.getByRole("button", { name: "Change the product for Alpha" }));

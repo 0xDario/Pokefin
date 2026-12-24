@@ -65,6 +65,9 @@ const LANGUAGES = new Set(
 
 const SEVERAL = new Set("case cases lot lots bulk wholesale dozen half pair display".split(" "));
 
+// "Booster Box + ETB". Not "with": "ETB with 9 booster packs" is one ETB.
+const JOINERS = /[+&]|\band\b|\bplus\b/i;
+
 const PLURALS: Record<string, string> = {
   boxes: "box", packs: "pack", boosters: "booster", bundles: "bundle", collections: "collection",
   displays: "display", blisters: "blister", etbs: "etb", upcs: "upc", centre: "center", cards: "card", ct: "pack",
@@ -181,25 +184,37 @@ export function createTitleMatcher(
     return { found: byEra.length > 0 ? byEra : named, spans };
   }
 
+  /** The product type the words name, and where. */
+  function findType(words: string[]): { name: string; spans: Span[] } | null {
+    let name: string | null = null;
+    const spans: Span[] = [];
+    for (const phrase of phrases) {
+      const span = findPhrase(words, phrase.words);
+      if (!span) continue;
+      name = phrase.typeName;
+      spans.push(span);
+      break;
+    }
+    const pokemonCenter =
+      findPhrase(words, ["pokemon", "center"]) ?? findPhrase(words, ["pc"]) ?? findPhrase(words, ["pcetb"]);
+    if (pokemonCenter && (name === "etb" || words.includes("pcetb"))) {
+      name = "pokemon_center_etb";
+      spans.push(pokemonCenter);
+    }
+    return name === null ? null : { name, spans };
+  }
+
   return function matchTitle(title: string): TitleMatch {
     const words = simplify(toTokens(title));
     const used = new Array<boolean>(words.length).fill(false);
     const mark = (span: Span) => used.fill(true, span.start, span.end);
 
-    let typeName: string | null = null;
-    for (const phrase of phrases) {
-      const span = findPhrase(words, phrase.words);
-      if (!span) continue;
-      typeName = phrase.typeName;
-      mark(span);
-      break;
-    }
-    const pokemonCenter =
-      findPhrase(words, ["pokemon", "center"]) ?? findPhrase(words, ["pc"]) ?? findPhrase(words, ["pcetb"]);
-    if (pokemonCenter && (typeName === "etb" || words.includes("pcetb"))) {
-      typeName = "pokemon_center_etb";
-      mark(pokemonCenter);
-    }
+    const type = findType(words);
+    type?.spans.forEach(mark);
+    const typeName = type?.name ?? null;
+    // The words alone hide a second product: those of an ETB also explain "ETB + ETB".
+    const parts = title.split(JOINERS).flatMap((part) => findType(simplify(toTokens(part)))?.name ?? []);
+    const combined = parts.length > 1;
     const count = words.findIndex(
       (word, i) =>
         !used[i] &&
@@ -218,9 +233,11 @@ export function createTitleMatcher(
     const language = left.find((word) => LANGUAGES.has(word));
     const warning = language
       ? "the title names another language and we only track English products"
-      : several
-        ? "the title reads like a case or several units and our price is for one"
-        : null;
+      : combined
+        ? "the title names more than one product and our price is for one"
+        : several
+          ? "the title reads like a case or several units and our price is for one"
+          : null;
     const says = {
       warning,
       typeName,
@@ -251,6 +268,13 @@ export function createTitleMatcher(
         "The title does not name a sealed product we track, such as Booster Box or ETB.",
         found.length === 1 ? found[0].products : []
       );
+    }
+
+    if (combined) {
+      const named = found
+        .flatMap((set) => set.products)
+        .filter((product) => parts.includes(product.product_types?.name ?? ""));
+      return answer("The title names more than one product. Our price is for one.", null, named);
     }
 
     const ofType = products.filter((p) => p.product_types?.name === typeName);

@@ -12,6 +12,11 @@ import { parseCsv } from "../lib/csv";
 export type ShopifyRow = {
   /** Row number as a spreadsheet shows it (the header is row 1). Unique. */
   line: number;
+  /**
+   * The same row in a corrected file, whatever its price says. Rows that look
+   * alike are told apart by their order, as long as their number is unchanged.
+   */
+  key: string;
   sku: string;
   /** Title plus option values: "Destined Rivals (Booster Box)". */
   title: string;
@@ -89,6 +94,26 @@ function detectDelimiter(text: string): string {
   return DELIMITERS.reduce((best, next) => (score(next) > score(best) ? next : best));
 }
 
+/**
+ * "2 of 3" on the keys of rows that share one, so a decision about one never
+ * touches the others. With the total in it, removing one of them from the file
+ * forgets their decisions instead of moving them to the wrong row.
+ */
+function numberLookalikes(rows: ShopifyRow[]): void {
+  const groups = new Map<string, ShopifyRow[]>();
+  for (const row of rows) {
+    const group = groups.get(row.key);
+    if (group) group.push(row);
+    else groups.set(row.key, [row]);
+  }
+  for (const group of groups.values()) {
+    if (group.length === 1) continue;
+    group.forEach((row, i) => {
+      row.key += `\n${i + 1} of ${group.length}`;
+    });
+  }
+}
+
 /** Every product row of a Shopify export, in file order. */
 export function parseShopifyCsv(text: string): ParsedShopifyCsv {
   const fail = (error: string): ParsedShopifyCsv => ({ rows: [], pictureRows: 0, error });
@@ -136,10 +161,12 @@ export function parseShopifyCsv(text: string): ParsedShopifyCsv {
     const price = parseAmount(rawPrice);
     const cost = parseAmount(rawCost);
     const name = lastTitle || sku || handle;
+    const title = options.length > 0 ? `${name} (${options.join(", ")})` : name;
     rows.push({
       line: index + 2,
+      key: `${handle}\n${sku}\n${title}`.toLowerCase(),
       sku,
-      title: options.length > 0 ? `${name} (${options.join(", ")})` : name,
+      title,
       shopifyPrice: price,
       shopifyCost: cost,
       ...(price === null && rawPrice ? { unreadablePrice: rawPrice } : {}),
@@ -148,6 +175,7 @@ export function parseShopifyCsv(text: string): ParsedShopifyCsv {
   });
 
   if (rows.length === 0) return fail("The file has the right columns but no products in it.");
+  numberLookalikes(rows);
   return { rows, pictureRows };
 }
 

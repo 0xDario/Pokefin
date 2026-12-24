@@ -5,7 +5,6 @@ import {
   createRowMatcher,
   filterComparisonRows,
   getPriceStatus,
-  pickKey,
   summarizeComparison,
   type ComparisonRow,
   type Picks,
@@ -19,7 +18,7 @@ const TODAY = Date.UTC(2026, 8, 28);
 let line = 1;
 function shopify(sku: string, price: number | null, cost: number | null, title = sku): ShopifyRow {
   line += 1;
-  return { line, sku, title, shopifyPrice: price, shopifyCost: cost };
+  return { line, key: `${line}`, sku, title, shopifyPrice: price, shopifyCost: cost };
 }
 
 function market(sku: string, usd_price: number | null, release_date: string | null = null): MarketProduct {
@@ -95,12 +94,12 @@ describe("matching", () => {
   it("follows the seller's pick, and leaves a row out on request", () => {
     const row = shopify("X", 700, 500, "Paradox Rift ETB");
     expect(match(row).status).toBe("check");
-    expect(match(row, { [pickKey(row)]: 13 })).toMatchObject({
+    expect(match(row, { [row.key]: 13 })).toMatchObject({
       status: "compared",
       matchedBy: "you",
       productName: "Paradox Rift Elite Trainer Box (Iron Valiant)",
     });
-    expect(match(row, { [pickKey(row)]: null })).toMatchObject({ status: "leftOut", product: null });
+    expect(match(row, { [row.key]: null })).toMatchObject({ status: "leftOut", product: null });
   });
 
   it("gives every row one status and a reason", () => {

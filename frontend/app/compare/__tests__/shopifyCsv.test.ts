@@ -21,8 +21,8 @@ describe("parseShopifyCsv", () => {
     );
     expect(error).toBeUndefined();
     expect(rows).toEqual([
-      { line: 2, sku: "SV151-BB", title: "Scarlet & Violet, 151 Booster Bundle", shopifyPrice: 59.99, shopifyCost: 41.5 },
-      { line: 3, sku: "PE-ETB", title: "PE-ETB", shopifyPrice: 89.99, shopifyCost: null },
+      { line: 2, key: "box\nsv151-bb\nscarlet & violet, 151 booster bundle", sku: "SV151-BB", title: "Scarlet & Violet, 151 Booster Bundle", shopifyPrice: 59.99, shopifyCost: 41.5 },
+      { line: 3, key: "etb\npe-etb\npe-etb", sku: "PE-ETB", title: "PE-ETB", shopifyPrice: 89.99, shopifyCost: null },
     ]);
   });
 
@@ -39,6 +39,17 @@ describe("parseShopifyCsv", () => {
     ]);
     expect(rows[1]).toMatchObject({ unreadablePrice: "abc", unreadableCost: "five" });
     expect(rows[4].unreadablePrice).toBeUndefined();
+  });
+
+  it("gives rows that look alike a key each, which a corrected price does not change", () => {
+    const keys = (body: string) => parseShopifyCsv(`${HEADER}\n${body}`).rows.map((row) => row.key);
+    const before = keys("a,ETB,S,250,200\na,ETB,S,240,190\nb,Box,T,9,");
+    expect(new Set(before).size).toBe(3);
+    expect(keys("a,ETB,S,251,200\na,ETB,S,245,190\nb,Box,T,10,")).toEqual(before);
+    // One of the two is gone, and nothing says which.
+    const [alone, box] = keys("a,ETB,S,240,190\nb,Box,T,9,");
+    expect(before).not.toContain(alone);
+    expect(box).toBe(before[2]);
   });
 
   it("gives later variants the product's title with their option, and counts picture rows", () => {

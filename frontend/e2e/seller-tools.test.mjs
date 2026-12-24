@@ -90,3 +90,16 @@ test("the SKU list opens in a spreadsheet and matches on its own", async () => {
   await upload(page, "own.csv", Buffer.from(["Variant SKU,Variant Price", ...skus.map((s) => `${s},10`)].join("\n")));
   await visible(page.getByText("We read 5 product rows: 5 compared."));
 });
+
+test("on a phone the prices are a sideways swipe away, and the page says so", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.goto("/compare");
+  await upload(page, "boutique.csv", SHOP);
+  await visible(page.getByText("Swipe the table sideways to see every column."));
+  const status = page.getByRole("columnheader", { name: "Status" });
+  await status.scrollIntoViewIfNeeded();
+  const box = await status.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
+  // The table moves, not the page.
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+});

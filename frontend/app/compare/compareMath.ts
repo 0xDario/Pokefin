@@ -29,7 +29,7 @@ export type RowStatus = "compared" | "check" | "noMarketPrice" | "noStorePrice" 
 /** How the row's product was found. */
 export type MatchedBy = "SKU" | "title" | "you";
 
-/** The seller's own decisions: pickKey(row) to a product id, or null for "leave it out". */
+/** The seller's own decisions: ShopifyRow.key to a product id, or null for "leave it out". */
 export type Picks = Readonly<Record<string, number | null>>;
 
 export type RowMatch = {
@@ -87,9 +87,6 @@ export function calculateMargin(price: number | null, cost: number | null): numb
   return ((price - cost) / price) * 100;
 }
 
-/** The same product in a corrected file keeps the seller's pick. */
-export const pickKey = (row: ShopifyRow): string => `${row.sku}\n${row.title}`.toLowerCase();
-
 const skuKey = (sku: string) => sku.trim().toLowerCase();
 
 /**
@@ -137,7 +134,7 @@ export function createRowMatcher(
         match = matchAutomatically(row);
         automatic.set(row, match);
       }
-      const pick = picks[pickKey(row)];
+      const pick = picks[row.key];
       if (pick === null) {
         return { ...match, status: "leftOut", product: null, matchedBy: null, reason: "You left this row out." };
       }

@@ -14,7 +14,6 @@ import {
   buildComparisonRows,
   createRowMatcher,
   filterComparisonRows,
-  pickKey,
   summarizeComparison,
   type ComparisonRow,
 } from "./compareMath";
@@ -53,7 +52,7 @@ const sortShopifyMargin = (sort: SortState<ShopifyMarginSortKey>) => setSort("sh
 const sortMarketMargin = (sort: SortState<MarketMarginSortKey>) => setSort("marketMargin", sort);
 const sortNotCompared = (sort: SortState<NotComparedSortKey>) => setSort("notCompared", sort);
 const acceptSuggestion = (row: ComparisonRow) => {
-  if (row.product) setPicks({ [pickKey(row.row)]: row.product.id });
+  if (row.product) setPicks({ [row.row.key]: row.product.id });
 };
 
 type CompareDashboardProps = {
@@ -347,12 +346,18 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
               <button
                 type="button"
                 onClick={() =>
-                  setPicks(Object.fromEntries(suggestions.map((row) => [pickKey(row.row), row.product!.id])))
+                  setPicks(Object.fromEntries(suggestions.map((row) => [row.row.key, row.product!.id])))
                 }
                 className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400"
               >
                 Say yes to all {formatInteger(suggestions.length)} suggestions
               </button>
+            )}
+            {/* The columns end at the edge of a phone as if there were no more. */}
+            {visibleRows.length > 0 && (
+              <p className="mt-3 text-xs font-medium text-slate-600 md:hidden">
+                Swipe the table sideways to see every column.
+              </p>
             )}
             <div
               aria-busy={isFiltering}
@@ -422,9 +427,9 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
           key={chosenRow.line}
           row={chosenRow}
           products={market.products ?? NO_PRODUCTS}
-          picked={picks[pickKey(chosenRow.row)] !== undefined}
+          picked={picks[chosenRow.row.key] !== undefined}
           onPick={(choice) => {
-            setPicks({ [pickKey(chosenRow.row)]: choice });
+            setPicks({ [chosenRow.row.key]: choice });
             setChoosing(null);
           }}
           onClose={() => setChoosing(null)}
