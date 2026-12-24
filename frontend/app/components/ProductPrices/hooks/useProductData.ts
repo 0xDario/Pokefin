@@ -5,6 +5,7 @@ import { fetchMarketProductsClient, fetchProductHistoryClient } from "../../../l
 import { getDaysForTimeframe } from "../../../lib/marketData";
 import { logCaughtError } from "../../../lib/logger";
 import { Product, PriceHistoryEntry, ChartTimeframe } from "../types";
+import { createHistoryLoadingStore } from "./historyLoadingStore";
 
 type UseProductDataOptions = {
   initialProducts?: Product[];
@@ -31,7 +32,10 @@ export function useProductData(options: UseProductDataOptions = {}) {
   const [fetchingProducts, setFetchingProducts] = useState(
     initialProducts.length === 0
   );
-  const [loadingProductIds, setLoadingProductIds] = useState<number[]>([]);
+  // Stable for the hook's lifetime (lazy useState initialiser). Loading flags
+  // live here, outside React state, so a card starting or finishing its load
+  // does not re-render the component that owns this hook (F070).
+  const [historyLoadingStore] = useState(createHistoryLoadingStore);
 
   // Callers frequently build `initialProducts` inline (an `initialProducts = []`
   // prop default, a `.filter(...)` in a parent render), which changes the array
@@ -114,9 +118,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
         return pending;
       }
 
-      setLoadingProductIds((prev) =>
-        prev.includes(productId) ? prev : [...prev, productId]
-      );
+      historyLoadingStore.start(productId);
 
       const request = (async () => {
         try {
@@ -160,11 +162,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
             }
           }
           if (!stillLoading) {
-            setLoadingProductIds((prev) =>
-              prev.includes(productId)
-                ? prev.filter((id) => id !== productId)
-                : prev
-            );
+            historyLoadingStore.finish(productId);
           }
         }
       })();
@@ -172,14 +170,14 @@ export function useProductData(options: UseProductDataOptions = {}) {
       inFlightRef.current.set(inFlightKey, request);
       return request;
     },
-    []
+    [historyLoadingStore]
   );
 
   return {
     products,
     priceHistory,
     loading,
-    loadingProductIds,
+    historyLoadingStore,
     ensureHistoryLoaded,
   };
 }

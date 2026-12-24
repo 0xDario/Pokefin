@@ -153,3 +153,107 @@ test("the home page search opens the filtered catalog", async () => {
   assert.equal(await search.inputValue(), "evolving");
   assert.deepEqual(hydrationErrors(), []);
 });
+
+/** Records price-history requests and whether the chart library was downloaded. */
+function watchCharts(page) {
+  const seen = { history: [], library: 0 };
+  page.on("request", (r) => r.url().includes("/rest/v1/product_price_history") && seen.history.push(r.url()));
+  page.on("response", async (r) => {
+    if (!new URL(r.url()).pathname.endsWith(".js")) return;
+    if ((await r.text().catch(() => "")).includes("recharts-surface")) seen.library += 1;
+  });
+  return seen;
+}
+
+/** The card's price line is drawn. Attached, not visible: these prices never move, and a flat line has no height. */
+const lineDrawn = (scope) => scope.locator("polyline").waitFor({ state: "attached" });
+
+const card = (page, id) => page.locator(".pf-card-grid > *").filter({ has: page.locator(`a[href="/product/${id}"]`) });
+
+test("price lines load in one request, and only an opened chart loads the chart library", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 1600 } });
+  const seen = watchCharts(page);
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  // All six cards are near the viewport, and one 3M request holds ten.
+  for (const id of [1, 2, 3, 4, 5, 6]) await lineDrawn(card(page, id));
+  assert.equal(seen.history.length, 1, seen.history.join("\n"));
+  assert.equal(seen.library, 0);
+
+  await card(page, 1).getByRole("button", { name: "Show full chart" }).click();
+  await visible(card(page, 1).locator(".recharts-surface").first());
+  assert.equal(seen.library, 1);
+});
+
+for (const view of ["grouped", "flat"]) {
+  test(`${view} cards keep their height when their history arrives`, async () => {
+    const page = await app.newPage();
+    let release;
+    const held = new Promise((r) => (release = r));
+    await page.route("**/rest/v1/product_price_history*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/prices?view=${view}`);
+    const heights = () => page.locator(".pf-card-grid > *").evaluateAll((all) => all.map((e) => e.offsetHeight));
+    await visible(card(page, 1).getByRole("button", { name: "Loading chart..." }));
+    const before = await heights();
+    release();
+    await lineDrawn(card(page, 1));
+    await visible(card(page, 1).getByRole("button", { name: "Show full chart" }));
+    assert.deepEqual(await heights(), before);
+  });
+}
+
+test("a card off screen loads its history when it is scrolled to, at the timeframe picked before", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 500 } });
+  const seen = watchCharts(page);
+  await page.goto("/prices?view=flat", { waitUntil: "networkidle" });
+  const last = page.locator(".pf-card-grid > *").last();
+  assert.equal(await last.evaluate((e) => getComputedStyle(e).contentVisibility), "auto");
+  assert.equal(await last.locator("polyline").count(), 0);
+
+  await page.getByRole("button", { name: "Filters" }).click();
+  await page.getByRole("radio", { name: "1Y" }).click();
+  await page.waitForLoadState("networkidle");
+  const lastId = (await last.locator("a").first().getAttribute("href")).split("/").at(-1);
+  const asksFor = (id) => seen.history.filter((url) => /product_id=in\.\(([^)]*)\)/.exec(decodeURIComponent(url))[1].split(",").includes(id));
+  assert.deepEqual(asksFor(lastId), []);
+
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await last.scrollIntoViewIfNeeded();
+  await lineDrawn(last);
+  const asked = asksFor(lastId);
+  assert.equal(asked.length, 1);
+  const since = new Date(/recorded_at=gte\.([\d-]+)/.exec(asked[0])[1]);
+  assert.ok(Date.now() - since > 360 * 86_400_000, `asked for one year, not ${asked[0]}`);
+});
+
+test("on a phone, the closed filters cannot be reached with the keyboard", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  const trigger = page.getByRole("button", { name: "Filters" });
+  const search = page.getByPlaceholder(/^Search by name/);
+  const inFilters = () => page.evaluate(() => {
+    const id = document.querySelector("button[aria-controls]").getAttribute("aria-controls");
+    return document.getElementById(id).contains(document.activeElement);
+  });
+
+  await trigger.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await inFilters(), false);
+
+  await trigger.click();
+  await visible(search);
+  await trigger.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await inFilters(), true);
+
+  await page.getByRole("button", { name: "Done" }).click();
+  await search.waitFor({ state: "hidden" });
+  assert.equal(await trigger.evaluate((e) => e === document.activeElement), true);
+
+  // From md up there is no trigger and the filters are always there.
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await visible(search);
+  await trigger.waitFor({ state: "hidden" });
+});

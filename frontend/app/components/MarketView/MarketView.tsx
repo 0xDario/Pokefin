@@ -42,6 +42,7 @@ const PriceChart = dynamic(
 import CardRinkPromo from "../CardRinkPromo";
 import StickyHeaderTable from "../StickyHeaderTable";
 import MiniSparkline from "./MiniSparkline";
+import { useLoadingProductIds } from "../ProductPrices/hooks/historyLoadingStore";
 import {
   getCagrPercent,
   getMaxDrawdownPercent,
@@ -200,9 +201,10 @@ export default function MarketView({
     products,
     priceHistory,
     loading,
-    loadingProductIds,
+    historyLoadingStore,
     ensureHistoryLoaded,
   } = useProductData({ initialProducts });
+  const loadingProductIds = useLoadingProductIds(historyLoadingStore);
   const {
     selectedCurrency,
     exchangeRate,
@@ -528,11 +530,7 @@ export default function MarketView({
                   <td className="px-3 py-4">
                     <div className="flex justify-end">
                       {history && history.length > 1 ? (
-                        <MiniSparkline
-                          history={history}
-                          currency={selectedCurrency}
-                          exchangeRate={exchangeRate}
-                        />
+                        <MiniSparkline history={history} />
                       ) : loadingProductIds.includes(product.id) ? (
                         <span className="text-xs text-slate-400">Loading...</span>
                       ) : (

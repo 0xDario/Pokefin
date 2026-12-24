@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import ProductImage from "../shared/ProductImage";
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
@@ -10,6 +10,7 @@ import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
+import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
 import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 
@@ -19,7 +20,12 @@ interface ProductCardProps {
   showSetAsPrimary?: boolean;
   chartTimeframe: ChartTimeframe;
   history?: PriceHistoryEntry[];
-  historyLoading?: boolean;
+  /**
+   * Per-product loading flags from useProductData. The card subscribes to its
+   * own id, so another card's load never re-renders this one. Omitted (tests,
+   * static callers) means "never loading".
+   */
+  historyLoadingStore?: HistoryLoadingStore;
   /**
    * Trailing 30-day units sold, resolved by the parent so this memo()'d card
    * stays a pure function of its props. null means "no data" (chip hidden).
@@ -71,13 +77,49 @@ function StalePriceNote({ product }: { product: Product }) {
   );
 }
 
+// Always rendered so the card never grows when history arrives (F071):
+// invisible (the box is kept) and disabled until there is something to show,
+// visible and disabled with a label while this card's history is loading.
+function FullChartToggle({
+  hasHistory,
+  loading,
+  open,
+  onToggle,
+}: {
+  hasHistory: boolean;
+  loading: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const label = hasHistory
+    ? open
+      ? "Hide chart"
+      : "Show full chart"
+    : loading
+      ? "Loading chart..."
+      : "Show full chart";
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      disabled={!hasHistory}
+      className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors enabled:hover:bg-slate-50 enabled:hover:border-slate-300 disabled:cursor-default disabled:text-slate-400 ${
+        hasHistory || loading ? "" : "invisible"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 const ProductCard = memo(function ProductCard({
   product,
   viewMode,
   showSetAsPrimary = false,
   chartTimeframe,
   history,
-  historyLoading = false,
+  historyLoadingStore,
   unitsSold30d = null,
   selectedCurrency,
   exchangeRate,
@@ -86,7 +128,14 @@ const ProductCard = memo(function ProductCard({
 }: ProductCardProps) {
   const [showFullChart, setShowFullChart] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const hasTriggeredLoad = useRef(false);
+  // Latest timeframe for the observer callback, so the observer is created
+  // once per card instead of being rebuilt on every timeframe change (F015).
+  const chartTimeframeRef = useRef(chartTimeframe);
+  // Whether the card is within 200px of the viewport right now. Not latched:
+  // a timeframe change refetches only cards near the viewport; the rest
+  // refetch when they next scroll in (F070).
+  const isNearViewportRef = useRef(false);
+  const historyLoading = useIsHistoryLoading(historyLoadingStore, product.id);
 
   const setName = product.sets?.name || "Unknown Set";
   const productType = product.product_types?.label || product.product_types?.name || "Unknown Type";
@@ -97,31 +146,35 @@ const ProductCard = memo(function ProductCard({
 
   const accentClass = getAccentClass(product.returns?.["1M"]);
 
-  // Auto-load history when card scrolls into viewport
-  const handleIntersection = useCallback(
-    (entries: IntersectionObserverEntry[]) => {
-      if (entries[0]?.isIntersecting && !hasTriggeredLoad.current) {
-        hasTriggeredLoad.current = true;
-        onLoadChart(product.id, chartTimeframe);
-      }
-    },
-    [product.id, chartTimeframe, onLoadChart]
-  );
-
+  // Load history when the card comes near the viewport. Re-entering the
+  // viewport calls again on purpose: after a timeframe change, off-screen
+  // cards pick up the new range here. When the range is already loaded,
+  // ensureHistoryLoaded returns the cache with no request and no state update.
   useEffect(() => {
     const node = cardRef.current;
     if (!node) return;
 
-    const observer = new IntersectionObserver(handleIntersection, {
-      rootMargin: "200px 0px",
-    });
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        isNearViewportRef.current = entry.isIntersecting;
+        if (entry.isIntersecting) {
+          onLoadChart(product.id, chartTimeframeRef.current);
+        }
+      },
+      { rootMargin: "200px 0px" }
+    );
     observer.observe(node);
 
     return () => observer.disconnect();
-  }, [handleIntersection]);
+  }, [product.id, onLoadChart]);
 
+  // Timeframe change: refetch only if the user can currently see this card.
+  // The old code refetched every card ever seen, up to ~306 at once (F070).
   useEffect(() => {
-    if (hasTriggeredLoad.current) {
+    chartTimeframeRef.current = chartTimeframe;
+    if (isNearViewportRef.current) {
       onLoadChart(product.id, chartTimeframe);
     }
   }, [chartTimeframe, product.id, onLoadChart]);
@@ -132,8 +185,10 @@ const ProductCard = memo(function ProductCard({
     }
   }, [showFullChart, product.id, chartTimeframe, onLoadChart]);
 
-  const hasHistory = history && history.length > 1;
-  const fullChartToggleLabel = showFullChart ? "Hide chart" : "Show full chart";
+  // Written as a narrowing check on purpose: `{showFullChart && hasHistory &&
+  // <LazyPriceChart data={history} />}` relies on TypeScript narrowing
+  // `history` to PriceHistoryEntry[] through this alias.
+  const hasHistory = history !== undefined && history.length > 1;
 
   if (viewMode === "flat") {
     // Only the flat card shows it, so only the flat card pays for it (F072).
@@ -143,7 +198,7 @@ const ProductCard = memo(function ProductCard({
     return (
       <div
         ref={cardRef}
-        className={`bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
+        className={`pf-card-flat bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
       >
         <Link href={`/product/${product.id}`} className="block">
           <ProductImage
@@ -183,12 +238,7 @@ const ProductCard = memo(function ProductCard({
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               {formatPrice(product.usd_price)}
             </p>
-            <MiniSparkline
-              history={history}
-              currency={selectedCurrency}
-              exchangeRate={exchangeRate}
-              days={365}
-            />
+            <MiniSparkline history={history} days={365} />
           </div>
           <StalePriceNote product={product} />
 
@@ -209,15 +259,12 @@ const ProductCard = memo(function ProductCard({
           )}
 
           <div className="mt-3 space-y-2">
-            {hasHistory && (
-              <button
-                type="button"
-                onClick={() => setShowFullChart((prev) => !prev)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors"
-              >
-                {fullChartToggleLabel}
-              </button>
-            )}
+            <FullChartToggle
+              hasHistory={hasHistory}
+              loading={historyLoading}
+              open={showFullChart}
+              onToggle={() => setShowFullChart((prev) => !prev)}
+            />
 
             {showFullChart && hasHistory && (
               <LazyPriceChart
@@ -250,7 +297,7 @@ const ProductCard = memo(function ProductCard({
   return (
     <div
       ref={cardRef}
-      className={`bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
+      className={`pf-card-grouped ${showSetAsPrimary ? "pf-card-by-type" : ""} bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
     >
       <div className="flex flex-col sm:flex-row">
         <Link href={`/product/${product.id}`} className="block flex-shrink-0">
@@ -301,12 +348,7 @@ const ProductCard = memo(function ProductCard({
 
             <div className="text-left @sm:text-right @sm:ml-2">
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
-                <MiniSparkline
-                  history={history}
-                  currency={selectedCurrency}
-                  exchangeRate={exchangeRate}
-                  days={365}
-                />
+                <MiniSparkline history={history} days={365} />
                 <p className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
                   {formatPrice(product.usd_price)}
                 </p>
@@ -333,15 +375,12 @@ const ProductCard = memo(function ProductCard({
           </div>
 
           <div className="mt-3 space-y-2">
-            {hasHistory && (
-              <button
-                type="button"
-                onClick={() => setShowFullChart((prev) => !prev)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors"
-              >
-                {fullChartToggleLabel}
-              </button>
-            )}
+            <FullChartToggle
+              hasHistory={hasHistory}
+              loading={historyLoading}
+              open={showFullChart}
+              onToggle={() => setShowFullChart((prev) => !prev)}
+            />
 
             {showFullChart && hasHistory && (
               <LazyPriceChart

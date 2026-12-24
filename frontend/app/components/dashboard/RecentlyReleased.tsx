@@ -21,7 +21,7 @@ export default function RecentlyReleased({
   initialVolumeMetrics,
 }: RecentlyReleasedProps) {
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
-  const { priceHistory, loadingProductIds, ensureHistoryLoaded } =
+  const { priceHistory, historyLoadingStore, ensureHistoryLoaded } =
     useProductData({ initialProducts });
   const { selectedCurrency, exchangeRate, formatPrice } = useCurrencyConversion(
     initialExchangeRate,
@@ -53,7 +53,7 @@ export default function RecentlyReleased({
                   viewMode="flat"
                   chartTimeframe="3M"
                   history={priceHistory[product.id]}
-                  historyLoading={loadingProductIds.includes(product.id)}
+                  historyLoadingStore={historyLoadingStore}
                   selectedCurrency={selectedCurrency}
                   exchangeRate={exchangeRate}
                   formatPrice={formatPrice}

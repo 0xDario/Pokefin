@@ -24,5 +24,3 @@
 export { default as PriceChart } from "../PriceChart";
 export { default as PortfolioChartImpl } from "./PortfolioChartImpl";
 export { default as AllocationChartImpl } from "./AllocationChartImpl";
-export { default as MiniSparklineImpl } from "./MiniSparklineImpl";
-export type { SparklinePoint } from "./MiniSparklineImpl";

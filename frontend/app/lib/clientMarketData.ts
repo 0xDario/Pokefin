@@ -249,11 +249,56 @@ export async function fetchMarketProductsClient(): Promise<Product[]> {
   return marketProductsPromise;
 }
 
-export async function fetchProductHistoryClient(
+/**
+ * Price history is read in batches (F070).
+ *
+ * Cards ask for their history one at a time as they scroll into view. Each
+ * ask used to be its own PostgREST request, about 306 for one scroll of
+ * /prices. Asks made within HISTORY_BATCH_WINDOW_MS are now collected and
+ * answered with `.in("product_id", ids)` queries.
+ *
+ * Chunking: PostgREST silently truncates a response at the API "Max rows"
+ * setting (1000 on this project), with no error. The unique index
+ * product_price_history_product_day_uidx (migration 0003) allows at most one
+ * row per product per UTC day. getHistoryStartDate reaches back days + 2
+ * LOCAL days and converts local midnight to a UTC date, so depending on the
+ * viewer's time zone the window spans up to requestedDays + 4 UTC dates, i.e.
+ * one product contributes at most requestedDays + 4 rows. Chunks are sized so
+ * a chunk fits one page; the page loop is a safety net, not the plan.
+ */
+const HISTORY_BATCH_WINDOW_MS = 100;
+const HISTORY_PAGE_SIZE = 1000;
+const HISTORY_MAX_PAGES = 10;
+// Upper bound on rows per product beyond requestedDays (see above).
+const HISTORY_EXTRA_DAYS = 4;
+
+type HistoryRow = { product_id: number; usd_price: number; recorded_at: string };
+
+type HistoryWaiter = {
+  resolve: (history: PriceHistoryEntry[]) => void;
+  reject: (error: unknown) => void;
+};
+
+// timeframe -> productId -> the one waiter for that product+timeframe. There
+// is exactly one per key because productHistoryPromiseCache dedupes callers.
+const pendingHistoryByTimeframe = new Map<
+  ChartTimeframe,
+  Map<number, HistoryWaiter>
+>();
+let historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function historyIdsPerRequest(requestedDays: number): number {
+  // 7D: 90, 1M: 29, 3M: 10, 6M: 5, 1Y: 2.
+  return Math.max(
+    1,
+    Math.floor(HISTORY_PAGE_SIZE / (requestedDays + HISTORY_EXTRA_DAYS))
+  );
+}
+
+function readFreshHistory(
   productId: number,
-  timeframe: ChartTimeframe
-): Promise<PriceHistoryEntry[]> {
-  const requestedDays = getDaysForTimeframe(timeframe);
+  requestedDays: number
+): PriceHistoryEntry[] | null {
   const cached = productHistoryCache.get(productId);
   if (
     cached &&
@@ -262,6 +307,118 @@ export async function fetchProductHistoryClient(
   ) {
     return cached.history;
   }
+  return null;
+}
+
+function storeHistory(
+  productId: number,
+  requestedDays: number,
+  history: PriceHistoryEntry[]
+): void {
+  const current = productHistoryCache.get(productId);
+  // Never replace a fresher, wider range with a narrower one.
+  if (
+    !current ||
+    current.daysLoaded < requestedDays ||
+    Date.now() - current.fetchedAt >= CLIENT_CACHE_TTL_MS
+  ) {
+    productHistoryCache.set(productId, {
+      daysLoaded: requestedDays,
+      history,
+      fetchedAt: Date.now(),
+    });
+  }
+}
+
+async function queryHistoryChunk(
+  productIds: number[],
+  timeframe: ChartTimeframe
+): Promise<Record<number, PriceHistoryEntry[]>> {
+  const startDate = getHistoryStartDate(timeframe);
+  const rows: HistoryRow[] = [];
+
+  for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
+    const from = page * HISTORY_PAGE_SIZE;
+    const { data, error } = await supabase
+      .from("product_price_history")
+      .select("product_id, usd_price, recorded_at")
+      .in("product_id", productIds)
+      .gte("recorded_at", startDate)
+      // Total order so a row cannot repeat or vanish across a page boundary.
+      .order("product_id", { ascending: true })
+      .order("recorded_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + HISTORY_PAGE_SIZE - 1);
+
+    if (error) {
+      throw error;
+    }
+
+    const pageRows = (data || []) as HistoryRow[];
+    rows.push(...pageRows);
+    if (pageRows.length < HISTORY_PAGE_SIZE) {
+      return groupHistoryRowsByProduct(rows);
+    }
+  }
+
+  logCaughtError(
+    "product_history_page_cap_reached",
+    new Error("Price history chunk exceeded the page cap; charts may be truncated.")
+  );
+  return groupHistoryRowsByProduct(rows);
+}
+
+function flushHistoryQueue(): void {
+  historyFlushTimer = null;
+  const batches = Array.from(pendingHistoryByTimeframe.entries());
+  pendingHistoryByTimeframe.clear();
+
+  for (const [timeframe, waiters] of batches) {
+    const requestedDays = getDaysForTimeframe(timeframe);
+    const ids = Array.from(waiters.keys());
+    const chunkSize = historyIdsPerRequest(requestedDays);
+
+    for (let start = 0; start < ids.length; start += chunkSize) {
+      const chunk = ids.slice(start, start + chunkSize);
+      queryHistoryChunk(chunk, timeframe)
+        .then((historyByProduct) => {
+          for (const productId of chunk) {
+            // A product with no rows is a real, empty history (e.g. id 442),
+            // not a failure: cache it so it is not refetched forever.
+            const history = historyByProduct[productId] ?? [];
+            storeHistory(productId, requestedDays, history);
+            waiters.get(productId)?.resolve(history);
+          }
+        })
+        .catch((error: unknown) => {
+          // Only this chunk fails. A failed query caches nothing, so a retry
+          // refetches. .catch (not a second .then argument) also settles the
+          // waiters if the success handler above throws, so no card can be
+          // left "Loading chart..." forever; rejecting an already resolved
+          // promise is a no-op.
+          for (const productId of chunk) {
+            waiters.get(productId)?.reject(error);
+          }
+        });
+    }
+  }
+}
+
+/**
+ * History for one product, at least `timeframe` wide. Served from the session
+ * cache when fresh; otherwise queued and fetched with every other product
+ * requested in the same HISTORY_BATCH_WINDOW_MS window. Rejects when its
+ * chunk's query fails.
+ */
+export function fetchProductHistoryClient(
+  productId: number,
+  timeframe: ChartTimeframe
+): Promise<PriceHistoryEntry[]> {
+  const requestedDays = getDaysForTimeframe(timeframe);
+  const cached = readFreshHistory(productId, requestedDays);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
 
   const cacheKey = `${productId}:${timeframe}`;
   const inFlight = productHistoryPromiseCache.get(cacheKey);
@@ -269,42 +426,25 @@ export async function fetchProductHistoryClient(
     return inFlight;
   }
 
-  const fetchPromise = (async () => {
-    const startDate = getHistoryStartDate(timeframe);
-    const { data, error } = await supabase
-      .from("product_price_history")
-      .select("product_id, usd_price, recorded_at")
-      .eq("product_id", productId)
-      .gte("recorded_at", startDate)
-      .order("recorded_at", { ascending: true });
-
-    if (error) {
-      throw error;
+  const request = new Promise<PriceHistoryEntry[]>((resolve, reject) => {
+    let waiters = pendingHistoryByTimeframe.get(timeframe);
+    if (!waiters) {
+      waiters = new Map();
+      pendingHistoryByTimeframe.set(timeframe, waiters);
     }
-
-    const history = groupHistoryRowsByProduct(data || [])[productId] || [];
-    const currentCache = productHistoryCache.get(productId);
-    if (
-      !currentCache ||
-      currentCache.daysLoaded < requestedDays ||
-      Date.now() - currentCache.fetchedAt >= CLIENT_CACHE_TTL_MS
-    ) {
-      productHistoryCache.set(productId, {
-        daysLoaded: requestedDays,
-        history,
-        fetchedAt: Date.now(),
-      });
+    waiters.set(productId, { resolve, reject });
+    if (historyFlushTimer === null) {
+      historyFlushTimer = setTimeout(flushHistoryQueue, HISTORY_BATCH_WINDOW_MS);
     }
-    return history;
-  })();
+  });
 
-  productHistoryPromiseCache.set(cacheKey, fetchPromise);
-
-  try {
-    return await fetchPromise;
-  } finally {
+  productHistoryPromiseCache.set(cacheKey, request);
+  const forget = () => {
     productHistoryPromiseCache.delete(cacheKey);
-  }
+  };
+  // Handles the rejection on this derived chain only; callers still see it.
+  request.then(forget, forget);
+  return request;
 }
 
 /**

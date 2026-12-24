@@ -93,3 +93,65 @@ table {
     box-shadow: inset 0 -1px 0 var(--color-slate-200), 0 2px 4px -2px rgba(15, 23, 42, 0.12);
   }
 }
+
+/*
+ * /prices renders every catalog card (327). Off-screen cards skip layout and
+ * paint (F015). Scoped to ProductGrid children so the home page's horizontal
+ * "Recently Released" strip is unaffected: a card revealed by horizontal
+ * scrolling there could change the strip's height.
+ *
+ * The card root's own box is still laid out at the placeholder size, so the
+ * IntersectionObserver in ProductCard keeps firing. `auto` makes the browser
+ * remember each card's real size after its first render; the lengths are for
+ * cards not rendered yet. They set the page's length, and so where Back puts
+ * the visitor: they are the average real heights on 2026-12-24, and need new
+ * measurements when a card changes. Tailwind 4 has no utility for these
+ * properties.
+ */
+.pf-card-grid > .pf-card-flat,
+.pf-card-grid > .pf-card-grouped {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--pf-card-height);
+}
+
+/* One column. A grouped card has its image on top. */
+.pf-card-flat {
+  --pf-card-height: 550px;
+}
+.pf-card-grouped {
+  --pf-card-height: 455px;
+}
+.pf-card-by-type {
+  --pf-card-height: 478px;
+}
+
+/* sm: two columns, three from lg. A grouped card has its image on the left. */
+@media (min-width: 40rem) {
+  .pf-card-flat {
+    --pf-card-height: 600px;
+  }
+  .pf-card-grouped {
+    --pf-card-height: 305px;
+  }
+  .pf-card-by-type {
+    --pf-card-height: 340px;
+  }
+}
+
+/* xl: the text of a grouped card wraps less. */
+@media (min-width: 80rem) {
+  .pf-card-grouped {
+    --pf-card-height: 265px;
+  }
+  .pf-card-by-type {
+    --pf-card-height: 290px;
+  }
+}
+
+/* The price fits beside the name (@sm in ProductCard). */
+@media (min-width: 104rem) {
+  .pf-card-grouped,
+  .pf-card-by-type {
+    --pf-card-height: 193px;
+  }
+}

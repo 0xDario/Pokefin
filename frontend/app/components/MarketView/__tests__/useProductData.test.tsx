@@ -17,7 +17,7 @@ import {
   fetchProductHistoryClient,
 } from "../../../lib/clientMarketData";
 import { useProductData } from "../../ProductPrices/hooks/useProductData";
-import type { PriceHistoryEntry, Product } from "../../ProductPrices/types";
+import type { ChartTimeframe, PriceHistoryEntry, Product } from "../../ProductPrices/types";
 
 const fetchHistoryMock = fetchProductHistoryClient as jest.MockedFunction<
   typeof fetchProductHistoryClient
@@ -70,7 +70,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     rerender({ initialProducts: PRODUCTS });
     expect(result.current.ensureHistoryLoaded).toBe(first);
 
-    // A fetch flips loadingProductIds and priceHistory; the callback identity
+    // A fetch flips the loading store and priceHistory; the callback identity
     // must survive both of those state updates, otherwise every consumer
     // effect that lists it as a dependency re-fires and refetches forever.
     await act(async () => {
@@ -161,7 +161,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     });
 
     expect(fetchHistoryMock).toHaveBeenCalledTimes(1);
-    expect(result.current.loadingProductIds).toEqual([]);
+    expect(result.current.historyLoadingStore.getLoadingIds()).toEqual([]);
   });
 
   it("clears the loading flag and returns [] when the fetch fails", async () => {
@@ -180,7 +180,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     });
 
     expect(history).toEqual([]);
-    expect(result.current.loadingProductIds).toEqual([]);
+    expect(result.current.historyLoadingStore.getLoadingIds()).toEqual([]);
     // A failed fetch must NOT be recorded as loaded, so a retry is possible.
     await act(async () => {
       await result.current.ensureHistoryLoaded(475, "1Y");
@@ -188,6 +188,69 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     expect(fetchHistoryMock).toHaveBeenCalledTimes(2);
 
     consoleError.mockRestore();
+  });
+});
+
+describe("useProductData - loading flags stay out of React state", () => {
+  it("does not re-render the host when a load starts, only when history arrives", async () => {
+    let resolveFetch!: (history: PriceHistoryEntry[]) => void;
+    fetchHistoryMock.mockImplementation(
+      () => new Promise((resolve) => { resolveFetch = resolve; })
+    );
+
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useProductData({ initialProducts: PRODUCTS });
+    });
+    const before = renders;
+
+    let pending!: Promise<PriceHistoryEntry[]>;
+    act(() => {
+      pending = result.current.ensureHistoryLoaded(475, "3M");
+    });
+    expect(renders).toBe(before);
+    expect(result.current.historyLoadingStore.isLoading(475)).toBe(true);
+
+    await act(async () => {
+      resolveFetch(makeHistory(3));
+      await pending;
+    });
+    expect(renders).toBe(before + 1);
+    expect(result.current.priceHistory[475]).toHaveLength(3);
+    expect(result.current.historyLoadingStore.isLoading(475)).toBe(false);
+  });
+
+  it("stays loading while a wider range is still in flight", async () => {
+    const resolvers: Partial<Record<ChartTimeframe, (history: PriceHistoryEntry[]) => void>> = {};
+    fetchHistoryMock.mockImplementation(
+      (_productId, timeframe) =>
+        new Promise((resolve) => {
+          resolvers[timeframe] = resolve;
+        })
+    );
+
+    const { result } = renderHook(() => useProductData({ initialProducts: PRODUCTS }));
+
+    let narrow!: Promise<PriceHistoryEntry[]>;
+    let wide!: Promise<PriceHistoryEntry[]>;
+    act(() => {
+      narrow = result.current.ensureHistoryLoaded(475, "3M");
+      wide = result.current.ensureHistoryLoaded(475, "1Y");
+    });
+
+    await act(async () => {
+      resolvers["3M"]!(makeHistory(2));
+      await narrow;
+    });
+    expect(result.current.historyLoadingStore.isLoading(475)).toBe(true);
+
+    await act(async () => {
+      resolvers["1Y"]!(makeHistory(10));
+      await wide;
+    });
+    expect(result.current.historyLoadingStore.isLoading(475)).toBe(false);
+    expect(result.current.priceHistory[475]).toHaveLength(10);
   });
 });
 
