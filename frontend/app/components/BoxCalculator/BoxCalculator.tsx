@@ -127,8 +127,18 @@ export default function BoxCalculator() {
 
   // Saved recipes are fetched inside useBoxRecipes, once per signed-in user.
 
+  // Bumped whenever the form switches to another recipe. A save or sharing
+  // request that answers after that must not touch the new form.
+  const formGeneration = useRef(0);
+  // The open recipe's id, readable after an await.
+  const openRecipeId = useRef(currentRecipeId);
+  useEffect(() => {
+    openRecipeId.current = currentRecipeId;
+  }, [currentRecipeId]);
+
   const loadRecipeIntoState = useCallback(
     (recipe: BoxRecipe) => {
+      formGeneration.current += 1;
       setRecipeName(recipe.name);
       setPacks(recipe.packs);
       setPromoValue(recipe.promoValue);
@@ -250,7 +260,12 @@ export default function BoxCalculator() {
       currency: selectedCurrency,
     };
 
+    const generation = formGeneration.current;
     const saved = await saveRecipe(recipe);
+    if (generation !== formGeneration.current) {
+      setSaveStatus("idle");
+      return;
+    }
     if (saved) {
       setCurrentRecipeId(saved.id);
       setCurrentShareCode(saved.shareCode ?? null);
@@ -292,7 +307,9 @@ export default function BoxCalculator() {
       return;
     }
     setShareStatus("working");
+    const generation = formGeneration.current;
     const updated = await setRecipeSharing(currentRecipeId, makePublic);
+    if (generation !== formGeneration.current) return;
     if (updated) {
       setCurrentShareCode(updated.shareCode ?? null);
       setCopyState("idle");
@@ -303,6 +320,7 @@ export default function BoxCalculator() {
   };
 
   const handleNewRecipe = () => {
+    formGeneration.current += 1;
     setRecipeName("My Collection Box");
     setPacks([]);
     setPromoValue(0);
@@ -315,7 +333,7 @@ export default function BoxCalculator() {
 
   const handleDeleteRecipe = async (recipeId: number) => {
     const deleted = await deleteRecipe(recipeId);
-    if (deleted && currentRecipeId === recipeId) handleNewRecipe();
+    if (deleted && openRecipeId.current === recipeId) handleNewRecipe();
   };
 
   const navResult = useMemo(

@@ -181,3 +181,39 @@ it("says so when a shared link does not resolve", async () => {
     expect(screen.getByText(/invalid or is no longer shared/)).toBeInTheDocument()
   );
 });
+
+describe("an answer that arrives after the form moved on", () => {
+  /** Load the saved recipe, start `action`, click New, then let it answer. */
+  async function answerAfterNew(request: jest.Mock, buttonName: string, answer: BoxRecipe) {
+    let resolve!: (r: BoxRecipe) => void;
+    request.mockReturnValue(new Promise<BoxRecipe>((r) => { resolve = r; }));
+    render(<BoxCalculator />);
+    openSavedAndLoad();
+    fireEvent.click(screen.getByRole("button", { name: buttonName }));
+    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    await act(async () => resolve(answer));
+  }
+
+  it("does not put another recipe's share link on the new form", async () => {
+    await answerAfterNew(hook.setRecipeSharing, "Make shareable", { ...SAVED, shareCode: "a".repeat(32), isPublic: true });
+    expect(screen.queryByRole("button", { name: "Copy share link" })).not.toBeInTheDocument();
+  });
+
+  it("does not make the new form overwrite the recipe that was being saved", async () => {
+    await answerAfterNew(hook.saveRecipe, "Update", SAVED);
+    expect(screen.queryByRole("button", { name: "Make shareable" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+  });
+
+  it("does not clear a recipe opened while another one was being deleted", async () => {
+    let resolve!: (deleted: boolean) => void;
+    hook.deleteRecipe.mockReturnValue(new Promise<boolean>((r) => { resolve = r; }));
+    hook.savedRecipes = [SAVED, { ...SAVED, id: 4, name: "Second box" }];
+    render(<BoxCalculator />);
+    openSavedAndLoad();
+    fireEvent.click(screen.getAllByTitle("Delete recipe")[0]);
+    fireEvent.click(screen.getByText("Second box"));
+    await act(async () => resolve(true));
+    expect(screen.getByPlaceholderText("Recipe name...")).toHaveValue("Second box");
+  });
+});
