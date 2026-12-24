@@ -258,6 +258,23 @@ test("on a phone the dialogs fit and every search result can be reached", async 
   assert.equal(del.y - (edit.y + edit.height), 8);
 });
 
+test("on a phone a pack's price is not covered by its quantity buttons", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.goto("/box-calculator");
+  const sets = page.getByRole("combobox", { name: "Booster pack set" });
+  const option = sets.locator("option").filter({ hasText: "Destined Rivals" });
+  await sets.selectOption(await option.getAttribute("value"));
+  await page.getByRole("button", { name: "Add Packs" }).click();
+  for (const width of [320, 360, 390, 700]) {
+    await page.setViewportSize({ width, height: 844 });
+    const price = await page.getByText(/^C\$[\d.]+\/pack$/).boundingBox();
+    const minus = await page.getByRole("button", { name: "Decrease Destined Rivals quantity" }).boundingBox();
+    const apart = price.x + price.width <= minus.x || price.y + price.height <= minus.y;
+    assert.ok(apart, `${width} px: ${JSON.stringify({ price, minus })}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+});
+
 test("every visible form field on the site has a label", async () => {
   const { page } = await openPortfolio();
   for (const path of ["/", "/prices", "/market", "/box-calculator", "/compare", "/account", "/portfolio", "/nope"]) {

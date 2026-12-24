@@ -626,9 +626,9 @@ export default function BoxCalculator({
               return (
                 <div
                   key={pack.id}
-                  className="flex items-center justify-between p-3 rounded-lg bg-gray-50 border border-gray-200"
+                  className="flex flex-col gap-2 p-3 rounded-lg bg-gray-50 border border-gray-200 sm:flex-row sm:items-center sm:gap-3"
                 >
-                  <div className="flex-1 min-w-0">
+                  <div className="min-w-0 sm:flex-1">
                     <span className="text-sm font-medium text-gray-900">
                       {pack.setName}
                     </span>
@@ -640,7 +640,7 @@ export default function BoxCalculator({
                       <span className="text-xs text-rose-700 ml-2">No price data</span>
                     )}
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity - 1)}
