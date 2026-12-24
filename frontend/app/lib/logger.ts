@@ -60,6 +60,7 @@ const VISITOR_MISTAKES = new Set([
   "user_already_exists",
   "email_exists",
   "current_password_required",
+  "current_password_invalid",
   "current_password_mismatch",
 ]);
 

@@ -3,6 +3,8 @@ import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
 import { authMessage, mapAuthError } from "../../../lib/authErrors";
+import { RECOVERY_COOKIE } from "../../../lib/authCookies";
+import { hardenCookieOptions } from "../../../lib/cookieOptions";
 
 /**
  * Server-side sign-in. Replaces the previous browser-side
@@ -30,7 +32,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid body" }, { status: 400 });
   }
 
-  const email = typeof body.email === "string" ? body.email : "";
+  const email = typeof body.email === "string" ? body.email.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
   const captchaToken =
     typeof body.captchaToken === "string" ? body.captchaToken : "";
@@ -64,5 +66,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(mapped.body, { status: mapped.status });
   }
 
-  return NextResponse.json({ user: data.user });
+  const res = NextResponse.json({ user: data.user });
+  // This session began with a password, so an earlier reset link no longer
+  // opens the "set new password" form.
+  if (req.cookies.has(RECOVERY_COOKIE)) {
+    res.cookies.set(RECOVERY_COOKIE, "", { ...hardenCookieOptions(), maxAge: 0 });
+  }
+  return res;
 }

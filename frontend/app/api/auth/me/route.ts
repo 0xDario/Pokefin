@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import type { User } from "@supabase/supabase-js";
+import { cookies } from "next/headers";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
-import { isAuthoritativeSignedOut } from "../../../lib/authSession";
+import { expireSessionCookies } from "../../../lib/authCookies";
+import { isAccountGone, isAuthoritativeSignedOut } from "../../../lib/authSession";
 import { logCaughtError, logSupabaseError } from "../../../lib/logger";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
@@ -15,6 +17,7 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
  *
  * Contract relied on by AuthContext:
  *   200 { user: null, profile: null }        authoritative: not signed in
+ *   200 { ..., accountGone: true }           same, because the account was deleted
  *   200 { user, profile }                    signed in (profile may be null if no row)
  *   200 { user, profile: null, profileError: true }  signed in, profile read failed
  *   503 { error }                            could not determine the session
@@ -39,6 +42,11 @@ export async function GET() {
   }
 
   if (!user) {
+    if (isAccountGone(userError)) {
+      // Or every later visit would be told again.
+      expireSessionCookies(await cookies());
+      return NextResponse.json({ user: null, profile: null, accountGone: true }, { headers: NO_STORE });
+    }
     if (isAuthoritativeSignedOut(userError)) {
       return NextResponse.json({ user: null, profile: null }, { headers: NO_STORE });
     }
