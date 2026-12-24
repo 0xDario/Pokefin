@@ -5,11 +5,12 @@ import Link from "next/link";
 import { useAuth } from "../../context/AuthContext";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import { useEmailWait } from "../useEmailWait";
-import { FormCard, FormError, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
+import FormError from "../FormError";
+import { FormCard, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string } | null>(null);
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
@@ -25,7 +26,7 @@ export default function ForgotPasswordPage() {
     const { error } = await resetPassword(email, captchaToken);
 
     if (error) {
-      setError(error.message);
+      setError(error);
       setLoading(false);
       captcha.current?.reset();
     } else {
@@ -67,8 +68,6 @@ export default function ForgotPasswordPage() {
 
   return (
     <FormCard title="Reset password" intro="Enter your email and we'll send you a reset link.">
-      <FormError message={error} />
-
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="email" className={labelClass}>Email</label>
@@ -86,6 +85,8 @@ export default function ForgotPasswordPage() {
         </div>
 
         <CaptchaCheck ref={captcha} onToken={setCaptchaToken} />
+
+        <FormError error={error} />
 
         <button type="submit" disabled={loading || !captchaToken} className={submitClass}>
           {loading ? "Sending…" : "Send Reset Link"}

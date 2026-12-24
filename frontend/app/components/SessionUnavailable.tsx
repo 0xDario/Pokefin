@@ -7,7 +7,7 @@ import { useState } from "react";
  * 5xx) before any authoritative answer arrived. We must not redirect to the
  * login page in that case, because the HttpOnly session may still be valid.
  */
-export default function SessionUnavailable({ onRetry }: { onRetry: () => Promise<void> }) {
+export default function SessionUnavailable({ onRetry }: { onRetry: () => Promise<unknown> }) {
   const [retrying, setRetrying] = useState(false);
 
   const handleRetry = async () => {

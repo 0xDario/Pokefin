@@ -159,6 +159,7 @@ test("a session that ends while the portfolio is open leads back there after sig
   await page.clock.fastForward("01:00");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.waitForURL("**/auth/login?next=%2Fportfolio");
+  await visible(page.getByText("Your session has ended. Sign in to continue."));
   await page.getByLabel("Email").fill(user.email);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign In" }).click();

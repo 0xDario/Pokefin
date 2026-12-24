@@ -97,6 +97,23 @@ describe("route protection", () => {
     expect((await proxy(req("/portfolio"))).status).toBe(307);
   });
 
+  it("says that the session has ended to whoever still had one", async () => {
+    mockError = new AuthApiError("x", 403, "session_not_found");
+    // The check itself removes the cookie.
+    mockRotated = [{ name: "sb-stub-auth-token.0", value: "" }];
+    const withCookie = (name: string) => {
+      const request = req("/account");
+      request.cookies.set(name, "x");
+      return proxy(request).then((res) => res.headers.get("location"));
+    };
+    expect(await withCookie("sb-stub-auth-token.0")).toBe(
+      "https://pokefin.ca/auth/login?next=%2Faccount&notice=session_ended"
+    );
+    expect(await withCookie("sb-stub-auth-token-code-verifier")).toBe(
+      "https://pokefin.ca/auth/login?next=%2Faccount"
+    );
+  });
+
   it("does not protect unrelated paths", async () => {
     expect(passedThrough(await proxy(req("/api/products")))).toBe(true);
     expect(passedThrough(await proxy(req("/portfolio-tips")))).toBe(true);

@@ -1,0 +1,17 @@
+/**
+ * What the login form says to a visitor whose session ended by itself. Never
+ * used after a sign-out in this browser: that visitor knows why.
+ * - "session_ended": nothing was going on, as far as we know. Also the
+ *   `?notice=` code with which proxy.ts sends a visitor to the form.
+ * - "nothing_changed": the visitor had just asked for something, and it was refused.
+ * - "password_unclear": the same, after a password change that got no answer.
+ */
+export const SESSION_NOTICES = {
+  session_ended: "Your session has ended. Sign in to continue.",
+  nothing_changed:
+    "Your session has ended, so nothing was saved or changed. Sign in to try again.",
+  password_unclear:
+    "Your session has ended. Your earlier password change may have been saved, so if your old password is refused, try the new one.",
+} as const;
+
+export type SessionNotice = keyof typeof SESSION_NOTICES;

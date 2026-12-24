@@ -222,6 +222,94 @@ test("the forms, the security check and a long address fit on a small phone", as
   }
 });
 
+/** Fails unless all of `locator` is on the screen, clear of the header that stays at the top. */
+async function onScreen(page, locator, what) {
+  await visible(locator);
+  await page.waitForTimeout(300); // the page may still be moving to it
+  const [box, header, height] = [
+    await locator.boundingBox(),
+    await page.locator("[data-site-header]").boundingBox(),
+    await page.evaluate(() => window.innerHeight),
+  ];
+  const where = `${Math.round(box.y)} to ${Math.round(box.y + box.height)}, below ${header.height} and above ${height}`;
+  assert.ok(box.y >= header.y + header.height && box.y + box.height <= height, `${what}: ${where}`);
+}
+
+test("a refused form says why where the visitor is looking, on a small phone", async () => {
+  const user = await app.createUser();
+  for (const viewport of [{ width: 375, height: 548 }, { width: 320, height: 480 }]) {
+    const page = await app.newPage({ viewport });
+    const where = (what) => `${what} at ${viewport.width}`;
+    const alert = (text) => page.getByRole("alert").filter({ hasText: text });
+    await page.goto("/auth/signup");
+    await page.getByLabel("Username").fill(user.username);
+    await page.getByLabel("Email").fill(`new${viewport.width}@example.com`);
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await page.getByLabel("Confirm Password").fill("Other-horse-battery-1");
+    const create = page.getByRole("button", { name: "Create Account" });
+    await create.click();
+    await onScreen(page, alert("Passwords do not match"), where("different passwords"));
+    // The same mistake again, sent from a field at the other end of the form.
+    await page.getByLabel("Username").focus();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.getByLabel("Username").press("Enter");
+    await onScreen(page, alert("Passwords do not match"), where("the same mistake again"));
+    await page.getByLabel("Confirm Password").fill(PASSWORD);
+    await create.click();
+    const taken = alert("The username may be taken");
+    await onScreen(page, taken, where("a taken username"));
+    // The button was switched off meanwhile. The keyboard must not lose its place.
+    assert.ok(await taken.evaluate((el) => el === document.activeElement));
+
+    await page.goto("/auth/login");
+    await page.getByLabel("Email").fill(user.email);
+    await page.getByLabel("Password").fill("Totally-wrong-1");
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await onScreen(page, alert("Incorrect email or password."), where("a wrong password"));
+
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL("/");
+    await page.goto("/account");
+    await page.getByLabel("New Password", { exact: true }).fill(PASSWORD);
+    await page.getByLabel("Confirm New Password").fill("Other-horse-battery-1");
+    await page.getByLabel("Current Password").fill(PASSWORD);
+    const update = page.getByRole("button", { name: "Update Password" });
+    await update.and(page.locator(":enabled")).waitFor();
+    await page.getByLabel("Current Password").press("Enter");
+    await onScreen(page, alert("Passwords do not match"), where("the password form"));
+    await page.context().close();
+  }
+});
+
+test("a long name does not widen the page, and the account menu stays in reach", async () => {
+  for (const name of ["pokemon_collector_canada_2024_xy", "W".repeat(32)]) {
+    const page = await app.newPage();
+    const user = await app.createUser(name);
+    await page.signIn(user.email);
+    await page.waitForURL("/");
+    const account = page.locator("header").getByRole("button", { name });
+    for (const width of [768, 820, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const path of ["/account", "/prices"]) {
+        await page.goto(path);
+        await visible(account);
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+        assert.ok(wide <= width, `${path} with ${name}: ${wide} px on a screen of ${width} px`);
+        const arrow = await account.locator("svg").boundingBox();
+        assert.ok(arrow.x + arrow.width <= width, `${path} with ${name} at ${width}: the arrow is off the screen`);
+        assert.ok(arrow.width >= 16, `${path} with ${name} at ${width}: the arrow is squeezed`);
+      }
+      // The whole name is in the menu.
+      await account.click();
+      const inMenu = page.locator("#user-menu").getByText(name);
+      await visible(inMenu);
+      assert.ok(await inMenu.evaluate((el) => el.scrollWidth <= el.clientWidth), `${name} is cut off in the menu`);
+    }
+    await page.context().close();
+  }
+});
+
 test("an outage on the account page is not called an expired session", async () => {
   const { page, user } = await signedInPage("/account");
   await visible(page.getByRole("heading", { name: "Account Settings" }));
@@ -322,6 +410,91 @@ test("a tab never acts on an account that another tab signed in to", async () =>
     assert.equal(res.status(), 409, path);
   }
   assert.equal(app.stack.sql(`select count(*) from public.profiles where username in ('${user.username}', '${other.username}')`), "2");
+});
+
+// As when the visitor chooses Sign Out on a phone, which ends every session.
+const endSessions = (user) => app.stack.sql(`delete from auth.sessions where user_id = '${user.id}'`);
+const NOTHING_CHANGED = "Your session has ended, so nothing was saved or changed.";
+const SESSION_ENDED = "Your session has ended. Sign in to continue.";
+
+test("a change that fails because the session has ended says so on the login form", async () => {
+  const attempts = {
+    "a new password": async (page) => {
+      await page.getByLabel("Current Password").fill(PASSWORD);
+      await page.getByLabel("New Password", { exact: true }).fill("Different-horse-battery-2");
+      await page.getByLabel("Confirm New Password").fill("Different-horse-battery-2");
+      await page.getByRole("button", { name: "Update Password" }).click();
+    },
+    "a new username": async (page) => {
+      await page.getByLabel("Username").fill("somebody_else");
+      await page.getByRole("button", { name: "Update Username" }).click();
+    },
+    "an export": (page) => page.getByRole("button", { name: "Export my data" }).click(),
+    "a deletion": async (page) => {
+      await page.getByRole("button", { name: "Delete Account" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Type DELETE to confirm").fill("DELETE");
+      await dialog.getByRole("button", { name: "Delete account" }).click();
+    },
+  };
+  for (const [what, attempt] of Object.entries(attempts)) {
+    const { page, user } = await signedInPage("/account");
+    await visible(page.getByText(user.email));
+    endSessions(user);
+    await attempt(page);
+    await page.waitForURL("**/auth/login?*");
+    await visible(page.getByText(NOTHING_CHANGED));
+    await page.waitForTimeout(500);
+    assert.ok(await page.getByText(NOTHING_CHANGED).isVisible(), `${what}: the reason did not stay`);
+    await page.getByLabel("Email").fill(user.email);
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL("**/account");
+    await visible(page.getByText(user.email));
+    await page.context().close();
+  }
+});
+
+test("a session that has ended is explained when a page is opened or reloaded", async () => {
+  // A click in a tab that has not noticed yet.
+  const { page, user } = await signedInPage();
+  await page.goto("/privacy");
+  const menu = page.locator("header").getByRole("button", { name: user.username });
+  await menu.click();
+  endSessions(user);
+  const visited = [];
+  page.on("framenavigated", (frame) => visited.push(new URL(frame.url()).pathname));
+  await page.getByRole("link", { name: "Account Settings" }).click();
+  await visible(page.getByText(SESSION_ENDED));
+  await visible(signedOutHeader(page));
+  await page.waitForTimeout(1000);
+  assert.equal(new URL(page.url()).pathname, "/auth/login");
+  assert.ok(visited.length <= 2, `went back and forth: ${visited.join(" ")}`);
+
+  const { page: second, user: other } = await signedInPage("/account");
+  endSessions(other);
+  await second.reload();
+  await visible(second.getByText(SESSION_ENDED));
+});
+
+test("signing out in one tab does not tell the other tabs that the session has ended", async () => {
+  const { page: first, user } = await signedInPage("/account");
+  await visible(first.getByText(user.email));
+  const others = [];
+  for (let i = 0; i < 3; i++) {
+    const tab = await first.context().newPage();
+    await tab.goto("/account");
+    await visible(tab.getByText(user.email));
+    others.push(tab);
+  }
+  await first.locator("header").getByRole("button", { name: user.username }).click();
+  await first.getByRole("button", { name: "Sign Out" }).click();
+  await first.waitForURL("/");
+  for (const tab of others) {
+    await tab.waitForURL("**/auth/login?next=%2Faccount");
+    await visible(tab.getByRole("heading", { name: "Welcome back" }));
+    assert.equal(await tab.getByText("Your session has ended").count(), 0);
+  }
 });
 
 test("a visitor who is signed in does not get the login or sign-up form", async () => {
