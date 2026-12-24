@@ -19,7 +19,7 @@ interface PackEditorProps {
 }
 
 const STEP_BUTTON =
-  "w-9 h-9 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-40 text-sm font-bold text-slate-700 transition-colors";
+  "w-8 h-9 sm:w-9 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-40 text-sm font-bold text-slate-700 transition-colors";
 
 /** The packs in the box, and the form that adds one. */
 export default function PackEditor({
@@ -82,7 +82,7 @@ export default function PackEditor({
   };
 
   return (
-    <div className="bg-white rounded-xl shadow-sm p-5">
+    <div className="bg-white rounded-xl shadow-sm p-4 sm:p-5">
       <h2 ref={headingRef} tabIndex={-1} className="text-base font-semibold text-slate-900 mb-4 outline-none">
         Booster Packs
       </h2>
@@ -172,7 +172,7 @@ export default function PackEditor({
             return (
               <div
                 key={pack.id}
-                className="flex flex-col gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200 sm:flex-row sm:items-center sm:gap-3"
+                className="flex flex-col gap-2 p-2.5 sm:p-3 rounded-lg bg-slate-50 border border-slate-200 sm:flex-row sm:items-center sm:gap-3"
               >
                 <div className="min-w-0 sm:flex-1">
                   <span className="text-sm font-medium text-slate-900">{pack.setName}</span>
@@ -186,7 +186,7 @@ export default function PackEditor({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 sm:flex-nowrap sm:gap-3">
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -210,14 +210,14 @@ export default function PackEditor({
                       +
                     </button>
                   </div>
-                  <span className="text-sm font-semibold text-slate-900 min-w-20 text-right">
+                  <span className="text-sm font-semibold text-slate-900 ml-auto text-right sm:min-w-20">
                     {/* "--", not 0: the row already says that there is no price. */}
                     {packPrice === null ? "--" : priceText(packPrice * pack.quantity)}
                   </span>
                   <button
                     type="button"
                     onClick={() => removePack(pack.id)}
-                    className="text-slate-500 hover:text-[var(--pf-loss)] p-2.5 rounded transition-colors"
+                    className="text-slate-500 hover:text-[var(--pf-loss)] p-2 rounded transition-colors sm:p-2.5"
                     title="Remove"
                     aria-label={`Remove ${pack.setName}`}
                   >

@@ -583,18 +583,18 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
             focusRef={savedRecipesRef}
           />
         ) : (
-          // As high as the text, so that nothing moves when the answer arrives.
           <p className="min-h-10 text-sm text-slate-600 sm:min-h-5">
-            {sessionStatus === "anonymous" ? (
-              <>
+            {sessionStatus === "anonymous" || checkingSession ? (
+              // While we ask, the text only holds its place: nothing moves
+              // when the answer is that nobody is signed in.
+              <span className={sessionStatus === "anonymous" ? undefined : "invisible"}>
                 Saving and sharing need a free account.{" "}
                 <Link href="/auth/signup" className="font-medium text-[var(--pf-pokeblue)] underline">
                   Sign up
                 </Link>{" "}
-                or sign in: your recipe stays in this browser until then.
-              </>
+                or sign in: your recipe stays in this browser.
+              </span>
             ) : (
-              !checkingSession &&
               "We could not check whether you are signed in, so saving is off for now. We keep trying."
             )}
           </p>
