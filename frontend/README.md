@@ -85,6 +85,25 @@ The public pages are static files that Next.js regenerates in the background
   `prefetch={false}`. The browser remembers the redirect to the login form and
   follows it again after signing in.
 
+- No `loading.tsx` for a page that is cached like this. Next has nothing to
+  show until the page arrives, then shows the skeleton anyway, and the content
+  sits hidden in the HTML until JavaScript runs. `components/ProductLoadingScreen.tsx`
+  shows the product skeleton from the click instead.
+
+## Titles, share cards and search engines
+
+- Give every page its own `title` and `description`. The root layout adds
+  " · Pokéfin", the canonical address and the share image. A page that starts
+  with `"use client"` gets them from a `layout.tsx` next to it.
+- Pages behind sign-in and under `/auth` also need `robots: NO_INDEX`.
+- A new public page goes into `app/sitemap.ts` by hand. Products are added by
+  themselves.
+- `app/lib/site.ts` holds the address the site is served from,
+  `https://www.pokefin.ca`. `NEXT_PUBLIC_SITE_URL` is `https://pokefin.ca` and
+  only for links in auth emails: Supabase accepts that host, and it redirects.
+- To send a visitor to sign in and back, use `loginPathWithNext()` from
+  `app/lib/redirects.ts`.
+
 ## Dates, times and money
 
 Every date, timestamp and amount a visitor sees goes through

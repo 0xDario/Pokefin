@@ -120,7 +120,7 @@ test("a tab that already showed a product picks up its new price within minutes"
 });
 
 test("no page outlives two refresh periods, so a price cannot stay up for weeks", async () => {
-  for (const path of ["/", "/prices", "/market", "/stats", "/box-calculator", "/compare", "/product/10"]) {
+  for (const path of ["/", "/prices", "/market", "/analytics", "/box-calculator", "/compare", "/product/10"]) {
     const cacheControl = (await fetch(`${BASE_URL}${path}`)).headers.get("cache-control");
     const [, fresh, stale] = /s-maxage=(\d+), stale-while-revalidate=(\d+)/.exec(cacheControl) ?? [];
     assert.equal(Number(fresh) + Number(stale), 2 * 86400, `${path}: ${cacheControl}`);

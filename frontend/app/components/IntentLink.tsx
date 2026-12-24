@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, type ComponentProps } from "react";
+import ProductLoadingScreen from "./ProductLoadingScreen";
 
 /**
  * Hover dwell before a prefetch, so a pointer sweeping across the catalog
@@ -28,7 +29,8 @@ type IntentLinkProps = Omit<ComponentProps<typeof Link>, "href" | "prefetch"> & 
  * full when its Link enters the viewport, and product pages are ISR (WP11),
  * so a catalog scroll would fetch up to 306 product pages. This link never
  * prefetches on viewport entry: only after an 80 ms hover, on focus, and on
- * pointerdown (80 to 150 ms before the click on touch screens).
+ * pointerdown (80 to 150 ms before the click on touch screens). A click that
+ * has to wait for the page shows a skeleton of it meanwhile.
  */
 export default function IntentLink({
   href,
@@ -36,6 +38,7 @@ export default function IntentLink({
   onMouseLeave,
   onFocus,
   onPointerDown,
+  children,
   ...rest
 }: IntentLinkProps) {
   const router = useRouter();
@@ -85,6 +88,9 @@ export default function IntentLink({
         onPointerDown?.(event);
         prefetchNow();
       }}
-    />
+    >
+      {children}
+      <ProductLoadingScreen />
+    </Link>
   );
 }

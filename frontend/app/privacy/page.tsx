@@ -3,7 +3,7 @@ import Link from "next/link";
 import { formatDateOnly } from "../lib/format";
 
 export const metadata: Metadata = {
-  title: "Privacy Policy — Pokefin",
+  title: "Privacy Policy",
   description: "How Pokefin collects, uses, and protects your data.",
 };
 

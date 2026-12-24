@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import CompareDashboard from "./CompareDashboard";
 import { buildMarketProductMap } from "./marketProducts";
 import {
@@ -5,6 +6,12 @@ import {
   getCachedMarketProductSummaries,
 } from "../lib/serverMarketData";
 import { logCaughtError } from "../lib/logger";
+
+export const metadata: Metadata = {
+  title: "Seller Tools",
+  description:
+    "Upload a Shopify export and compare your store prices against the Pokémon sealed product market.",
+};
 
 /**
  * Server-fed like /market (review F143): the catalog comes from the shared

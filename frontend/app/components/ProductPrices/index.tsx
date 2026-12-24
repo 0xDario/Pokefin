@@ -19,6 +19,7 @@ import ProductCard from "./cards/ProductCard";
 import GroupHeader from "./cards/GroupHeader";
 import ProductTypeGroupHeader from "./cards/ProductTypeGroupHeader";
 import CardRinkPromo from "../CardRinkPromo";
+import NoResults from "../NoResults";
 import LocationSearchSignal from "../LocationSearchSignal";
 import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
@@ -34,6 +35,7 @@ import {
 import { sortProducts } from "./utils/sorting";
 import { getCardHeights, rememberCardHeights } from "./utils/cardHeights";
 import {
+  PRICES_URL_DEFAULTS,
   PRICES_URL_KEYS,
   PricesUrlState,
   hasPricesQuery,
@@ -515,6 +517,21 @@ export default function ProductPrices({
 
             {/* Loading State */}
             {loading && <div className="text-slate-600">Loading products...</div>}
+
+            {/* Zero results (F093). Only when the catalog itself is non-empty:
+                an empty catalog is an outage, not a search with no matches. */}
+            {!loading && products.length > 0 && filteredAndSortedProducts.length === 0 && (
+              <NoResults
+                query={filterTerm.trim()}
+                onClearFilters={() =>
+                  updateUrlState({
+                    gen: PRICES_URL_DEFAULTS.gen,
+                    type: PRICES_URL_DEFAULTS.type,
+                    q: PRICES_URL_DEFAULTS.q,
+                  })
+                }
+              />
+            )}
 
             {cardList}
 

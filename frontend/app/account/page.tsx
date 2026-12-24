@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
 import SessionUnavailable from "../components/SessionUnavailable";
 import { AUTH_MESSAGES } from "../lib/authErrors";
+import { loginPathWithNext } from "../lib/redirects";
 import {
   PASSWORD_HINT,
   PASSWORD_MIN_LENGTH,
@@ -58,7 +59,7 @@ export default function AccountPage() {
   // on an authoritative answer: never on a network error, 429 or 5xx.
   useEffect(() => {
     if (sessionStatus === "anonymous") {
-      router.push("/auth/login");
+      router.push(loginPathWithNext("/account"));
     }
   }, [sessionStatus, router]);
 

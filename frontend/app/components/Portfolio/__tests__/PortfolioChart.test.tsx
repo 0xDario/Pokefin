@@ -30,7 +30,7 @@ describe("when the chart request failed", () => {
   it("asks for a new sign-in when the session has expired", () => {
     show("session-expired");
     expect(screen.getByRole("alert")).toHaveTextContent("Your session has expired. Please sign in again.");
-    expect(screen.getByRole("link", { name: "Sign In" })).toHaveAttribute("href", "/auth/login?redirect=/portfolio");
+    expect(screen.getByRole("link", { name: "Sign In" })).toHaveAttribute("href", "/auth/login?next=%2Fportfolio");
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   });
 });

@@ -27,10 +27,18 @@ import {
   getCachedMarketProductSummaries,
   getCachedProductDetail,
 } from "../../lib/serverMarketData";
-import { Product } from "../../components/ProductPrices/types";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly, formatMoney, formatRecordedDate } from "../../lib/format";
+import { formatDateOnly, formatInteger, formatMoney, formatRecordedDate } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
+import {
+  buildProductJsonLd,
+  buildProductMetadata,
+  getListingsOffer,
+  getProductLabel,
+  parseProductId,
+  PRODUCT_NOT_FOUND_METADATA,
+  serializeJsonLd,
+} from "./productMeta";
 
 // ISR (review F147). Each product page is rendered on its first request, then
 // served from the CDN until the scraper hook (POST /api/revalidate) reports a
@@ -57,14 +65,6 @@ export async function generateStaticParams(): Promise<Array<{ id: string }>> {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-function getProductLabel(product: Product) {
-  return (
-    product.product_types?.label ||
-    product.product_types?.name ||
-    "Unknown Product"
-  );
-}
 
 function getReleaseMs(releaseDate?: string | null): number | null {
   if (!releaseDate) return null;
@@ -139,22 +139,11 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const productId = Number(id);
-  const detail = Number.isFinite(productId)
-    ? await getCachedProductDetail(productId)
-    : null;
-
-  if (!detail) {
-    return { title: "Product Not Found · Pokéfin" };
-  }
-
-  const { product } = detail;
-  const setName = product.sets?.name ?? "Unknown Set";
-  const label = getProductLabel(product);
-  return {
-    title: `${setName} — ${label} · Pokéfin`,
-    description: `Live price, return metrics, and one-year price history for ${setName} ${label} sealed product.`,
-  };
+  const productId = parseProductId(id);
+  const detail =
+    productId === null ? null : await getCachedProductDetail(productId);
+  if (!detail) return PRODUCT_NOT_FOUND_METADATA;
+  return buildProductMetadata(detail.product);
 }
 
 export default async function ProductPage({
@@ -163,8 +152,8 @@ export default async function ProductPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const productId = Number(id);
-  if (!Number.isFinite(productId)) notFound();
+  const productId = parseProductId(id);
+  if (productId === null) notFound();
 
   const detail = await getCachedProductDetail(productId);
   if (!detail) notFound();
@@ -228,8 +217,20 @@ export default async function ProductPage({
   // "Stable" would misread as a neutral market signal.
   const hasPulseInputs = priceReturn30d !== null && volumeTrend !== null;
 
+  // Same gate as the JSON-LD offers: current price and a listings snapshot at
+  // most 3 days old. Null hides the line below and omits `offers`.
+  const listingsOffer = getListingsOffer(product, listings);
+
   return (
     <main className="p-3 md:p-6">
+      {/* Product JSON-LD. Escaped by serializeJsonLd; data, not executable script. */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: serializeJsonLd(buildProductJsonLd(product, listings)),
+        }}
+      />
+
       {/* Breadcrumb */}
       <nav className="mb-4 text-sm text-slate-500">
         <Link href="/market" className="hover:text-[var(--pf-pokeball)]">
@@ -395,6 +396,16 @@ export default async function ProductPage({
             )}
           </MetricTile>
         </div>
+        {listingsOffer && (
+          <p className="mt-3 text-xs text-slate-500">
+            Lowest TCGplayer listing:{" "}
+            <span className="font-semibold text-slate-700 tabular-nums">
+              {formatMoney(listingsOffer.lowPrice, "USD")}
+            </span>{" "}
+            across {formatInteger(listingsOffer.offerCount)}{" "}
+            {listingsOffer.offerCount === 1 ? "listing" : "listings"}, before shipping.
+          </p>
+        )}
       </section>
 
       {/* Price chart */}

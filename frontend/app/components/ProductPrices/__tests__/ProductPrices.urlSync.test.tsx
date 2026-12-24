@@ -380,3 +380,35 @@ describe("URL -> state (F054)", () => {
     expect((searchBox() as HTMLInputElement).value).toBe("alph");
   });
 });
+
+describe("no results (F093)", () => {
+  const settle = () => act(async () => { jest.advanceTimersByTime(300); });
+
+  it("says that nothing matched, and brings everything back on request", async () => {
+    window.history.replaceState(null, "", "/prices?utm_source=news&currency=USD");
+    resetLocationSearchForTests();
+    render(<Page />);
+    fireEvent.change(generationSelect(), { target: { value: "Gen Two" } });
+    fireEvent.change(searchBox(), { target: { value: "zzzz" } });
+    await settle();
+    expect(cardNames()).toEqual([]);
+    expect(screen.getByText("No products match “zzzz”")).toBeInTheDocument();
+    expect(window.location.search).toBe("?utm_source=news&gen=Gen+Two&q=zzzz&currency=USD");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await settle();
+    expect(cardNames()).toHaveLength(2);
+    expect(searchBox()).toHaveValue("");
+    expect(generationSelect()).toHaveValue("all");
+    expect(screen.queryByText(/No products match/)).toBeNull();
+    // Only the filters go; the currency is not one.
+    expect(window.location.search).toBe("?utm_source=news&currency=USD");
+  });
+
+  it("does not blame the filters when there is no catalog at all", async () => {
+    render(<ProductPrices initialProducts={[]} initialExchangeRate={1.36} initialVolumeMetrics={VOLUME} />);
+    await settle();
+    expect(screen.queryByText("Loading products...")).toBeNull();
+    expect(screen.queryByText(/No products match/)).toBeNull();
+  });
+});

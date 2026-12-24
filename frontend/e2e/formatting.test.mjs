@@ -57,7 +57,7 @@ for (const visitor of VISITORS) {
 
 test("release dates match on every page that shows them", async () => {
   const page = await app.newPage(VISITORS[0]);
-  for (const url of ["/", "/prices", "/stats", "/product/1"]) {
+  for (const url of ["/", "/prices", "/analytics", "/product/1"]) {
     await page.goto(url);
     // .first() may be a hidden mobile/desktop duplicate, so filter to visible.
     await visible(page.getByText("May 30, 2025").filter({ visible: true }).first());

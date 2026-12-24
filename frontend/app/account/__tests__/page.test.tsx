@@ -97,7 +97,7 @@ it("offers a retry, not a redirect, when the session check failed", async () => 
 it("redirects when the server says there is no session", () => {
   mockAuth = { ...mockAuth, sessionStatus: "anonymous", user: null, profile: null };
   render(<AccountPage />);
-  expect(mockPush).toHaveBeenCalledWith("/auth/login");
+  expect(mockPush).toHaveBeenCalledWith("/auth/login?next=%2Faccount");
 });
 
 it("does not present the display name as the login identifier", () => {

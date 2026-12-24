@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import MarketView from "../components/MarketView/MarketView";
 import CardRinkPromo from "../components/CardRinkPromo";
 import {
@@ -6,6 +7,12 @@ import {
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
 import { toCatalogProducts, toVolumeSummaries } from "../lib/catalogProjection";
+
+export const metadata: Metadata = {
+  title: "Market View",
+  description:
+    "Compare Pokémon TCG sealed products by price, returns, sales volume and short-term trend in one sortable table.",
+};
 
 export default async function MarketPage() {
   const [products, exchangeRate, volumeMetrics] = await Promise.all([

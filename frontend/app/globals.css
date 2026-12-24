@@ -169,3 +169,13 @@ table {
   color: var(--color-slate-600);
   font-size: var(--text-sm);
 }
+
+/* ProductLoadingScreen: a page that is there at once shows no skeleton. */
+@keyframes pf-appear {
+  from {
+    visibility: hidden;
+  }
+}
+.pf-loading-screen {
+  animation: pf-appear 0s 120ms backwards;
+}

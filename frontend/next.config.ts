@@ -61,6 +61,11 @@ const nextConfig: NextConfig = {
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
+  async redirects() {
+    // /analytics is the linked URL (Header, Footer); /stats served the same
+    // page under a second URL with no canonical (review F028).
+    return [{ source: "/stats", destination: "/analytics", permanent: true }];
+  },
 };
 
 // withSentryConfig is a no-op when SENTRY_AUTH_TOKEN / NEXT_PUBLIC_SENTRY_DSN

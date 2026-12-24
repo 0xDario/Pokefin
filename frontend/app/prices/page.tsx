@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import ProductPrices from "../components/ProductPrices/index";
 import CardRinkPromo from "../components/CardRinkPromo";
 import {
@@ -6,6 +7,12 @@ import {
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
 import { toCatalogProducts, toVolumeSummaries } from "../lib/catalogProjection";
+
+export const metadata: Metadata = {
+  title: "Sealed Product Prices",
+  description:
+    "Current market prices for every tracked Pokémon TCG sealed product, from booster boxes to Elite Trainer Boxes, updated daily from TCGplayer.",
+};
 
 export default async function PricesPage() {
   const [products, exchangeRate, volumeMetrics] = await Promise.all([

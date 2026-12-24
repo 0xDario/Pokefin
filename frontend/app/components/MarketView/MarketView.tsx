@@ -40,6 +40,7 @@ const PriceChart = dynamic(
   }
 );
 import CardRinkPromo from "../CardRinkPromo";
+import NoResults from "../NoResults";
 import StickyHeaderTable from "../StickyHeaderTable";
 import MiniSparkline from "./MiniSparkline";
 import { useLoadingProductIds } from "../ProductPrices/hooks/historyLoadingStore";
@@ -631,6 +632,9 @@ export default function MarketView({
     ]
   );
 
+  // Zero results (F093): replace the header-only table with a reset panel.
+  const showNoResults = !loading && products.length > 0 && rows.length === 0;
+
   return (
     <div className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
       <div className="space-y-4 md:space-y-6">
@@ -690,7 +694,18 @@ export default function MarketView({
 
         {loading && <div className="text-slate-600">Loading products...</div>}
 
-        {!loading && (
+        {showNoResults && (
+          <NoResults
+            query={deferredSearchTerm.trim()}
+            onClearFilters={() => {
+              setSelectedGeneration("all");
+              setSearchTerm("");
+              setAgeFilter("all");
+            }}
+          />
+        )}
+
+        {!loading && !showNoResults && (
           <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
             <StickyHeaderTable>
               <table className={`${showAllColumns ? "min-w-[1440px]" : "min-w-[900px]"} w-full text-sm`}>

@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import SessionUnavailable from "../components/SessionUnavailable";
 import PortfolioDashboard from "../components/Portfolio/PortfolioDashboard";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
+import { loginPathWithNext } from "../lib/redirects";
 
 export default function PortfolioPage() {
   const { user, loading: authLoading, sessionStatus, refreshSession } = useAuth();
@@ -36,7 +37,7 @@ export default function PortfolioPage() {
   // ends while the page is open, and only on an authoritative answer.
   useEffect(() => {
     if (sessionStatus === "anonymous") {
-      router.push("/auth/login?redirect=/portfolio");
+      router.push(loginPathWithNext("/portfolio"));
     }
   }, [sessionStatus, router]);
 

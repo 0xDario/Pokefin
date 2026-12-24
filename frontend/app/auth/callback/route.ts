@@ -1,34 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { hardenCookieOptions } from "../../lib/cookieOptions";
-import { stripControlChars } from "../../lib/validation";
+import { safeNextPath } from "../../lib/redirects";
 
 const RESET_PASSWORD_PATH = "/auth/reset-password";
 // Where a failed or expired email link lands when it was not a recovery
 // link. After a failed exchange the email is already confirmed (GoTrue
 // verified it before redirecting), so the user just needs to sign in.
-// WP13 renders a message for ?error=auth_link on the login page.
+// The login form shows a message for ?error=auth_link.
 const AUTH_LINK_FAILED_PATH = "/auth/login?error=auth_link";
-
-function safeNextPath(raw: string | null): string {
-  if (!raw) return "/";
-  // Strip ASCII control characters (CR/LF can split log lines or
-  // headers if the value is ever propagated).
-  const cleaned = stripControlChars(raw);
-  // Only allow same-origin relative paths beginning with a single
-  // forward slash. Block protocol-relative ("//evil"), URL-encoded
-  // slashes, backslashes, and anything that decodes to a network-path
-  // reference.
-  if (!cleaned.startsWith("/")) return "/";
-  if (cleaned.startsWith("//") || cleaned.startsWith("/\\")) return "/";
-  try {
-    const decoded = decodeURIComponent(cleaned);
-    if (decoded.startsWith("//") || decoded.startsWith("/\\")) return "/";
-  } catch {
-    return "/";
-  }
-  return cleaned;
-}
 
 type PendingCookie = { name: string; value: string; options: CookieOptions };
 

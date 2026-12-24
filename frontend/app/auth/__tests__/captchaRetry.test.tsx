@@ -30,7 +30,10 @@ const mockAuth = {
   resetPassword: jest.fn(async () => failure),
 };
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
-jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 import LoginPage from "../login/page";
 import SignUpPage from "../signup/page";

@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { loginPathWithNext } from "../../../lib/redirects";
 import type { PortfolioHistoryError, PortfolioHistoryPoint, PortfolioTimeframe } from "../types";
 
 interface PortfolioChartProps {
@@ -85,7 +86,7 @@ function PortfolioChartError({
             : "Could not load the chart. Please try again."}
         </p>
         {error === "session-expired" ? (
-          <Link href="/auth/login?redirect=/portfolio" className={action}>
+          <Link href={loginPathWithNext("/portfolio")} className={action}>
             Sign In
           </Link>
         ) : (

@@ -74,21 +74,21 @@ test("a wrong password can be corrected without reloading the page", async () =>
 // Pages behind sign-in redirect a signed-out visitor to the login form. The
 // browser remembers a redirect it was given for a link, so one that was looked
 // up while signed out must not decide where the same link leads afterwards.
-for (const [from, start, menuItem, opened] of [
+for (const [from, start, landsOn, menuItem, opened] of [
   ["reading the privacy page", async (page) => {
     await page.goto("/privacy", { waitUntil: "networkidle" });
     await page.getByRole("link", { name: "account page" }).last().scrollIntoViewIfNeeded();
     await page.waitForLoadState("networkidle");
     await page.getByRole("banner").getByRole("link", { name: "Sign In" }).click();
-  }, "Account Settings", "/account"],
+  }, "/", "Account Settings", "/account"],
   ["following a link to the account page", async (page) => {
     await page.goto("/privacy", { waitUntil: "networkidle" });
     await page.getByRole("link", { name: "account page" }).first().click();
-  }, "Account Settings", "/account"],
+  }, "/account", "Account Settings", "/account"],
   ["following the footer's Portfolio link", async (page) => {
     await page.goto("/", { waitUntil: "networkidle" });
     await page.getByRole("contentinfo").getByRole("link", { name: "Portfolio" }).click();
-  }, "My Portfolio", "/portfolio"],
+  }, "/portfolio", "My Portfolio", "/portfolio"],
 ]) {
   test(`${menuItem} opens after ${from} signed out, then signing in`, async () => {
     const user = await app.createUser();
@@ -98,13 +98,63 @@ for (const [from, start, menuItem, opened] of [
     await page.getByLabel("Email").fill(user.email);
     await page.getByLabel("Password").fill(PASSWORD);
     await page.getByRole("button", { name: "Sign In" }).click();
-    await page.waitForURL("/");
+    // Back to the page the visitor asked for, and not through the login form.
+    await page.waitForURL((url) => url.pathname === landsOn);
+    if (landsOn !== "/") {
+      await visible(page.getByRole("heading", { level: 1 }));
+      await page.getByRole("banner").getByRole("link", { name: "Pokéfin" }).click();
+      await page.waitForURL("/");
+    }
     await page.getByRole("button", { name: user.username, exact: false }).click();
     await page.getByRole("link", { name: menuItem }).click();
     await page.waitForURL(`**${opened}`);
     await visible(page.getByRole("heading", { level: 1 }));
   });
 }
+
+test("Back after signing in does not lead to the login form", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  await page.goto("/privacy");
+  await page.goto("/portfolio");
+  await page.waitForURL("**/auth/login?next=%2Fportfolio");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/portfolio");
+  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+  await page.goBack();
+  await page.waitForURL("/privacy");
+});
+
+test("a link cannot send anyone to another site, or back to the login form, after signing in", async () => {
+  for (const next of ["https://example.com/", "//example.com", "/%5Cexample.com", "/auth/login", "/api/account/export"]) {
+    const user = await app.createUser();
+    const page = await app.newPage();
+    await page.goto(`/auth/login?next=${encodeURIComponent(next)}`);
+    await page.getByLabel("Email").fill(user.email);
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL("/");
+  }
+});
+
+test("a session that ends while the portfolio is open leads back there after signing in again", async () => {
+  const { page, user } = await signedInPage();
+  await page.clock.install();
+  await page.goto("/portfolio");
+  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+  await page.context().clearCookies();
+  // The app checks the session again when the visitor returns to the tab after a while.
+  await page.clock.fastForward("01:00");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForURL("**/auth/login?next=%2Fportfolio");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/portfolio");
+  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+});
 
 test("signing out ends the session on the server", async () => {
   const { page, user } = await signedInPage();

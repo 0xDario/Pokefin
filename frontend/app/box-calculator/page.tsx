@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import BoxCalculator from "../components/BoxCalculator/BoxCalculator";
 import { buildBoosterPackData } from "../components/BoxCalculator/boosterPackData";
@@ -7,6 +8,12 @@ import {
   getCachedMarketProductSummaries,
 } from "../lib/serverMarketData";
 import { logCaughtError } from "../lib/logger";
+
+export const metadata: Metadata = {
+  title: "Box Calculator",
+  description:
+    "Price any Pokémon TCG collection box against today's booster pack prices to see whether it is a good deal.",
+};
 
 export default async function BoxCalculatorPage() {
   // Server-fed like /market (review F143). Caught so a failed read degrades
