@@ -57,6 +57,7 @@ jest.mock("next/cache", () => {
 
 import {
   getCachedExchangeRate,
+  getCachedHistoryMetrics,
   getCachedMarketProductSummaries,
   getCachedProductDetail,
   getCachedSetAnalytics,
@@ -175,11 +176,11 @@ describe("how long entries live", () => {
 
   it("is a day when the scraper hook is configured", () => {
     const caches = cachesWith("s".repeat(32));
-    expect(caches.map(({ options }) => options.revalidate)).toEqual(Array(6).fill(86400));
+    expect(caches.map(({ options }) => options.revalidate)).toEqual(Array(7).fill(86400));
   });
 
   it.each([undefined, "too-short"])("is an hour when the secret is %s", (secret) => {
-    expect(cachesWith(secret).map(({ options }) => options.revalidate)).toEqual(Array(6).fill(3600));
+    expect(cachesWith(secret).map(({ options }) => options.revalidate)).toEqual(Array(7).fill(3600));
   });
 
   it("ends early for every cache when the scraper reports a run", () => {
@@ -199,6 +200,7 @@ describe("the tag that lets the scraper hook drop a page", () => {
     ["the exchange rate", getCachedExchangeRate],
     ["the catalog", getCachedMarketProductSummaries],
     ["volume metrics", getCachedVolumeMetrics],
+    ["history metrics", getCachedHistoryMetrics],
     ["set analytics", getCachedSetAnalytics],
     ["a product", () => getCachedProductDetail(1)],
     ["an unknown product", () => getCachedProductDetail(999)],
@@ -310,6 +312,18 @@ describe("failed reads", () => {
     expect(await getCachedVolumeMetrics()).toEqual({});
     rpcMock.mockImplementation(async () => ({ data: [{ product_id: 7, units_sold_30d: 3 }], error: null }));
     expect(await getCachedVolumeMetrics()).toEqual({ 7: { product_id: 7, units_sold_30d: 3 } });
+  });
+
+  it("does not cache a failed history-metrics read, and has the page retry soon", async () => {
+    fromMock.mockImplementation(onlyTable("products", TIMEOUT));
+    expect(await getCachedHistoryMetrics()).toEqual({});
+    expect(nextCache.__reads).toContain(RETRY);
+    fromMock.mockImplementation(
+      onlyTable("products", { data: [{ id: 7, product_price_history: HISTORY }], error: null })
+    );
+    expect(await getCachedHistoryMetrics()).toEqual({
+      7: { cagr: null, maxDrawdown: null, volatility30d: null },
+    });
   });
 
   it("computes set analytics outside any cache callback when the RPC fails", async () => {

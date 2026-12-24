@@ -3,10 +3,11 @@ import MarketView from "../components/MarketView/MarketView";
 import CardRinkPromo from "../components/CardRinkPromo";
 import {
   getCachedExchangeRate,
+  getCachedHistoryMetrics,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
-import { toCatalogProducts, toVolumeSummaries } from "../lib/catalogProjection";
+import { toCatalogProducts, toVolumeSummaries, withHistoryMetrics } from "../lib/catalogProjection";
 
 export const metadata: Metadata = {
   title: "Market View",
@@ -15,14 +16,15 @@ export const metadata: Metadata = {
 };
 
 export default async function MarketPage() {
-  const [products, exchangeRate, volumeMetrics] = await Promise.all([
+  const [products, exchangeRate, volumeMetrics, historyMetrics] = await Promise.all([
     getCachedMarketProductSummaries(),
     getCachedExchangeRate(),
     getCachedVolumeMetrics(),
+    getCachedHistoryMetrics(),
   ]);
 
   // Only the fields the client tree reads go into the HTML (review F068).
-  const catalogProducts = toCatalogProducts(products);
+  const catalogProducts = withHistoryMetrics(toCatalogProducts(products), historyMetrics);
   const catalogVolumeMetrics = toVolumeSummaries(volumeMetrics);
 
   return (

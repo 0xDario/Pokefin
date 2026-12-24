@@ -300,3 +300,30 @@ export function getVolatilityPercent(
   const prices = toDailyPoints(history).map((point) => point.price);
   return volatilityPercent(prices.slice(-Math.max(lookbackPoints, 3)), unit);
 }
+
+/** The figures a product's own price history gives, however old its last price is. */
+export interface HistoryMetrics {
+  cagr: number | null;
+  maxDrawdown: number | null;
+  /** Annualised. */
+  volatility30d: number | null;
+}
+
+/**
+ * CAGR, max drawdown and volatility as the Market table and the product page
+ * show them. `history` is one product's last year of prices, oldest first.
+ * CAGR runs up to the newest price, so callers withhold it with that price;
+ * the other two describe the recorded series and stay.
+ */
+export function getHistoryMetrics(
+  history: readonly HistoryRow[] | undefined
+): HistoryMetrics {
+  return {
+    cagr: getCagrPercent(history),
+    maxDrawdown: getMaxDrawdownPercent(history),
+    volatility30d: getVolatilityPercent(history, {
+      lookbackPoints: PRODUCT_VOLATILITY_LOOKBACK_POINTS,
+      unit: "annualised",
+    }),
+  };
+}

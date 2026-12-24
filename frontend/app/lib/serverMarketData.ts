@@ -29,12 +29,14 @@ import {
   SET_FALLBACK_LONG_WINDOW_DAYS,
   SET_FALLBACK_SHORT_WINDOW_DAYS,
   daysSinceUtcMs,
+  getHistoryMetrics,
   maxDrawdownPercent,
   perDay,
   releaseDateUtcMs,
   toDailyPoints,
   volatilityPercent,
   type DailyPoint,
+  type HistoryMetrics,
 } from "./marketMath";
 import {
   createMarketDataSupabaseClient,
@@ -542,6 +544,9 @@ export type ProductDetail = {
  * day (or day and week), well under the API's row limit.
  */
 
+/** A year and two days, so a return over 365 days has a price to start from. */
+const PRODUCT_HISTORY_DAYS = 367;
+
 async function fetchProductPriceHistory(
   productId: number
 ): Promise<PriceHistoryEntry[]> {
@@ -550,7 +555,7 @@ async function fetchProductPriceHistory(
       .from("product_price_history")
       .select("product_id, usd_price, recorded_at")
       .eq("product_id", productId)
-      .gte("recorded_at", utcDateDaysAgo(367))
+      .gte("recorded_at", utcDateDaysAgo(PRODUCT_HISTORY_DAYS))
       .order("recorded_at", { ascending: true });
     if (error) throw error;
     return groupHistoryRowsByProduct(data || [])[productId] || [];
@@ -866,6 +871,37 @@ async function fetchVolumeMetrics(): Promise<
   });
 }
 
+/**
+ * product_id -> CAGR, max drawdown and volatility, from the same rows the
+ * product page reads. No SQL function returns them. Reads a year of daily
+ * prices, SERIES_PRODUCTS_PER_REQUEST products at a time, one request after
+ * the other: seven requests per scrape, and only /market asks.
+ */
+async function fetchHistoryMetrics(): Promise<Record<number, HistoryMetrics>> {
+  return sharedRead("history-metrics", "server_history_metrics_failed", async () => {
+    const supabase = createMarketDataSupabaseClient();
+    const metrics: Record<number, HistoryMetrics> = {};
+    for (let from = 0; ; from += SERIES_PRODUCTS_PER_REQUEST) {
+      const { data, error } = await supabase
+        .from("products")
+        .select("id, product_price_history ( usd_price, recorded_at )")
+        .eq("active", true)
+        .gte("product_price_history.recorded_at", utcDateDaysAgo(PRODUCT_HISTORY_DAYS))
+        .order("recorded_at", { referencedTable: "product_price_history", ascending: true })
+        .order("id", { ascending: true })
+        .range(from, from + SERIES_PRODUCTS_PER_REQUEST - 1);
+      if (error) throw error;
+      const page = data ?? [];
+      for (const row of page) {
+        metrics[row.id as number] = getHistoryMetrics(
+          row.product_price_history as RecordedPrice[]
+        );
+      }
+      if (page.length < SERIES_PRODUCTS_PER_REQUEST) return metrics;
+    }
+  });
+}
+
 /** get_set_analytics mapped to SetAnalyticsRow. Rejects on error (not cached). */
 async function fetchSetAnalyticsFromRpc(): Promise<SetAnalyticsRow[]> {
   return sharedRead("set-analytics", "server_set_analytics_failed", async () => {
@@ -952,6 +988,26 @@ export async function getCachedVolumeMetrics(): Promise<
 > {
   try {
     return await readForPage(getCachedVolumeMetricsRecord);
+  } catch {
+    return {};
+  }
+}
+
+const getCachedHistoryMetricsRecord = unstable_cache(
+  fetchHistoryMetrics,
+  ["market-history-metrics"],
+  {
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.marketProducts],
+  }
+);
+
+/** CAGR, max drawdown and volatility keyed by product_id; {} (uncached) when the read fails and nothing is cached. */
+export async function getCachedHistoryMetrics(): Promise<
+  Record<number, HistoryMetrics>
+> {
+  try {
+    return await readForPage(getCachedHistoryMetricsRecord);
   } catch {
     return {};
   }

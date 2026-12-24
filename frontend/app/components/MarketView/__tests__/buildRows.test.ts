@@ -80,6 +80,18 @@ describe("buildMarketRow", () => {
     expect(row.volatility30d).not.toBeNull();
   });
 
+  it("uses the server's history figures before and after the chart loads the history", () => {
+    const historyMetrics = { cagr: 12.5, maxDrawdown: 30, volatility30d: null };
+    for (const loaded of [undefined, history]) {
+      const row = buildMarketRow(makeProduct({ historyMetrics }), loaded, volume, identity, TODAY);
+      expect(row).toMatchObject(historyMetrics);
+    }
+    const stale = buildMarketRow(
+      makeProduct({ usd_price: null, historyMetrics }), undefined, volume, identity, TODAY
+    );
+    expect(stale).toMatchObject({ cagr: null, maxDrawdown: 30 });
+  });
+
   it("has no sales figures without volume data", () => {
     const row = buildMarketRow(makeProduct(), history, undefined, identity, TODAY);
     expect(row.unitsSold30d).toBeNull();

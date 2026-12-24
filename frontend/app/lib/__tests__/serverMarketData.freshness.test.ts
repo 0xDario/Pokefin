@@ -33,9 +33,11 @@ jest.mock("next/cache", () => ({
 import { logCaughtError, logSupabaseError } from "../logger";
 import {
   fetchNewestPricedAtForProducts,
+  getCachedHistoryMetrics,
   getCachedMarketProductSummaries,
   getCachedSetAnalytics,
 } from "../serverMarketData";
+import { getHistoryMetrics } from "../marketMath";
 import { createFakePostgrest, type FakeQuery } from "../testing/fakePostgrest";
 
 type HistoryRow = {
@@ -282,6 +284,42 @@ it("leaves a product without any price of its own out of a set's figures", async
   const [row] = await getCachedSetAnalytics();
   expect(row.productCount).toBe(2);
   expect(row.maxDrawdown365).toBeCloseTo(50, 6);
+});
+
+describe("history metrics", () => {
+  it("covers every active product and its whole year at production size", async () => {
+    const products = [
+      ...Array.from({ length: 330 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 })),
+      { ...PRODUCT_ROW, id: 331, active: false },
+    ];
+    // Down from 300 a year ago to 100, back up to 200. Products differ in how
+    // unsteady the recovery is.
+    const priceOn = (daysAgo: number, id: number) =>
+      daysAgo >= 30 ? 100 + (200 * (daysAgo - 30)) / 336 : 200 - (100 * daysAgo) / 30 + (daysAgo % 2) * (id / 10);
+    const historyOf = (id: number) =>
+      Array.from({ length: 400 }, (_, i) => priced(399 - i, priceOn(399 - i, id), id));
+    // Newest first in the table: the order has to come from the query.
+    mockDatabase(products.flatMap(({ id }) => historyOf(id).reverse()), products);
+
+    const metrics = await getCachedHistoryMetrics();
+
+    expect(Object.keys(metrics)).toHaveLength(330);
+    for (const id of [1, 50, 51, 330]) {
+      expect(metrics[id]).toEqual(getHistoryMetrics(historyOf(id).slice(-368)));
+    }
+    expect(metrics[1].cagr).toBeLessThan(0);
+    expect(metrics[330].volatility30d).toBeGreaterThan(metrics[1].volatility30d!);
+    expect(queries).toHaveLength(7);
+    expect(Math.max(...queries.map(({ rowsRead }) => rowsRead))).toBe(50 * (1 + 368));
+  });
+
+  it("stops after a last full page, and gives a product without prices no figures", async () => {
+    mockDatabase([], Array.from({ length: 50 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 })));
+    const metrics = await getCachedHistoryMetrics();
+    expect(Object.keys(metrics)).toHaveLength(50);
+    expect(metrics[50]).toEqual({ cagr: null, maxDrawdown: null, volatility30d: null });
+    expect(queries).toHaveLength(2);
+  });
 });
 
 describe("fetchNewestPricedAtForProducts", () => {

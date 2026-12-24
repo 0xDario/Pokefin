@@ -4,6 +4,7 @@ import type {
   ProductVolumeMetrics,
   VolumeMetricsSummary,
 } from "../components/ProductPrices/types";
+import type { HistoryMetrics } from "./marketMath";
 import { hasCurrentPrice } from "./priceGuard";
 
 /**
@@ -85,6 +86,29 @@ export function toCatalogProduct(product: Product): Product {
 
 export function toCatalogProducts(products: Product[]): Product[] {
   return products.map(toCatalogProduct);
+}
+
+/**
+ * Adds CAGR, max drawdown and volatility, rounded as displayed. A product
+ * missing from `metrics` is returned unchanged: the table then computes them
+ * from the history its chart loads.
+ */
+export function withHistoryMetrics(
+  products: Product[],
+  metrics: Record<number, HistoryMetrics>
+): Product[] {
+  return products.map((product) => {
+    const own = metrics[product.id];
+    if (!own) return product;
+    return {
+      ...product,
+      historyMetrics: {
+        cagr: round2(own.cagr),
+        maxDrawdown: round2(own.maxDrawdown),
+        volatility30d: round2(own.volatility30d),
+      },
+    };
+  });
 }
 
 /** Keeps the two volume fields the client trees read. Every row is kept. */

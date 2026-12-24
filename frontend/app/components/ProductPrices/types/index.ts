@@ -1,5 +1,7 @@
 // Core types for ProductPrices components
 
+import type { HistoryMetrics } from "../../../lib/marketMath";
+
 export type Currency = "USD" | "CAD";
 export type ChartTimeframe = "7D" | "1M" | "3M" | "6M" | "1Y";
 export type ViewMode = "flat" | "grouped" | "type_grouped";
@@ -91,6 +93,8 @@ export interface Product {
     label?: string;
   } | null;
   returns?: ProductReturnMetrics | null;
+  // /market only: from the last year of prices, computed on the server.
+  historyMetrics?: HistoryMetrics;
 }
 
 export interface Generation {

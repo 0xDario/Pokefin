@@ -13,6 +13,9 @@ UPDATE public.products SET usd_price = 1649.99, sku = 'BOX-1' WHERE id = 1;
 UPDATE public.product_price_history SET usd_price = 1649.99 WHERE product_id = 1;
 DELETE FROM public.product_price_history WHERE product_id = 2;
 INSERT INTO public.product_price_history (product_id, usd_price, recorded_at) VALUES (2, 180, '2026-01-02 04:00:00');
+-- A pack that moves by a few cents a day, below and back to today's price.
+UPDATE public.product_price_history SET usd_price = 10 - 0.05 * (((now() AT TIME ZONE 'utc')::date - recorded_at::date) % 4)
+  WHERE product_id = 4;
 UPDATE public.products SET last_updated = '2026-09-25 04:12:00.123456';
 `;
 
@@ -177,4 +180,43 @@ test("every volatility figure says whether it is annualised or daily", async () 
   await page.goto("/market");
   await page.getByRole("button", { name: /Show all columns/i }).click();
   await visible(page.getByRole("button", { name: /^Vol 30D \(ann\.\)/ }));
+});
+
+test("the market table shows and sorts CAGR, drawdown and volatility before any chart is opened", async () => {
+  const page = await app.newPage(VISITORS[0]);
+  await page.goto("/product/4");
+  const metrics = page.getByRole("heading", { name: "Return Metrics" }).locator("..");
+  const tile = async (label) => {
+    const text = await metrics.getByText(label, { exact: true }).locator("..").innerText();
+    return text.match(/[+-]?[\d,.]+%/)[0];
+  };
+  const onProductPage = [await tile("CAGR"), await tile("Max Drawdown"), await tile("Volatility 30D (annualised)")];
+  assert.ok(parseFloat(onProductPage[2]) > 0, onProductPage[2]);
+
+  await page.goto("/market", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Show all columns" }).click();
+  await visible(page.getByRole("columnheader", { name: "CAGR" }));
+  const headers = await page.getByRole("columnheader").allInnerTexts();
+  const columns = [/^cagr/i, /^max dd/i, /^vol 30d \(ann/i].map((name) => headers.findIndex((h) => name.test(h.trim())));
+  const rows = page.locator("tbody tr");
+  const figures = async (row) => {
+    const cells = await row.getByRole("cell").allInnerTexts();
+    return columns.map((column) => cells[column].trim());
+  };
+  const pack = rows.filter({ hasText: "Booster Pack" });
+  assert.deepEqual(await figures(pack), onProductPage);
+
+  const sort = page.getByRole("button", { name: /^Vol 30D \(ann\.\)/ });
+  await sort.click();
+  await sort.click();
+  // Largest first: the only product whose price moved.
+  assert.deepEqual(await figures(rows.first()), onProductPage);
+
+  await rows.first().getByRole("button", { name: /show/i }).click();
+  const ticks = page.locator(".recharts-yAxis-tick-labels text");
+  await visible(ticks.first());
+  const labels = await ticks.allTextContents(); // SVG has no innerText
+  assert.equal(labels.length, 5);
+  assert.equal(new Set(labels).size, 5, labels.join(" "));
+  assert.deepEqual(await figures(rows.first()), onProductPage);
 });

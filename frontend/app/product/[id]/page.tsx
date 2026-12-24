@@ -9,9 +9,7 @@ import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge
 import VariantBadge from "../../components/ProductPrices/shared/VariantBadge";
 import {
   daysSinceUtcMs,
-  getCagrPercent,
-  getMaxDrawdownPercent,
-  getVolatilityPercent,
+  getHistoryMetrics,
   perDay,
   releaseDateUtcMs,
 } from "../../lib/marketMath";
@@ -175,10 +173,11 @@ export default async function ProductPage({
   // computing it here would put the withheld price back on screen as a rate.
   // Max drawdown and volatility are not gated: those describe the recorded
   // series instead of measuring from it to today, the same split 0023 uses.
-  const cagr = derivedFromPrice(product, () => getCagrPercent(history));
-  const maxDrawdown = getMaxDrawdownPercent(history);
+  const metrics = getHistoryMetrics(history);
+  const cagr = derivedFromPrice(product, () => metrics.cagr);
+  const maxDrawdown = metrics.maxDrawdown;
   // Annualised, like /market; the tile and the note under the grid say so.
-  const volatility = getVolatilityPercent(history, { lookbackPoints: 30, unit: "annualised" });
+  const volatility = metrics.volatility30d;
 
   // Market Pulse: sales volume vs price over the trailing 30 days.
   const unitsSold7d = getUnitsSoldWindow(salesHistory, 7);

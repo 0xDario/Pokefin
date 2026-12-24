@@ -7,10 +7,8 @@ import type {
 } from "../ProductPrices/types";
 import {
   daysSinceUtcMs,
-  getCagrPercent,
-  getMaxDrawdownPercent,
+  getHistoryMetrics,
   getReturnPercent,
-  getVolatilityPercent,
   perDay,
   releaseDateUtcMs,
 } from "../../lib/marketMath";
@@ -93,13 +91,10 @@ export function buildMarketRow(
   // row, which for a stale product is the price this row renders as "--".
   // Max drawdown and volatility stay ungated: they describe the recorded
   // series rather than measuring from it to today.
-  const cagr = derivedFromPrice(product, () => getCagrPercent(history));
-  const maxDrawdown = getMaxDrawdownPercent(history);
-  // Annualised (daily std-dev times sqrt(365)); the column header says so.
-  const volatility30d = getVolatilityPercent(history, {
-    lookbackPoints: 30,
-    unit: "annualised",
-  });
+  // The server's figures come first, so opening a chart does not change them.
+  const metrics = product.historyMetrics ?? getHistoryMetrics(history);
+  const cagr = derivedFromPrice(product, () => metrics.cagr);
+  const { maxDrawdown, volatility30d } = metrics;
   const unitsSold30d = volume?.units_sold_30d ?? null;
   const volumeTrend = getVolumeTrendPercent(
     unitsSold30d,
