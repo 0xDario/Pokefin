@@ -66,36 +66,36 @@ export default function NavResults({
 
       {/* Breakdown */}
       <div className="p-4 sm:p-5">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-2 gap-y-4 sm:gap-4 mb-6">
-          <div>
-            <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
+        <div className="grid gap-x-2 gap-y-1 min-[360px]:grid-cols-2 min-[360px]:gap-y-4 sm:grid-cols-4 sm:gap-4 mb-6">
+          <div className="flex items-baseline justify-between min-[360px]:block">
+            <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               Pack Value
             </span>
-            <span className="text-lg font-bold text-slate-900">
+            <span className="text-base font-bold md:text-lg text-slate-900">
               {fmtPrice(navResult.totalPackValue)}
             </span>
           </div>
-          <div>
-            <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
+          <div className="flex items-baseline justify-between min-[360px]:block">
+            <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               Promo Value
             </span>
-            <span className="text-lg font-bold text-slate-900">
+            <span className="text-base font-bold md:text-lg text-slate-900">
               {fmtPrice(navResult.promoValue)}
             </span>
           </div>
-          <div>
-            <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
+          <div className="flex items-baseline justify-between min-[360px]:block">
+            <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               NAV
             </span>
-            <span className="text-lg font-bold text-[var(--pf-pokeblue)]">
+            <span className="text-base font-bold md:text-lg text-[var(--pf-pokeblue)]">
               {fmtPrice(navResult.nav)}
             </span>
           </div>
-          <div>
-            <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
+          <div className="flex items-baseline justify-between min-[360px]:block">
+            <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               Retail Price
             </span>
-            <span className="text-lg font-bold text-slate-900">
+            <span className="text-base font-bold md:text-lg text-slate-900">
               {fmtPrice(navResult.retailPrice)}
             </span>
           </div>
