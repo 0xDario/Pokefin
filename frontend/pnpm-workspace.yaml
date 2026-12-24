@@ -26,6 +26,9 @@ overrides:
   # engines node ^22 || ^24 || >=26, which would silently narrow the Node
   # range below what Next supports (>=20.9.0) for no security benefit.
   nanoid: '>=3.3.17 <4'
+  # Code-injection advisory in 1.26.0-1.53.0 (GHSA-mc5p-3gj7-h877, `compat` template).
+  # Reached via recharts, which does not call template.
+  es-toolkit: ^1.53.1
 
 auditConfig:
   ignoreGhsas:
