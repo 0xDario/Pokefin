@@ -143,6 +143,85 @@ test("the account page needs the right current password", async () => {
   await visible(page.getByRole("heading", { name: "Account Settings" }));
 });
 
+test("a password change whose answer got lost is not called a failure", async () => {
+  const { page, user } = await signedInPage("/account");
+  const next = "Different-horse-battery-2";
+  const change = async (current) => {
+    await page.getByLabel("Current Password").fill(current);
+    await page.getByLabel("New Password", { exact: true }).fill(next);
+    await page.getByLabel("Confirm New Password").fill(next);
+    await page.getByRole("button", { name: "Update Password" }).click();
+  };
+  const url = "**/api/auth/update-password";
+  await page.route(url, async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await change(PASSWORD);
+  await visible(page.getByText("Your password may already be changed"));
+  await page.unroute(url);
+  await change(PASSWORD);
+  await visible(page.getByText("try the new password you chose then"));
+  await change(next);
+  await visible(page.getByText("This is already your password."));
+  const later = await app.newPage();
+  await later.signIn(user.email, next);
+  await later.waitForURL("/");
+});
+
+test("a username that cannot be read is not shown as empty, and comes back by itself", async () => {
+  const { page, user } = await signedInPage();
+  app.stack.sql("revoke select on public.profiles from authenticated");
+  try {
+    await page.goto("/account");
+    await visible(page.getByText("We couldn't load your username."));
+    assert.equal(await page.getByLabel("Username").count(), 0);
+  } finally {
+    app.stack.sql("grant select on public.profiles to authenticated");
+  }
+  await visible(page.locator("header").getByRole("button", { name: user.username }));
+  assert.equal(await page.getByLabel("Username").inputValue(), user.username);
+});
+
+test("the forms, the security check and a long address fit on a small phone", async () => {
+  const fits = async (page, what) => {
+    const { wide, screen } = await page.evaluate(() => ({
+      wide: document.documentElement.scrollWidth,
+      screen: document.documentElement.clientWidth,
+    }));
+    assert.ok(wide <= screen, `${what}: ${wide} px on a screen of ${screen} px`);
+  };
+  const checkFits = async (page, what) => {
+    const box = page.locator("[data-captcha-box]");
+    await visible(box);
+    const inner = await box.boundingBox();
+    const form = await page.locator("form").filter({ has: box }).boundingBox();
+    assert.ok(inner.x + inner.width <= form.x + form.width, `${what}: the check is wider than the form`);
+    await fits(page, what);
+  };
+  for (const width of [320, 360, 390]) {
+    const page = await app.newPage({ viewport: { width, height: 700 } });
+    for (const path of ["/auth/login", "/auth/signup", "/auth/forgot-password"]) {
+      await page.goto(path);
+      await checkFits(page, `${path} at ${width}`);
+    }
+    const user = await app.createUser();
+    const email = `averyveryverylongfirstname.lastname.${width}@subdomain.example-company.com`;
+    app.stack.sql(`update auth.users set email = '${email}' where id = '${user.id}'`);
+    await page.signIn(email);
+    await page.waitForURL("/");
+    await page.goto("/account");
+    await visible(page.getByText(email));
+    await fits(page, `/account at ${width}`);
+    await page.getByLabel("Current Password").focus();
+    await checkFits(page, `the password form at ${width}`);
+    await page.getByRole("button", { name: "Open main menu" }).click();
+    await visible(page.locator("#mobile-nav").getByText(email));
+    await fits(page, `the menu at ${width}`);
+    await page.context().close();
+  }
+});
+
 test("an outage on the account page is not called an expired session", async () => {
   const { page, user } = await signedInPage("/account");
   await visible(page.getByRole("heading", { name: "Account Settings" }));
@@ -251,4 +330,46 @@ test("a visitor who is signed in does not get the login or sign-up form", async 
   await page.waitForURL("**/account");
   await page.goto("/auth/signup");
   await page.waitForURL("/");
+});
+
+// All tabs share one limit of 60 requests a minute. Every tab that hears of a
+// change asks the server once, and its own report must not restart the others.
+test("a dozen open tabs follow a sign-in and a sign-out with one check each", async () => {
+  const user = await app.createUser();
+  const first = await app.newPage();
+  const context = first.context();
+  const checks = [];
+  context.on("response", (r) => {
+    if (r.url().endsWith("/api/auth/me")) checks.push(r.status());
+  });
+  const tabs = [first];
+  while (tabs.length < 12) tabs.push(await context.newPage());
+  for (const tab of tabs) await tab.goto("/privacy");
+  await first.goto("/auth/login");
+  for (const tab of tabs) await visible(signedOutHeader(tab));
+
+  /** Runs `change`, waits until every tab shows it, and gives the number of checks. */
+  const checksFor = async (change, shows) => {
+    await first.waitForLoadState("networkidle");
+    checks.length = 0;
+    await change();
+    for (const tab of tabs) await visible(shows(tab));
+    // Long enough for a check too many to show up.
+    await first.waitForTimeout(1500);
+    assert.deepEqual(checks.filter((status) => status !== 200), []);
+    return checks.length;
+  };
+  const account = (tab) => tab.locator("header").getByRole("button", { name: user.username });
+  const signIn = await checksFor(async () => {
+    await first.getByLabel("Email").fill(user.email);
+    await first.getByLabel("Password").fill(PASSWORD);
+    await first.getByRole("button", { name: "Sign In" }).click();
+  }, account);
+  assert.equal(signIn, 12);
+  const signOut = await checksFor(async () => {
+    await account(first).click();
+    await first.getByRole("button", { name: "Sign Out" }).click();
+  }, signedOutHeader);
+  // The tab that signed out knows it already.
+  assert.equal(signOut, 11);
 });

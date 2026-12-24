@@ -105,6 +105,25 @@ test("links opened in two tabs each open their own account", async () => {
   }
 });
 
+// The auth service sends one email a minute, so the second request sends none.
+test("asking twice for a reset link does not break the one that was sent", async () => {
+  const user = await app.createUser("chuck");
+  const before = app.stack.mails.length;
+  const page = await app.newPage();
+  let link;
+  for (let i = 0; i < 2; i++) {
+    await page.goto("/auth/forgot-password");
+    await page.getByLabel("Email").fill(user.email);
+    await page.locator('form button[type="submit"]').click();
+    await visible(page.getByRole("heading", { name: "Check your email" }));
+    link ??= (await app.stack.mailTo(user.email)).links[0];
+  }
+  assert.equal(app.stack.mails.length, before + 1);
+  await page.goto(link);
+  await page.getByRole("button", { name: "Choose a new password" }).click();
+  await visible(page.getByRole("heading", { name: "Set new password" }));
+});
+
 test("a link pressed during an outage still works afterwards", async () => {
   const user = await app.createUser("clair");
   const page = await app.newPage();

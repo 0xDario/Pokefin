@@ -89,6 +89,31 @@ test("a forgotten password can be replaced from the email", async () => {
   await visible(inHeader(later, /sabrina/));
 });
 
+test("a finished reset does not come back, and a form that is too late says why", async () => {
+  const user = await app.createUser("bugsy");
+  const page = await app.newPage();
+  await page.goto(await requestReset(page, user.email));
+  const second = await page.context().newPage();
+  await second.goto("/auth/reset-password");
+  await visible(second.getByRole("heading", { name: "Set new password" }));
+  await setNewPassword(page);
+
+  await page.getByRole("link", { name: "Go to your portfolio" }).click();
+  await page.waitForURL("**/portfolio");
+  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+  await page.goBack();
+  await page.waitForURL("**/account");
+  await visible(page.getByRole("heading", { name: "Account Settings" }));
+
+  await second.getByLabel("New Password", { exact: true }).fill(`${NEW_PASSWORD}0`);
+  await second.getByLabel("Confirm New Password").fill(`${NEW_PASSWORD}0`);
+  await button(second, "Update Password").click();
+  await visible(second.getByRole("heading", { name: "This link no longer works" }));
+  await visible(second.getByText("If you just changed your password, the new one is saved."));
+  await second.getByRole("link", { name: "Request New Link" }).click();
+  await second.waitForURL("**/auth/forgot-password");
+});
+
 test("the links also work when the auth server falls back to the bare Site URL", async () => {
   const user = await app.createUser("koga");
   const page = await app.newPage();
