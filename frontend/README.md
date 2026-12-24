@@ -43,6 +43,7 @@ hosted project are involved.
 
 - Needs Linux x86-64 and Postgres 15+ server binaries (`apt install postgresql`,
   or set `PG_BIN_DIR`), and once: `pnpm exec playwright install chromium`.
+- `E2E_SHARD=1/4` runs a quarter of the files, as CI does. `node --test e2e/portfolio.test.mjs` runs one.
 - `E2E_VERBOSE=1` prints every service's log. `E2E_CHROMIUM` uses another browser binary.
 - A production object that no file in `migrations/` creates goes in
   `e2e/production-only.sql`.
