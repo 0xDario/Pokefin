@@ -23,6 +23,7 @@ jest.mock("next/link", () => ({
 }));
 
 jest.mock("../../../context/AuthContext", () => ({
+  UNKNOWN_RETRY_DELAYS_MS: [2_000, 60_000],
   useAuth: () => ({
     signIn: mockSignIn,
     refreshSession: mockRefresh,
@@ -145,6 +146,28 @@ it.each([
   expect(mockReplace).not.toHaveBeenCalled();
   expect(screen.getByRole("status")).toHaveTextContent("Your session has ended. Sign in to continue.");
   expect(screen.getByLabelText("Password")).toBeVisible();
+});
+
+it("sends a signed-in visitor on as soon as a check that failed gets an answer", async () => {
+  jest.useFakeTimers();
+  try {
+    const passes = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+    mockSearch = "?next=%2Faccount";
+    mockStatus = "authenticated";
+    mockRefresh.mockResolvedValue(false);
+    const { unmount } = render(<LoginForm />);
+    await passes(2_000 + 60_000);
+    expect(mockRefresh).toHaveBeenCalledTimes(3);
+    expect(mockReplace).not.toHaveBeenCalled();
+    mockRefresh.mockResolvedValue(true);
+    await passes(60_000);
+    expect(mockReplace).toHaveBeenCalledWith("/account");
+    unmount();
+    await passes(120_000);
+    expect(mockRefresh).toHaveBeenCalledTimes(4);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it("offers a new link when the address was never confirmed", async () => {

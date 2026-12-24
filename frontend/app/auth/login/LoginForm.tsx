@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useAuth } from "../../context/AuthContext";
+import { UNKNOWN_RETRY_DELAYS_MS, useAuth } from "../../context/AuthContext";
 import { readLinkFailure, type LinkFailure } from "../../lib/linkFailure";
 import { safeReturnToPath } from "../../lib/redirects";
 import { SESSION_NOTICES } from "../../lib/sessionNotice";
@@ -95,13 +95,24 @@ function SkipWhenSignedIn({
   const searchParams = useSearchParams();
   const router = useRouter();
   // A page that needs a session may have sent the visitor here because the
-  // session has ended, which this tab has yet to notice: ask before going back.
+  // session has ended, which this tab has yet to notice: ask before going back,
+  // and keep asking until there is an answer.
   const [isUnsure, setIsUnsure] = useState(sessionStatus === "authenticated");
   useEffect(() => {
     if (!isUnsure) return;
-    void refreshSession().then((answered) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let isGone = false;
+    const ask = async (attempt: number) => {
+      const answered = await refreshSession();
+      if (isGone) return;
       if (answered) setIsUnsure(false);
-    });
+      else timer = setTimeout(ask, UNKNOWN_RETRY_DELAYS_MS.at(attempt) ?? UNKNOWN_RETRY_DELAYS_MS.at(-1), attempt + 1);
+    };
+    void ask(0);
+    return () => {
+      isGone = true;
+      clearTimeout(timer);
+    };
   }, [isUnsure, refreshSession]);
   const target = safeReturnToPath(searchParams.get("next"));
   const failure = readLinkFailure(searchParams.get("error"));
