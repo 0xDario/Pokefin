@@ -141,7 +141,7 @@ jobs:
           # and defaults to `latest`. Pin the scanner image too. Dependabot does
           # NOT bump this input: keep it equal to the version comment above
           # (no leading "v") whenever the SHA pin changes.
-          version: "3.97.9"
+          version: "3.100.1"
           path: ./
           # On pull_request, diff the PR branch against the base. On push,
           # leave base/head unset so the action auto-detects from the push
