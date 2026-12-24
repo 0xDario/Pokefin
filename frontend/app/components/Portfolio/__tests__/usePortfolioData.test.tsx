@@ -169,12 +169,37 @@ it.each([
   expect(result.current.error).toBeNull();
 });
 
-it("shows an empty chart when the history request fails", async () => {
-  historyMock.mockRejectedValue(new Error("timeout"));
+it.each([
+  [new Error("timeout"), "failed"],
+  [new PortfolioApiError("x", 500), "failed"],
+  [new PortfolioApiError("x", 401), "session-expired"],
+])("reports %p on the history request, and a retry recovers", async (failure, reported) => {
+  historyMock.mockRejectedValueOnce(failure);
   const { result } = await ready();
   await waitFor(() => expect(result.current.historyLoading).toBe(false));
   expect(result.current.history).toEqual([]);
-  expect(logCaughtError).toHaveBeenCalledWith("portfolio_history_fetch_failed", expect.any(Error));
+  expect(result.current.historyError).toBe(reported);
+  expect(logCaughtError).toHaveBeenCalledWith("portfolio_history_fetch_failed", failure);
+
+  const second = deferred<PortfolioHistoryPoint[]>();
+  historyMock.mockReturnValueOnce(second.promise);
+  act(() => result.current.retryHistory());
+  expect(result.current.historyLoading).toBe(true);
+  expect(result.current.historyError).toBeNull();
+  await act(async () => second.resolve([point("a")]));
+  expect(result.current.history).toEqual([point("a")]);
+  expect(result.current.historyLoading).toBe(false);
+});
+
+it("goes back to a chart already loaded after another range failed", async () => {
+  historyMock.mockResolvedValueOnce([point("month")]).mockRejectedValue(new Error("timeout"));
+  const { result } = await ready();
+  await waitFor(() => expect(result.current.history).toEqual([point("month")]));
+  await act(async () => result.current.setTimeframe("1Y"));
+  expect(result.current.historyError).toBe("failed");
+  act(() => result.current.setTimeframe("1M"));
+  expect(result.current.historyError).toBeNull();
+  expect(result.current.history).toEqual([point("month")]);
 });
 
 it("ends on the chosen range when a delete overlaps a range change", async () => {

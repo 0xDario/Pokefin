@@ -1,9 +1,10 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "./context/AuthContext";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
+import { OG_LOCALE, PUBLIC_ORIGIN, SITE_NAME } from "./lib/site";
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next"
 
@@ -24,15 +25,41 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Pokémon Sealed Product Price Tracker",
+  // Resolves every relative URL below (canonical, og:url, images) against the
+  // real public origin. Without it Next falls back to http://localhost:3000.
+  metadataBase: new URL(PUBLIC_ORIGIN),
+  title: {
+    default: "Pokéfin: Pokémon Sealed Product Price Tracker",
+    // Child pages set a bare title ("Sealed Product Prices") and get the
+    // suffix from here. Never hand-write "· Pokéfin" in a page title.
+    template: `%s · ${SITE_NAME}`,
+  },
   description:
     "Get up-to-date Pokémon sealed product prices, updated daily from TCGplayer. Track the latest market trends and values for Pokémon TCG sealed items.",
+  applicationName: SITE_NAME,
+  // "./" resolves against each request's own pathname, so every page is its
+  // own canonical (/prices -> https://.../prices, query string dropped).
+  // A bare "/" here would be inherited by every page and mark all of them as
+  // duplicates of the home page.
+  alternates: { canonical: "./" },
+  // No title or description here on purpose: Next then fills og:title and
+  // og:description from each page's own title and description. The image
+  // comes from app/opengraph-image.tsx.
   openGraph: {
-    title: "Pokémon Sealed Product Price Tracker",
-    description:
-      "Get up-to-date Pokémon sealed product prices, updated daily from TCGplayer. Track the latest market trends and values for Pokémon TCG sealed items.",
-    url: "https://pokefin.ca",
+    type: "website",
+    siteName: SITE_NAME,
+    // Canadian site: .ca domain, CAD figures (Track 2).
+    locale: OG_LOCALE,
+    url: "./",
   },
+  twitter: { card: "summary_large_image" },
+};
+
+// Browser UI colour (mobile address bar). White matches the sticky white
+// header; the site has no dark theme (globals.css is light only). Not red:
+// a red browser bar reads as an error state and clashes with the loss colour.
+export const viewport: Viewport = {
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({

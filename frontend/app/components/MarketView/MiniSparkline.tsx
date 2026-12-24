@@ -1,21 +1,24 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { useMemo } from "react";
-import { Currency, PriceHistoryEntry } from "../ProductPrices/types";
+import { memo, useMemo } from "react";
+import { recordedAtDateKey } from "../../lib/format";
+import type { PriceHistoryEntry } from "../ProductPrices/types";
 
 interface MiniSparklineProps {
   history?: PriceHistoryEntry[];
-  currency: Currency;
-  exchangeRate: number;
+  /** Keep only the newest N daily points. */
   days?: number;
   className?: string;
 }
 
-type SparklinePoint = {
-  date: string;
-  price: number;
-};
+// The box is h-10 w-24 (40x96 px); the viewBox matches it 1:1.
+const VIEW_WIDTH = 96;
+const VIEW_HEIGHT = 40;
+// Keeps a 2px stroke at the extremes from being clipped.
+const PAD = 2;
+// Site palette: gain = emerald-600, loss = rose-600 (globals.css --pf-gain/--pf-loss).
+const GAIN_STROKE = "#059669";
+const LOSS_STROKE = "#e11d48";
 
 // Pulsing wavy line shown while price history is loading or unavailable.
 // Reads as "we're drawing a sparkline" instead of a dead grey rectangle.
@@ -40,56 +43,90 @@ function SparklineSkeleton({ className = "" }: { className?: string }) {
   );
 }
 
-// Recharts (~109 KB gzip) is fetched only when a sparkline actually mounts.
-// The import specifier must match the other chart wrappers so all of them
-// share a single async chunk - see app/components/charts/ChartBundle.tsx.
-// While it loads we reuse the same skeleton, so the row height never shifts.
-const MiniSparklineImpl = dynamic(
-  () => import("../charts/ChartBundle").then((m) => m.MiniSparklineImpl),
-  {
-    ssr: false,
-    loading: () => <SparklineSkeleton />,
+export type SparklinePath = { points: string; isUp: boolean };
+
+/**
+ * One point per UTC day (the first row of a day wins, as before), newest
+ * `days` kept, scaled into the 96x40 box between the series' own min and max.
+ * Null when there are fewer than two daily points.
+ *
+ * Scale-invariant on purpose: multiplying every price by an exchange rate
+ * changes neither the points nor isUp, so no currency input is needed.
+ */
+export function buildSparklinePath(
+  history: PriceHistoryEntry[] | undefined,
+  days: number
+): SparklinePath | null {
+  if (!history || history.length < 2) return null;
+
+  const priceByDay = new Map<string, number>();
+  for (const entry of history) {
+    const dayKey = recordedAtDateKey(entry.recorded_at);
+    if (dayKey === null || priceByDay.has(dayKey)) continue;
+    if (!Number.isFinite(entry.usd_price)) continue;
+    priceByDay.set(dayKey, entry.usd_price);
   }
-);
 
-export default function MiniSparkline({
-  history,
-  currency,
-  exchangeRate,
-  days = 7,
-  className = "",
-}: MiniSparklineProps) {
-  const data = useMemo(() => {
-    if (!history || history.length === 0) return [];
+  const prices = Array.from(priceByDay.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-days)
+    .map(([, price]) => price);
+  if (prices.length < 2) return null;
 
-    const map = new Map<string, number>();
-    for (const entry of history) {
-      const dateKey = new Date(entry.recorded_at).toISOString().split("T")[0];
-      if (!map.has(dateKey)) {
-        const price =
-          currency === "CAD" ? entry.usd_price * exchangeRate : entry.usd_price;
-        map.set(dateKey, price);
-      }
-    }
+  let min = prices[0];
+  let max = prices[0];
+  for (const price of prices) {
+    if (price < min) min = price;
+    if (price > max) max = price;
+  }
 
-    const points: SparklinePoint[] = Array.from(map.entries())
-      .map(([date, price]) => ({ date, price }))
-      .sort((a, b) => a.date.localeCompare(b.date));
+  const span = max - min;
+  const stepX = (VIEW_WIDTH - PAD * 2) / (prices.length - 1);
+  const usableHeight = VIEW_HEIGHT - PAD * 2;
+  const points = prices
+    .map((price, index) => {
+      const x = PAD + index * stepX;
+      const y =
+        span === 0
+          ? VIEW_HEIGHT / 2
+          : PAD + (1 - (price - min) / span) * usableHeight;
+      return `${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join(" ");
 
-    return points.slice(-days);
-  }, [history, currency, exchangeRate, days]);
+  return { points, isUp: prices[prices.length - 1] >= prices[0] };
+}
 
-  if (data.length < 2) {
+function MiniSparkline({ history, days = 7, className = "" }: MiniSparklineProps) {
+  const path = useMemo(() => buildSparklinePath(history, days), [history, days]);
+
+  if (!path) {
     return <SparklineSkeleton className={className} />;
   }
 
-  const isUp = data[data.length - 1].price >= data[0].price;
-  // Match site palette: gain = emerald, loss = rose.
-  const stroke = isUp ? "#059669" : "#e11d48";
-
   return (
     <div className={`h-10 w-24 ${className}`}>
-      <MiniSparklineImpl data={data} stroke={stroke} />
+      <svg
+        viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
+        preserveAspectRatio="none"
+        className="h-full w-full"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <polyline
+          points={path.points}
+          fill="none"
+          stroke={path.isUp ? GAIN_STROKE : LOSS_STROKE}
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
     </div>
   );
 }
+
+// memo: a currency or timeframe change re-renders the card, but the
+// sparkline's props (history array identity, days) do not change.
+export default memo(MiniSparkline);

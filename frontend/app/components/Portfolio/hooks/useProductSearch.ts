@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { logCaughtError } from "../../../lib/logger";
 import { searchProducts } from "../../../lib/portfolio";
 import type { ProductSearchResult } from "../types";
 
@@ -10,6 +11,8 @@ interface UseProductSearchReturn {
   results: ProductSearchResult[];
   loading: boolean;
   error: string | null;
+  /** Search the same text again after a failure. */
+  retry: () => void;
 }
 
 type SearchResponse = {
@@ -31,6 +34,7 @@ const NO_RESULTS: ProductSearchResult[] = [];
 export function useProductSearch(): UseProductSearchReturn {
   const [searchQuery, setSearchQuery] = useState("");
   const [response, setResponse] = useState<SearchResponse | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (searchQuery.trim().length < 2) return;
@@ -42,10 +46,12 @@ export function useProductSearch(): UseProductSearchReturn {
         },
         (err: unknown) => {
           if (!cancelled) {
+            // Never keep err.message: it can carry PostgREST or fetch wording.
+            logCaughtError("product_search_failed", err);
             setResponse({
               query: searchQuery,
               results: [],
-              error: err instanceof Error ? err.message : "Search failed",
+              error: "Search failed. Please try again.",
             });
           }
         }
@@ -55,7 +61,12 @@ export function useProductSearch(): UseProductSearchReturn {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery]);
+  }, [searchQuery, attempt]);
+
+  const retry = useCallback(() => {
+    setResponse(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   const active = searchQuery.trim().length >= 2;
   const current = active && response?.query === searchQuery ? response : null;
@@ -66,5 +77,6 @@ export function useProductSearch(): UseProductSearchReturn {
     results: current?.results ?? NO_RESULTS,
     loading: active && current === null,
     error: current?.error ?? null,
+    retry,
   };
 }

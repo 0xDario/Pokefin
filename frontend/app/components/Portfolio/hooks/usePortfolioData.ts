@@ -12,6 +12,7 @@ import type {
   Portfolio,
   HoldingWithProduct,
   PortfolioSummary,
+  PortfolioHistoryError,
   PortfolioHistoryPoint,
   PortfolioTimeframe,
 } from "../types";
@@ -25,6 +26,10 @@ interface UsePortfolioDataReturn {
   loading: boolean;
   /** True while the chart's history for the current timeframe and holdings is loading. */
   historyLoading: boolean;
+  /** Why the chart for the current timeframe could not be loaded, or null. */
+  historyError: PortfolioHistoryError | null;
+  /** Ask for the current timeframe's history again after a failure. */
+  retryHistory: () => void;
   error: string | null;
   timeframe: PortfolioTimeframe;
   setTimeframe: (timeframe: PortfolioTimeframe) => void;
@@ -53,7 +58,9 @@ type HistoryResult = {
   portfolioId: number;
   timeframe: PortfolioTimeframe;
   holdings: HoldingWithProduct[];
+  attempt: number;
   points: PortfolioHistoryPoint[];
+  error: PortfolioHistoryError | null;
 };
 
 /**
@@ -103,6 +110,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [reloadToken, setReloadToken] = useState(0);
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
   const [historyCache, setHistoryCache] = useState<HistoryCache | null>(null);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
   const [timeframe, setTimeframe] = useState<PortfolioTimeframe>("1M");
   const loadInFlight = useRef(false);
 
@@ -145,10 +153,9 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     getPortfolioHistory(portfolioId, TIMEFRAME_DAYS[timeframe], holdings, controller.signal).then(
       (points) => {
         if (controller.signal.aborted) return;
-        setLastHistory({ portfolioId, timeframe, holdings, points });
-        // An empty series is not cached. Until WP10, getPortfolioHistory
-        // reports a failed read as [], and a failure must be retried the next
-        // time this range is selected.
+        setLastHistory({ portfolioId, timeframe, holdings, attempt: historyAttempt, points, error: null });
+        // An empty series is not cached: ask again the next time this range
+        // is selected.
         if (points.length === 0) return;
         setHistoryCache((prev) => ({
           portfolioId,
@@ -164,21 +171,31 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       (err: unknown) => {
         if (controller.signal.aborted) return;
         logCaughtError("portfolio_history_fetch_failed", err);
-        setLastHistory({ portfolioId, timeframe, holdings, points: [] });
+        setLastHistory({
+          portfolioId,
+          timeframe,
+          holdings,
+          attempt: historyAttempt,
+          points: [],
+          error: err instanceof PortfolioApiError && err.status === 401 ? "session-expired" : "failed",
+        });
       }
     );
     return () => controller.abort();
-  }, [portfolioId, timeframe, holdings, cacheHit]);
+  }, [portfolioId, timeframe, holdings, cacheHit, historyAttempt]);
 
   const lastForPortfolio =
     lastHistory !== null && lastHistory.portfolioId === portfolioId ? lastHistory : null;
   const lastIsCurrent =
     lastForPortfolio !== null &&
     lastForPortfolio.timeframe === timeframe &&
-    lastForPortfolio.holdings === holdings;
+    lastForPortfolio.holdings === holdings &&
+    lastForPortfolio.attempt === historyAttempt;
   const historyLoading = portfolioId !== null && !cacheHit && !lastIsCurrent;
 
   const summary = useMemo(() => calculatePortfolioSummary(holdings), [holdings]);
+
+  const retryHistory = useCallback(() => setHistoryAttempt((attempt) => attempt + 1), []);
 
   const refresh = useCallback(() => {
     // After an error, drop back to the spinner so "Try Again" visibly works;
@@ -226,6 +243,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     history: cachedPoints ?? lastForPortfolio?.points ?? NO_HISTORY,
     loading: userId !== null && current === null,
     historyLoading,
+    historyError: !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
+    retryHistory,
     error: current?.status === "error" ? current.errorText : null,
     timeframe,
     setTimeframe,

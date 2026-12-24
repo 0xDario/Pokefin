@@ -7,12 +7,12 @@ import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import { groupProductsBySet } from "../ProductPrices/utils/filtering";
-import { Product, ProductVolumeMetrics } from "../ProductPrices/types";
+import { Product, VolumeMetricsSummary } from "../ProductPrices/types";
 
 interface RecentlyReleasedProps {
   initialProducts: Product[];
   initialExchangeRate: number;
-  initialVolumeMetrics?: Record<number, ProductVolumeMetrics> | null;
+  initialVolumeMetrics?: Record<number, VolumeMetricsSummary> | null;
 }
 
 export default function RecentlyReleased({
@@ -21,7 +21,7 @@ export default function RecentlyReleased({
   initialVolumeMetrics,
 }: RecentlyReleasedProps) {
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
-  const { priceHistory, loadingProductIds, ensureHistoryLoaded } =
+  const { priceHistory, historyLoadingStore, ensureHistoryLoaded } =
     useProductData({ initialProducts });
   const { selectedCurrency, exchangeRate, formatPrice } = useCurrencyConversion(
     initialExchangeRate,
@@ -53,7 +53,7 @@ export default function RecentlyReleased({
                   viewMode="flat"
                   chartTimeframe="3M"
                   history={priceHistory[product.id]}
-                  historyLoading={loadingProductIds.includes(product.id)}
+                  historyLoadingStore={historyLoadingStore}
                   selectedCurrency={selectedCurrency}
                   exchangeRate={exchangeRate}
                   formatPrice={formatPrice}

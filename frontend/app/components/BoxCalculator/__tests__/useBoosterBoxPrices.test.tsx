@@ -4,6 +4,7 @@ import {
   compareSetsNewestFirst,
   useBoosterPackPrices,
 } from "../hooks/useBoosterBoxPrices";
+import { buildBoosterPackData } from "../boosterPackData";
 import type { Product } from "../../ProductPrices/types";
 
 jest.mock("../../../lib/clientMarketData", () => ({
@@ -138,5 +139,26 @@ describe("compareSetsNewestFirst (F117)", () => {
 
   it("never returns NaN", () => {
     expect(Number.isNaN(compareSetsNewestFirst(set(1, "a", ""), set(2, "b", "2024-01-01")))).toBe(false);
+  });
+});
+
+describe("server-supplied data (F143)", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("uses it on the first render and never fetches", () => {
+    const initial = buildBoosterPackData([makeProduct(1, 8.5), makeProduct(2, null)]);
+    const { result } = renderHook(() => useBoosterPackPrices(initial));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.sets.map((s) => s.id).sort()).toEqual([1, 2]);
+    expect(result.current.getPackPrice(1)).toBe(8.5);
+    expect(fetchProductsMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the browser fetch when the server data is empty", async () => {
+    fetchProductsMock.mockResolvedValue([makeProduct(3, 4)]);
+    const { result } = renderHook(() => useBoosterPackPrices({ prices: [], sets: [] }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(fetchProductsMock).toHaveBeenCalledTimes(1);
+    expect(result.current.getPackPrice(3)).toBe(4);
   });
 });

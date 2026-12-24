@@ -205,7 +205,7 @@ For the Python pipeline, run this from the repo root inside a virtualenv with `r
 python -m pytest tests/ -q
 ```
 
-Lint currently reports 16 pre-existing errors and does not block CI until WP17. Until then, a PR must not add new lint errors in the files it touches.
+Since WP17, lint blocks CI: `pnpm run lint` must report 0 errors. Warnings are allowed only for `@next/next/no-img-element` and `no-console` in `scripts/`.
 
 ## Owner decisions
 
@@ -269,7 +269,7 @@ The executing model cannot do these. Each spec's Owner actions section has the f
 | WP06 | Before deploy (before merging) | Apply 0026; verify (9 rows OK) and the three header queries; run the Security Advisor; record in HARDENING_FOLLOWUPS section 7 plus the 'Open: export_my_data does not export box_recipes.currency' bullet (closed by WP38). |
 | WP06 | After deploy | Run manual checks 1 to 9 (save, share, load, delete recipes) on production with a test account. |
 | WP09 | Before merge | Confirm Supabase Data API 'Max rows' is 1000 (if lower, tell the executor before merge). Measure production /prices (manual checks 1, 2) and the preview (checks 1 to 8) and add both to the PR. |
-| WP10 | Before merge | Check prerequisites (0024/0025 applied, the price-history btree index, the two 0015 indexes, TimeZone UTC); optionally record pg_stat_statements and EXPLAIN baseline; run the equivalence script (both old_vs_new columns 0, else stop); apply 0027 and 0028 with verify and a second equivalence run; apply 0029, verify (5 OK) and run the RLS proof snippet. |
+| WP10 | Before merge | Check prerequisites (0024/0025 applied, the price-history btree index, the two 0015 indexes, TimeZone UTC); optionally record pg_stat_statements and EXPLAIN baseline; run `sql/WP10-live-vs-new-readonly.sql` (every `*_missing`, `*_unexplained` and `*_differing` column 0, else stop); apply 0027 and 0028 with verify and a second run of the check; then `VACUUM (ANALYZE) public.product_price_history;`; apply 0029, verify (5 OK) and run the RLS proof snippet. |
 | WP10 | After deploy, then 24 h later | On /portfolio, one GET /api/portfolio/history per range and no product_price_history requests (on 501, NOTIFY pgrst, 'reload schema'). After 24 h re-run pg_stat_statements (means under 300 ms, no statement timeouts) and commit 'docs: record migrations 0027-0029 as applied' with the equivalence row. |
 | WP11 | Before merge | Add REVALIDATE_SECRET (openssl rand -hex 32) to Vercel Production only. Run the prefetch check on the preview (0 product requests while scrolling /prices, one per 80 ms hover) and paste counts into the PR. |
 | WP11 | After deploy | curl POST /api/revalidate on the canonical host (401 without secret, revalidated list with it). Add REVALIDATE_URL and REVALIDATE_SECRET to ~/.config/pokefin/env on the scraper host and confirm 'Site caches revalidated.' in scraper.log. Confirm x-vercel-cache HIT on a product page and no browser summaries RPC on /compare and /box-calculator. After 48 h confirm server summaries calls fall under 100 a day. |

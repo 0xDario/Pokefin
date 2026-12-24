@@ -1,0 +1,167 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import ProductCard from "../cards/ProductCard";
+import { createHistoryLoadingStore } from "../hooks/historyLoadingStore";
+import type { PriceHistoryEntry, Product } from "../types";
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ prefetch: jest.fn(), push: jest.fn(), replace: jest.fn() }),
+}));
+jest.mock("../shared/ProductImage", () => ({ __esModule: true, default: () => null }));
+jest.mock("../shared/LazyPriceChart", () => ({
+  __esModule: true,
+  default: () => <div data-testid="full-chart" />,
+}));
+
+type ObserverRecord = { callback: IntersectionObserverCallback; elements: Element[] };
+let observers: ObserverRecord[] = [];
+
+class MockIntersectionObserver {
+  private record: ObserverRecord;
+  constructor(callback: IntersectionObserverCallback) {
+    this.record = { callback, elements: [] };
+    observers.push(this.record);
+  }
+  observe(element: Element) {
+    this.record.elements.push(element);
+  }
+  unobserve() {}
+  disconnect() {
+    this.record.elements = [];
+  }
+  takeRecords() {
+    return [];
+  }
+}
+
+function setNearViewport(isIntersecting: boolean) {
+  act(() => {
+    for (const record of observers) {
+      for (const element of record.elements) {
+        record.callback(
+          [{ isIntersecting, target: element } as unknown as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        );
+      }
+    }
+  });
+}
+
+const onLoadChart = jest.fn();
+
+beforeEach(() => {
+  observers = [];
+  onLoadChart.mockReset();
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver =
+    MockIntersectionObserver;
+});
+
+function makeProduct(id = 1): Product {
+  return {
+    id,
+    usd_price: 100,
+    url: "https://example.test/product",
+    last_updated: "2026-09-25T04:00:00",
+    sets: { name: `Test Set ${id}`, code: "TST", release_date: "2026-01-01" },
+    product_types: { id: 1, name: "booster_box", label: "Booster Box" },
+    returns: null,
+  };
+}
+
+const HISTORY: PriceHistoryEntry[] = [1, 2, 3].map((day) => ({
+  usd_price: 100 + day,
+  recorded_at: `2026-09-0${day}T04:00:00`,
+}));
+
+const baseProps = {
+  chartTimeframe: "3M" as const,
+  selectedCurrency: "USD" as const,
+  exchangeRate: 1.36,
+  formatPrice: (price: number | null | undefined) => String(price),
+  onLoadChart,
+};
+
+describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (viewMode) => {
+  const props = { ...baseProps, viewMode };
+
+  it("keeps its space before there is any history", () => {
+    render(<ProductCard {...props} product={makeProduct()} />);
+    const button = screen.getByRole("button", { name: "Show full chart" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveClass("invisible");
+  });
+
+  it("says so while the history is loading", () => {
+    const store = createHistoryLoadingStore();
+    store.start(1);
+    render(<ProductCard {...props} product={makeProduct()} historyLoadingStore={store} />);
+    const button = screen.getByRole("button", { name: "Loading chart…" });
+    expect(button).toBeDisabled();
+    expect(button).not.toHaveClass("invisible");
+  });
+
+  it("opens and closes the full chart once there is history", () => {
+    const { container } = render(
+      <ProductCard {...props} product={makeProduct()} history={HISTORY} />
+    );
+    expect(container.querySelector("polyline")).not.toBeNull();
+    const button = screen.getByRole("button", { name: "Show full chart" });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveClass("invisible");
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+
+    fireEvent.click(button);
+    expect(screen.getByTestId("full-chart")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide chart" }));
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+  });
+
+  it("marks its root for the catalog grid's content-visibility rule", () => {
+    const { container } = render(<ProductCard {...props} product={makeProduct()} />);
+    expect(container.firstChild).toHaveClass(`pf-card-${viewMode}`);
+  });
+});
+
+it("shows a load on the affected card only", () => {
+  const store = createHistoryLoadingStore();
+  render(
+    <>
+      {[1, 2].map((id) => (
+        <ProductCard
+          key={id}
+          {...baseProps}
+          viewMode="flat"
+          product={makeProduct(id)}
+          historyLoadingStore={store}
+        />
+      ))}
+    </>
+  );
+  act(() => store.start(1));
+
+  const [first, second] = screen.getAllByRole("button");
+  expect(first).toHaveTextContent("Loading chart…");
+  expect(second).toHaveTextContent("Show full chart");
+  expect(second).toHaveClass("invisible");
+});
+
+it("loads near the viewport only, with one observer for the card's lifetime", () => {
+  const product = makeProduct();
+  const { rerender } = render(<ProductCard {...baseProps} viewMode="flat" product={product} />);
+  expect(onLoadChart).not.toHaveBeenCalled();
+
+  setNearViewport(true);
+  expect(onLoadChart.mock.calls).toEqual([[1, "3M"]]);
+
+  rerender(<ProductCard {...baseProps} viewMode="flat" product={product} chartTimeframe="1Y" />);
+  expect(onLoadChart.mock.calls).toEqual([[1, "3M"], [1, "1Y"]]);
+
+  // Scrolled away: a timeframe change waits until the card comes back.
+  setNearViewport(false);
+  rerender(<ProductCard {...baseProps} viewMode="flat" product={product} chartTimeframe="6M" />);
+  expect(onLoadChart).toHaveBeenCalledTimes(2);
+
+  setNearViewport(true);
+  expect(onLoadChart).toHaveBeenLastCalledWith(1, "6M");
+  expect(onLoadChart).toHaveBeenCalledTimes(3);
+  expect(observers).toHaveLength(1);
+});

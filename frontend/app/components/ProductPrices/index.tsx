@@ -1,14 +1,25 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import {
+  Suspense,
+  useDeferredValue,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import ControlBar from "./controls/ControlBar";
 import SortControls from "./controls/SortControls";
 import ProductGrid from "./cards/ProductGrid";
 import ProductCard from "./cards/ProductCard";
 import GroupHeader from "./cards/GroupHeader";
 import ProductTypeGroupHeader from "./cards/ProductTypeGroupHeader";
-import CardRinkPromo from "../CardRinkPromo";
+import NoResults from "../NoResults";
+import LocationSearchSignal from "../LocationSearchSignal";
 import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
 import { useCurrencyConversion } from "./hooks/useCurrencyConversion";
@@ -21,11 +32,26 @@ import {
   groupProductsByType,
 } from "./utils/filtering";
 import { sortProducts } from "./utils/sorting";
+import { getCardHeights, rememberCardHeights } from "./utils/cardHeights";
+import {
+  PRICES_URL_DEFAULTS,
+  PRICES_URL_KEYS,
+  PricesUrlState,
+  hasPricesQuery,
+  parsePricesQuery,
+  serializePricesState,
+} from "./utils/urlState";
+import {
+  createDebouncedSearchWriter,
+  getLocationSearch,
+  useLocationSearch,
+  useNavigationCount,
+  watchLinkClicks,
+} from "../../lib/locationSearch";
 import {
   ChartTimeframe,
-  Currency,
   Product,
-  ProductVolumeMetrics,
+  VolumeMetricsSummary,
   SortBy,
   SortDirection,
   ViewMode,
@@ -38,29 +64,69 @@ interface ProductPricesProps {
    * Server-rendered sales-volume metrics keyed by product_id. When supplied the
    * volume chips are correct on first paint and no client fetch happens.
    */
-  initialVolumeMetrics?: Record<number, ProductVolumeMetrics>;
+  initialVolumeMetrics?: Record<number, VolumeMetricsSummary>;
 }
 
-// Filter defaults — values matching these are omitted from the URL to keep it clean
-const DEFAULTS = {
-  gen: "all",
-  type: "all",
-  q: "",
-  sort: "release_date" as SortBy,
-  dir: "desc" as SortDirection,
-  view: "grouped" as ViewMode,
-  chart: "3M" as ChartTimeframe,
-  currency: "CAD" as Currency,
-};
+// Quiet period before filter/search changes are written to the URL. Long
+// enough that typing a word produces one history write, short enough that a
+// copied link is current.
+const URL_WRITE_DEBOUNCE_MS = 250;
 
-const VIEW_MODES: ViewMode[] = ["flat", "grouped", "type_grouped"];
-const SORT_KEYS: SortBy[] = ["release_date", "price", "volume"];
-const SORT_DIRS: SortDirection[] = ["asc", "desc"];
-const CHART_TIMEFRAMES: ChartTimeframe[] = ["7D", "1M", "3M", "6M", "1Y"];
-const CURRENCIES: Currency[] = ["USD", "CAD"];
+// Runs while the browser reads the prerendered HTML, before anything after it
+// is painted. See [data-url-pending] in globals.css.
+const HIDE_UNFILTERED_RESULTS = `if(${JSON.stringify(PRICES_URL_KEYS)}.some(function(k){return this.has(k)},new URLSearchParams(location.search)))document.currentScript.parentElement.setAttribute("data-url-pending","")`;
 
-function pickEnum<T extends string>(value: string | null, allowed: T[], fallback: T): T {
-  return value && (allowed as string[]).includes(value) ? (value as T) : fallback;
+// Remembers the buttons clicked before React is running. Also inline: nothing
+// else runs that early.
+const RECORD_EARLY_CLICKS = `(function(root){var clicks=root.earlyClicks=[];root.addEventListener("click",function(e){if(root.earlyClicks)clicks.push(e.target)},true)})(document.currentScript.parentElement)`;
+
+type RootElement = HTMLDivElement & { earlyClicks?: Element[] };
+
+const subscribeToNothing = () => () => {};
+
+/** False on the server and during hydration, true from the next render on. */
+function useHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeToNothing,
+    () => true,
+    () => false
+  );
+}
+
+/**
+ * The buttons to click for the visitor. One per group, the last one: nothing
+ * reacted, so a second click on "Filters" or "Price" is impatience, not a
+ * wish to undo the first.
+ */
+function takeEarlyClicks(root: RootElement): HTMLElement[] {
+  const lastInGroup = new Map<Element | null, HTMLElement>();
+  for (const target of root.earlyClicks ?? []) {
+    const button = target.closest("button");
+    if (button) lastInGroup.set(button.parentElement, button);
+  }
+  delete root.earlyClicks;
+  // A click while React is starting makes it finish at once and then handles
+  // that click itself. What came before it in the same group is outdated.
+  const current = window.event?.target;
+  if (current instanceof Element) {
+    lastInGroup.delete(current.closest("button")?.parentElement ?? null);
+  }
+  return Array.from(lastInGroup.values());
+}
+
+/** What the visitor put into the search box and selects, where it differs from `rendered`. */
+function readEnteredValues(
+  root: HTMLElement,
+  rendered: PricesUrlState
+): Partial<Pick<PricesUrlState, "gen" | "type" | "q">> {
+  const entered: Partial<Pick<PricesUrlState, "gen" | "type" | "q">> = {};
+  root
+    .querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-url-key]")
+    .forEach((control) => {
+      const key = control.dataset.urlKey as "gen" | "type" | "q";
+      if (control.value !== rendered[key]) entered[key] = control.value;
+    });
+  return entered;
 }
 
 /**
@@ -72,32 +138,32 @@ export default function ProductPrices({
   initialExchangeRate,
   initialVolumeMetrics,
 }: ProductPricesProps) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
+  // "" on the server and during hydration, the real query string afterwards.
+  // Reading the URL this way (not through the App Router's search-params
+  // hook) keeps the catalog in the prerendered HTML (F012).
+  const locationSearch = useLocationSearch();
+  const navigationCount = useNavigationCount();
+  const hydrated = useHydrated();
+  // The prerendered results are for no filters. When the URL has some, React
+  // leaves them alone (hidden, see HIDE_UNFILTERED_RESULTS) and replaces them
+  // with the right ones, instead of first waking up every card of the catalog.
+  const skipPrerenderedResults =
+    !hydrated && typeof window !== "undefined" && hasPricesQuery(window.location.search);
 
-  // Initial values read from URL once on mount. We deliberately freeze these to the
-  // first render so subsequent state changes don't reset themselves from the URL.
-  const initialFromUrl = useMemo(() => ({
-    gen: searchParams.get("gen") ?? DEFAULTS.gen,
-    type: searchParams.get("type") ?? DEFAULTS.type,
-    q: searchParams.get("q") ?? DEFAULTS.q,
-    sort: pickEnum(searchParams.get("sort"), SORT_KEYS, DEFAULTS.sort),
-    dir: pickEnum(searchParams.get("dir"), SORT_DIRS, DEFAULTS.dir),
-    view: pickEnum(searchParams.get("view"), VIEW_MODES, DEFAULTS.view),
-    chart: pickEnum(searchParams.get("chart"), CHART_TIMEFRAMES, DEFAULTS.chart),
-    currency: pickEnum(searchParams.get("currency"), CURRENCIES, DEFAULTS.currency),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), []);
+  // First-render seed. During hydration locationSearch is "", so this is the
+  // defaults: exactly what the server rendered. The URL's values are applied
+  // by the "URL -> state" block below on the render right after hydration.
+  // On a client-side mount it is the URL at render time.
+  const [initialUrlState] = useState(() => parsePricesQuery(locationSearch));
 
   // View state (declared first so we can pass chartTimeframe to useProductData)
-  const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframe>(initialFromUrl.chart);
+  const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframe>(initialUrlState.chart);
 
   const {
     products,
     priceHistory,
     loading,
-    loadingProductIds,
+    historyLoadingStore,
     ensureHistoryLoaded,
   } = useProductData({ initialProducts });
   const {
@@ -106,60 +172,136 @@ export default function ProductPrices({
     exchangeRateLoading,
     setSelectedCurrency,
     formatPrice,
-  } = useCurrencyConversion(initialExchangeRate, initialFromUrl.currency);
+  } = useCurrencyConversion(initialExchangeRate, initialUrlState.currency);
   // Resolved once here rather than per card: ~300 cards would otherwise each own
   // a useState/useEffect whose resolution re-renders through ProductCard's memo.
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
 
   // Filter state
-  const [selectedGeneration, setSelectedGeneration] = useState(initialFromUrl.gen);
-  const [selectedProductType, setSelectedProductType] = useState(initialFromUrl.type);
-  const [searchTerm, setSearchTerm] = useState(initialFromUrl.q);
+  const [selectedGeneration, setSelectedGeneration] = useState(initialUrlState.gen);
+  const [selectedProductType, setSelectedProductType] = useState(initialUrlState.type);
+  const [searchTerm, setSearchTerm] = useState(initialUrlState.q);
 
   // View state
-  const [sortKey, setSortKey] = useState<SortBy>(initialFromUrl.sort);
-  const [sortDirection, setSortDirection] = useState<SortDirection>(initialFromUrl.dir);
-  const [viewMode, setViewMode] = useState<ViewMode>(initialFromUrl.view);
+  const [sortKey, setSortKey] = useState<SortBy>(initialUrlState.sort);
+  const [sortDirection, setSortDirection] = useState<SortDirection>(initialUrlState.dir);
+  const [viewMode, setViewMode] = useState<ViewMode>(initialUrlState.view);
 
-  // Sync filter/view state back to the URL. Only non-default values are serialized.
-  const urlSyncedRef = useRef(false);
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (selectedGeneration !== DEFAULTS.gen) params.set("gen", selectedGeneration);
-    if (selectedProductType !== DEFAULTS.type) params.set("type", selectedProductType);
-    if (searchTerm !== DEFAULTS.q) params.set("q", searchTerm);
-    if (sortKey !== DEFAULTS.sort) params.set("sort", sortKey);
-    if (sortDirection !== DEFAULTS.dir) params.set("dir", sortDirection);
-    if (viewMode !== DEFAULTS.view) params.set("view", viewMode);
-    if (chartTimeframe !== DEFAULTS.chart) params.set("chart", chartTimeframe);
-    if (selectedCurrency !== DEFAULTS.currency) params.set("currency", selectedCurrency);
+  const urlState: PricesUrlState = {
+    gen: selectedGeneration,
+    type: selectedProductType,
+    q: searchTerm,
+    sort: sortKey,
+    dir: sortDirection,
+    view: viewMode,
+    chart: chartTimeframe,
+    currency: selectedCurrency,
+  };
 
-    const nextQuery = params.toString();
-    const currentQuery = searchParams.toString();
+  // Whether the search text comes from the keyboard. If not (it came from the
+  // URL), there is no typing to keep smooth, and the old results must go now.
+  const [typing, setTyping] = useState(false);
 
-    // Skip the very first effect run if URL already matches initial state — avoids a
-    // no-op replace on mount that some Next.js versions still log.
-    if (!urlSyncedRef.current) {
-      urlSyncedRef.current = true;
-      if (nextQuery === currentQuery) return;
+  // URL -> state (F054). When the visitor navigates or the query string
+  // changes, and the URL no longer describes the current state, the URL wins:
+  // the header "Prices" link, back/forward, and the first render after
+  // hydration all land here. Our own debounced writes land here too, but they
+  // describe the current state, so nothing is reset. This is React's "adjust
+  // state during render" pattern (same as useProductData's initialProducts
+  // latch): React discards this render and retries immediately, with no commit
+  // and no effect.
+  const [appliedUrl, setAppliedUrl] = useState({ search: locationSearch, navigationCount });
+  if (appliedUrl.search !== locationSearch || appliedUrl.navigationCount !== navigationCount) {
+    setAppliedUrl({ search: locationSearch, navigationCount });
+    const fromUrl = parsePricesQuery(locationSearch);
+    if (serializePricesState(fromUrl) !== serializePricesState(urlState)) {
+      setSelectedGeneration(fromUrl.gen);
+      setSelectedProductType(fromUrl.type);
+      setSearchTerm(fromUrl.q);
+      setTyping(false);
+      setSortKey(fromUrl.sort);
+      setSortDirection(fromUrl.dir);
+      setViewMode(fromUrl.view);
+      setChartTimeframe(fromUrl.chart);
+      setSelectedCurrency(fromUrl.currency);
     }
-    if (nextQuery === currentQuery) return;
+  }
 
-    const url = nextQuery ? `${pathname}?${nextQuery}` : pathname;
-    router.replace(url, { scroll: false });
-  }, [
-    selectedGeneration,
-    selectedProductType,
-    searchTerm,
-    sortKey,
-    sortDirection,
-    viewMode,
-    chartTimeframe,
-    selectedCurrency,
-    pathname,
-    router,
-    searchParams,
-  ]);
+  // State -> URL (F016). Written for changes by the visitor only,
+  // debounced, with history.replaceState: no App Router navigation, so no RSC
+  // refetch of the catalog per keystroke. Never written on a URL -> state reseed.
+  const [urlWriter] = useState(() =>
+    createDebouncedSearchWriter(PRICES_URL_KEYS, URL_WRITE_DEBOUNCE_MS)
+  );
+  useEffect(() => urlWriter.cancel, [urlWriter]);
+  useEffect(() => watchLinkClicks(urlWriter), [urlWriter]);
+
+  const updateUrlState = (patch: Partial<PricesUrlState>) => {
+    if (patch.gen !== undefined) setSelectedGeneration(patch.gen);
+    if (patch.type !== undefined) setSelectedProductType(patch.type);
+    if (patch.q !== undefined) {
+      setSearchTerm(patch.q);
+      setTyping(true);
+    }
+    if (patch.sort !== undefined) setSortKey(patch.sort);
+    if (patch.dir !== undefined) setSortDirection(patch.dir);
+    if (patch.view !== undefined) setViewMode(patch.view);
+    if (patch.chart !== undefined) setChartTimeframe(patch.chart);
+    if (patch.currency !== undefined) setSelectedCurrency(patch.currency);
+    urlWriter.schedule(serializePricesState({ ...urlState, ...patch }));
+  };
+
+  // The controls are on screen long before React is running on a slow
+  // connection. Take over what the visitor did meanwhile, on top of what the
+  // URL says. Hydration leaves the values of the search box and the selects
+  // alone, but the next render would reset them.
+  const rootRef = useRef<RootElement>(null);
+  const [, renderAgain] = useReducer((count: number) => count + 1, 0);
+  const finishHydration = useEffectEvent(() => {
+    const root = rootRef.current;
+    if (hydrated || !root) return;
+    // Applies the URL before the next paint. It would happen anyway, but only
+    // after painting the whole page once more.
+    renderAgain();
+
+    const entered = readEnteredValues(root, urlState);
+    if (Object.keys(entered).length > 0) {
+      const search = getLocationSearch();
+      setAppliedUrl({ search, navigationCount });
+      updateUrlState({ ...parsePricesQuery(search), ...entered });
+      setTyping(false);
+    }
+
+    // One task each, so that every handler sees the state the last one left.
+    const buttons = takeEarlyClicks(root);
+    const clickNext = () => {
+      buttons.shift()?.click();
+      if (buttons.length > 0) setTimeout(clickNext);
+    };
+    setTimeout(clickNext);
+  });
+  useLayoutEffect(() => finishHydration(), []);
+
+  // Back from a product: the cards take the height they had, so the scroll
+  // position the browser restores shows the same cards. No longer true once
+  // the page has another width.
+  const [cardHeights, setCardHeights] = useState(getCardHeights);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    // Phones also resize when their address bar slides away; same heights then.
+    const onResize = () => setCardHeights(getCardHeights);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (root) rememberCardHeights(root);
+    };
+  }, []);
+
+  // The search box renders `searchTerm` (urgent, every keystroke paints
+  // immediately); filtering, grouping and the card lists key off the deferred
+  // copy and render at transition priority, like MarketView.tsx.
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const filterTerm = typing ? deferredSearchTerm : searchTerm;
 
   // Derived data
   const availableGenerations = useMemo(
@@ -175,14 +317,14 @@ export default function ProductPrices({
     const filtered = filterProducts(products, {
       selectedGeneration,
       selectedProductType,
-      searchTerm,
+      searchTerm: filterTerm,
     });
     return sortProducts(filtered, sortKey, sortDirection, volumeMetrics);
   }, [
     products,
     selectedGeneration,
     selectedProductType,
-    searchTerm,
+    filterTerm,
     sortKey,
     sortDirection,
     volumeMetrics,
@@ -195,31 +337,153 @@ export default function ProductPrices({
     return groupProductsByType(filteredAndSortedProducts);
   }, [filteredAndSortedProducts]);
 
-  // Event handlers
-  const handleSortChange = (key: SortBy, direction: SortDirection) => {
-    setSortKey(key);
-    setSortDirection(direction);
-  };
+  // The ~300 cards are the expensive part of this component. Building them in
+  // a useMemo keyed on the deferred-derived lists means the urgent keystroke
+  // render reuses the exact same element objects and React skips the grid.
+  const cardList = useMemo(() => {
+    if (loading) return null;
+
+    if (viewMode === "flat") {
+      return (
+        <ProductGrid>
+          {filteredAndSortedProducts.map((product) => (
+            <ProductCard
+              key={product.id}
+              product={product}
+              viewMode="flat"
+              chartTimeframe={chartTimeframe}
+              history={priceHistory[product.id]}
+              historyLoadingStore={historyLoadingStore}
+              unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
+              selectedCurrency={selectedCurrency}
+              exchangeRate={exchangeRate}
+              formatPrice={formatPrice}
+              onLoadChart={ensureHistoryLoaded}
+              cardHeights={cardHeights}
+            />
+          ))}
+        </ProductGrid>
+      );
+    }
+
+    if (viewMode === "grouped") {
+      return (
+        <div className="space-y-8">
+          {Array.from(groupedProducts.entries()).map(([setName, setProducts]) => (
+            <div key={setName}>
+              <GroupHeader
+                setName={setName}
+                setCode={setProducts[0]?.sets?.code || "N/A"}
+                eraNumber={setProducts[0]?.sets?.era_number}
+                generation={setProducts[0]?.sets?.generations?.name || "Unknown"}
+                expansionType={setProducts[0]?.sets?.expansion_type}
+                releaseDate={setProducts[0]?.sets?.release_date || ""}
+              />
+
+              <ProductGrid>
+                {setProducts.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    viewMode="grouped"
+                    chartTimeframe={chartTimeframe}
+                    history={priceHistory[product.id]}
+                    historyLoadingStore={historyLoadingStore}
+                    unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
+                    selectedCurrency={selectedCurrency}
+                    exchangeRate={exchangeRate}
+                    formatPrice={formatPrice}
+                    onLoadChart={ensureHistoryLoaded}
+                    cardHeights={cardHeights}
+                  />
+                ))}
+              </ProductGrid>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-8">
+        {Array.from(groupedProductsByType.entries()).map(
+          ([productType, typeProducts]) => (
+            <div key={productType}>
+              <ProductTypeGroupHeader
+                productType={productType}
+                productCount={typeProducts.length}
+                setCount={new Set(typeProducts.map((product) => product.sets?.name)).size}
+              />
+
+              <ProductGrid>
+                {typeProducts.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    viewMode="grouped"
+                    showSetAsPrimary
+                    chartTimeframe={chartTimeframe}
+                    history={priceHistory[product.id]}
+                    historyLoadingStore={historyLoadingStore}
+                    unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
+                    selectedCurrency={selectedCurrency}
+                    exchangeRate={exchangeRate}
+                    formatPrice={formatPrice}
+                    onLoadChart={ensureHistoryLoaded}
+                    cardHeights={cardHeights}
+                  />
+                ))}
+              </ProductGrid>
+            </div>
+          )
+        )}
+      </div>
+    );
+  }, [
+    loading,
+    viewMode,
+    filteredAndSortedProducts,
+    groupedProducts,
+    groupedProductsByType,
+    chartTimeframe,
+    priceHistory,
+    historyLoadingStore,
+    volumeMetrics,
+    selectedCurrency,
+    exchangeRate,
+    formatPrice,
+    ensureHistoryLoaded,
+    cardHeights,
+  ]);
 
   return (
-    <div className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
+    <div ref={rootRef} className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
+      {!hydrated && <script dangerouslySetInnerHTML={{ __html: RECORD_EARLY_CLICKS }} />}
+
+      {/* Re-announces the URL after App Router navigations. Its own boundary:
+          it reads the App Router's search params, which must not bail the
+          catalog out of the static HTML. */}
+      <Suspense fallback={null}>
+        <LocationSearchSignal />
+      </Suspense>
+
       <div className="space-y-4 md:space-y-6">
         {/* Control Bar */}
         <ControlBar
           selectedGeneration={selectedGeneration}
           availableGenerations={availableGenerations}
-          onGenerationChange={setSelectedGeneration}
+          onGenerationChange={(gen) => updateUrlState({ gen })}
           selectedProductType={selectedProductType}
           availableProductTypes={availableProductTypes}
-          onProductTypeChange={setSelectedProductType}
+          onProductTypeChange={(type) => updateUrlState({ type })}
           searchTerm={searchTerm}
-          onSearchChange={setSearchTerm}
+          onSearchChange={(q) => updateUrlState({ q })}
           chartTimeframe={chartTimeframe}
-          onChartTimeframeChange={setChartTimeframe}
+          onChartTimeframeChange={(chart) => updateUrlState({ chart })}
           selectedCurrency={selectedCurrency}
           exchangeRate={exchangeRate}
           exchangeRateLoading={exchangeRateLoading}
-          onCurrencyChange={setSelectedCurrency}
+          onCurrencyChange={(currency) => updateUrlState({ currency })}
         />
 
         {/* Sort Controls */}
@@ -227,113 +491,50 @@ export default function ProductPrices({
           sortKey={sortKey}
           sortDirection={sortDirection}
           viewMode={viewMode}
-          onSortChange={handleSortChange}
-          onViewModeChange={setViewMode}
+          onSortChange={(sort, dir) => updateUrlState({ sort, dir })}
+          onViewModeChange={(view) => updateUrlState({ view })}
         />
 
-        {/* Results Count */}
-        <div className="text-sm text-slate-600">
-          Found {filteredAndSortedProducts.length} products
-        </div>
-
-        {/* Loading State */}
-        {loading && <div className="text-slate-600">Loading products...</div>}
-
-        {/* Flat View */}
-        {!loading && viewMode === "flat" && (
-          <ProductGrid>
-            {filteredAndSortedProducts.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  viewMode="flat"
-                  chartTimeframe={chartTimeframe}
-                  history={priceHistory[product.id]}
-                  historyLoading={loadingProductIds.includes(product.id)}
-                  unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
-                  selectedCurrency={selectedCurrency}
-                  exchangeRate={exchangeRate}
-                  formatPrice={formatPrice}
-                  onLoadChart={ensureHistoryLoaded}
-                />
-              ))}
-            </ProductGrid>
-        )}
-
-        {/* Grouped View */}
-        {!loading && viewMode === "grouped" && (
-          <div className="space-y-8">
-            {Array.from(groupedProducts.entries()).map(([setName, setProducts]) => (
-              <div key={setName}>
-                <GroupHeader
-                  setName={setName}
-                  setCode={setProducts[0]?.sets?.code || "N/A"}
-                  eraNumber={setProducts[0]?.sets?.era_number}
-                  generation={setProducts[0]?.sets?.generations?.name || "Unknown"}
-                  expansionType={setProducts[0]?.sets?.expansion_type}
-                  releaseDate={setProducts[0]?.sets?.release_date || ""}
-                />
-
-                <ProductGrid>
-                  {setProducts.map((product) => (
-                    <ProductCard
-                      key={product.id}
-                      product={product}
-                      viewMode="grouped"
-                      chartTimeframe={chartTimeframe}
-                      history={priceHistory[product.id]}
-                      historyLoading={loadingProductIds.includes(product.id)}
-                      unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
-                      selectedCurrency={selectedCurrency}
-                      exchangeRate={exchangeRate}
-                      formatPrice={formatPrice}
-                      onLoadChart={ensureHistoryLoaded}
-                    />
-                  ))}
-                </ProductGrid>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Product-Type Grouped View */}
-        {!loading && viewMode === "type_grouped" && (
-          <div className="space-y-8">
-            {Array.from(groupedProductsByType.entries()).map(
-              ([productType, typeProducts]) => (
-                <div key={productType}>
-                  <ProductTypeGroupHeader
-                    productType={productType}
-                    productCount={typeProducts.length}
-                    setCount={new Set(typeProducts.map((product) => product.sets?.name)).size}
-                  />
-
-                  <ProductGrid>
-                    {typeProducts.map((product) => (
-                      <ProductCard
-                        key={product.id}
-                        product={product}
-                        viewMode="grouped"
-                        showSetAsPrimary
-                        chartTimeframe={chartTimeframe}
-                        history={priceHistory[product.id]}
-                        historyLoading={loadingProductIds.includes(product.id)}
-                        unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
-                        selectedCurrency={selectedCurrency}
-                        exchangeRate={exchangeRate}
-                        formatPrice={formatPrice}
-                        onLoadChart={ensureHistoryLoaded}
-                      />
-                    ))}
-                  </ProductGrid>
-                </div>
-              )
+        {skipPrerenderedResults ? (
+          // Same element as below, so React takes over the prerendered one
+          // without looking inside. The key replaces it on the next render.
+          <div
+            key="prerendered"
+            suppressHydrationWarning
+            dangerouslySetInnerHTML={{ __html: "" }}
+          />
+        ) : (
+          <div key="results" className="space-y-4 md:space-y-6">
+            {!hydrated && (
+              <script dangerouslySetInnerHTML={{ __html: HIDE_UNFILTERED_RESULTS }} />
             )}
+
+            {/* Results Count */}
+            <div className="text-sm text-slate-600">
+              Found {filteredAndSortedProducts.length} products
+            </div>
+
+            {/* Loading State */}
+            {loading && <div className="text-slate-600">Loading products…</div>}
+
+            {/* Zero results (F093). Only when the catalog itself is non-empty:
+                an empty catalog is an outage, not a search with no matches. */}
+            {!loading && products.length > 0 && filteredAndSortedProducts.length === 0 && (
+              <NoResults
+                query={filterTerm.trim()}
+                onClearFilters={() =>
+                  updateUrlState({
+                    gen: PRICES_URL_DEFAULTS.gen,
+                    type: PRICES_URL_DEFAULTS.type,
+                    q: PRICES_URL_DEFAULTS.q,
+                  })
+                }
+              />
+            )}
+
+            {cardList}
           </div>
         )}
-
-        {/* CardRinkTCG Promotional Banner */}
-        {!loading && <CardRinkPromo variant="banner" />}
       </div>
 
       {/* Scroll to Top Button */}

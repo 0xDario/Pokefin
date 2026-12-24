@@ -29,6 +29,8 @@ interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
   sessionStatus: SessionStatus;
+  /** "anonymous" because signOut() was called in this tab, not because the session ended by itself. */
+  signedOutHere: boolean;
   /** True only until the first /api/auth/me attempt settles (answer or failure). */
   loading: boolean;
   /** Re-check the session now (not debounced). Never signs out on a transient failure. */
@@ -60,12 +62,13 @@ const FETCH_HEADERS = {
 
 type AuthSnapshot = {
   status: SessionStatus;
+  signedOutHere: boolean;
   user: User | null;
   profile: UserProfile | null;
 };
 
 /** `profile: undefined` means "not known in this update": keep the current one for the same user. */
-type IncomingAuth = { user: User | null; profile?: UserProfile | null };
+type IncomingAuth = { user: User | null; profile?: UserProfile | null; signedOutHere?: boolean };
 
 type MeResponse = {
   user?: User | null;
@@ -73,7 +76,12 @@ type MeResponse = {
   profileError?: boolean;
 };
 
-const INITIAL_SNAPSHOT: AuthSnapshot = { status: "unknown", user: null, profile: null };
+const INITIAL_SNAPSHOT: AuthSnapshot = {
+  status: "unknown",
+  signedOutHere: false,
+  user: null,
+  profile: null,
+};
 
 /**
  * Coerce an arbitrary thrown value or fetch error into the shape the
@@ -109,7 +117,12 @@ function sameJson(a: unknown, b: unknown): boolean {
 function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot {
   if (!incoming.user) {
     if (prev.status === "anonymous" && prev.user === null && prev.profile === null) return prev;
-    return { status: "anonymous", user: null, profile: null };
+    return {
+      status: "anonymous",
+      signedOutHere: incoming.signedOutHere ?? false,
+      user: null,
+      profile: null,
+    };
   }
   const user = sameJson(prev.user, incoming.user) ? (prev.user as User) : incoming.user;
   let profile: UserProfile | null;
@@ -121,7 +134,7 @@ function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot 
   if (prev.status === "authenticated" && prev.user === user && prev.profile === profile) {
     return prev;
   }
-  return { status: "authenticated", user, profile };
+  return { status: "authenticated", signedOutHere: false, user, profile };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -300,7 +313,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Again: a focus refresh that started while the POST was in flight may
       // still report the old session; drop it.
       invalidatePending();
-      apply({ user: null, profile: null });
+      apply({ user: null, profile: null, signedOutHere: true });
     }
   }, [apply, invalidatePending]);
 
@@ -390,6 +403,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user: snapshot.user,
       profile: snapshot.profile,
       sessionStatus: snapshot.status,
+      signedOutHere: snapshot.signedOutHere,
       loading: !initialCheckDone,
       refreshSession,
       signUp,

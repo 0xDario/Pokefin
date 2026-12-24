@@ -55,7 +55,8 @@ function run(args, env, { wait }) {
   );
 }
 
-export async function startApp({ seed } = {}) {
+/** `env` adds to the app's environment, at build time and at run time. */
+export async function startApp({ seed, env: extraEnv } = {}) {
   const cleanups = [];
   const stop = async () => {
     for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -75,6 +76,8 @@ export async function startApp({ seed } = {}) {
       SENTRY_DSN: "",
       SENTRY_AUTH_TOKEN: "",
       NEXT_TELEMETRY_DISABLED: "1",
+      REVALIDATE_SECRET: "",
+      ...extraEnv,
     };
     // unstable_cache persists here; never mix test data with another build's.
     const clearCache = () => rmSync(path.join(frontendDir, ".next", "cache", "fetch-cache"), { recursive: true, force: true });
@@ -130,9 +133,10 @@ export async function startApp({ seed } = {}) {
         return { id: body.id, email, username };
       },
 
-      /** A page in its own cookie jar. Each gets its own IP so the rate limiter never links tests. */
-      async newPage() {
+      /** A page in its own cookie jar. Each gets its own IP so the rate limiter never links tests. `contextOptions` sets e.g. the visitor's timezoneId and locale. */
+      async newPage(contextOptions = {}) {
         const context = await browser.newContext({
+          ...contextOptions,
           baseURL: BASE_URL,
           // The shipped CSP only allows https://*.supabase.co, not a local stack.
           bypassCSP: true,

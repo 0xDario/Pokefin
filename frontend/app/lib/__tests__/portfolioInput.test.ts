@@ -1,5 +1,6 @@
 import {
   describeWriteError,
+  parseHistoryDays,
   IMPORT_MAX_ROWS_PER_REQUEST,
   parseHoldingUpdate,
   parseImportEnvelope,
@@ -75,4 +76,14 @@ it("describeWriteError never leaks the database code", () => {
     expect(httpStatus).toBe(status);
     if (code) expect(message).not.toContain(code);
   }
+});
+
+describe("parseHistoryDays", () => {
+  it.each([["1", 1], ["30", 30], ["365", 365], ["366", 366]])("accepts %p", (raw, value) => {
+    expect(parseHistoryDays(raw)).toEqual({ ok: true, value });
+  });
+
+  it.each([null, "", "0", "367", "-1", "7.5", "1e2", " 30", "99999"])("rejects %p", (raw) => {
+    expect(parseHistoryDays(raw)).toEqual({ ok: false, error: "Invalid days" });
+  });
 });

@@ -31,7 +31,7 @@ export default function SessionUnavailable({ onRetry }: { onRetry: () => Promise
           disabled={retrying}
           className="mt-4 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
         >
-          {retrying ? "Retrying..." : "Try again"}
+          {retrying ? "Retrying…" : "Try again"}
         </button>
       </div>
     </div>

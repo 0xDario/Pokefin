@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Currency } from "../types";
 
 interface CurrencySelectorProps {
@@ -13,13 +14,18 @@ export default function CurrencySelector({
   exchangeRateLoading,
   onChange,
 }: CurrencySelectorProps) {
+  const labelId = useId();
   return (
     <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2 w-full sm:w-auto">
-      <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <span id={labelId} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
         Currency
-      </label>
+      </span>
       <div className="inline-flex w-full sm:w-auto items-center gap-2">
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+        <div
+          role="group"
+          aria-labelledby={labelId}
+          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
+        >
           {(["USD", "CAD"] as const).map((currency) => {
             const active = selectedCurrency === currency;
             return (

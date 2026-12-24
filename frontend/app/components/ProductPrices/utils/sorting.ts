@@ -1,4 +1,4 @@
-import { Product, ProductVolumeMetrics, SortBy, SortDirection } from "../types";
+import { Product, VolumeMetricsSummary, SortBy, SortDirection } from "../types";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 
 function normalize(value?: string | null): string {
@@ -97,24 +97,31 @@ export function sortProducts(
   products: Product[],
   sortKey: SortBy,
   sortDirection: SortDirection,
-  volumeMetrics: Record<number, ProductVolumeMetrics> = {}
+  volumeMetrics: Record<number, VolumeMetricsSummary> = {}
 ): Product[] {
-  return [...products].sort((a, b) => {
-    // Primary sort by the selected sort key
-    if (sortKey === "release_date") {
-      const dateA = new Date(a.sets?.release_date ?? 0).getTime();
-      const dateB = new Date(b.sets?.release_date ?? 0).getTime();
-
+  if (sortKey === "release_date") {
+    // Decorate once, then sort: new Date() and getProductSortOrder() run once
+    // per product instead of twice per comparison (F016).
+    const decorated = products.map((product) => ({
+      product,
+      releaseMs: new Date(product.sets?.release_date ?? 0).getTime(),
+      order: getProductSortOrder(product),
+    }));
+    decorated.sort((a, b) => {
       // Sort by release date
-      if (dateA !== dateB) {
-        return sortDirection === "asc" ? dateA - dateB : dateB - dateA;
+      if (a.releaseMs !== b.releaseMs) {
+        return sortDirection === "asc"
+          ? a.releaseMs - b.releaseMs
+          : b.releaseMs - a.releaseMs;
       }
-
       // If same release date, use product type order as secondary sort
-      const orderA = getProductSortOrder(a);
-      const orderB = getProductSortOrder(b);
-      return orderA - orderB;
-    } else if (sortKey === "price") {
+      return a.order - b.order;
+    });
+    return decorated.map((entry) => entry.product);
+  }
+
+  return [...products].sort((a, b) => {
+    if (sortKey === "price") {
       // Unknown prices sort last in either direction, matching HoldingsTable.
       // Coercing them to 0 would file every stale and never-priced product in
       // among the genuinely cheap ones at the top of an ascending sort.

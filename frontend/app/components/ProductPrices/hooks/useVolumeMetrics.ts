@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { fetchVolumeMetrics } from "../../../lib/clientMarketData";
 import { logCaughtError } from "../../../lib/logger";
-import { ProductVolumeMetrics } from "../types";
+import { VolumeMetricsSummary } from "../types";
 
-const EMPTY_METRICS: Record<number, ProductVolumeMetrics> = {};
+const EMPTY_METRICS: Record<number, VolumeMetricsSummary> = {};
 
 /**
  * Sales-volume metrics keyed by product_id.
@@ -20,16 +20,16 @@ const EMPTY_METRICS: Record<number, ProductVolumeMetrics> = {};
  * fetchVolumeMetrics, and the initial value is a shared empty constant.
  */
 export function useVolumeMetrics(
-  initialMetrics?: Record<number, ProductVolumeMetrics> | null
-): Record<number, ProductVolumeMetrics> {
+  initialMetrics?: Record<number, VolumeMetricsSummary> | null
+): Record<number, VolumeMetricsSummary> {
   // Gate on content, not existence: getCachedVolumeMetrics returns {} when the
-  // RPC fails, and unstable_cache stores that for an hour. Treating {} as
-  // "data supplied" would suppress the client fetch and leave every volume
-  // surface blank with no retry path.
+  // RPC fails, and the page rendered with it keeps that {} until it
+  // regenerates. Treating {} as "data supplied" would suppress the client
+  // fetch and leave every volume surface blank with no retry path.
   const hasInitial =
     initialMetrics != null && Object.keys(initialMetrics).length > 0;
   const [clientMetrics, setClientMetrics] =
-    useState<Record<number, ProductVolumeMetrics>>(EMPTY_METRICS);
+    useState<Record<number, VolumeMetricsSummary>>(EMPTY_METRICS);
 
   useEffect(() => {
     if (hasInitial) return;
@@ -53,8 +53,8 @@ export function useVolumeMetrics(
   }, [hasInitial]);
 
   // Read the server value straight from the prop rather than seeding state
-  // with it. A router.refresh() or a navigation that crosses the hourly
-  // server-cache boundary hands down a NEW object, and state initialised on
-  // first render would pin the stale one forever.
+  // with it. A router.refresh() or a navigation after the server cache
+  // refreshed hands down a NEW object, and state initialised on first render
+  // would pin the stale one forever.
   return hasInitial ? initialMetrics : clientMetrics;
 }

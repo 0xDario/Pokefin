@@ -8,13 +8,15 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { PASSWORD, startApp, visible } from "./app.mjs";
+import { BASE_URL, PASSWORD, startApp, visible } from "./app.mjs";
 
 let app;
 before(async () => {
   app = await startApp();
 }, { timeout: 180_000 });
 after(() => app?.stop());
+
+const portfolioHeading = (page) => page.getByRole("heading", { name: "My Portfolio" });
 
 async function signedInPage() {
   const user = await app.createUser();
@@ -71,6 +73,99 @@ test("a wrong password can be corrected without reloading the page", async () =>
   assert.notEqual(tokens[0], tokens[1], "a captcha token must never be sent twice");
 });
 
+// Pages behind sign-in redirect a signed-out visitor to the login form. The
+// browser remembers a redirect it was given for a link, so one that was looked
+// up while signed out must not decide where the same link leads afterwards.
+for (const [from, start, landsOn, menuItem, opened] of [
+  ["reading the privacy page", async (page) => {
+    await page.goto("/privacy", { waitUntil: "networkidle" });
+    await page.getByRole("link", { name: "account page" }).last().scrollIntoViewIfNeeded();
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("banner").getByRole("link", { name: "Sign In" }).click();
+  }, "/", "Account Settings", "/account"],
+  ["following a link to the account page", async (page) => {
+    await page.goto("/privacy", { waitUntil: "networkidle" });
+    await page.getByRole("link", { name: "account page" }).first().click();
+  }, "/account", "Account Settings", "/account"],
+  ["following the footer's Portfolio link", async (page) => {
+    await page.goto("/", { waitUntil: "networkidle" });
+    await page.getByRole("contentinfo").getByRole("link", { name: "Portfolio" }).click();
+  }, "/portfolio", "My Portfolio", "/portfolio"],
+]) {
+  test(`${menuItem} opens after ${from} signed out, then signing in`, async () => {
+    const user = await app.createUser();
+    const page = await app.newPage();
+    await start(page);
+    await page.waitForURL("**/auth/login**");
+    await page.getByLabel("Email").fill(user.email);
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    // Back to the page the visitor asked for, and not through the login form.
+    await page.waitForURL((url) => url.pathname === landsOn);
+    if (landsOn !== "/") {
+      await visible(page.getByRole("heading", { level: 1 }).first());
+      await page.getByRole("banner").getByRole("link", { name: "Pokéfin" }).click();
+      await page.waitForURL("/");
+    }
+    await page.getByRole("button", { name: user.username, exact: false }).click();
+    await page.getByRole("link", { name: menuItem }).click();
+    await page.waitForURL(`**${opened}`);
+    await visible(page.getByRole("heading", { level: 1 }).first());
+  });
+}
+
+test("Back after signing in does not lead to the login form", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  await page.goto("/privacy");
+  await page.goto("/portfolio");
+  await page.waitForURL("**/auth/login?next=%2Fportfolio");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/portfolio");
+  await visible(portfolioHeading(page));
+  await page.goBack();
+  await page.waitForURL("/privacy");
+});
+
+test("a link cannot send anyone to another site, or back to the login form, after signing in", async () => {
+  for (const next of [
+    "https://example.com/", "//example.com", "/%5Cexample.com", "/auth/login", "/api/account/export",
+    // The browser drops the "." or ".." and is left with "//example.com".
+    "/.//example.com/", "/portfolio/..//example.com", "/%2e//example.com", "/./\\example.com", "/.//example.com/%2e%2e/",
+    // Long enough for the server to refuse the app's own request for the page.
+    `/.//example.com/?${"a".repeat(13_000)}`,
+  ]) {
+    const user = await app.createUser();
+    const page = await app.newPage();
+    await page.goto(`/auth/login?next=${encodeURIComponent(next)}`);
+    await page.getByLabel("Email").fill(user.email);
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL("/");
+    await visible(page.getByRole("button", { name: user.username, exact: false }));
+    assert.equal(new URL(page.url()).origin, BASE_URL, next.slice(0, 60));
+  }
+});
+
+test("a session that ends while the portfolio is open leads back there after signing in again", async () => {
+  const { page, user } = await signedInPage();
+  await page.clock.install();
+  await page.goto("/portfolio");
+  await visible(portfolioHeading(page));
+  await page.context().clearCookies();
+  // The app checks the session again when the visitor returns to the tab after a while.
+  await page.clock.fastForward("01:00");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForURL("**/auth/login?next=%2Fportfolio");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/portfolio");
+  await visible(portfolioHeading(page));
+});
+
 test("signing out ends the session on the server", async () => {
   const { page, user } = await signedInPage();
   await page.getByRole("button", { name: user.username, exact: false }).click();
@@ -79,6 +174,43 @@ test("signing out ends the session on the server", async () => {
   await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
   await page.goto("/account");
   assert.equal(new URL(page.url()).pathname, "/auth/login");
+});
+
+for (const [path, heading] of [["/portfolio", "My Portfolio"], ["/account", "Account Settings"]]) {
+  test(`signing out on ${path} leads to the home page, and Back from there to the login form`, async () => {
+    const { page, user } = await signedInPage();
+    await page.goto(path);
+    await visible(page.getByRole("heading", { name: heading }).first());
+    const visited = [];
+    page.on("framenavigated", (frame) => visited.push(new URL(frame.url()).pathname));
+    await page.getByRole("button", { name: user.username, exact: false }).click();
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
+    await page.waitForURL("/");
+    await page.waitForLoadState("networkidle");
+    assert.equal(new URL(page.url()).pathname, "/");
+    assert.ok(!visited.includes("/auth/login"), visited.join(" "));
+
+    await page.goBack();
+    await page.waitForURL(`**/auth/login?next=${encodeURIComponent(path)}`);
+    await visible(page.getByRole("heading", { name: "Welcome back" }));
+  });
+}
+
+test("deleting the account leads to the home page", async () => {
+  const { page, user } = await signedInPage();
+  await page.goto("/account");
+  await visible(page.getByRole("heading", { name: "Account Settings" }));
+  await page.getByRole("button", { name: "Delete Account" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete your account?" });
+  assert.ok(await dialog.getByRole("button", { name: "Delete account" }).isDisabled());
+  await dialog.getByLabel("Type DELETE to confirm").fill("DELETE");
+  await dialog.getByRole("button", { name: "Delete account" }).click();
+  await page.waitForURL("/");
+  await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
+  await page.waitForLoadState("networkidle");
+  assert.equal(new URL(page.url()).pathname, "/");
+  assert.equal(app.stack.sql(`select count(*) from auth.users where id = '${user.id}'`), "0");
 });
 
 // Runs last: covers everything the tests above did.

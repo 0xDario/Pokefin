@@ -5,6 +5,7 @@ import {
   ProductReturnMetrics,
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
+import { parseRecordedAt } from "./format";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 
 export type MarketSummaryRow = {
@@ -392,7 +393,8 @@ export function groupHistoryRowsByProduct(
   for (const productId of Object.keys(historyByProduct)) {
     historyByProduct[Number(productId)].sort(
       (a, b) =>
-        new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime()
+        parseRecordedAt(a.recorded_at).getTime() -
+        parseRecordedAt(b.recorded_at).getTime()
     );
   }
 

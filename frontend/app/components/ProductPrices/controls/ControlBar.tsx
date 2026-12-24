@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import GenerationFilter from "./GenerationFilter";
 import ProductTypeFilter from "./ProductTypeFilter";
 import AgeFilter from "./AgeFilter";
@@ -92,6 +92,8 @@ export default function ControlBar({
   showProductTypeFilter = true,
 }: ControlBarProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const panelId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // Count only genuine filters (not view prefs like timeframe/currency).
   const activeFilterCount = [
@@ -105,9 +107,11 @@ export default function ControlBar({
     <div className="rounded-xl border border-slate-200 bg-white p-3 md:p-4 shadow-sm">
       {/* Mobile trigger bar */}
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setDrawerOpen((open) => !open)}
         aria-expanded={drawerOpen}
+        aria-controls={panelId}
         className="md:hidden flex w-full items-center justify-between gap-2 text-sm font-semibold text-slate-700"
       >
         <span className="flex items-center gap-2">
@@ -126,66 +130,82 @@ export default function ControlBar({
         />
       </button>
 
-      {/* Filter panel — collapsible on mobile, always open on md+ */}
+      {/* Filter panel: collapsible on mobile, always open on md+.
+          Animates grid-template-rows 0fr -> 1fr instead of max-height, so
+          the close animation starts moving at once (a 1000px limit showed
+          no change for the first half of the close). The spacing lives on an
+          inner element so the collapsed row is truly 0px tall. `invisible`
+          while closed keeps the collapsed controls out of the tab order;
+          visibility is in the transition list so it flips only after the
+          close animation. */}
       <div
-        className={`transition-all duration-200 md:max-h-none md:opacity-100 md:overflow-visible md:mt-0 ${
+        id={panelId}
+        className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out md:visible md:grid-rows-[1fr] md:opacity-100 md:transition-none ${
           drawerOpen
-            ? "max-h-[1000px] opacity-100 overflow-hidden mt-3"
-            : "max-h-0 opacity-0 overflow-hidden mt-0"
+            ? "visible grid-rows-[1fr] opacity-100"
+            : "invisible grid-rows-[0fr] opacity-0"
         }`}
       >
-        <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:gap-x-5 md:gap-y-3">
-          <GenerationFilter
-            selectedGeneration={selectedGeneration}
-            availableGenerations={availableGenerations}
-            onChange={onGenerationChange}
-          />
-
-          {showProductTypeFilter && (
-            <ProductTypeFilter
-              selectedProductType={selectedProductType}
-              availableProductTypes={availableProductTypes}
-              onChange={onProductTypeChange}
-            />
-          )}
-
-          <SearchInput value={searchTerm} onChange={onSearchChange} />
-
-          {selectedAgeFilter !== undefined &&
-            ageFilterOptions &&
-            onAgeFilterChange && (
-              <AgeFilter
-                selectedAgeFilter={selectedAgeFilter}
-                options={ageFilterOptions}
-                onChange={onAgeFilterChange}
+        <div className="min-h-0 min-w-0 overflow-hidden md:overflow-visible">
+          <div className="pt-3 md:pt-0">
+            <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:gap-x-5 md:gap-y-3">
+              <GenerationFilter
+                selectedGeneration={selectedGeneration}
+                availableGenerations={availableGenerations}
+                onChange={onGenerationChange}
               />
-            )}
 
-          {showChartTimeframe && (
-            <ChartTimeframeButtons
-              selected={chartTimeframe}
-              onChange={onChartTimeframeChange}
-            />
-          )}
+              {showProductTypeFilter && (
+                <ProductTypeFilter
+                  selectedProductType={selectedProductType}
+                  availableProductTypes={availableProductTypes}
+                  onChange={onProductTypeChange}
+                />
+              )}
 
-          <div className="md:ml-auto">
-            <CurrencySelector
-              selectedCurrency={selectedCurrency}
-              exchangeRate={exchangeRate}
-              exchangeRateLoading={exchangeRateLoading}
-              onChange={onCurrencyChange}
-            />
+              <SearchInput value={searchTerm} onChange={onSearchChange} />
+
+              {selectedAgeFilter !== undefined &&
+                ageFilterOptions &&
+                onAgeFilterChange && (
+                  <AgeFilter
+                    selectedAgeFilter={selectedAgeFilter}
+                    options={ageFilterOptions}
+                    onChange={onAgeFilterChange}
+                  />
+                )}
+
+              {showChartTimeframe && (
+                <ChartTimeframeButtons
+                  selected={chartTimeframe}
+                  onChange={onChartTimeframeChange}
+                />
+              )}
+
+              <div className="md:ml-auto">
+                <CurrencySelector
+                  selectedCurrency={selectedCurrency}
+                  exchangeRate={exchangeRate}
+                  exchangeRateLoading={exchangeRateLoading}
+                  onChange={onCurrencyChange}
+                />
+              </div>
+            </div>
+
+            {/* Done button: mobile only. It disappears with the panel, so hand
+                keyboard and screen-reader focus back to the trigger. */}
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerOpen(false);
+                triggerRef.current?.focus();
+              }}
+              className="md:hidden mt-3 w-full rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white py-2 text-sm font-semibold transition-colors"
+            >
+              Done
+            </button>
           </div>
         </div>
-
-        {/* Done button — mobile only */}
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(false)}
-          className="md:hidden mt-3 w-full rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white py-2 text-sm font-semibold transition-colors"
-        >
-          Done
-        </button>
       </div>
     </div>
   );

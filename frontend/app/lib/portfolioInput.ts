@@ -8,6 +8,7 @@ import {
   isValidPrice,
   isValidQuantity,
 } from "./validation";
+import { formatInteger } from "./format";
 import type { NewHoldingInput, UpdateHolding } from "../components/Portfolio/types";
 
 /**
@@ -31,7 +32,7 @@ export type ImportRowResult = {
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export const QUANTITY_MESSAGE = `Quantity must be a whole number between ${QUANTITY_MIN} and ${QUANTITY_MAX}`;
-export const PRICE_MESSAGE = `Purchase price must be between ${PRICE_MIN} and ${PRICE_MAX.toLocaleString("en-US")}`;
+export const PRICE_MESSAGE = `Purchase price must be between ${PRICE_MIN} and ${formatInteger(PRICE_MAX)}`;
 export const DATE_MESSAGE = "Purchase date must be a real date that is not in the future";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -134,4 +135,23 @@ export function describeWriteError(code: string | null | undefined): {
     };
   }
   return { httpStatus: 500, message: "Could not save the holding. Please try again." };
+}
+
+/**
+ * Longest chart window GET /api/portfolio/history serves. The UI asks for at
+ * most 365 (TIMEFRAME_DAYS in usePortfolioData.ts); one spare day. The RPC
+ * clamps independently (0..3650, migration 0029).
+ */
+export const HISTORY_DAYS_MAX = 366;
+
+/** The `days` query parameter: a whole number 1..HISTORY_DAYS_MAX, digits only. */
+export function parseHistoryDays(raw: string | null): Parsed<number> {
+  if (raw === null || !/^\d{1,4}$/.test(raw)) {
+    return { ok: false, error: "Invalid days" };
+  }
+  const days = Number(raw);
+  if (days < 1 || days > HISTORY_DAYS_MAX) {
+    return { ok: false, error: "Invalid days" };
+  }
+  return { ok: true, value: days };
 }

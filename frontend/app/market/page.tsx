@@ -1,17 +1,31 @@
+import type { Metadata } from "next";
 import MarketView from "../components/MarketView/MarketView";
 import CardRinkPromo from "../components/CardRinkPromo";
 import {
   getCachedExchangeRate,
+  getCachedHistoryMetrics,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
+import { toCatalogProducts, toVolumeSummaries, withHistoryMetrics } from "../lib/catalogProjection";
+
+export const metadata: Metadata = {
+  title: "Market View",
+  description:
+    "Compare Pokémon TCG sealed products by price, returns, sales volume and short-term trend in one sortable table.",
+};
 
 export default async function MarketPage() {
-  const [products, exchangeRate, volumeMetrics] = await Promise.all([
+  const [products, exchangeRate, volumeMetrics, historyMetrics] = await Promise.all([
     getCachedMarketProductSummaries(),
     getCachedExchangeRate(),
     getCachedVolumeMetrics(),
+    getCachedHistoryMetrics(),
   ]);
+
+  // Only the fields the client tree reads go into the HTML (review F068).
+  const catalogProducts = withHistoryMetrics(toCatalogProducts(products), historyMetrics);
+  const catalogVolumeMetrics = toVolumeSummaries(volumeMetrics);
 
   return (
     <main className="p-3 md:p-6">
@@ -27,11 +41,11 @@ export default async function MarketPage() {
         </p>
       </div>
       <MarketView
-        initialProducts={products}
+        initialProducts={catalogProducts}
         initialExchangeRate={exchangeRate.rate}
-        initialVolumeMetrics={volumeMetrics}
+        initialVolumeMetrics={catalogVolumeMetrics}
       />
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

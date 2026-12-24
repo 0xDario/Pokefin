@@ -2,6 +2,7 @@ import type {
   HoldingWithProduct,
   NewHoldingInput,
   Portfolio,
+  PortfolioHistoryPoint,
   UpdateHolding,
 } from "../components/Portfolio/types";
 import { IMPORT_MAX_ROWS_PER_REQUEST, type ImportRowResult } from "./portfolioInput";
@@ -71,6 +72,33 @@ export async function fetchPortfolio(signal?: AbortSignal): Promise<PortfolioPay
     throw new PortfolioApiError(await readErrorMessage(res, "Failed to load portfolio"), res.status);
   }
   return (await res.json()) as PortfolioPayload;
+}
+
+/**
+ * The caller's portfolio value history from GET /api/portfolio/history.
+ * Throws PortfolioApiError on any non-2xx (501 = RPC not deployed; the caller
+ * in lib/portfolio.ts falls back on that one), and the fetch error on network
+ * failure or abort.
+ */
+export async function fetchPortfolioHistory(
+  days: number,
+  signal?: AbortSignal
+): Promise<PortfolioHistoryPoint[]> {
+  const res = await fetch(`/api/portfolio/history?days=${encodeURIComponent(String(days))}`, {
+    method: "GET",
+    headers: { "x-pokefin-request": "1" },
+    credentials: "same-origin",
+    cache: "no-store",
+    signal,
+  });
+  if (!res.ok) {
+    throw new PortfolioApiError(
+      await readErrorMessage(res, "Failed to load portfolio history"),
+      res.status
+    );
+  }
+  const body = (await res.json()) as { points?: PortfolioHistoryPoint[] };
+  return Array.isArray(body.points) ? body.points : [];
 }
 
 /**

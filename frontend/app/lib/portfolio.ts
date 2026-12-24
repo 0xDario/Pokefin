@@ -1,9 +1,10 @@
 /**
  * Reference-data reads for the portfolio UI: product search, the catalog the
- * Collectr import matcher uses, and the portfolio value history. Everything
+ * Collectr import matcher uses, and the in-browser fallback for the portfolio
+ * value history (the primary path is GET /api/portfolio/history). Everything
  * here reads tables and RPCs the anonymous role may read (products, sets,
  * product_types, product_price_history, get_market_product_summaries), which
- * is why it can use the browser client in ./supabase.
+ * is why it can use the browser client (loaded lazily through ./supabaseLoader).
  *
  * It must never touch portfolios, portfolio_holdings or portfolio_lots: the
  * browser client has no session (the session cookie is HttpOnly) and RLS plus
@@ -12,7 +13,7 @@
  * reached from the browser through lib/portfolioApi.ts. eslint.config.mjs
  * enforces this.
  */
-import { supabase } from "./supabase";
+import { getSupabase, getSupabaseOrNull } from "./supabaseLoader";
 import {
   fetchMarketProductsClient,
   fetchNewestPricedAtClient,
@@ -25,8 +26,9 @@ import {
   type NewestPricedAt,
   type ProductWithPrice,
 } from "./priceFreshness";
+import { fetchPortfolioHistory, PortfolioApiError } from "./portfolioApi";
 import { logCaughtError, logSupabaseError } from "./logger";
-import { rankBySearch, type SearchableProduct } from "./productSearch";
+import { rankBySearch } from "./productSearch";
 import type {
   HoldingWithProduct,
   PortfolioSummary,
@@ -132,6 +134,10 @@ async function fetchPortfolioPriceHistory(
   error: Parameters<typeof logSupabaseError>[1];
   aborted?: boolean;
 }> {
+  const supabase = await getSupabaseOrNull("portfolio_price_history_failed");
+  if (!supabase) {
+    return { rows: null, error: new Error("Supabase client failed to load.") };
+  }
   const rows: PortfolioPriceHistoryRow[] = [];
 
   for (let page = 0; page < PRICE_HISTORY_MAX_PAGES; page++) {
@@ -250,9 +256,16 @@ export function calculateHoldingPerformance(holding: HoldingWithProduct): Holdin
 }
 
 /**
- * Get portfolio value history for charting
+ * Fallback only: the portfolio value history computed in the browser from
+ * every daily price row of every held product (paged through
+ * fetchPortfolioPriceHistory on the anonymous client). getPortfolioHistory
+ * uses it only when GET /api/portfolio/history answers 501, i.e. when
+ * migration 0029 (get_portfolio_history) is not deployed. Delete it, and
+ * fetchPortfolioPriceHistory with PRICE_HISTORY_PAGE_SIZE /
+ * PRICE_HISTORY_MAX_PAGES, once 0029 is confirmed applied in production
+ * (tracked in audits/HARDENING_FOLLOWUPS.md section 7).
  */
-export async function getPortfolioHistory(
+export async function getPortfolioHistoryInBrowser(
   portfolioId: number,
   days: number,
   holdings: HoldingWithProduct[],
@@ -305,7 +318,8 @@ export async function getPortfolioHistory(
   if (aborted) return [];
   if (error || !priceHistory) {
     logSupabaseError("price_history_fetch_failed", error);
-    return [];
+    // Not []: that reads as "no data yet", and this is a failed read.
+    throw new Error("Failed to load price history");
   }
 
   const priceHistoryByProduct = new Map<
@@ -411,79 +425,97 @@ export async function getPortfolioHistory(
   return history;
 }
 
+/**
+ * Portfolio value history for the chart: one point per UTC day from
+ * today - days through today.
+ *
+ * Computed in the database by get_portfolio_history (migration 0029, F145)
+ * and fetched through GET /api/portfolio/history, which uses the session
+ * cookie so RLS on portfolio_holdings applies. One request of ~days+1 rows
+ * replaces paging every daily price row of every held product.
+ *
+ * `holdings` is only used to skip the request for an empty portfolio (the
+ * server reads the holdings itself), and to feed the fallback. `portfolioId`
+ * is kept for the same reason; the route looks the portfolio up from the
+ * session. Rejects on a route or network error; the hook logs it and the chart
+ * card says it could not load.
+ */
+export async function getPortfolioHistory(
+  portfolioId: number,
+  days: number,
+  holdings: HoldingWithProduct[],
+  signal?: AbortSignal
+): Promise<PortfolioHistoryPoint[]> {
+  if (holdings.length === 0) return [];
+  try {
+    return await fetchPortfolioHistory(days, signal);
+  } catch (error) {
+    // 501: migration 0029 is not applied yet. Compute in the browser as before.
+    if (error instanceof PortfolioApiError && error.status === 501) {
+      return getPortfolioHistoryInBrowser(portfolioId, days, holdings, signal);
+    }
+    throw error;
+  }
+}
+
 // ============================================
 // Product Search
 // ============================================
 
-const SEARCH_RESULTS_MAX = 50;
+type CatalogRow = ProductSearchResult & {
+  sets: {
+    name: string;
+    code: string;
+    release_date: string | null;
+    era_number?: string | null;
+    generations?: { name: string } | null;
+  } | null;
+};
 
-type CatalogEntry = SearchableProduct & Omit<ProductSearchResult, "sets" | "product_types">;
+const CATALOG_PAGE_SIZE = 1000; // PostgREST returns no more rows than this
 
-/**
- * Every active product a visitor can add. The market summaries carry prices
- * that passed the freshness check; if they cannot be loaded the products are
- * still listed, with no price, because a holding needs none.
- */
-async function loadSearchCatalog(): Promise<CatalogEntry[]> {
-  try {
-    const products = await fetchMarketProductsClient();
-    if (products.length > 0) {
-      return products.map((product) => ({
-        ...product,
-        image_url: product.image_url ?? null,
-        variant: product.variant ?? null,
-      }));
-    }
-  } catch (error) {
-    logCaughtError("product_search_prices_failed", error);
-  }
-
-  const { data, error } = await supabase
-    .from("products")
-    .select(`
-      id, image_url, variant,
-      sets ( name, code, era_number, release_date, generations ( name ) ),
-      product_types ( name, label )
-    `)
-    .eq("active", true);
-  if (error) {
-    logSupabaseError("product_search_failed", error);
-    throw new Error("Could not load the product list. Please try again.");
-  }
-  const rows = (data ?? []) as unknown as Omit<CatalogEntry, "usd_price">[];
-  return rows.map((row) => ({ ...row, usd_price: null }));
-}
-
-/**
- * Products matching what someone typed, best match first. Rejects when the
- * catalogue cannot be loaded, so the caller can say that instead of "none".
- */
-export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
-  if (query.trim().length < 2) return [];
-  return rankBySearch(await loadSearchCatalog(), query).slice(0, SEARCH_RESULTS_MAX) as ProductSearchResult[];
-}
-
-/**
- * Get all products (for initial load or dropdown)
- */
-export async function getAllProducts(): Promise<ProductSearchResult[]> {
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
+/** Every product, by id. Rejects when it cannot be read; the caller logs that. */
+async function fetchCatalog(): Promise<CatalogRow[]> {
+  const supabase = await getSupabase();
+  const rows: CatalogRow[] = [];
+  for (;;) {
+    const { data, error } = await supabase
       .from("products")
       .select(`
         id, usd_price, image_url, variant,
-        sets ( name, code ),
+        sets ( name, code, release_date, era_number, generations ( name ) ),
         product_types ( name, label )
       `)
-      .order("id", { ascending: true }),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    logSupabaseError("all_products_fetch_failed", error);
-    return [];
+      .order("id", { ascending: true })
+      .range(rows.length, rows.length + CATALOG_PAGE_SIZE - 1);
+    // supabase-js returns a plain object, which the logger cannot describe.
+    if (error) throw new Error(`${error.code || "no code"}: ${error.message}`);
+    const page = (data || []) as unknown as CatalogRow[];
+    rows.push(...page);
+    if (page.length < CATALOG_PAGE_SIZE) return rows;
   }
+}
 
-  const products = (data || []) as unknown as ProductSearchResult[];
-  return await applyFreshPricesToSearchResults(products, productsById);
+const SEARCH_RESULTS_MAX = 50;
+
+/**
+ * Search products for adding to portfolio, best match first (./productSearch).
+ *
+ * Rejects when the search fails: an empty list would tell the visitor that the
+ * product is not tracked.
+ */
+export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
+  if (query.trim().length < 2) return [];
+  const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
+  const matches = rankBySearch(catalog, query).slice(0, SEARCH_RESULTS_MAX);
+  return await applyFreshPricesToSearchResults(matches, productsById);
+}
+
+/**
+ * The catalog the Collectr import matches against. Rejects when it cannot be
+ * read, for the same reason as searchProducts.
+ */
+export async function getAllProducts(): Promise<ProductSearchResult[]> {
+  const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
+  return await applyFreshPricesToSearchResults(catalog, productsById);
 }

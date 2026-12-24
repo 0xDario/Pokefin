@@ -1,12 +1,11 @@
 /**
- * Tests for the freshness derivation on serverMarketData's fallback paths.
+ * Tests for serverMarketData's fallback, which runs when the summaries RPC is
+ * unavailable.
  *
- * These paths run when the summaries RPC is unavailable, and they used to read
- * freshness out of a year-long price history fetched through a page cap. That
- * fetch is ordered oldest-first and production overruns the cap by a factor of
- * two, so the newest row it could ever see was ~6 months old and every product
- * in the catalog was judged stale. The freshness signal now comes from its own
- * tolerance-window query; what follows pins that down.
+ * It used to read a year of everybody's price history through a page cap.
+ * Production overruns that cap by a factor of two, so the rows it kept were
+ * the oldest ones: at first every product was judged stale, and after that was
+ * fixed most returns still came back blank. What follows pins both down.
  */
 
 jest.mock("server-only", () => ({}));
@@ -24,17 +23,22 @@ jest.mock("@supabase/supabase-js", () => ({
 jest.mock("../logger", () => ({
   logSupabaseError: jest.fn(),
   logCaughtError: jest.fn(),
+  logWarning: jest.fn(),
 }));
 
 jest.mock("next/cache", () => ({
   unstable_cache: (fn: (...args: unknown[]) => unknown) => fn,
 }));
 
-import { logSupabaseError } from "../logger";
+import { logCaughtError, logSupabaseError } from "../logger";
 import {
   fetchNewestPricedAtForProducts,
+  getCachedHistoryMetrics,
   getCachedMarketProductSummaries,
+  getCachedSetAnalytics,
 } from "../serverMarketData";
+import { getHistoryMetrics } from "../marketMath";
+import { createFakePostgrest, type FakeQuery } from "../testing/fakePostgrest";
 
 type HistoryRow = {
   product_id: number;
@@ -44,6 +48,7 @@ type HistoryRow = {
 
 const PRODUCT_ROW = {
   id: 42,
+  active: true,
   usd_price: 449.95,
   last_updated: "2026-08-11T04:00:00",
   url: "https://example.com/42",
@@ -73,56 +78,33 @@ function recordedDaysAgo(days: number): string {
     .split("T")[0]}T09:00:00`;
 }
 
-/**
- * Stand in for the two price-history queries the fallback issues.
- *
- * `longWindow` is the 367-day fetch the returns are built from; `recentWindow`
- * is the freshness query. They are distinguished by their `gte` bound, exactly
- * as the real ones are.
- */
-function mockSupabase(longWindow: HistoryRow[], recentWindow: HistoryRow[]) {
-  const toleranceBound = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .split("T")[0];
+const priced = (days: number, usd_price = 449.95, product_id = 42): HistoryRow => ({
+  product_id,
+  usd_price,
+  recorded_at: recordedDaysAgo(days),
+});
 
-  fromMock.mockImplementation((table: string) => {
-    if (table === "products") {
-      return {
-        select: () => ({
-          eq: () => ({
-            order: () => Promise.resolve({ data: [PRODUCT_ROW], error: null }),
-          }),
-        }),
-      };
-    }
+let queries: FakeQuery[];
+function mockDatabase(history: HistoryRow[], products: object[] = [PRODUCT_ROW]) {
+  queries = [];
+  fromMock.mockImplementation(
+    createFakePostgrest(
+      { products: products as Record<string, unknown>[], product_price_history: history },
+      queries
+    )
+  );
+}
 
-    if (table === "product_price_history") {
-      return {
-        select: () => ({
-          in: () => ({
-            gte: (_column: string, bound: string) => ({
-              // Two order() calls: recorded_at, then id as the page-stable
-              // tiebreaker.
-              order: () => ({
-                order: () => ({
-                  range: (from: number) => {
-                    const rows =
-                      bound >= toleranceBound ? recentWindow : longWindow;
-                    return Promise.resolve({
-                      data: from === 0 ? rows : [],
-                      error: null,
-                    });
-                  },
-                }),
-              }),
-            }),
-          }),
-        }),
-      };
-    }
-
-    throw new Error(`unexpected table in this test: ${table}`);
-  });
+/** Every query answers with this error. */
+function mockFailingDatabase() {
+  const query: Record<string, unknown> = {
+    then: (resolve: (result: unknown) => unknown) =>
+      resolve({ data: null, error: { code: "57014", message: "timeout" } }),
+  };
+  for (const method of ["select", "eq", "in", "not", "gte", "lt", "order", "limit", "range"]) {
+    query[method] = () => query;
+  }
+  fromMock.mockImplementation(() => query);
 }
 
 beforeEach(() => {
@@ -132,19 +114,8 @@ beforeEach(() => {
 });
 
 describe("market products fallback freshness", () => {
-  it("keeps the price when a recent row exists, even though the long history is stale", async () => {
-    // The regression in one case: the paged year of history stops months back
-    // because the cap truncated it, while the product is in fact priced daily.
-    mockSupabase(
-      [
-        {
-          product_id: 42,
-          usd_price: 449.95,
-          recorded_at: recordedDaysAgo(183),
-        },
-      ],
-      [{ product_id: 42, usd_price: 449.95, recorded_at: recordedDaysAgo(1) }]
-    );
+  it("keeps the price when a recent row exists", async () => {
+    mockDatabase([priced(183), priced(1)]);
 
     const products = await getCachedMarketProductSummaries();
 
@@ -157,29 +128,17 @@ describe("market products fallback freshness", () => {
     // products.usd_price and the history row are two independent writes in
     // main.py; a failed update leaves the cached value behind its own
     // timestamp. A fresh timestamp must not launder a stale value.
-    mockSupabase(
-      [{ product_id: 42, usd_price: 449.95, recorded_at: recordedDaysAgo(183) }],
-      // recorded today, but the row's price is NOT what products.usd_price holds
-      [{ product_id: 42, usd_price: 501.5, recorded_at: recordedDaysAgo(1) }]
-    );
+    mockDatabase([priced(183), priced(1, 501.5)]);
 
     const products = await getCachedMarketProductSummaries();
 
     expect(products).toHaveLength(1);
     expect(products[0].usd_price).toBeNull();
+    expect(products[0].returns).toBeNull();
   });
 
   it("withholds the price when the product has no row in the tolerance window", async () => {
-    mockSupabase(
-      [
-        {
-          product_id: 42,
-          usd_price: 449.95,
-          recorded_at: recordedDaysAgo(95),
-        },
-      ],
-      []
-    );
+    mockDatabase([priced(95)]);
 
     const products = await getCachedMarketProductSummaries();
 
@@ -188,21 +147,202 @@ describe("market products fallback freshness", () => {
     // The last-known date still survives the guard, for the product page.
     expect(products[0].price_recorded_at).toBe(recordedDaysAgo(95));
   });
+
+  it("dates a stale product by its newest row, however old", async () => {
+    mockDatabase([priced(900), priced(500), priced(400)]);
+
+    const products = await getCachedMarketProductSummaries();
+
+    expect(products[0].usd_price).toBeNull();
+    expect(products[0].price_recorded_at).toBe(recordedDaysAgo(400));
+  });
+
+  it("tells a product that was never priced from a failed lookup", async () => {
+    mockDatabase([]);
+    expect((await getCachedMarketProductSummaries())[0].price_recorded_at).toBeNull();
+
+    // A failure publishes nothing, so no product is ever called "never priced".
+    mockFailingDatabase();
+    await expect(getCachedMarketProductSummaries()).rejects.toThrow("timeout");
+    expect(logSupabaseError).toHaveBeenCalledWith(
+      "server_market_products_failed",
+      expect.objectContaining({ code: "57014" })
+    );
+  });
+});
+
+describe("market products fallback returns", () => {
+  it("measures each return from the newest price on or before its day", async () => {
+    mockDatabase(
+      [
+        priced(0, 110),
+        priced(1, 100),
+        priced(8, 88),
+        priced(7, 80),
+        priced(6, 70),
+        priced(33, 55),
+        priced(90, 44),
+        priced(180, 22),
+        priced(365, 11),
+      ],
+      [{ ...PRODUCT_ROW, usd_price: 110 }]
+    );
+    const [{ returns }] = await getCachedMarketProductSummaries();
+    expect(returns?.["1D"]).toBeCloseTo(10, 6);
+    expect(returns?.["7D"]).toBeCloseTo(37.5, 6);
+    expect(returns?.["1M"]).toBeCloseTo(100, 6);
+    expect(returns?.["3M"]).toBeCloseTo(150, 6);
+    expect(returns?.["6M"]).toBeCloseTo(400, 6);
+    expect(returns?.["1Y"]).toBeCloseTo(900, 6);
+  });
+
+  it("gives no return when the only older price is too far from its day", async () => {
+    // Same limits as get_market_product_returns: 7 days for 7D and 1M, 14 for the rest.
+    mockDatabase([priced(1), priced(15), priced(38), priced(105), priced(195), priced(380)]);
+    const [{ returns }] = await getCachedMarketProductSummaries();
+    expect(returns).toMatchObject({ "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null });
+  });
+
+  it("cuts nothing off at production size, in one request and seven rows a product", async () => {
+    const DAYS = 380;
+    const products = Array.from({ length: 330 }, (_, i) => ({
+      ...PRODUCT_ROW,
+      id: i + 1,
+      usd_price: 200,
+    }));
+    mockDatabase(
+      products.flatMap(({ id }) =>
+        // 200 today, 199.5 yesterday, and so on back to 10.
+        Array.from({ length: DAYS }, (_, d) => priced(d, 200 - d / 2, id))
+      ),
+      products
+    );
+
+    const result = await getCachedMarketProductSummaries();
+
+    expect(result).toHaveLength(330);
+    for (const { usd_price, returns } of result) {
+      expect(usd_price).toBe(200);
+      expect(returns?.["7D"]).toBeCloseTo((3.5 / 196.5) * 100, 6);
+      expect(returns?.["6M"]).toBeCloseTo((90 / 110) * 100, 6);
+      expect(returns?.["1Y"]).toBeCloseTo((182.5 / 17.5) * 100, 6);
+    }
+    expect(queries).toEqual([{ table: "products", rowsRead: 330 * 8 }]);
+    expect(logCaughtError).not.toHaveBeenCalled();
+  });
+
+  it("reads every product of a catalog larger than one response", async () => {
+    const products = Array.from({ length: 1001 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 }));
+    mockDatabase([priced(1, 449.95, 1001)], products);
+    const result = await getCachedMarketProductSummaries();
+    expect(new Set(result.map((p) => p.id)).size).toBe(1001);
+    expect(result.find((p) => p.id === 1001)?.usd_price).toBe(449.95);
+  });
+});
+
+describe("set analytics fallback", () => {
+  it("covers the whole year for every set at production size", async () => {
+    // 66 sets of 5 products. Each fell from 300 to 100 until 30 days ago, then
+    // recovered to 200: the drawdown needs the old rows, the trend the new ones.
+    const products = Array.from({ length: 330 }, (_, i) => ({
+      ...PRODUCT_ROW,
+      id: i + 1,
+      usd_price: 200,
+      sets: [{ ...PRODUCT_ROW.sets[0], id: i % 66, code: `S${i % 66}`, name: `Set ${i % 66}` }],
+    }));
+    const priceOn = (daysAgo: number) =>
+      daysAgo >= 30 ? 100 + (200 * (daysAgo - 30)) / 336 : 200 - (100 * daysAgo) / 30;
+    mockDatabase(
+      products.flatMap(({ id }) =>
+        Array.from({ length: 380 }, (_, d) => priced(d, priceOn(d), id))
+      ),
+      products
+    );
+
+    const rows = await getCachedSetAnalytics();
+
+    expect(rows).toHaveLength(66);
+    for (const row of rows) {
+      expect(row.productCount).toBe(5);
+      expect(row.avg30).toBeCloseTo(100, 6);
+      expect(row.maxDrawdown365).toBeCloseTo((200 / 300) * 100, 6);
+      expect(row.trend90).toBeGreaterThan(0);
+      expect(row.volatility90).toBeGreaterThan(0);
+    }
+    // The catalog, then the series, 50 products at a time.
+    expect(queries).toHaveLength(1 + 7);
+    expect(logCaughtError).not.toHaveBeenCalled();
+  });
+});
+
+it("leaves a product without any price of its own out of a set's figures", async () => {
+  const fallingFrom = (top: number, id: number) => [priced(3, top, id), priced(2, 100, id), priced(1, 100, id)];
+  mockDatabase(
+    [...fallingFrom(200, 1), ...fallingFrom(1000, 2)],
+    [{ ...PRODUCT_ROW, id: 1, usd_price: 100 }, { ...PRODUCT_ROW, id: 2, usd_price: null }]
+  );
+  const [row] = await getCachedSetAnalytics();
+  expect(row.productCount).toBe(2);
+  expect(row.maxDrawdown365).toBeCloseTo(50, 6);
+});
+
+describe("history metrics", () => {
+  it("covers every active product and its whole year at production size", async () => {
+    const products = [
+      ...Array.from({ length: 330 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 })),
+      { ...PRODUCT_ROW, id: 331, active: false },
+    ];
+    // Down from 300 a year ago to 100, back up to 200. Products differ in how
+    // unsteady the recovery is.
+    const priceOn = (daysAgo: number, id: number) =>
+      daysAgo >= 30 ? 100 + (200 * (daysAgo - 30)) / 336 : 200 - (100 * daysAgo) / 30 + (daysAgo % 2) * (id / 10);
+    const historyOf = (id: number) =>
+      Array.from({ length: 400 }, (_, i) => priced(399 - i, priceOn(399 - i, id), id));
+    // Newest first in the table: the order has to come from the query.
+    mockDatabase(products.flatMap(({ id }) => historyOf(id).reverse()), products);
+
+    const metrics = await getCachedHistoryMetrics();
+
+    expect(Object.keys(metrics)).toHaveLength(330);
+    for (const id of [1, 50, 51, 330]) {
+      expect(metrics[id]).toEqual(getHistoryMetrics(historyOf(id).slice(-368)));
+    }
+    expect(metrics[1].cagr).toBeLessThan(0);
+    expect(metrics[330].volatility30d).toBeGreaterThan(metrics[1].volatility30d!);
+    expect(queries).toHaveLength(7);
+    expect(Math.max(...queries.map(({ rowsRead }) => rowsRead))).toBe(50 * (1 + 368));
+  });
+
+  it("stops after a last full page, and gives a product without prices no figures", async () => {
+    mockDatabase([], Array.from({ length: 50 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 })));
+    const metrics = await getCachedHistoryMetrics();
+    expect(Object.keys(metrics)).toHaveLength(50);
+    expect(metrics[50]).toEqual({ cagr: null, maxDrawdown: null, volatility30d: null });
+    expect(queries).toHaveLength(2);
+  });
 });
 
 describe("fetchNewestPricedAtForProducts", () => {
-  beforeEach(() => jest.clearAllMocks());
-
   it("asks nothing for no products", async () => {
     expect(await fetchNewestPricedAtForProducts([])).toEqual(new Map());
     expect(fromMock).not.toHaveBeenCalled();
   });
 
+  it("gives the newest price of each product, whatever its age", async () => {
+    mockDatabase(
+      [priced(3, 10, 1), priced(2, 11, 1), priced(700, 9, 2)],
+      [1, 2, 3].map((id) => ({ ...PRODUCT_ROW, id, active: false }))
+    );
+    expect(await fetchNewestPricedAtForProducts([1, 2, 3])).toEqual(
+      new Map([
+        [1, { recordedAt: recordedDaysAgo(2), usdPrice: 11 }],
+        [2, { recordedAt: recordedDaysAgo(700), usdPrice: 9 }],
+      ])
+    );
+  });
+
   it("fails closed: a failed lookup dates nothing", async () => {
-    const range = async () => ({ data: null, error: { code: "57014", message: "timeout" } });
-    fromMock.mockImplementation(() => ({
-      select: () => ({ in: () => ({ gte: () => ({ order: () => ({ order: () => ({ range }) }) }) }) }),
-    }));
+    mockFailingDatabase();
     expect(await fetchNewestPricedAtForProducts([42])).toEqual(new Map());
     expect(logSupabaseError).toHaveBeenCalledWith("server_price_freshness_failed", expect.anything());
   });

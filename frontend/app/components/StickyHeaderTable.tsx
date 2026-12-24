@@ -2,6 +2,9 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 
+const FOCUS_RING =
+  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--pf-pokeblue)]";
+
 /**
  * Horizontal-scroll wrapper for wide data tables that keeps the <thead>
  * pinned just below the sticky site header while the page scrolls.
@@ -11,13 +14,19 @@ import { useEffect, useRef, type ReactNode } from "react";
  * scroller and traps the header inside it. Instead we translate the header
  * cells down by however far the table top has scrolled past the site header,
  * clamped so the header never leaves the table.
+ *
+ * Give a `label` to a table with nothing focusable in it: the wrapper then
+ * becomes a named Tab stop, without which Safari's keyboard users cannot
+ * scroll sideways to the hidden columns.
  */
 export default function StickyHeaderTable({
   children,
   className = "",
+  label,
 }: {
   children: ReactNode;
   className?: string;
+  label?: string;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -76,7 +85,11 @@ export default function StickyHeaderTable({
   }, []);
 
   return (
-    <div ref={wrapperRef} className={`pf-sticky-table overflow-x-auto ${className}`}>
+    <div
+      ref={wrapperRef}
+      className={`pf-sticky-table overflow-x-auto ${label ? FOCUS_RING : ""} ${className}`}
+      {...(label ? { role: "region", "aria-label": label, tabIndex: 0 } : {})}
+    >
       {children}
     </div>
   );
