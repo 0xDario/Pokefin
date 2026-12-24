@@ -510,7 +510,7 @@ def parse_daily_sales_buckets(buckets, product_id):
 
 
 def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
-                                  language_filter=None):
+                                  language_filter=None, refusals=None):
     """
     Issue one mp-search-api listings request. Returns a dict with
     active_listings (int|None), total_quantity_available (int|None) and
@@ -520,6 +520,7 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
     """
     if not tcgplayer_product_id:
         return None
+    refusals = [] if refusals is None else refusals
 
     url = f"https://mp-search-api.tcgplayer.com/v1/product/{tcgplayer_product_id}/listings"
     headers = {
@@ -555,11 +556,14 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
     try:
         response = session.post(url, headers=headers, json=payload, timeout=15)
         if response.status_code != 200:
-            logger.debug(f"Listings API response {response.status_code} for TCGPlayer product {tcgplayer_product_id}")
+            refusals.append(f"HTTP {response.status_code}")
             return None
         data = response.json()
+        if not isinstance(data, dict) or "results" not in data:
+            refusals.append("unexpected answer")
+            return None
 
-        results = data.get("results") or []
+        results = data["results"] or []
         if not results or not isinstance(results[0], dict):
             logger.debug(f"Listings API returned no results for TCGPlayer product {tcgplayer_product_id}")
             return None
@@ -574,6 +578,8 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
                     active_listings = candidate
         except (TypeError, ValueError):
             active_listings = None
+        if active_listings is None:
+            refusals.append("no listings count in the answer")
 
         # total available quantity = sum over the quantity aggregation of
         # round(value) * round(count). Defensive: missing/invalid agg -> None.
@@ -633,13 +639,18 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
         }
     except Exception as e:
         logger.debug(f"Listings snapshot fetch failed for TCGPlayer product {tcgplayer_product_id}: {e}")
+        refusals.append(type(e).__name__)
         return None
 
 
 def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
-                            preferred_language=None):
+                            preferred_language=None, refusals=None):
     """
     Snapshot live listings depth for a product.
+
+    None means the depth is unknown. When that is because a request failed or
+    its answer could not be read, the reason is appended to `refusals` (a list),
+    so the run can tell a blocked endpoint from a product without data.
 
     preferred_language scopes the snapshot to one language when the product URL
     pins one (?Language=...), so multi-language product ids don't mix markets.
@@ -674,12 +685,13 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
 
     snapshot = _fetch_listings_snapshot_once(
         session, tcgplayer_product_id, referer=referer,
-        language_filter=language_filter or None,
+        language_filter=language_filter or None, refusals=refusals,
     )
 
     if language_filter and snapshot is not None and snapshot.get("active_listings") == 0:
         unfiltered = _fetch_listings_snapshot_once(
             session, tcgplayer_product_id, referer=referer, language_filter=None,
+            refusals=refusals,
         )
         if unfiltered is None:
             # The zero could not be told apart from a filter the API ignored.
@@ -1515,6 +1527,7 @@ class HistoryWriter:
         self._listings = []
         self.sales_written = self.sales_failed = 0
         self.listings_written = self.listings_failed = 0
+        self.listings_refused = 0  # snapshots TCGplayer did not answer
 
     @property
     def rows_written(self):
@@ -1527,6 +1540,25 @@ class HistoryWriter:
 
     def add_listing(self, row):
         self._listings.append(row)
+
+    def problems(self):
+        """
+        What to report when half or more of the sales rows or listings
+        snapshots were lost: without it the site slowly turns to "--" while
+        every run looks fine.
+        """
+        found = []
+        sales = self.sales_written + self.sales_failed
+        if self.sales_failed and self.sales_failed * 2 >= sales:
+            found.append(f"{self.sales_failed} of {sales} sales rows could not be stored")
+        lost = self.listings_failed + self.listings_refused
+        listings = self.listings_written + lost
+        if lost and lost * 2 >= listings:
+            found.append(
+                f"{lost} of {listings} listings snapshots were lost "
+                f"({self.listings_refused} refused by TCGplayer, {self.listings_failed} not stored)"
+            )
+        return found
 
     def flush(self, at_least=1):
         """Write each buffer that holds at_least rows. Never raises."""
@@ -1634,10 +1666,16 @@ def _capture_listings(product, tcgplayer_product_id, session, history):
     try:
         # Extra politeness delay before hitting the listings endpoint
         time.sleep(0.5 + random.uniform(0, 0.5))
+        refusals = []
         snapshot = fetch_listings_snapshot(
             session, tcgplayer_product_id, referer=product["url"],
             preferred_language=extract_preferred_language(product["url"]),
+            refusals=refusals,
         )
+        if refusals:
+            history.listings_refused += 1
+            logger.warning(f"   TCGplayer did not answer the listings request ({refusals[-1]})")
+            return
         if snapshot is None:
             return
         history.add_listing({
@@ -1686,7 +1724,9 @@ def _visit_price(product, session, pending_prices, history, now):
         history.add_sales(sales_rows)
         logger.info(f"   Captured {len(sales_rows)} daily sales-volume rows")
     elif market.get("no_sales_last_month"):
-        history.sales_written += _store_zero_sales_days(product_id, now.date())
+        added, failed = _store_zero_sales_days(product_id, now.date())
+        history.sales_written += added
+        history.sales_failed += failed
 
     if market.get("tcgplayer_product_id"):
         _capture_listings(product, market["tcgplayer_product_id"], session, history)
@@ -1699,8 +1739,8 @@ def update_prices(history=None):
 
     Returns the number of products whose row was updated. Raises PriceRunError
     when TCGplayer blocked the run partway, when half or more of the products
-    visited could not be collected or stored, or when Chrome was needed and
-    could not start. Pass a HistoryWriter to learn how many sales and listings
+    visited, their sales rows or their listings could not be collected or stored,
+    or when Chrome was needed and could not start. Pass a HistoryWriter to learn how many sales and listings
     rows were written, whichever way the run ends.
     """
     history = history or HistoryWriter()
@@ -1845,13 +1885,15 @@ def update_prices(history=None):
         )
     logger.info(
         f"Sales history rows written: {history.sales_written} (failed: {history.sales_failed}); "
-        f"listings snapshots written: {history.listings_written} (failed: {history.listings_failed})"
+        f"listings snapshots written: {history.listings_written} (failed: {history.listings_failed}, "
+        f"refused by TCGplayer: {history.listings_refused})"
     )
 
     visits = sum(outcomes.values())
     failures = outcomes["refused"] + outcomes["write_failed"] + outcomes["failed"]
     if failures and failures * 2 >= visits:
         problems.append(f"{failures} of {visits} products could not be collected or stored")
+    problems.extend(history.problems())
     if browser.error:
         problems.append(f"Chrome could not start ({browser.error})")
     if problems:
@@ -2022,24 +2064,25 @@ def _store_zero_sales_days(product_id, today):
     """
     Record "nothing sold" for each complete day of the last 30 that has no row
     yet. Days already stored are left alone, so a real sale is never replaced
-    by a zero. Returns the number of rows added. Never raises.
+    by a zero. Returns tuple of (added_count, failed_count). Never raises.
     """
     global _volume_tables_missing
+    rows = zero_sales_rows(product_id, today)
     if _volume_tables_missing:
-        return 0
+        return 0, len(rows)
     try:
         response = supabase.table("product_sales_history").upsert(
-            zero_sales_rows(product_id, today),
+            rows,
             on_conflict="product_id,bucket_date,granularity",
             ignore_duplicates=True,
         ).execute()
         added = len(response.data or [])
         logger.info(f"   No sales in the last {SALES_WINDOW_DAYS} days; {added} zero days recorded")
-        return added
+        return added, 0
     except Exception as e:
         _volume_tables_missing = _is_missing_table_error(e)
         logger.warning(f"   Could not record zero sales for product {product_id}: {e}")
-        return 0
+        return 0, len(rows)
 
 
 def run_jobs_once():

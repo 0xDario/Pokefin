@@ -18,6 +18,7 @@ import argparse
 import csv
 import logging
 import re
+import sys
 from supabase import create_client
 from secrets_loader import load_supabase_credentials
 
@@ -434,6 +435,8 @@ def main():
         print("Applying SKU updates to database...")
         updated, errors = apply_skus(sku_results)
         print(f"Updated: {updated}, Errors: {errors}")
+        if errors:
+            sys.exit(f"{errors} SKU(s) were not stored, see the errors above. Run this again to retry them.")
     else:
         print("DRY RUN - No changes made. Use --apply to update the database.")
         print("Use --export to generate a CSV for Shopify import.")

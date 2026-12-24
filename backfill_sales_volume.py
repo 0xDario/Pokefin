@@ -42,6 +42,7 @@ import time
 import random
 import json
 import re
+import sys
 import os
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, parse_qs
@@ -75,6 +76,7 @@ RATE_LIMIT_CONFIG = {
     'max_retries': 3,        # Maximum retry attempts per product
     'retry_backoff_base': 2, # Base for exponential backoff (seconds)
     'max_backoff': 60,       # Ceiling for the error backoff (seconds)
+    'max_consecutive_failures': 5,  # Stop the run after N products in a row failed
     'timeout': 20,           # Request timeout (seconds)
 }
 
@@ -566,6 +568,9 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
         checkpoint_file: Path to checkpoint file for resume capability
         product_ids: Optional iterable of DB product ids; when given, only
             those products are processed (index range is ignored)
+
+    Returns True when every product asked for is done, False when one failed,
+    does not exist, or was never reached.
     """
     logger.info("Starting sales-volume backfill (weekly rows from range=annual, daily rows from range=month)")
     logger.info(f"Browser profile: {ACTIVE_PROFILE['User-Agent'][:60]}...")
@@ -581,6 +586,7 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
     all_products = fetch_products_paginated()
 
     # Apply explicit product ids or index range if specified
+    missing = []
     if product_ids:
         wanted = set(product_ids)
         products = [p for p in all_products if p["id"] in wanted]
@@ -615,6 +621,9 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
         logger.info(f"{len(products_to_process)} products remaining")
 
     session_product_count = 0
+    failed_in_a_row = 0
+    not_visited = None  # a number once the run stopped before the last product
+    idx = 0
     api_session = None
     today_utc = datetime.now(timezone.utc).date()
 
@@ -622,6 +631,14 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
         api_session = _create_session()
 
         for idx, product in enumerate(products_to_process, 1):
+            if failed_in_a_row >= RATE_LIMIT_CONFIG['max_consecutive_failures']:
+                logger.error(
+                    f"{failed_in_a_row} products in a row failed; TCGPlayer or the "
+                    f"database is probably blocking or down. Stopping."
+                )
+                idx -= 1
+                not_visited = len(products_to_process) - idx
+                break
             product_id = product["id"]
             url = product["url"]
             variant = product.get("variant")
@@ -732,12 +749,14 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
                     checkpoint.update_stats(inserted=salvaged, failed=salvage_failed)
                 checkpoint.mark_failed(product_id)
                 checkpoint.update_stats(failed=1)
+                failed_in_a_row += 1
                 continue
 
             if not sales_rows:
                 logger.info(f"   No sales history reported for product {product_id} (new/no-sales product)")
                 checkpoint.mark_processed(product_id)
                 checkpoint.update_stats(skipped=1)
+                failed_in_a_row = 0
                 continue
 
             day_count = sum(1 for row in sales_rows if row["granularity"] == "day")
@@ -755,6 +774,7 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
                 logger.warning(f"   Upserted {upserted_count} records, {failed_count} failed for product {product_id} (will be retried on resume)")
                 checkpoint.update_stats(inserted=upserted_count, failed=failed_count)
                 checkpoint.mark_failed(product_id)
+                failed_in_a_row += 1
                 continue
 
             logger.info(f"   Upserted {upserted_count} records for product {product_id}")
@@ -762,10 +782,12 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
 
             # Mark as successfully processed
             checkpoint.mark_processed(product_id)
+            failed_in_a_row = 0
 
     except KeyboardInterrupt:
         logger.info("\n\nInterrupted by user. Progress saved to checkpoint.")
-        logger.info(f"Resume with: python backfill_sales_volume.py --resume {checkpoint.checkpoint_file}")
+        idx = max(idx - 1, 0)  # the product in progress was not finished
+        not_visited = len(products_to_process) - idx
 
     finally:
         if api_session:
@@ -776,13 +798,28 @@ def backfill_sales_volume(start_idx=None, end_idx=None, reverse=False, checkpoin
 
     # Print final statistics
     stats = checkpoint.data['stats']
+    unfinished = [p["id"] for p in products_to_process[:idx] if not checkpoint.is_processed(p["id"])]
     logger.info("="*60)
-    logger.info("Sales-volume backfill complete!")
+    if not_visited is not None:
+        logger.error(f"Backfill stopped early: {not_visited} of {len(products_to_process)} products not visited")
+    if unfinished:
+        logger.error(f"{len(unfinished)} product(s) failed: {', '.join(map(str, unfinished))}")
+    if not_visited is not None or unfinished:
+        # The same products again: without its flag a resume covers all of them.
+        scope = (f"--products {','.join(map(str, product_ids))} " if product_ids
+                 else "--reverse " if reverse else "--forward " if end_idx is not None else "")
+        logger.error(f"Resume with: python backfill_sales_volume.py {scope}--resume {checkpoint.checkpoint_file}")
+    if missing:
+        logger.error(f"Product ids not found in products table: {missing}")
+    finished = not_visited is None and not unfinished and not missing
+    if finished:
+        logger.info("Sales-volume backfill complete!")
     logger.info(f"  Total upserted: {stats['total_inserted']} sales-volume rows")
     logger.info(f"  Total skipped:  {stats['total_skipped']} products")
     logger.info(f"  Total failed:   {stats['total_failed']} operations")
     logger.info(f"  Checkpoint:     {checkpoint.checkpoint_file}")
     logger.info("="*60)
+    return finished
 
 
 if __name__ == "__main__":
@@ -873,10 +910,11 @@ be applied to the database before running this script.
         reverse = False
         logger.info("Processing ALL products")
 
-    backfill_sales_volume(
+    finished = backfill_sales_volume(
         start_idx=start_idx,
         end_idx=end_idx,
         reverse=reverse,
         checkpoint_file=args.resume,
         product_ids=product_ids,
     )
+    sys.exit(0 if finished else 1)

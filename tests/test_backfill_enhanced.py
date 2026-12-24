@@ -784,7 +784,9 @@ class TestBackfillPricesLoop:
         import backfill_historical_prices as bhp
 
         checkpoint = MagicMock()
-        checkpoint.is_processed.return_value = False
+        done = set()
+        checkpoint.mark_processed.side_effect = done.add
+        checkpoint.is_processed.side_effect = done.__contains__
         checkpoint.checkpoint_file = "checkpoint_test.json"
         checkpoint.data = {'stats': {'total_inserted': 0, 'total_failed': 0, 'total_skipped': 0}}
         limiter = bhp.RateLimiter()
@@ -843,6 +845,33 @@ class TestBackfillPricesLoop:
 
         self._run([self._product(229, 95284)], lambda tcg_id: EMPTY_ANSWER)
         assert self.finished is True
+
+    def test_a_few_blocked_products_are_not_a_complete_run(self, caplog):
+        """--products with fewer ids than the stop limit used to end with exit code 0."""
+        with caplog.at_level("INFO"):
+            self._run([self._product(i, 90000 + i) for i in (20, 21, 22)], lambda tcg_id: BLOCKED,
+                      product_ids=[20, 21, 22])
+        assert self.finished is False
+        assert "3 product(s) failed: 20, 21, 22" in caplog.text
+        assert "backfill_historical_prices.py --products 20,21,22 --resume checkpoint_test.json" in caplog.text
+        assert "Backfill Complete" not in caplog.text
+
+    def test_an_unknown_product_id_is_not_a_complete_run(self, caplog):
+        self._run([self._product(20, 90020)], lambda tcg_id: EMPTY_ANSWER, product_ids=[20, 999])
+        assert self.finished is False
+        assert "not found in products table: [999]" in caplog.text
+
+    def test_an_interrupted_run_is_not_a_complete_run(self, caplog):
+        def response_for(tcg_id):
+            if tcg_id == "90002":
+                raise KeyboardInterrupt
+            return EMPTY_ANSWER
+
+        with caplog.at_level("INFO"):
+            self._run([self._product(i, 90000 + i) for i in (1, 2, 3)], response_for)
+        assert self.finished is False
+        assert "2 of 3 products not visited" in caplog.text
+        assert "Backfill Complete" not in caplog.text and "product(s) failed" not in caplog.text
 
     def test_blocked_requests_are_retried_then_the_run_stops(self):
         import backfill_historical_prices as bhp

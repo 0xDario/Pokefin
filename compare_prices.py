@@ -125,18 +125,24 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
         url = next_url
         params = None
 
+    warn_about_repeated_skus(duplicate_titles)
+    logger.info(f"Fetched {len(products)} Shopify products with SKUs via API")
+    return products
+
+
+def warn_about_repeated_skus(duplicate_titles: dict[str, list[str]]) -> None:
+    """
+    Products are keyed by SKU, so all but the last listing with a given SKU
+    silently drop out of the comparison. Say so.
+    """
     if duplicate_titles:
-        # Products are keyed by SKU, so all but the last variant with a given
-        # SKU silently drop out of the comparison. Say so.
         logger.warning(
-            f"{len(duplicate_titles)} SKU(s) are used by more than one Shopify variant; "
-            "only the last variant of each is compared. Give every variant its own SKU: "
+            f"{len(duplicate_titles)} SKU(s) are used more than once in Shopify; only the last "
+            "listing or variant of each is compared. Give every one its own SKU: "
             + "; ".join(
                 f"{sku} ({', '.join(titles)})" for sku, titles in sorted(duplicate_titles.items())
             )
         )
-    logger.info(f"Fetched {len(products)} Shopify products with SKUs via API")
-    return products
 
 
 def _raise_shopify_http_error(response: requests.Response, domain: str, api_version: str) -> None:
@@ -186,6 +192,7 @@ def fetch_exchange_rate() -> tuple[float, str]:
 def load_shopify_products(filepath: str) -> dict:
     """Load Shopify products with SKUs and prices."""
     products = {}
+    duplicate_titles: dict[str, list[str]] = {}
 
     with open(filepath, 'r', encoding='utf-8') as f:
         reader = csv.DictReader(f)
@@ -212,6 +219,8 @@ def load_shopify_products(filepath: str) -> dict:
                 cost = None
 
             if sku and price is not None:
+                if sku in products:
+                    duplicate_titles.setdefault(sku, [products[sku]['title']]).append(title)
                 products[sku] = {
                     'sku': sku,
                     'title': title,
@@ -220,6 +229,7 @@ def load_shopify_products(filepath: str) -> dict:
                     'handle': handle,
                 }
 
+    warn_about_repeated_skus(duplicate_titles)
     return products
 
 

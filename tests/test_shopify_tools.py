@@ -62,6 +62,13 @@ class TestGenerateSkus:
             assert [p["id"] for p in generate_skus.fetch_all_products(page_size=2)] == [1, 2, 3]
         order.assert_called_with("id")
 
+    def test_a_sku_that_could_not_be_stored_fails_the_run(self):
+        with patch.object(generate_skus, "fetch_all_products", return_value=[product(1)]), \
+             patch.object(generate_skus, "apply_skus", return_value=(0, 1)), \
+             patch.object(sys, "argv", ["generate_skus.py", "--apply"]), pytest.raises(SystemExit) as info:
+            generate_skus.main()
+        assert info.value.code
+
     def test_twins_are_named(self):
         rows = [product(344), product(369), product(370, variant="Tin"), product(371, active=False)]
         assert [[p["id"] for p in group] for group in generate_skus.find_twins(rows)] == [[344, 369]]
@@ -201,6 +208,86 @@ class TestUpdateShopifySkus:
     def test_ordinary_title_differences_still_match(self, title):
         assert match(title, *catalogue_mapping()) == f"{SV} | Destined Rivals | Booster Box | "
 
+    @pytest.mark.parametrize("title", [
+        "Destined Rivals Booster Box Case", "Destined Rivals Booster Box Case (6 Boxes)",
+        "Destined Rivals Booster Box (Half Case)", "Destined Rivals Elite Trainer Box Case (10 ETBs)",
+        "Destined Rivals Booster Pack Lot of 10", "Destined Rivals Booster Box x2", "2x Destined Rivals Booster Box",
+        "Destined Rivals 2 Booster Boxes", "Destined Rivals Booster Box \u00d7 3", "Destined Rivals Booster Box 72 Packs",
+        "Destined Rivals Booster Pack - 36 Packs", "Destined Rivals Booster Box + Elite Trainer Box",
+        "Destined Rivals Booster Box and Elite Trainer Box", "Destined Rivals Elite Trainer Box Plus",
+        "Destined Rivals Booster Box Combo", "Destined Rivals Booster Box Acrylic Case",
+        "Destined Rivals ETB Protector", "Empty Destined Rivals Booster Box", "Destined Rivals Booster Box Break",
+        "Destined Rivals Booster Bundle Display",
+    ])
+    def test_another_quantity_or_product_takes_no_sku(self, title):
+        assert match(title, *catalogue_mapping()) is None
+
+    @pytest.mark.parametrize("title", [
+        "Destined Rivals Elite Trainer Box (Pokemon Centre)", "Destined Rivals ETB - Pok\u00e9mon Centre Exclusive",
+        "Destined Rivals PokemonCenter ETB", "Destined Rivals Elite Trainer Box (PC)", "Destined Rivals PKC ETB",
+    ])
+    def test_pokemon_center_in_every_spelling(self, title):
+        assert match(title, *catalogue_mapping()) == f"{SV} | Destined Rivals | {CENTER} | "
+
+    @pytest.mark.parametrize("word", [
+        "French", "Fran\u00e7ais", "- German", "(Italian)", "Spanish", "Portuguese", "JP", "JPN", "KR", "CN",
+        "English/French",
+    ])
+    def test_another_language_takes_no_english_sku(self, word):
+        assert match(f"Destined Rivals Booster Box {word}", *catalogue_mapping()) is None
+
+    @pytest.mark.parametrize("title, expected", [
+        ("SV151 Booster Bundle", "Booster Bundle"), ("Pokemon SV 151 Elite Trainer Box", ETB),
+        ("SV 151 ETB", ETB), ("SV3.5 151 Booster Bundle", "Booster Bundle"),
+        ("Pokemon Scarlet & Violet 3.5: 151 ETB", ETB),
+    ])
+    def test_the_set_named_151(self, title, expected):
+        assert match(title, *catalogue_mapping()) == f"{SV} | 151 | {expected} | "
+
+    def test_the_only_sku_of_a_type_is_not_given_when_its_variant_is_missing(self):
+        enhanced = mapping("ENH", "Enhanced Booster Box", set_name="Mega Evolution", generation=MEGA)
+        assert match("Mega Evolution Booster Box", enhanced) is None
+        assert match("Mega Evolution Enhanced Booster Box", enhanced) == "ENH"
+
+    def _export(self, tmp_path, header, *rows):
+        export, skus_csv = tmp_path / "export.csv", tmp_path / "skus.csv"
+        with open(export, "w", newline="") as f:
+            csv.writer(f).writerows([header, *rows])
+        with open(skus_csv, "w", newline="") as f:
+            csv.writer(f).writerows([
+                ["Product ID", "SKU", "Generation", "Set Code", "Set Name", "Product Type", "Variant",
+                 "Shopify Handle (suggested)"],
+                ["1", "BLK-BB", SV, "BLK", "Black Bolt", "Booster Box", "", ""],
+                ["2", "ENH", MEGA, "MEG", "Mega Evolution", "Booster Box", "Enhanced Booster Box", ""],
+            ])
+        return update_shopify_skus.process_shopify_export(str(export), str(skus_csv))
+
+    def test_a_case_keeps_its_own_sku_and_the_summary_says_why(self, tmp_path, capsys):
+        matched, unmatched, rows = self._export(
+            tmp_path, ["Handle", "Title", "Tags", "Variant SKU"],
+            ["bb", "Black Bolt Booster Box", "", "OLD"], ["case", "Black Bolt Booster Box Case (6 Boxes)", "", "CASE-6"],
+            ["meg", "Mega Evolution Booster Box", "", "MEG-BB"])
+        assert [row[3] for row in rows[1:]] == ["BLK-BB", "CASE-6", "MEG-BB"]
+        update_shopify_skus.print_summary(matched, unmatched, update_shopify_skus.repeated_skus(rows))
+        out = capsys.readouterr().out
+        assert "Not BLK-BB, because of: case, 6." in out
+        assert "Could be ENH, but the title does not say Enhanced Booster Box." in out
+        assert "MORE THAN ONE LISTING" not in out
+
+    def test_a_first_option_is_part_of_the_name(self, tmp_path):
+        _, _, rows = self._export(
+            tmp_path, ["Handle", "Title", "Tags", "Option1 Value", "Variant SKU"],
+            ["bb", "Black Bolt Booster Box", "", "Case of 6", "CASE-6"], ["bb", "", "", "Single box", "ONE"],
+            ["b2", "Black Bolt Booster Box", "", "Default Title", "OLD"])
+        assert [row[4] for row in rows[1:]] == ["CASE-6", "ONE", "BLK-BB"]
+
+    def test_two_listings_with_one_sku_are_named(self, tmp_path, capsys):
+        matched, unmatched, rows = self._export(
+            tmp_path, ["Handle", "Title", "Tags", "Variant SKU"],
+            ["a", "Black Bolt Booster Box", "", ""], ["b", "Black Bolt Booster Box - Pre-Order", "", ""])
+        update_shopify_skus.print_summary(matched, unmatched, update_shopify_skus.repeated_skus(rows))
+        assert "BLK-BB: Black Bolt Booster Box; Black Bolt Booster Box - Pre-Order" in capsys.readouterr().out
+
     def test_two_equal_fits_are_reported_not_guessed(self, tmp_path, capsys):
         export, skus_csv = tmp_path / "export.csv", tmp_path / "skus.csv"
         with open(export, "w", newline="") as f:
@@ -240,6 +327,14 @@ class TestUpdateShopifySkus:
 # compare_prices.py
 # --------------------------------------------------------------------------- #
 class TestComparePrices:
+    def test_a_repeated_sku_in_the_export_is_reported(self, tmp_path, caplog):
+        export = tmp_path / "export.csv"
+        with open(export, "w", newline="") as f:
+            csv.writer(f).writerows([["Handle", "Title", "Variant SKU", "Variant Price"],
+                                     ["a", "Box", "BB", "70"], ["b", "Box Case", "BB", "900"], ["c", "Pack", "BP", "6"]])
+        assert len(compare_prices.load_shopify_products(str(export))) == 2
+        assert "BB (Box, Box Case)" in caplog.text and "BP" not in caplog.text
+
     def test_uses_the_price_the_site_shows(self):
         with patch.object(compare_prices, "supabase") as sb:
             sb.rpc.return_value.execute.return_value.data = [

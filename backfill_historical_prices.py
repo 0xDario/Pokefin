@@ -633,8 +633,8 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
         product_ids: Optional iterable of DB product ids; when given, only
             those products are processed (index range is ignored)
 
-    Returns False when TCGplayer blocked the run before every product had its
-    turn, True otherwise.
+    Returns True when every product asked for is done, False when one failed,
+    does not exist, or was never reached.
     """
     # Validate days parameter
     if days > 365:
@@ -664,6 +664,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
     all_products = fetch_products_paginated()
 
     # Apply explicit product ids or index range if specified
+    missing = []
     if product_ids:
         wanted = set(product_ids)
         products = [p for p in all_products if p["id"] in wanted]
@@ -699,7 +700,8 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
     session_product_count = 0
     consecutive_failed_products = 0
-    not_visited = None  # a number once TCGplayer has blocked the run
+    not_visited = None  # a number once the run stopped before the last product
+    idx = 0
     api_session = None
 
     try:
@@ -867,7 +869,6 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                         f"{consecutive_failed_products} products in a row got no API response; "
                         f"TCGPlayer is probably blocking or down. Stopping."
                     )
-                    logger.info(f"Resume with: python backfill_historical_prices.py --resume {checkpoint.checkpoint_file}")
                     not_visited = len(products_to_process) - idx
                     break
                 continue
@@ -939,7 +940,8 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
     except KeyboardInterrupt:
         logger.info("\n\nInterrupted by user. Progress saved to checkpoint.")
-        logger.info(f"Resume with: python backfill_historical_prices.py --resume {checkpoint.checkpoint_file}")
+        idx = max(idx - 1, 0)  # the product in progress was not finished
+        not_visited = len(products_to_process) - idx
 
     finally:
         if api_session:
@@ -950,17 +952,28 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
     # Print final statistics
     stats = checkpoint.data['stats']
+    unfinished = [p["id"] for p in products_to_process[:idx] if not checkpoint.is_processed(p["id"])]
     logger.info("="*60)
     if not_visited is not None:
         logger.error(f"Backfill stopped early: {not_visited} of {len(products_to_process)} products not visited")
-    else:
+    if unfinished:
+        logger.error(f"{len(unfinished)} product(s) failed: {', '.join(map(str, unfinished))}")
+    if not_visited is not None or unfinished:
+        # The same products again: without its flag a resume covers all of them.
+        scope = (f"--products {','.join(map(str, product_ids))} " if product_ids
+                 else "--reverse " if reverse else "--forward " if end_idx is not None else "")
+        logger.error(f"Resume with: python backfill_historical_prices.py {scope}--resume {checkpoint.checkpoint_file}")
+    if missing:
+        logger.error(f"Product ids not found in products table: {missing}")
+    finished = not_visited is None and not unfinished and not missing
+    if finished:
         logger.info("Backfill Complete!")
     logger.info(f"  Total inserted: {stats['total_inserted']} price records")
     logger.info(f"  Total skipped:  {stats['total_skipped']} products")
     logger.info(f"  Total failed:   {stats['total_failed']} operations")
     logger.info(f"  Checkpoint:     {checkpoint.checkpoint_file}")
     logger.info("="*60)
-    return not_visited is None
+    return finished
 
 
 if __name__ == "__main__":

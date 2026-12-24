@@ -167,6 +167,7 @@ Examples:
 
     session = requests.Session()
     built = skipped = failed = 0
+    interrupted = False
     saved_bytes = 0
 
     try:
@@ -220,18 +221,23 @@ Examples:
 
             time.sleep(0.1)  # be gentle with storage
     except KeyboardInterrupt:
+        interrupted = True
         logger.info("\nInterrupted. Re-run to continue (already-built thumbs are skipped).")
     finally:
         session.close()
 
     logger.info("=" * 60)
-    logger.info("Thumbnail backfill complete!")
+    finished = not failed and not interrupted
+    if finished:
+        logger.info("Thumbnail backfill complete!")
+    elif failed:
+        logger.error(f"{failed} thumbnail(s) failed, see the lines above. Run this again to retry them.")
     logger.info(f"  Built:   {built}")
     logger.info(f"  Skipped: {skipped}")
     logger.info(f"  Failed:  {failed}")
     logger.info(f"  Approx. bytes saved per full page scroll: {saved_bytes / 1024 / 1024:.1f} MB")
     logger.info("=" * 60)
-    return 0
+    return 0 if finished else 1
 
 
 if __name__ == "__main__":

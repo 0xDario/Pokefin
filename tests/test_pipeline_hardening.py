@@ -241,6 +241,22 @@ class TestListings:
 # --------------------------------------------------------------------------- #
 # Hold and confirm large moves (F083)
 # --------------------------------------------------------------------------- #
+    @pytest.mark.parametrize("answered, refusal", [
+        (dict(status_code=500), "HTTP 500"),
+        (dict(status_code=403), "HTTP 403"),
+        (dict(status_code=200, json={"errors": ["blocked"]}), "unexpected answer"),
+        (dict(status_code=200, json={"results": [{"results": []}]}), "no listings count in the answer"),
+        (dict(status_code=200, json={"results": []}), None),  # an answer: nothing known
+        (dict(status_code=200, json={"results": [{"totalResults": 3}]}), None),
+    ])
+    def test_a_refusal_is_told_apart_from_no_data(self, answered, refusal):
+        session, refusals = MagicMock(), []
+        session.post.return_value = MagicMock(
+            status_code=answered["status_code"], json=lambda: answered.get("json"))
+        main.fetch_listings_snapshot(session, "1", refusals=refusals)
+        assert refusals == ([refusal] if refusal else [])
+
+
 class TestEvaluateScrapedPrice:
     @pytest.mark.parametrize("new", [120.0, 40.0, 299.0])
     def test_ordinary_move_is_accepted(self, new):
@@ -520,6 +536,50 @@ class TestRunStatus:
             assert main.run_jobs_once() is True
         assert hook.called is refreshed
 
+    LISTINGS = {"active_listings": 3, "total_quantity_available": 5, "lowest_listing_price": 9.0}
+
+    def _listings(self, answers, db=None):
+        """A run with good prices; answers: one listings snapshot, or the reason for a refusal, per product."""
+        answers = iter(answers)
+
+        def fetch(*args, refusals, **kwargs):
+            found = next(answers)
+            if isinstance(found, str):
+                refusals.append(found)
+                return None
+            return found
+
+        due = [product(i) for i in range(1, 5)]
+        with patch.object(main, "fetch_listings_snapshot", side_effect=fetch):
+            return run(due, [priced(110.0, tcgplayer_product_id=str(p["id"])) for p in due], db=db)[0]
+
+    def test_listings_that_are_all_refused_fail_the_run(self):
+        result = self._listings(["HTTP 500"] * 4)
+        assert isinstance(result, main.PriceRunError)
+        assert result.updated_count == 4  # the prices are stored all the same
+        assert "4 of 4 listings snapshots were lost (4 refused by TCGplayer, 0 not stored)" in str(result)
+
+    def test_listings_that_cannot_be_stored_fail_the_run(self):
+        result = self._listings([self.LISTINGS] * 4, db=FakeDb(fail={("product_listings_history", "upsert")}))
+        assert "4 of 4 listings snapshots were lost (0 refused by TCGplayer, 4 not stored)" in str(result)
+
+    def test_one_refused_listing_does_not(self):
+        assert self._listings([self.LISTINGS] * 3 + ["HTTP 500"]) == 4
+
+    def test_products_without_listings_data_do_not(self):
+        """TCGplayer answered, it only knows nothing about them."""
+        assert self._listings([None] * 4) == 4
+
+    @pytest.mark.parametrize("sold", [
+        {"sales_buckets": [{"product_id": 1, "bucket_date": "2026-12-23", "granularity": "day", "quantity_sold": 2}]},
+        {"no_sales_last_month": True},
+    ])
+    def test_sales_that_cannot_be_stored_fail_the_run(self, sold):
+        result, _, _ = run([product(1)], [priced(110.0, **sold)],
+                           db=FakeDb(fail={("product_sales_history", "upsert")}))
+        assert isinstance(result, main.PriceRunError)
+        assert "sales rows could not be stored" in str(result)
+
     def test_a_partial_run_still_refreshes_the_site(self):
         ok, hook = self._jobs(prices=main.PriceRunError("Chrome could not start", updated_count=40))
         assert ok is False
@@ -782,7 +842,7 @@ class TestFetchValidatedImage:
              patch.object(main, "fetch_validated_image", return_value=None) as guarded, \
              patch.object(main, "upload_thumbnail") as upload, \
              patch.object(sys, "argv", ["backfill_thumbnails.py", "--force"]):
-            assert backfill_thumbnails.main() == 0
+            assert backfill_thumbnails.main() == 1  # the one picture it had was refused
         assert guarded.call_args.kwargs["extra_allowed_hosts"] == ("test.supabase.co",)
         upload.assert_not_called()
 

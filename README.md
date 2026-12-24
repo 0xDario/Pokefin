@@ -157,8 +157,10 @@ python main.py
 **Exit code.** `run_scraper.sh` exits 1 when someone should look at
 `scraper.log`: TCGplayer refused 10 products in a row, which stops the run (the
 products it did not reach stay due); TCGplayer refused, or the database did not
-store, half or more of the products visited; Chrome was needed and could not
-start; or the newest exchange rate is more than 4 business days old
+store, half or more of the products visited; half or more of the listings
+snapshots were refused or not stored, or half or more of the sales rows were not
+stored (the site would show `--` for them after a few days); Chrome was needed
+and could not start; or the newest exchange rate is more than 4 business days old
 (`exchange_rate_stale` in the log). Products without a recent price are normal and do not count.
 
 **Chrome** is only started when TCGplayer's image server does not have a
@@ -199,6 +201,11 @@ python backfill_historical_prices.py --products 503,504   # only these product i
 python backfill_sales_volume.py                    # seed a year of volume history
 python backfill_thumbnails.py                      # generate image thumbnails
 ```
+
+Each one ends with "complete" and exit code 0 only when every product is done.
+Otherwise it names the products that failed, prints the command that continues
+the run, and exits 1. The price and sales backfills stop after 5 failed products
+in a row: TCGplayer is then blocking or down.
 
 ### 📰 The Pokéfin Weekly
 
