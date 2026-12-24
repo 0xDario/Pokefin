@@ -86,15 +86,57 @@ export function clampNotes(notes: string | null | undefined): string | null {
 }
 
 /**
- * ISO date string YYYY-MM-DD that is not in the future.
+ * YYYY-MM-DD for `now` in `timeZone`. With no timeZone this is the runtime's
+ * own zone: the viewer's zone in a browser, UTC on Vercel. Intl is used rather
+ * than getFullYear/getMonth/getDate so tests can pass a zone explicitly.
  */
-export function isValidPastDate(s: unknown): s is string {
+export function localDateKey(now: Date = new Date(), timeZone?: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: "year" | "month" | "day") =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+/** YYYY-MM-DD of `now` in UTC: the day Postgres calls current_date. */
+export function utcDateKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * The latest purchase date the UI offers and pre-fills.
+ *
+ * The earlier of the viewer's local day and the UTC day. Not the local day
+ * alone: east of UTC in the morning the local day is ahead of UTC, and the DB
+ * CHECK portfolio_holdings_date_not_future (migration 0003) compares against
+ * current_date in UTC, so the insert would fail with a raw constraint error.
+ * Not the UTC day alone: west of UTC in the evening that is tomorrow, which is
+ * what F060 reported. Server-side validation stays UTC (isValidPastDate with
+ * no second argument) and is never loosened.
+ */
+export function maxPurchaseDateKey(now: Date = new Date(), timeZone?: string): string {
+  const local = localDateKey(now, timeZone);
+  const utc = utcDateKey(now);
+  return local < utc ? local : utc;
+}
+
+/**
+ * ISO date string YYYY-MM-DD that is a real calendar date and is not after
+ * `maxDateKey` (default: today in UTC, matching the DB CHECK).
+ */
+export function isValidPastDate(s: unknown, maxDateKey?: string): s is string {
   if (typeof s !== "string") return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const d = new Date(`${s}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return false;
-  const todayUtc = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
-  return d.getTime() <= todayUtc.getTime();
+  // Date rolls 2026-02-31 over to 2026-03-03; Postgres rejects it. Round-trip
+  // so an impossible date is reported here, not as a raw 22008 later.
+  if (d.toISOString().slice(0, 10) !== s) return false;
+  return s <= (maxDateKey ?? utcDateKey());
 }
 
 /**

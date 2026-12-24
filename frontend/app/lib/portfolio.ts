@@ -1,29 +1,40 @@
+/**
+ * Reference-data reads for the portfolio UI: product search, the catalog the
+ * Collectr import matcher uses, and the portfolio value history. Everything
+ * here reads tables and RPCs the anonymous role may read (products, sets,
+ * product_types, product_price_history, get_market_product_summaries), which
+ * is why it can use the browser client in ./supabase.
+ *
+ * It must never touch portfolios, portfolio_holdings or portfolio_lots: the
+ * browser client has no session (the session cookie is HttpOnly) and RLS plus
+ * migration 0013 reject it there. User-table access lives in
+ * lib/server/portfolioRepo.ts behind the /api/portfolio route handlers and is
+ * reached from the browser through lib/portfolioApi.ts. eslint.config.mjs
+ * enforces this.
+ */
 import { supabase } from "./supabase";
 import {
   fetchMarketProductsClient,
   fetchNewestPricedAtClient,
-  type NewestPricedAt,
 } from "./clientMarketData";
 import { PRICE_STALENESS_TOLERANCE_DAYS, utcMidnightMs } from "./marketPulse";
 import { resolvePrice } from "./priceGuard";
+import {
+  applyGuardedPricesToSearchResults,
+  missingProductIds,
+  type NewestPricedAt,
+  type ProductWithPrice,
+} from "./priceFreshness";
 import { logCaughtError, logSupabaseError } from "./logger";
 import type {
-  Portfolio,
-  Holding,
   HoldingWithProduct,
-  NewHolding,
-  UpdateHolding,
   PortfolioSummary,
   HoldingPerformance,
   PortfolioHistoryPoint,
   ProductSearchResult,
 } from "../components/Portfolio/types";
 
-type ProductWithPrice = {
-  id: number;
-  usd_price: number | null;
-  price_recorded_at?: string | null;
-};
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The guarded prices, or null when the freshness source itself is unavailable.
@@ -64,85 +75,11 @@ async function fetchRecordedAtForMissing(
   productsById: Map<number, ProductWithPrice> | null,
   productIds: number[]
 ): Promise<Map<number, NewestPricedAt>> {
-  if (productsById === null) return new Map();
-
-  const missing = [...new Set(productIds)].filter((id) => !productsById.has(id));
+  const missing = missingProductIds(productsById, productIds);
   if (missing.length === 0) return new Map();
-
   // Scoped to the unmatched ids and shared with the catalog fallback, so the
   // paging and the fail-closed behaviour are defined once.
   return fetchNewestPricedAtClient(missing);
-}
-
-/**
- * Resolve one product's price against the freshness map.
- *
- * Three cases, and they mean different things: an absent map is a failed
- * lookup and withholds; a product in the map already carries the server's
- * verdict; a product missing from a map that loaded is judged against the
- * timestamp fetched by fetchRecordedAtForMissing.
- */
-function pickGuardedPrice(
-  productsById: Map<number, ProductWithPrice> | null,
-  missingRecordedAt: Map<number, NewestPricedAt>,
-  productId: number,
-  ownPrice: number | null | undefined
-): { usd_price: number | null; price_recorded_at: string | null } {
-  if (productsById === null) {
-    // The freshness source itself failed: no verdict was reached.
-    const resolved = resolvePrice(ownPrice, { kind: "unavailable" });
-    return {
-      usd_price: resolved.usdPrice,
-      price_recorded_at: resolved.priceRecordedAt,
-    };
-  }
-
-  const guarded = productsById.get(productId);
-  if (guarded === undefined) {
-    const newest = missingRecordedAt.get(productId);
-    // Same-read pair from the scoped lookup, so both date and value count.
-    const resolved = resolvePrice(
-      ownPrice,
-      newest === undefined
-        ? { kind: "timestamp", recordedAt: null }
-        : {
-            kind: "snapshot",
-            recordedAt: newest.recordedAt,
-            recordedPrice: newest.usdPrice,
-          }
-    );
-    return {
-      usd_price: resolved.usdPrice,
-      price_recorded_at: resolved.priceRecordedAt,
-    };
-  }
-
-  return {
-    usd_price: guarded.usd_price ?? null,
-    price_recorded_at: guarded.price_recorded_at ?? null,
-  };
-}
-
-async function applyFreshPricesToHoldings(
-  holdings: HoldingWithProduct[],
-  productsById: Map<number, ProductWithPrice> | null
-): Promise<HoldingWithProduct[]> {
-  const missingRecordedAt = await fetchRecordedAtForMissing(
-    productsById,
-    holdings.map((holding) => holding.product_id)
-  );
-  return holdings.map((holding) => ({
-    ...holding,
-    products: {
-      ...holding.products,
-      ...pickGuardedPrice(
-        productsById,
-        missingRecordedAt,
-        holding.product_id,
-        holding.products?.usd_price
-      ),
-    },
-  }));
 }
 
 async function applyFreshPricesToSearchResults(
@@ -153,280 +90,7 @@ async function applyFreshPricesToSearchResults(
     productsById,
     products.map((product) => product.id)
   );
-  return products.map((product) => ({
-    ...product,
-    ...pickGuardedPrice(
-      productsById,
-      missingRecordedAt,
-      product.id,
-      product.usd_price
-    ),
-  }));
-}
-
-// ============================================
-// Portfolio CRUD Operations
-// ============================================
-
-/**
- * Get the user's portfolio (creates one if doesn't exist)
- */
-export async function getOrCreatePortfolio(userId: string): Promise<Portfolio | null> {
-  // First try to get existing portfolio
-  const { data: existing, error: fetchError } = await supabase
-    .from("portfolios")
-    .select("*")
-    .eq("user_id", userId)
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .single();
-
-  if (existing) {
-    return existing as Portfolio;
-  }
-
-  // If no portfolio exists and it's not just a "no rows" error, return null
-  if (fetchError && fetchError.code !== "PGRST116") {
-    logSupabaseError("portfolio_fetch_failed", fetchError);
-    return null;
-  }
-
-  // Create a new portfolio
-  const { data: newPortfolio, error: createError } = await supabase
-    .from("portfolios")
-    .insert({ user_id: userId, name: "My Portfolio" })
-    .select()
-    .single();
-
-  if (createError) {
-    logSupabaseError("portfolio_create_failed", createError);
-    return null;
-  }
-
-  return newPortfolio as Portfolio;
-}
-
-/**
- * Get portfolio by ID. Caller passes userId so we filter by owner
- * server-side as defense-in-depth on top of RLS.
- */
-export async function getPortfolioById(
-  portfolioId: number,
-  userId: string
-): Promise<Portfolio | null> {
-  const { data, error } = await supabase
-    .from("portfolios")
-    .select("*")
-    .eq("id", portfolioId)
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (error) {
-    console.error("portfolio_fetch_failed", { code: error.code });
-    return null;
-  }
-
-  return data as Portfolio | null;
-}
-
-/**
- * Update portfolio name. Ownership-checked to defend against
- * accidental RLS regressions.
- */
-export async function updatePortfolioName(
-  portfolioId: number,
-  userId: string,
-  name: string
-): Promise<Portfolio | null> {
-  const { data, error } = await supabase
-    .from("portfolios")
-    .update({ name })
-    .eq("id", portfolioId)
-    .eq("user_id", userId)
-    .select()
-    .maybeSingle();
-
-  if (error) {
-    console.error("portfolio_update_failed", { code: error.code });
-    return null;
-  }
-
-  return data as Portfolio | null;
-}
-
-// ============================================
-// Holdings CRUD Operations
-// ============================================
-
-/**
- * Get all holdings for a portfolio with product data
- */
-export async function getHoldings(portfolioId: number): Promise<HoldingWithProduct[]> {
-  // Both requests are independent, so they go out together — awaiting the
-  // freshness map after the holdings query would put a second full round trip
-  // in front of first paint.
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("portfolio_holdings")
-      .select(`
-        id, portfolio_id, product_id, quantity, purchase_price_usd, purchase_date, notes, created_at, updated_at,
-        products (
-          id, usd_price, image_url, variant, url,
-          sets ( id, name, code, release_date, expansion_type, generations ( id, name ) ),
-          product_types ( id, name, label )
-        )
-      `)
-      .eq("portfolio_id", portfolioId)
-      .order("created_at", { ascending: false }),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    logSupabaseError("holdings_fetch_failed", error);
-    return [];
-  }
-
-  const holdings = (data || []) as unknown as HoldingWithProduct[];
-  return await applyFreshPricesToHoldings(holdings, productsById);
-}
-
-/**
- * Pre-flight ownership check. Returns true if the given holding
- * belongs to a portfolio owned by userId. Used as defense-in-depth
- * on top of RLS for mutations that don't accept a join filter.
- */
-async function userOwnsHolding(holdingId: number, userId: string): Promise<boolean> {
-  const { data, error } = await supabase
-    .from("portfolio_holdings")
-    .select("id, portfolios!inner(user_id)")
-    .eq("id", holdingId)
-    .eq("portfolios.user_id", userId)
-    .maybeSingle();
-  if (error) {
-    console.error("ownership_check_failed", { code: error.code });
-    return false;
-  }
-  return data !== null;
-}
-
-/**
- * Get a single holding by ID, scoped to the calling user via an
- * inner join on portfolios.user_id.
- */
-export async function getHoldingById(
-  holdingId: number,
-  userId: string
-): Promise<HoldingWithProduct | null> {
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("portfolio_holdings")
-      .select(`
-        id, portfolio_id, product_id, quantity, purchase_price_usd, purchase_date, notes, created_at, updated_at,
-        portfolios!inner ( user_id ),
-        products (
-          id, usd_price, image_url, variant, url,
-          sets ( id, name, code, release_date, expansion_type, generations ( id, name ) ),
-          product_types ( id, name, label )
-        )
-      `)
-      .eq("id", holdingId)
-      .eq("portfolios.user_id", userId)
-      .maybeSingle(),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    console.error("holding_fetch_failed", { code: error.code });
-    return null;
-  }
-
-  if (!data) return null;
-  const [holding] = await applyFreshPricesToHoldings(
-    [data as unknown as HoldingWithProduct],
-    productsById
-  );
-  return holding;
-}
-
-/**
- * Add a new holding to the portfolio. Accepts an idempotency key so
- * a retried submit doesn't double-insert (unique index on
- * (portfolio_id, client_idempotency_key) enforces this in the DB).
- */
-export async function addHolding(holding: NewHolding): Promise<Holding | null> {
-  const { data, error } = await supabase
-    .from("portfolio_holdings")
-    .insert({
-      portfolio_id: holding.portfolio_id,
-      product_id: holding.product_id,
-      quantity: holding.quantity,
-      purchase_price_usd: holding.purchase_price_usd,
-      purchase_date: holding.purchase_date,
-      notes: holding.notes || null,
-      client_idempotency_key:
-        holding.client_idempotency_key ?? crypto.randomUUID(),
-    })
-    .select()
-    .single();
-
-  if (error) {
-    // 23505 = unique_violation; treat as success (idempotent retry).
-    if (error.code === "23505") {
-      return null;
-    }
-    console.error("holding_insert_failed", { code: error.code });
-    return null;
-  }
-
-  return data as Holding;
-}
-
-/**
- * Update an existing holding. Caller supplies userId so we can
- * verify ownership server-side before issuing the UPDATE.
- */
-export async function updateHolding(
-  holdingId: number,
-  userId: string,
-  updates: UpdateHolding
-): Promise<Holding | null> {
-  if (!(await userOwnsHolding(holdingId, userId))) return null;
-
-  const { data, error } = await supabase
-    .from("portfolio_holdings")
-    .update(updates)
-    .eq("id", holdingId)
-    .select()
-    .maybeSingle();
-
-  if (error) {
-    console.error("holding_update_failed", { code: error.code });
-    return null;
-  }
-
-  return data as Holding | null;
-}
-
-/**
- * Delete a holding after verifying the caller owns it.
- */
-export async function deleteHolding(
-  holdingId: number,
-  userId: string
-): Promise<boolean> {
-  if (!(await userOwnsHolding(holdingId, userId))) return false;
-
-  const { error } = await supabase
-    .from("portfolio_holdings")
-    .delete()
-    .eq("id", holdingId);
-
-  if (error) {
-    console.error("holding_delete_failed", { code: error.code });
-    return false;
-  }
-
-  return true;
+  return applyGuardedPricesToSearchResults(products, productsById, missingRecordedAt);
 }
 
 // ============================================
@@ -460,16 +124,19 @@ const PRICE_HISTORY_MAX_PAGES = 300;
  */
 async function fetchPortfolioPriceHistory(
   productIds: number[],
-  startIso: string
+  startIso: string,
+  signal?: AbortSignal
 ): Promise<{
   rows: PortfolioPriceHistoryRow[] | null;
   error: Parameters<typeof logSupabaseError>[1];
+  aborted?: boolean;
 }> {
   const rows: PortfolioPriceHistoryRow[] = [];
 
   for (let page = 0; page < PRICE_HISTORY_MAX_PAGES; page++) {
+    if (signal?.aborted) return { rows: null, error: null, aborted: true };
     const from = page * PRICE_HISTORY_PAGE_SIZE;
-    const { data, error } = await supabase
+    let query = supabase
       .from("product_price_history")
       .select("product_id, usd_price, recorded_at")
       .in("product_id", productIds)
@@ -477,7 +144,10 @@ async function fetchPortfolioPriceHistory(
       .order("recorded_at", { ascending: true })
       .order("id", { ascending: true })
       .range(from, from + PRICE_HISTORY_PAGE_SIZE - 1);
+    if (signal) query = query.abortSignal(signal);
+    const { data, error } = await query;
 
+    if (signal?.aborted) return { rows: null, error: null, aborted: true };
     if (error) return { rows: null, error };
     if (!data || data.length === 0) return { rows, error: null };
 
@@ -584,9 +254,9 @@ export function calculateHoldingPerformance(holding: HoldingWithProduct): Holdin
 export async function getPortfolioHistory(
   portfolioId: number,
   days: number,
-  holdingsInput?: HoldingWithProduct[]
+  holdings: HoldingWithProduct[],
+  signal?: AbortSignal
 ): Promise<PortfolioHistoryPoint[]> {
-  const holdings = holdingsInput ?? (await getHoldings(portfolioId));
   if (holdings.length === 0) return [];
 
   // Group holdings by product with purchase-date ordering
@@ -611,23 +281,27 @@ export async function getPortfolioHistory(
 
   const productIds = Array.from(holdingsByProduct.keys());
 
-  // Get price history for all products
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
+  // One point per UTC calendar day, ending today in UTC. recorded_at is a UTC
+  // timestamp, the chart labels point.date with timeZone "UTC"
+  // (PortfolioChartImpl), and the DB compares purchase_date with a UTC
+  // current_date. Stepping by local days (setDate) instead made a DST change
+  // skip or repeat a date, because a 23 or 25 hour step crosses a UTC midnight
+  // twice or not at all.
+  const endMs = utcMidnightMs();
+  const startMs = endMs - days * DAY_MS;
   // Anchored to UTC midnight, not to now-minus-N-days. isPriceFresh judges by
   // calendar date, so a bound carrying the current time of day would exclude
-  // rows recorded earlier on the oldest allowed date — the scraper writes
-  // around 04:00 UTC, so a chart built in the afternoon would miss them and
-  // report that holding unpriced on the first day it covers.
-  const priceHistoryStartDate = new Date(
-    utcMidnightMs(startDate) - PRICE_STALENESS_TOLERANCE_DAYS * 24 * 60 * 60 * 1000
-  );
+  // rows recorded earlier on the oldest allowed date; the scraper writes
+  // around 04:00 UTC.
+  const priceHistoryStartDate = new Date(startMs - PRICE_STALENESS_TOLERANCE_DAYS * DAY_MS);
 
-  const { rows: priceHistory, error } = await fetchPortfolioPriceHistory(
+  const { rows: priceHistory, error, aborted } = await fetchPortfolioPriceHistory(
     productIds,
-    priceHistoryStartDate.toISOString()
+    priceHistoryStartDate.toISOString(),
+    signal
   );
 
+  if (aborted) return [];
   if (error || !priceHistory) {
     logSupabaseError("price_history_fetch_failed", error);
     return [];
@@ -668,10 +342,9 @@ export async function getPortfolioHistory(
 
   // Generate date series
   const history: PortfolioHistoryPoint[] = [];
-  const today = new Date();
 
-  for (let d = new Date(startDate); d <= today; d.setDate(d.getDate() + 1)) {
-    const dateStr = d.toISOString().split("T")[0];
+  for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
+    const dateStr = new Date(ms).toISOString().slice(0, 10);
     let dailyValue = 0;
     let heldProducts = 0;
     let pricedProducts = 0;

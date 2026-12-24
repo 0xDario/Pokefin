@@ -1,13 +1,12 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import {
-  getOrCreatePortfolio,
-  getHoldings,
   calculatePortfolioSummary,
   getPortfolioHistory,
 } from "../../../lib/portfolio";
+import { fetchPortfolio, PortfolioApiError } from "../../../lib/portfolioApi";
 import { logCaughtError } from "../../../lib/logger";
 import type {
   Portfolio,
@@ -22,11 +21,18 @@ interface UsePortfolioDataReturn {
   holdings: HoldingWithProduct[];
   summary: PortfolioSummary;
   history: PortfolioHistoryPoint[];
+  /** True only until the first portfolio + holdings load for this user finishes. */
   loading: boolean;
+  /** True while the chart's history for the current timeframe and holdings is loading. */
+  historyLoading: boolean;
   error: string | null;
   timeframe: PortfolioTimeframe;
   setTimeframe: (timeframe: PortfolioTimeframe) => void;
-  refresh: () => Promise<void>;
+  /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
+  refresh: () => void;
+  /** Put a holding returned by POST/PATCH into state; no refetch. */
+  applyHoldingSaved: (holding: HoldingWithProduct) => void;
+  applyHoldingDeleted: (holdingId: number) => void;
 }
 
 const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number> = {
@@ -38,72 +44,180 @@ const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number> = {
   "ALL": 365,
 };
 
+type CoreState =
+  | { userId: string; status: "ready"; portfolio: Portfolio; holdings: HoldingWithProduct[] }
+  | { userId: string; status: "error"; errorText: string };
+
+/** The most recent settled history request, success or failure. */
+type HistoryResult = {
+  portfolioId: number;
+  timeframe: PortfolioTimeframe;
+  holdings: HoldingWithProduct[];
+  points: PortfolioHistoryPoint[];
+};
+
+/**
+ * Non-empty history already computed for this portfolio and this exact
+ * holdings array, by timeframe, so going back to a range already viewed is
+ * instant (F144 verifier). Any change to holdings (add, edit, delete,
+ * refresh) produces a new array and so invalidates every entry.
+ */
+type HistoryCache = {
+  portfolioId: number;
+  holdings: HoldingWithProduct[];
+  byTimeframe: Partial<Record<PortfolioTimeframe, PortfolioHistoryPoint[]>>;
+};
+
+const NO_HOLDINGS: HoldingWithProduct[] = [];
+const NO_HISTORY: PortfolioHistoryPoint[] = [];
+
+/** Fixed strings only: never show a thrown error's own text to the user. */
+function loadErrorMessage(err: unknown): string {
+  if (err instanceof PortfolioApiError && err.status === 401) {
+    return "Your session has expired. Please sign in again.";
+  }
+  if (err instanceof PortfolioApiError && err.status === 503) {
+    return "Service temporarily unavailable. Please try again.";
+  }
+  return "Failed to load portfolio";
+}
+
+/**
+ * Two independent loads, each cancelled by its effect cleanup:
+ *  - portfolio + holdings: one GET /api/portfolio per user, repeated only by
+ *    refresh(). A timeframe click never refetches them (F144).
+ *  - history: keyed on portfolio id, timeframe and the holdings array it is
+ *    computed from. Aborting the previous request means a slow 1Y response can
+ *    never land after a later 7D one (F053). A range already computed for the
+ *    same holdings is served from the cache without a request.
+ * `loading` is true only before the first data for this user, so a refresh or
+ * a timeframe change never unmounts the dashboard (the table keeps its sort).
+ * No setState runs synchronously in an effect body
+ * (react-hooks/set-state-in-effect is an error in this repo).
+ */
 export function usePortfolioData(): UsePortfolioDataReturn {
   const { user } = useAuth();
+  const userId = user?.id ?? null;
 
-  const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
-  const [holdings, setHoldings] = useState<HoldingWithProduct[]>([]);
-  const [history, setHistory] = useState<PortfolioHistoryPoint[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [core, setCore] = useState<CoreState | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
+  const [historyCache, setHistoryCache] = useState<HistoryCache | null>(null);
   const [timeframe, setTimeframe] = useState<PortfolioTimeframe>("1M");
 
-  const fetchData = useCallback(async () => {
-    if (!user?.id) {
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    try {
-      // Get or create portfolio
-      const portfolioData = await getOrCreatePortfolio(user.id);
-      if (!portfolioData) {
-        setError("Failed to load portfolio");
-        setLoading(false);
-        return;
+  useEffect(() => {
+    if (userId === null) return;
+    const controller = new AbortController();
+    fetchPortfolio(controller.signal).then(
+      ({ portfolio, holdings }) => {
+        if (controller.signal.aborted) return;
+        setCore({ userId, status: "ready", portfolio, holdings });
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        logCaughtError("portfolio_data_fetch_failed", err);
+        setCore({ userId, status: "error", errorText: loadErrorMessage(err) });
       }
+    );
+    return () => controller.abort();
+  }, [userId, reloadToken]);
 
-      setPortfolio(portfolioData);
+  const current = core !== null && core.userId === userId ? core : null;
+  const portfolio = current?.status === "ready" ? current.portfolio : null;
+  const holdings = current?.status === "ready" ? current.holdings : NO_HOLDINGS;
+  const portfolioId = portfolio?.id ?? null;
 
-      // Get holdings
-      const holdingsData = await getHoldings(portfolioData.id);
-      setHoldings(holdingsData);
-
-      // Get history based on timeframe
-      const days = TIMEFRAME_DAYS[timeframe];
-      const historyData = await getPortfolioHistory(
-        portfolioData.id,
-        days,
-        holdingsData
-      );
-      setHistory(historyData);
-    } catch (err) {
-      logCaughtError("portfolio_data_fetch_failed", err);
-      setError(err instanceof Error ? err.message : "An error occurred");
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.id, timeframe]);
+  const cachedPoints =
+    historyCache !== null &&
+    historyCache.portfolioId === portfolioId &&
+    historyCache.holdings === holdings
+      ? historyCache.byTimeframe[timeframe]
+      : undefined;
+  const cacheHit = cachedPoints !== undefined;
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (portfolioId === null || cacheHit) return;
+    const controller = new AbortController();
+    getPortfolioHistory(portfolioId, TIMEFRAME_DAYS[timeframe], holdings, controller.signal).then(
+      (points) => {
+        if (controller.signal.aborted) return;
+        setLastHistory({ portfolioId, timeframe, holdings, points });
+        // An empty series is not cached. Until WP10, getPortfolioHistory
+        // reports a failed read as [], and a failure must be retried the next
+        // time this range is selected.
+        if (points.length === 0) return;
+        setHistoryCache((prev) => ({
+          portfolioId,
+          holdings,
+          byTimeframe: {
+            ...(prev !== null && prev.portfolioId === portfolioId && prev.holdings === holdings
+              ? prev.byTimeframe
+              : {}),
+            [timeframe]: points,
+          },
+        }));
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted) return;
+        logCaughtError("portfolio_history_fetch_failed", err);
+        setLastHistory({ portfolioId, timeframe, holdings, points: [] });
+      }
+    );
+    return () => controller.abort();
+  }, [portfolioId, timeframe, holdings, cacheHit]);
 
-  // Calculate summary from holdings
-  const summary = calculatePortfolioSummary(holdings);
+  const lastForPortfolio =
+    lastHistory !== null && lastHistory.portfolioId === portfolioId ? lastHistory : null;
+  const lastIsCurrent =
+    lastForPortfolio !== null &&
+    lastForPortfolio.timeframe === timeframe &&
+    lastForPortfolio.holdings === holdings;
+  const historyLoading = portfolioId !== null && !cacheHit && !lastIsCurrent;
+
+  const summary = useMemo(() => calculatePortfolioSummary(holdings), [holdings]);
+
+  const refresh = useCallback(() => {
+    // After an error, drop back to the spinner so "Try Again" visibly works;
+    // after a success, keep showing the current data while the refetch runs.
+    setCore((prev) => (prev?.status === "error" ? null : prev));
+    setReloadToken((token) => token + 1);
+  }, []);
+
+  const applyHoldingSaved = useCallback((saved: HoldingWithProduct) => {
+    setCore((prev) => {
+      if (prev === null || prev.status !== "ready") return prev;
+      const exists = prev.holdings.some((h) => h.id === saved.id);
+      return {
+        ...prev,
+        holdings: exists
+          ? prev.holdings.map((h) => (h.id === saved.id ? saved : h))
+          : [saved, ...prev.holdings],
+      };
+    });
+  }, []);
+
+  const applyHoldingDeleted = useCallback((holdingId: number) => {
+    setCore((prev) =>
+      prev === null || prev.status !== "ready"
+        ? prev
+        : { ...prev, holdings: prev.holdings.filter((h) => h.id !== holdingId) }
+    );
+  }, []);
 
   return {
     portfolio,
     holdings,
     summary,
-    history,
-    loading,
-    error,
+    // While a new range loads, keep showing the last settled chart (dimmed by
+    // PortfolioChart) instead of blanking it.
+    history: cachedPoints ?? lastForPortfolio?.points ?? NO_HISTORY,
+    loading: userId !== null && current === null,
+    historyLoading,
+    error: current?.status === "error" ? current.errorText : null,
     timeframe,
     setTimeframe,
-    refresh: fetchData,
+    refresh,
+    applyHoldingSaved,
+    applyHoldingDeleted,
   };
 }

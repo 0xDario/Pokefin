@@ -10,6 +10,7 @@ interface PortfolioChartProps {
   currency?: "USD" | "CAD";
   exchangeRate?: number;
   height?: number;
+  loading?: boolean;
 }
 
 const DEFAULT_HEIGHT = 250;
@@ -51,12 +52,15 @@ export default function PortfolioChart({
   currency = "USD",
   exchangeRate = 1.36,
   height = DEFAULT_HEIGHT,
+  loading = false,
 }: PortfolioChartProps) {
   // Same reasoning as AllocationChart: the impl derives chartData as a direct
   // map of `data`, so an empty `data` can only ever render this text — no
   // reason to pull the Recharts chunk down for it. Kept byte-identical to the
   // impl's own empty state (which also omits the timeframe buttons).
   if (data.length === 0) {
+    // First load of a range: show the skeleton, not "No historical data".
+    if (loading) return <PortfolioChartSkeleton />;
     return (
       <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
         <div className="flex items-center justify-between mb-4">
@@ -71,14 +75,19 @@ export default function PortfolioChart({
     );
   }
 
+  // Reload of a range: keep the previous chart visible, dimmed, until the new
+  // data arrives. Only the chart signals loading; the rest of the dashboard
+  // stays mounted (F053).
   return (
-    <PortfolioChartImpl
-      data={data}
-      timeframe={timeframe}
-      onTimeframeChange={onTimeframeChange}
-      currency={currency}
-      exchangeRate={exchangeRate}
-      height={height}
-    />
+    <div aria-busy={loading} className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}>
+      <PortfolioChartImpl
+        data={data}
+        timeframe={timeframe}
+        onTimeframeChange={onTimeframeChange}
+        currency={currency}
+        exchangeRate={exchangeRate}
+        height={height}
+      />
+    </div>
   );
 }

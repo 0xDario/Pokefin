@@ -146,13 +146,16 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
-- **Signed-in data ran as anon (review 2026-09-25, F001), part 1 fixed.**
+- **Signed-in data ran as anon (review 2026-09-25, F001), parts 1 and 2 fixed.**
   After fec21dc made every session cookie HttpOnly, the browser Supabase
   client (app/lib/supabase.ts) could no longer see the session, so its
   profiles/portfolios/box_recipes queries ran as anon and RLS rejected them
   (401/42501 in edge logs). The profile read now happens in GET /api/auth/me
   and the username write in PATCH /api/profile, both on the cookie-backed
-  route client. Portfolio and box recipes follow in WP05/WP06. The earlier
+  route client. Portfolio reads and writes now go through /api/portfolio,
+  /api/portfolio/holdings, /api/portfolio/holdings/[id] and
+  /api/portfolio/import (WP05); history still reads product_price_history on
+  the anonymous client until WP10. Box recipes follow in WP06. The earlier
   "web app verified end-to-end in incognito" note predates fec21dc; re-verify
   a signed-in session after WP06.
 - **Migrations 0008–0014 applied** (2026-05-27, via Supabase MCP).

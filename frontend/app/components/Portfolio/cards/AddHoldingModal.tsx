@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import ProductSearchSelect from "../shared/ProductSearchSelect";
-import { addHolding } from "../../../lib/portfolio";
+import { addHolding } from "../../../lib/portfolioApi";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
-import type { ProductSearchResult, NewHolding } from "../types";
+import type { HoldingWithProduct, ProductSearchResult } from "../types";
 import {
   QUANTITY_MAX,
   QUANTITY_MIN,
@@ -14,17 +14,16 @@ import {
   isValidPastDate,
   isValidPrice,
   isValidQuantity,
+  maxPurchaseDateKey,
 } from "../../../lib/validation";
 
 interface AddHoldingModalProps {
-  portfolioId: number;
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (holding: HoldingWithProduct) => void;
 }
 
 export default function AddHoldingModal({
-  portfolioId,
   isOpen,
   onClose,
   onSuccess,
@@ -32,22 +31,17 @@ export default function AddHoldingModal({
   const [selectedProduct, setSelectedProduct] = useState<ProductSearchResult | null>(null);
   const [quantity, setQuantity] = useState("1");
   const [purchasePrice, setPurchasePrice] = useState("");
-  const [purchaseDate, setPurchaseDate] = useState(new Date().toISOString().split("T")[0]);
+  const [purchaseDate, setPurchaseDate] = useState(() => maxPurchaseDateKey());
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Reset form when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setSelectedProduct(null);
-      setQuantity("1");
-      setPurchasePrice("");
-      setPurchaseDate(new Date().toISOString().split("T")[0]);
-      setNotes("");
-      setError(null);
-    }
-  }, [isOpen]);
+  // One idempotency key per distinct submission (F033). A retry with the same
+  // values reuses it, so a request that reached the database before its
+  // response was lost dedupes on portfolio_holdings_idem_uidx instead of
+  // inserting a second row. Changing any field mints a new key, so edited
+  // values are never swallowed as a "duplicate" of an earlier attempt. The
+  // modal unmounts on close, so the next holding never inherits this key.
+  const attemptRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Pre-fill purchase price when product is selected.
   //
@@ -86,32 +80,37 @@ export default function AddHoldingModal({
       return;
     }
 
-    if (!isValidPastDate(purchaseDate)) {
+    if (!isValidPastDate(purchaseDate, maxPurchaseDateKey())) {
       setError("Please select a valid date that is not in the future");
       return;
     }
 
-    setLoading(true);
+    const cleanNotes = clampNotes(notes);
+    const signature = JSON.stringify([selectedProduct.id, qty, price, purchaseDate, cleanNotes]);
+    let attempt = attemptRef.current;
+    if (attempt === null || attempt.signature !== signature) {
+      attempt = { signature, key: crypto.randomUUID() };
+      attemptRef.current = attempt;
+    }
 
-    const newHolding: NewHolding = {
-      portfolio_id: portfolioId,
+    setLoading(true);
+    const result = await addHolding({
       product_id: selectedProduct.id,
       quantity: qty,
       purchase_price_usd: price,
       purchase_date: purchaseDate,
-      notes: clampNotes(notes),
-    };
-
-    const result = await addHolding(newHolding);
-
-    if (result) {
-      onSuccess();
-      onClose();
-    } else {
-      setError("Failed to add holding. Please try again.");
-    }
-
+      notes: cleanNotes,
+      client_idempotency_key: attempt.key,
+    });
     setLoading(false);
+
+    if (result.status === "error") {
+      setError(result.message);
+      return;
+    }
+    // "inserted" and "duplicate" are both success: the holding is saved.
+    onSuccess(result.holding);
+    onClose();
   };
 
   if (!isOpen) return null;
@@ -195,7 +194,7 @@ export default function AddHoldingModal({
               <input
                 type="date"
                 value={purchaseDate}
-                max={new Date().toISOString().split("T")[0]}
+                max={maxPurchaseDateKey()}
                 onChange={(e) => setPurchaseDate(e.target.value)}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
               />

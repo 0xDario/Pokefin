@@ -9,10 +9,20 @@ import nextTypescript from "eslint-config-next/typescript";
 // Files that must never import the anonymous browser Supabase client
 // (app/lib/supabase.ts). Session cookies are HttpOnly, so that client always
 // runs as `anon` and RLS rejects every user-table query (review F001).
-// WP05 (portfolio) and WP06 (box recipes) append their files here.
+// WP06 (box recipes) appends its files here.
 const ANON_CLIENT_FORBIDDEN_FILES = [
   "app/context/AuthContext.tsx",
   "app/account/page.tsx",
+  // WP05: portfolio user-table code. Reference reads (lib/portfolio.ts,
+  // lib/clientMarketData.ts) may still use the anonymous client.
+  "app/lib/import.ts",
+  "app/lib/portfolioApi.ts",
+  "app/lib/portfolioInput.ts",
+  "app/lib/priceFreshness.ts",
+  "app/lib/server/**/*.ts",
+  "app/api/portfolio/**/*.ts",
+  "app/components/Portfolio/**/*.{ts,tsx}",
+  "app/portfolio/**/*.{ts,tsx}",
 ];
 
 export default [
@@ -59,7 +69,31 @@ export default [
               message:
                 "app/lib/supabase is the anonymous browser client; RLS rejects it on user tables. Call a route handler instead.",
             },
+            {
+              regex: "^\\.{1,2}/supabase$",
+              message:
+                "app/lib/supabase is the anonymous browser client; RLS rejects it on user tables. Use a route handler (app/api/*) instead.",
+            },
           ],
+        },
+      ],
+    },
+  },
+  // WP05: portfolios / portfolio_holdings / portfolio_lots may be queried only
+  // from route handlers (app/api/**) and server modules (app/lib/server/**).
+  // Browser code runs as anon and RLS + migration 0013 reject it there.
+  // WP06 adds box_recipes to this list once useBoxRecipes stops querying it.
+  {
+    files: ["app/**/*.{ts,tsx}", "proxy.ts"],
+    ignores: ["app/api/**", "app/lib/server/**", "**/__tests__/**"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.property.name='from'][arguments.0.value=/^(portfolios|portfolio_holdings|portfolio_lots|profiles)$/]",
+          message:
+            "User tables are only reachable through cookie-backed route handlers (app/api/*). The browser Supabase client is anonymous and RLS rejects it here.",
         },
       ],
     },

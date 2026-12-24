@@ -1,10 +1,11 @@
 import type {
   CollectrCSVRow,
   ImportMatchResult,
+  NewHoldingInput,
   ProductSearchResult,
-  NewHolding,
 } from "../components/Portfolio/types";
-import { addHolding, getAllProducts } from "./portfolio";
+import { getAllProducts } from "./portfolio";
+import { importHoldingRows } from "./portfolioApi";
 import {
   QUANTITY_MAX,
   QUANTITY_MIN,
@@ -12,6 +13,7 @@ import {
   PRICE_MIN,
   clampNotes,
   isFiniteInRange,
+  maxPurchaseDateKey,
 } from "./validation";
 
 export const CSV_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -403,6 +405,7 @@ export async function processCollectrImport(
       matchConfidence: confidence,
       importStatus: "pending",
       unmatchedReason,
+      idempotencyKey: crypto.randomUUID(),
     });
   }
 
@@ -410,79 +413,72 @@ export async function processCollectrImport(
 }
 
 /**
- * Import matched holdings into the portfolio
+ * Import the selected matches through POST /api/portfolio/import.
+ *
+ * Each row carries the idempotency key minted when the CSV was parsed, so a
+ * retry of the same preview after a failure sends the same keys: rows that
+ * already landed come back "duplicate" and count as imported instead of being
+ * inserted twice (F033).
+ *
+ * Throws when a request fails as a whole (network, 401, 429, 5xx). The modal
+ * then returns to the preview and the user retries with the same keys.
  */
 export async function importHoldings(
-  portfolioId: number,
   matches: ImportMatchResult[]
 ): Promise<ImportMatchResult[]> {
-  const results: ImportMatchResult[] = [];
+  const results: ImportMatchResult[] = [...matches];
+  const rows: NewHoldingInput[] = [];
+  const rowToMatch: number[] = [];
 
-  for (const match of matches) {
-    // Skip unmatched or already processed
+  matches.forEach((match, i) => {
     if (!match.matchedProduct || match.importStatus !== "pending") {
-      results.push({
-        ...match,
-        importStatus: match.matchedProduct ? "skipped" : "skipped",
-      });
-      continue;
+      results[i] = { ...match, importStatus: "skipped" };
+      return;
     }
-
-    // Defense-in-depth: reject rows where validation coerced quantity
-    // to 0 (Infinity, NaN, negative, out-of-range in CSV).
-    if (
-      !Number.isInteger(match.csvRow.quantity) ||
-      match.csvRow.quantity < QUANTITY_MIN ||
-      match.csvRow.quantity > QUANTITY_MAX
-    ) {
-      results.push({
-        ...match,
-        importStatus: "error",
-        errorMessage: `Invalid quantity (${match.csvRow.quantity})`,
-      });
-      continue;
+    const { quantity, averageCostPaid, dateAdded, notes } = match.csvRow;
+    // Defense in depth: parsing coerces Infinity, NaN, negative and
+    // out-of-range values to 0.
+    if (!Number.isInteger(quantity) || quantity < QUANTITY_MIN || quantity > QUANTITY_MAX) {
+      results[i] = { ...match, importStatus: "error", errorMessage: `Invalid quantity (${quantity})` };
+      return;
     }
-    if (
-      !Number.isFinite(match.csvRow.averageCostPaid) ||
-      match.csvRow.averageCostPaid < PRICE_MIN ||
-      match.csvRow.averageCostPaid > PRICE_MAX
-    ) {
-      results.push({
-        ...match,
-        importStatus: "error",
-        errorMessage: "Invalid price",
-      });
-      continue;
+    if (!Number.isFinite(averageCostPaid) || averageCostPaid < PRICE_MIN || averageCostPaid > PRICE_MAX) {
+      results[i] = { ...match, importStatus: "error", errorMessage: "Invalid price" };
+      return;
     }
-
-    // Convert Collectr date format (YYYY-MM-DD) to our format
-    const purchaseDate = match.csvRow.dateAdded || new Date().toISOString().split("T")[0];
-
-    const newHolding: NewHolding = {
-      portfolio_id: portfolioId,
+    rows.push({
       product_id: match.matchedProduct.id,
-      quantity: match.csvRow.quantity,
-      purchase_price_usd: match.csvRow.averageCostPaid,
-      purchase_date: purchaseDate,
-      notes: match.csvRow.notes ? `Imported from Collectr. ${match.csvRow.notes}` : "Imported from Collectr",
-    };
+      quantity,
+      purchase_price_usd: averageCostPaid,
+      // Collectr exports YYYY-MM-DD. An empty date falls back to the latest
+      // day both the viewer and the UTC DB CHECK accept (F060).
+      purchase_date: dateAdded || maxPurchaseDateKey(),
+      // Clamp AFTER adding the prefix: prefix plus a 1000-char note would
+      // otherwise break portfolio_holdings_notes_len (migration 0008).
+      notes: clampNotes(notes ? `Imported from Collectr. ${notes}` : "Imported from Collectr"),
+      client_idempotency_key: match.idempotencyKey ?? crypto.randomUUID(),
+    });
+    rowToMatch.push(i);
+  });
 
-    const result = await addHolding(newHolding);
+  if (rows.length === 0) return results;
 
-    if (result) {
-      results.push({
-        ...match,
-        importStatus: "imported",
-      });
-    } else {
-      results.push({
-        ...match,
-        importStatus: "error",
-        errorMessage: "Failed to add holding to portfolio",
-      });
-    }
+  const rowResults = await importHoldingRows(rows);
+  const answered = new Set<number>();
+  for (const r of rowResults) {
+    const i = rowToMatch[r.index];
+    if (i === undefined) continue;
+    answered.add(r.index);
+    results[i] =
+      r.status === "error"
+        ? { ...matches[i], importStatus: "error", errorMessage: r.error ?? "Failed to add holding to portfolio" }
+        : { ...matches[i], importStatus: "imported" };
   }
-
+  rowToMatch.forEach((i, rowIndex) => {
+    if (!answered.has(rowIndex)) {
+      results[i] = { ...matches[i], importStatus: "error", errorMessage: "No result for this row" };
+    }
+  });
   return results;
 }
 

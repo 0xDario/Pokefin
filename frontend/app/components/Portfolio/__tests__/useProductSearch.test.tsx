@@ -1,0 +1,67 @@
+import { act, renderHook } from "@testing-library/react";
+import type { ProductSearchResult } from "../types";
+
+jest.mock("../../../lib/portfolio", () => ({ searchProducts: jest.fn() }));
+import { searchProducts } from "../../../lib/portfolio";
+import { useProductSearch } from "../hooks/useProductSearch";
+
+const searchMock = searchProducts as jest.Mock;
+const P1 = { id: 1 } as ProductSearchResult;
+const P2 = { id: 2 } as ProductSearchResult;
+let answers: Record<string, (r: ProductSearchResult[]) => void>;
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  answers = {};
+  searchMock.mockReset();
+  searchMock.mockImplementation((query: string) => new Promise((resolve) => { answers[query] = resolve; }));
+});
+afterEach(() => jest.useRealTimers());
+
+function setup() {
+  const { result } = renderHook(() => useProductSearch());
+  const type = (query: string, ms = 300) => {
+    act(() => result.current.setSearchQuery(query));
+    act(() => jest.advanceTimersByTime(ms));
+  };
+  const answer = (query: string, r: ProductSearchResult[]) => act(async () => answers[query](r));
+  return { result, type, answer };
+}
+
+it("ignores an earlier search that answers last", async () => {
+  const { result, type, answer } = setup();
+  type("pika");
+  type("pikachu");
+  await answer("pikachu", [P2]);
+  await answer("pika", [P1]);
+  expect(result.current.results).toEqual([P2]);
+  expect(result.current.loading).toBe(false);
+});
+
+it("keeps the spinner until the current search answers", async () => {
+  const { result, type, answer } = setup();
+  type("pika");
+  type("pikachu");
+  await answer("pika", [P1]);
+  expect(result.current.loading).toBe(true);
+  expect(result.current.results).toEqual([]);
+});
+
+it("stops loading when the query is shortened mid-flight", async () => {
+  const { result, type, answer } = setup();
+  type("pika");
+  type("p");
+  await answer("pika", [P1]);
+  expect(result.current).toMatchObject({ loading: false, results: [], error: null });
+});
+
+it("never searches for fewer than two characters, and debounces the rest", () => {
+  const { result, type } = setup();
+  type("p");
+  expect(searchMock).not.toHaveBeenCalled();
+  expect(result.current.loading).toBe(false);
+  type("pi", 100);
+  type("pik", 100);
+  type("pika");
+  expect(searchMock.mock.calls).toEqual([["pika"]]);
+});

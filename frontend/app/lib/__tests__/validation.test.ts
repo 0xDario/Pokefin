@@ -5,6 +5,8 @@ import {
   isValidPrice,
   isValidQuantity,
   isValidUsername,
+  localDateKey,
+  maxPurchaseDateKey,
   NOTES_MAX_LEN,
   PASSWORD_MIN_LENGTH,
   PASSWORD_TOO_SHORT_MESSAGE,
@@ -14,6 +16,7 @@ import {
   QUANTITY_MAX,
   stripControlChars,
   USERNAME_RE,
+  utcDateKey,
 } from "../validation";
 
 describe("isFiniteInRange", () => {
@@ -133,5 +136,36 @@ describe("username rules", () => {
   it("rejects anything else", () => {
     for (const s of ["ab", "x".repeat(33), "bad name", "émile", ""]) expect(USERNAME_RE.test(s)).toBe(false);
     expect(isValidUsername(42)).toBe(false);
+  });
+});
+
+describe("maxPurchaseDateKey", () => {
+  it("uses the local day for an evening viewer west of UTC", () => {
+    // 21:30 in Toronto on Sep 25 is 01:30 UTC on Sep 26.
+    expect(maxPurchaseDateKey(new Date("2026-09-26T01:30:00Z"), "America/Toronto")).toBe("2026-09-25");
+  });
+  it("uses the UTC day for a morning viewer east of UTC", () => {
+    // 05:00 in Tokyo on Sep 26 is 20:00 UTC on Sep 25; the DB would reject Sep 26.
+    expect(maxPurchaseDateKey(new Date("2026-09-25T20:00:00Z"), "Asia/Tokyo")).toBe("2026-09-25");
+  });
+  it("agrees with UTC when the calendars agree", () => {
+    expect(maxPurchaseDateKey(new Date("2026-09-25T12:00:00Z"), "America/Vancouver")).toBe("2026-09-25");
+  });
+});
+
+describe("isValidPastDate with a max", () => {
+  it("rejects a date after the given max", () => {
+    expect(isValidPastDate("2026-09-26", "2026-09-25")).toBe(false);
+    expect(isValidPastDate("2026-09-25", "2026-09-25")).toBe(true);
+  });
+  it("rejects impossible calendar dates", () => {
+    expect(isValidPastDate("2026-02-31")).toBe(false);
+  });
+});
+
+describe("date keys", () => {
+  it("reads the calendar of the given zone, across a DST change", () => {
+    expect(localDateKey(new Date("2026-03-08T06:59:00Z"), "America/Toronto")).toBe("2026-03-08");
+    expect(utcDateKey(new Date("2026-09-26T01:30:00Z"))).toBe("2026-09-26");
   });
 });
