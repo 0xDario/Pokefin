@@ -155,3 +155,17 @@ table {
     --pf-card-height: 193px;
   }
 }
+
+/*
+ * /prices is prerendered without filters. When the link has some, a script in
+ * the page sets data-url-pending, and the unfiltered results stay hidden until
+ * React has applied them.
+ */
+[data-url-pending] > * {
+  display: none;
+}
+[data-url-pending]::before {
+  content: "Loading results...";
+  color: var(--color-slate-600);
+  font-size: var(--text-sm);
+}

@@ -6,6 +6,8 @@ import {
   reportRouterSearch,
   resetLocationSearchForTests,
   useLocationSearch,
+  useNavigationCount,
+  watchLinkClicks,
 } from "../locationSearch";
 
 const OWNED = ["gen", "q"] as const;
@@ -135,6 +137,35 @@ describe("createDebouncedSearchWriter", () => {
     expect(window.location.search).toBe("?gen=XY");
   });
 
+  it("keeps the write when the router reports the query it already had", () => {
+    // On a prerendered page the signal hydrates after the controls, so its
+    // first report can come after the visitor's first change.
+    window.history.replaceState(null, "", "/prices?utm_source=a%20b");
+    resetLocationSearchForTests();
+    const { result } = renderHook(() => useNavigationCount());
+    const writer = createDebouncedSearchWriter(OWNED, 250);
+    writer.schedule("q=a");
+    act(() => reportRouterSearch("utm_source=a+b"));
+    act(() => {
+      jest.advanceTimersByTime(250);
+    });
+    expect(window.location.search).toBe("?utm_source=a+b&q=a");
+    expect(result.current).toBe(0);
+  });
+
+  it("flush() writes now, once", () => {
+    const writer = createDebouncedSearchWriter(OWNED, 250);
+    const spy = jest.spyOn(window.history, "replaceState");
+    writer.flush();
+    expect(spy).not.toHaveBeenCalled();
+    writer.schedule("q=a");
+    writer.flush();
+    expect(window.location.search).toBe("?q=a");
+    jest.advanceTimersByTime(1000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
   it("drops the write on back/forward", () => {
     const writer = createDebouncedSearchWriter(OWNED, 250);
     writer.schedule("q=a");
@@ -150,5 +181,96 @@ describe("createDebouncedSearchWriter", () => {
     window.history.pushState(null, "", "/product/42");
     jest.advanceTimersByTime(1000);
     expect(window.location.pathname + window.location.search).toBe("/product/42");
+  });
+});
+
+describe("watchLinkClicks", () => {
+  let unwatch: () => void;
+  let writer: ReturnType<typeof createDebouncedSearchWriter>;
+  let urlAtClick: string | null;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    urlAtClick = null;
+    writer = createDebouncedSearchWriter(OWNED, 250);
+    unwatch = watchLinkClicks(writer);
+  });
+  afterEach(() => {
+    unwatch();
+    document.body.innerHTML = "";
+  });
+
+  function click(html: string, init: MouseEventInit = {}) {
+    document.body.innerHTML = html;
+    const link = document.querySelector("a") as HTMLAnchorElement;
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      urlAtClick = window.location.pathname + window.location.search;
+    });
+    const target = link.firstElementChild ?? link;
+    act(() => {
+      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+    });
+  }
+
+  it("writes the pending query before the link is followed, and not after", () => {
+    writer.schedule("q=a");
+    click('<a href="/product/5"><span>Box</span></a>');
+    expect(urlAtClick).toBe("/prices?q=a");
+
+    const spy = jest.spyOn(window.history, "replaceState");
+    jest.advanceTimersByTime(1000);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it.each([
+    ["opens a new tab", '<a href="/product/5" target="_blank">Box</a>', {}],
+    ["is clicked with Ctrl", '<a href="/product/5">Box</a>', { ctrlKey: true }],
+    ["is clicked with Cmd", '<a href="/product/5">Box</a>', { metaKey: true }],
+  ])("leaves the write to its timer when the link %s", (_name, html, init) => {
+    writer.schedule("q=a");
+    click(html, init);
+    expect(urlAtClick).toBe("/prices");
+    jest.advanceTimersByTime(250);
+    expect(window.location.search).toBe("?q=a");
+  });
+
+  it("announces a link to the same page at once, and the router's late reports change nothing", () => {
+    const { result } = renderHook(() => ({ search: useLocationSearch(), count: useNavigationCount() }));
+    writer.schedule("q=a");
+    click('<a href="/prices?gen=X%20Y">XY</a>');
+    expect(result.current).toEqual({ search: "?gen=X+Y", count: 1 });
+
+    act(() => reportRouterSearch("q=a"));
+    expect(result.current).toEqual({ search: "?gen=X+Y", count: 1 });
+    act(() => {
+      window.history.pushState({ __NA: true }, "", "/prices?gen=X%20Y");
+      reportRouterSearch("gen=X+Y");
+    });
+    expect(result.current).toEqual({ search: "?gen=X+Y", count: 1 });
+  });
+
+  it("does not take a jump within the page for a navigation", () => {
+    const { result } = renderHook(() => useNavigationCount());
+    writer.schedule("q=a");
+    click('<a href="#main">Skip</a>');
+    expect(window.location.search).toBe("?q=a");
+    expect(result.current).toBe(0);
+  });
+});
+
+describe("leaving the page", () => {
+  it("keeps the old query for the leaving page, and forgets it for the next one", () => {
+    window.history.replaceState(null, "", "/prices?q=a");
+    const { result, rerender, unmount } = renderHook(() => useLocationSearch());
+    act(() => {
+      window.history.pushState(null, "", "/market?sort=name"); // Back
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    rerender();
+    expect(result.current).toBe("?q=a");
+    unmount();
+    expect(renderHook(() => useLocationSearch()).result.current).toBe("?sort=name");
   });
 });

@@ -80,3 +80,9 @@ export function serializePricesState(state: PricesUrlState): string {
   }
   return params.toString();
 }
+
+/** True when a query string carries any of the page's own keys. */
+export function hasPricesQuery(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return PRICES_URL_KEYS.some((key) => params.has(key));
+}

@@ -1,6 +1,17 @@
 "use client";
 
-import { Suspense, useDeferredValue, useEffect, useMemo, useState } from "react";
+import {
+  Suspense,
+  useDeferredValue,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import ControlBar from "./controls/ControlBar";
 import SortControls from "./controls/SortControls";
 import ProductGrid from "./cards/ProductGrid";
@@ -24,12 +35,16 @@ import { sortProducts } from "./utils/sorting";
 import {
   PRICES_URL_KEYS,
   PricesUrlState,
+  hasPricesQuery,
   parsePricesQuery,
   serializePricesState,
 } from "./utils/urlState";
 import {
   createDebouncedSearchWriter,
+  getLocationSearch,
   useLocationSearch,
+  useNavigationCount,
+  watchLinkClicks,
 } from "../../lib/locationSearch";
 import {
   ChartTimeframe,
@@ -55,6 +70,63 @@ interface ProductPricesProps {
 // copied link is current.
 const URL_WRITE_DEBOUNCE_MS = 250;
 
+// Runs while the browser reads the prerendered HTML, before anything after it
+// is painted. See [data-url-pending] in globals.css.
+const HIDE_UNFILTERED_RESULTS = `if(${JSON.stringify(PRICES_URL_KEYS)}.some(function(k){return this.has(k)},new URLSearchParams(location.search)))document.currentScript.parentElement.setAttribute("data-url-pending","")`;
+
+// Remembers the buttons clicked before React is running. Also inline: nothing
+// else runs that early.
+const RECORD_EARLY_CLICKS = `(function(root){var clicks=root.earlyClicks=[];root.addEventListener("click",function(e){if(root.earlyClicks)clicks.push(e.target)},true)})(document.currentScript.parentElement)`;
+
+type RootElement = HTMLDivElement & { earlyClicks?: Element[] };
+
+const subscribeToNothing = () => () => {};
+
+/** False on the server and during hydration, true from the next render on. */
+function useHydrated(): boolean {
+  return useSyncExternalStore(
+    subscribeToNothing,
+    () => true,
+    () => false
+  );
+}
+
+/**
+ * The buttons to click for the visitor. One per group, the last one: nothing
+ * reacted, so a second click on "Filters" or "Price" is impatience, not a
+ * wish to undo the first.
+ */
+function takeEarlyClicks(root: RootElement): HTMLElement[] {
+  const lastInGroup = new Map<Element | null, HTMLElement>();
+  for (const target of root.earlyClicks ?? []) {
+    const button = target.closest("button");
+    if (button) lastInGroup.set(button.parentElement, button);
+  }
+  delete root.earlyClicks;
+  // A click while React is starting makes it finish at once and then handles
+  // that click itself. What came before it in the same group is outdated.
+  const current = window.event?.target;
+  if (current instanceof Element) {
+    lastInGroup.delete(current.closest("button")?.parentElement ?? null);
+  }
+  return Array.from(lastInGroup.values());
+}
+
+/** What the visitor put into the search box and selects, where it differs from `rendered`. */
+function readEnteredValues(
+  root: HTMLElement,
+  rendered: PricesUrlState
+): Partial<Pick<PricesUrlState, "gen" | "type" | "q">> {
+  const entered: Partial<Pick<PricesUrlState, "gen" | "type" | "q">> = {};
+  root
+    .querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-url-key]")
+    .forEach((control) => {
+      const key = control.dataset.urlKey as "gen" | "type" | "q";
+      if (control.value !== rendered[key]) entered[key] = control.value;
+    });
+  return entered;
+}
+
 /**
  * Main ProductPrices container component
  * Mobile-first responsive design with modular architecture
@@ -68,6 +140,13 @@ export default function ProductPrices({
   // Reading the URL this way (not through the App Router's search-params
   // hook) keeps the catalog in the prerendered HTML (F012).
   const locationSearch = useLocationSearch();
+  const navigationCount = useNavigationCount();
+  const hydrated = useHydrated();
+  // The prerendered results are for no filters. When the URL has some, React
+  // leaves them alone (hidden, see HIDE_UNFILTERED_RESULTS) and replaces them
+  // with the right ones, instead of first waking up every card of the catalog.
+  const skipPrerenderedResults =
+    !hydrated && typeof window !== "undefined" && hasPricesQuery(window.location.search);
 
   // First-render seed. During hydration locationSearch is "", so this is the
   // defaults: exactly what the server rendered. The URL's values are applied
@@ -117,21 +196,27 @@ export default function ProductPrices({
     currency: selectedCurrency,
   };
 
-  // URL -> state (F054). When the query string changes and no longer
-  // describes the current state, the URL wins: the header "Prices" link,
-  // back/forward, and the first render after hydration all land here. Our own
-  // debounced writes land here too, but they describe the current state, so
-  // nothing is reset. This is React's "adjust state during render" pattern
-  // (same as useProductData's initialProducts latch): React discards this
-  // render and retries immediately, with no commit and no effect.
-  const [appliedSearch, setAppliedSearch] = useState(locationSearch);
-  if (appliedSearch !== locationSearch) {
-    setAppliedSearch(locationSearch);
+  // Whether the search text comes from the keyboard. If not (it came from the
+  // URL), there is no typing to keep smooth, and the old results must go now.
+  const [typing, setTyping] = useState(false);
+
+  // URL -> state (F054). When the visitor navigates or the query string
+  // changes, and the URL no longer describes the current state, the URL wins:
+  // the header "Prices" link, back/forward, and the first render after
+  // hydration all land here. Our own debounced writes land here too, but they
+  // describe the current state, so nothing is reset. This is React's "adjust
+  // state during render" pattern (same as useProductData's initialProducts
+  // latch): React discards this render and retries immediately, with no commit
+  // and no effect.
+  const [appliedUrl, setAppliedUrl] = useState({ search: locationSearch, navigationCount });
+  if (appliedUrl.search !== locationSearch || appliedUrl.navigationCount !== navigationCount) {
+    setAppliedUrl({ search: locationSearch, navigationCount });
     const fromUrl = parsePricesQuery(locationSearch);
     if (serializePricesState(fromUrl) !== serializePricesState(urlState)) {
       setSelectedGeneration(fromUrl.gen);
       setSelectedProductType(fromUrl.type);
       setSearchTerm(fromUrl.q);
+      setTyping(false);
       setSortKey(fromUrl.sort);
       setSortDirection(fromUrl.dir);
       setViewMode(fromUrl.view);
@@ -140,18 +225,22 @@ export default function ProductPrices({
     }
   }
 
-  // State -> URL (F016). Written from event handlers only, debounced, with
-  // history.replaceState: no App Router navigation, so no RSC refetch of the
-  // catalog per keystroke. Never written on mount or on a URL -> state reseed.
+  // State -> URL (F016). Written for changes by the visitor only,
+  // debounced, with history.replaceState: no App Router navigation, so no RSC
+  // refetch of the catalog per keystroke. Never written on a URL -> state reseed.
   const [urlWriter] = useState(() =>
     createDebouncedSearchWriter(PRICES_URL_KEYS, URL_WRITE_DEBOUNCE_MS)
   );
   useEffect(() => urlWriter.cancel, [urlWriter]);
+  useEffect(() => watchLinkClicks(urlWriter), [urlWriter]);
 
   const updateUrlState = (patch: Partial<PricesUrlState>) => {
     if (patch.gen !== undefined) setSelectedGeneration(patch.gen);
     if (patch.type !== undefined) setSelectedProductType(patch.type);
-    if (patch.q !== undefined) setSearchTerm(patch.q);
+    if (patch.q !== undefined) {
+      setSearchTerm(patch.q);
+      setTyping(true);
+    }
     if (patch.sort !== undefined) setSortKey(patch.sort);
     if (patch.dir !== undefined) setSortDirection(patch.dir);
     if (patch.view !== undefined) setViewMode(patch.view);
@@ -160,10 +249,42 @@ export default function ProductPrices({
     urlWriter.schedule(serializePricesState({ ...urlState, ...patch }));
   };
 
+  // The controls are on screen long before React is running on a slow
+  // connection. Take over what the visitor did meanwhile, on top of what the
+  // URL says. Hydration leaves the values of the search box and the selects
+  // alone, but the next render would reset them.
+  const rootRef = useRef<RootElement>(null);
+  const [, renderAgain] = useReducer((count: number) => count + 1, 0);
+  const finishHydration = useEffectEvent(() => {
+    const root = rootRef.current;
+    if (hydrated || !root) return;
+    // Applies the URL before the next paint. It would happen anyway, but only
+    // after painting the whole page once more.
+    renderAgain();
+
+    const entered = readEnteredValues(root, urlState);
+    if (Object.keys(entered).length > 0) {
+      const search = getLocationSearch();
+      setAppliedUrl({ search, navigationCount });
+      updateUrlState({ ...parsePricesQuery(search), ...entered });
+      setTyping(false);
+    }
+
+    // One task each, so that every handler sees the state the last one left.
+    const buttons = takeEarlyClicks(root);
+    const clickNext = () => {
+      buttons.shift()?.click();
+      if (buttons.length > 0) setTimeout(clickNext);
+    };
+    setTimeout(clickNext);
+  });
+  useLayoutEffect(() => finishHydration(), []);
+
   // The search box renders `searchTerm` (urgent, every keystroke paints
   // immediately); filtering, grouping and the card lists key off the deferred
   // copy and render at transition priority, like MarketView.tsx.
   const deferredSearchTerm = useDeferredValue(searchTerm);
+  const filterTerm = typing ? deferredSearchTerm : searchTerm;
 
   // Derived data
   const availableGenerations = useMemo(
@@ -179,14 +300,14 @@ export default function ProductPrices({
     const filtered = filterProducts(products, {
       selectedGeneration,
       selectedProductType,
-      searchTerm: deferredSearchTerm,
+      searchTerm: filterTerm,
     });
     return sortProducts(filtered, sortKey, sortDirection, volumeMetrics);
   }, [
     products,
     selectedGeneration,
     selectedProductType,
-    deferredSearchTerm,
+    filterTerm,
     sortKey,
     sortDirection,
     volumeMetrics,
@@ -315,7 +436,9 @@ export default function ProductPrices({
   ]);
 
   return (
-    <div className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
+    <div ref={rootRef} className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
+      {!hydrated && <script dangerouslySetInnerHTML={{ __html: RECORD_EARLY_CLICKS }} />}
+
       {/* Re-announces the URL after App Router navigations. Its own boundary:
           it reads the App Router's search params, which must not bail the
           catalog out of the static HTML. */}
@@ -351,18 +474,34 @@ export default function ProductPrices({
           onViewModeChange={(view) => updateUrlState({ view })}
         />
 
-        {/* Results Count */}
-        <div className="text-sm text-slate-600">
-          Found {filteredAndSortedProducts.length} products
-        </div>
+        {skipPrerenderedResults ? (
+          // Same element as below, so React takes over the prerendered one
+          // without looking inside. The key replaces it on the next render.
+          <div
+            key="prerendered"
+            suppressHydrationWarning
+            dangerouslySetInnerHTML={{ __html: "" }}
+          />
+        ) : (
+          <div key="results" className="space-y-4 md:space-y-6">
+            {!hydrated && (
+              <script dangerouslySetInnerHTML={{ __html: HIDE_UNFILTERED_RESULTS }} />
+            )}
 
-        {/* Loading State */}
-        {loading && <div className="text-slate-600">Loading products...</div>}
+            {/* Results Count */}
+            <div className="text-sm text-slate-600">
+              Found {filteredAndSortedProducts.length} products
+            </div>
 
-        {cardList}
+            {/* Loading State */}
+            {loading && <div className="text-slate-600">Loading products...</div>}
 
-        {/* CardRinkTCG Promotional Banner */}
-        {!loading && <CardRinkPromo variant="banner" />}
+            {cardList}
+
+            {/* CardRinkTCG Promotional Banner */}
+            {!loading && <CardRinkPromo variant="banner" />}
+          </div>
+        )}
       </div>
 
       {/* Scroll to Top Button */}
