@@ -87,6 +87,12 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals Booster Box | ETB", null, /names more than one product/],
   ["Destined Rivals Kangaskhan 3-Pack Blister / Booster Pack", null, /names more than one product/],
   ["Destined Rivals ETB with free Booster Pack", null, /names more than one product/],
+  // Packs in the box are named with "with" or in brackets. These come on top.
+  ["Destined Rivals ETB + 9 Booster Packs", null, /names more than one product/],
+  ["Destined Rivals ETB plus 9 packs", null, /names more than one product/],
+  ["Destined Rivals ETB & 9 boosters", null, /names more than one product/],
+  ["9 Booster Packs + Destined Rivals ETB", null, /names more than one product/],
+  ["Destined Rivals Booster Box and 36 Booster Packs", null, /names more than one product/],
   ["Destined Rivals Booster Box (Booster Pack)", null, /names more than one product/],
   ["Destined Rivals Mega Evolution Booster Bundle", null, /several versions|more than one set/],
   ["Destined Rivals / Obsidian Flames Booster Box", null, /more than one set/],
@@ -100,6 +106,7 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Lost Thunder Booster Box Lot", 38, /case or several units/],
   ["Lost Thunder (LOT) Booster Box Lot of 6", 38, /case or several units/],
   ["Japanese Black Bolt Booster Box", null, /another language/],
+  ["Destined Rivals ETB with 65 sleeves and 9 Booster Packs", 1, /also says "65 sleeves"/],
   ["Destined Rivals ETB (damaged)", 1, /also says "damaged"/],
   ["Destined Rivals Booster Box and Elite Trainer Box", null, /names more than one product/],
   // The version matters.

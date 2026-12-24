@@ -78,6 +78,7 @@ describe("matching", () => {
 
   it.each([
     ["Destined Rivals Booster Box case of six", /case or several units/],
+    ["Destined Rivals Booster Box + 9 Booster Packs", /names more than one product/],
     ["Destined Rivals Booster Pack", /title reads like Destined Rivals Booster Pack/],
     ["Japanese Destined Rivals Booster Box", /another language/],
     ["Destined Rivals ETB", /title reads like Destined Rivals Elite Trainer Box/],

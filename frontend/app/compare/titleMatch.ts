@@ -371,12 +371,25 @@ export function createTitleMatcher(
 
   function findType(words: string[], joints: Joint[], optionStart: number, sets: Span[]): TypeReading {
     const all = findMentions(words, [optionStart, ...joints.map(({ at }) => at)]);
-    // "ETB with 9 booster packs": the packs are what is in the box.
-    const isContents = (mention: Mention) =>
-      mention.typeName === "booster_pack" &&
-      countBefore(words, mention.start, sets) !== null &&
-      all.some(({ typeName }) => typeName !== "booster_pack");
-    const mentions = all.filter((mention) => !isContents(mention));
+    const holders = all.filter(({ typeName }) => typeName !== "booster_pack");
+    // Counted packs beside a product: the "9 booster packs" of an ETB.
+    const packs = [
+      ...all.filter(({ typeName }) => typeName === "booster_pack"),
+      ...words.flatMap((word, i) =>
+        ["pack", "booster"].includes(word) && !isIn(all, i) ? [{ start: i, end: i + 1, typeName: "booster_pack" }] : []
+      ),
+    ].filter(({ start }) => holders.length > 0 && countBefore(words, start, sets) !== null);
+    // "ETB with 9 packs" holds them. "ETB + 9 packs" sells them as well.
+    const isAdded = (pack: Mention) => {
+      const holder = holders.filter(({ end }) => end <= pack.start).at(-1) ?? holders[0];
+      const [from, to] = holder.end <= pack.start ? [holder.end, pack.start] : [pack.end, holder.start];
+      return (
+        joints.some(({ at, adds }) => adds && at >= from && at <= to) &&
+        !words.slice(from, to).some((word) => CONTENTS_WORDS.has(word))
+      );
+    };
+    const added = packs.filter(isAdded);
+    const mentions = [...all.filter((mention) => !packs.includes(mention)), ...added].sort((a, b) => a.start - b.start);
     const spans: Span[] = [...mentions];
 
     let clear = true;
