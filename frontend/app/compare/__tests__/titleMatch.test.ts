@@ -1,4 +1,5 @@
 import { createTitleMatcher } from "../titleMatch";
+import { marketProductName } from "../marketProducts";
 import { CATALOGUE } from "../testing/catalogue";
 
 const match = createTitleMatcher(CATALOGUE);
@@ -29,6 +30,29 @@ it.each([
   ["Mega Evolution Enhanced Booster Box", 25],
   ["Mega Evolution - Phantasmal Flames Booster Box", 28],
   ["Black Bolt Booster Bundle", 33],
+  ["Cosmic Eclipse Premium Collection - TAG TEAM Generations", 40],
+  // The packs are what is in the box.
+  ["Destined Rivals ETB (9 Booster Packs)", 1],
+  ["Pokemon Destined Rivals ETB with 9 Booster Packs", 1],
+  ["Destined Rivals ETB with 10 packs", 1],
+  ["Destined Rivals Pokemon Center ETB (11 Booster Packs)", 5],
+  ["Destined Rivals Booster Box (36 Booster Packs)", 3],
+  ["Destined Rivals Booster Box 36ct", 3],
+  // One listing, several variants: the option says which.
+  ["Destined Rivals ETB / Pokemon Center ETB (ETB)", 1],
+  ["Destined Rivals ETB / Pokemon Center ETB (Pokemon Center ETB)", 5],
+  ["Destined Rivals Booster Box / Booster Bundle (Booster Box)", 3],
+  ["Destined Rivals Booster Box / Booster Bundle (Booster Bundle, English)", 2],
+  ["White Flare / Black Bolt Booster Bundle (Black Bolt)", 33],
+  ["Destined Rivals Elite Trainer Box / ETB", 1],
+  ["Destined Rivals Booster Box (Sealed Box)", 3],
+  ["Destined Rivals Booster (Box)", 3],
+  ["Destined Rivals Booster Bundle Box", 2],
+  // The "&" of the set joins no products.
+  ["ETB - Scarlet & Violet Paradox Rift Elite Trainer Box Roaring Moon", 12],
+  // LOT is the code of Lost Thunder.
+  ["Lost Thunder (LOT) Booster Box", 38],
+  ["Lost Thunder LOT Elite Trainer Box", 39],
 ])("is sure that %p names product %i", (title, id) => {
   expect(match(title)).toMatchObject({ kind: "sure", product: { id }, reason: "" });
 });
@@ -41,6 +65,24 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals ETB + Pokemon Center ETB", null, /names more than one product/],
   ["Destined Rivals Booster Box & Destined Rivals Booster Box", null, /names more than one product/],
   ["Destined Rivals 3-Pack Blister Kangaskhan plus Booster Pack", null, /names more than one product/],
+  ["Destined Rivals ETB / Pokemon Center ETB", null, /names more than one product/],
+  ["Destined Rivals ETB / Pokemon Center", null, /names more than one product/],
+  ["Destined Rivals Booster Box, Booster Bundle", null, /names more than one product/],
+  ["Destined Rivals Booster Box | ETB", null, /names more than one product/],
+  ["Destined Rivals Kangaskhan 3-Pack Blister / Booster Pack", null, /names more than one product/],
+  ["Destined Rivals ETB with free Booster Pack", null, /names more than one product/],
+  ["Destined Rivals Booster Box (Booster Pack)", null, /names more than one product/],
+  ["Destined Rivals Mega Evolution Booster Bundle", null, /several versions|more than one set/],
+  ["Destined Rivals / Obsidian Flames Booster Box", null, /more than one set/],
+  ["Destined Rivals Elite Trainer Box (10 Pack)", 1, /says "10 pack", which can mean several units/],
+  ["Destined Rivals ETB 10 Pack", 1, /says "10 pack", which can mean several units/],
+  ["Destined Rivals Booster Bundle 4-Pack", 2, /says "4 pack", which can mean several units/],
+  ["Destined Rivals Booster Bundle / Box", 2, /also says "box"/],
+  ["Destined Rivals ETB / Box", 1, /also says "box"/],
+  ["Destined Rivals Booster Bundle (Box)", 2, /also says "box"/],
+  ["Destined Rivals ETB (2)", 1, /also says "2"/],
+  ["Lost Thunder Booster Box Lot", 38, /case or several units/],
+  ["Lost Thunder (LOT) Booster Box Lot of 6", 38, /case or several units/],
   ["Japanese Black Bolt Booster Box", null, /another language/],
   ["Destined Rivals ETB (damaged)", 1, /also says "damaged"/],
   ["Destined Rivals Booster Box and Elite Trainer Box", null, /names more than one product/],
@@ -52,18 +94,47 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   // The set is missing or misspelled.
   ["Charizard ex Premium Collection", 29, /does not name the set exactly/],
   ["Evolvng Skies Booster Box", 18, /does not name the set exactly/],
-  ["Eevee Evolutions Premium Collection", null, /We do not track a Premium Collection for Evolutions/],
+  ["Eevee Evolutions Premium Collection", 30, /does not name the set exactly/],
+  // Only the era is there.
+  ["Pokémon TCG: Sword & Shield Ultra-Premium Collection - Charizard", 34, /does not name the set exactly/],
+  ["Pokémon Scarlet & Violet Greninja ex Special Illustration Collection", 36, /does not name the set exactly/],
+  ["Sword & Shield Evolvng Skies Booster Box", 18, /does not name the set exactly/],
+  ["Sword & Shield Evolvng Skies Booster Box Case", 18, /case or several units/],
+  ["Sword & Shield Ultra-Premium Collection", null, /fits several products/],
+  ["Sword & Shield Ultra-Premium Collection - Pikachu", null, /could not tell which Sword & Shield Ultra-Premium/],
+  ["Sword & Shield Booster Box damaged", 24, /also says "damaged"/],
   // Not in the catalogue.
   ["Obsidian Flames Booster Box", null, /We do not track a Booster Box for Obsidian Flames/],
+  ["Obsidian Flames ETB", null, /We do not track an Elite Trainer Box for/],
   ["Umbreon VMAX 215/203", null, /does not name a sealed product/],
   ["Booster Box", null, /could not find a set/],
   ["", null, /does not name a sealed product/],
 ])("does not claim to be sure of %p", (title, suggestion, reason) => {
   const result = match(title);
   // A guess to confirm, unless the title names nothing we track.
-  expect(result.kind).toBe(/several|more than one|says|exactly|does not say/.test(result.reason) ? "doubtful" : "none");
+  expect(result.kind).toBe(/several|more than one|says|exactly|does not say|could not tell/.test(result.reason) ? "doubtful" : "none");
   expect(result.product?.id ?? null).toBe(suggestion);
   expect(result.reason).toMatch(reason);
+});
+
+it("gives the same answer whatever the order of the catalogue", () => {
+  const reversed = createTitleMatcher([...CATALOGUE].reverse());
+  for (const title of [
+    "Destined Rivals Booster Box (36 Booster Packs)",
+    "Destined Rivals ETB / Pokemon Center ETB",
+    "Paradox Rift ETB",
+    "Sword & Shield Ultra-Premium Collection",
+  ]) {
+    expect(reversed(title)).toEqual(match(title));
+  }
+});
+
+it("recognises every product by its own name, with the set's code", () => {
+  for (const product of CATALOGUE) {
+    const title = `Pokémon TCG: ${marketProductName(product)} (${product.sets?.code})`;
+    expect([title, match(title).product?.id]).toEqual([title, product.id]);
+    expect([title, match(title).kind]).toEqual([title, "sure"]);
+  }
 });
 
 it("offers each product a title names together", () => {

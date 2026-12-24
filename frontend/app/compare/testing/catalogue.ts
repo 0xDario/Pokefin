@@ -17,6 +17,11 @@ const SETS: Record<string, [name: string, era: string, generation: string, relea
   SIT: ["Silver Tempest", "SWSH12", "Sword & Shield", "2022-11-11"],
   XY: ["XY", "XY1", "XY", "2014-02-05"],
   EVO: ["Evolutions", "XY12", "XY", "2016-11-02"],
+  LOR: ["Lost Origin", "SWSH11", "Sword & Shield", "2022-09-09"],
+  LOT: ["Lost Thunder", "SM8", "Sun & Moon", "2018-11-02"],
+  SFA: ["Shrouded Fable", "SV6.5", "Scarlet & Violet", "2024-08-02"],
+  CEC: ["Cosmic Eclipse", "SM12", "Sun & Moon", "2019-11-01"],
+  GEN: ["Generations", "XY9.5", "XY", "2016-02-22"],
   MEG: ["Mega Evolution", "ME1", "Mega Evolutions", "2025-09-26"],
   PFL: ["Phantasmal Flames", "ME2", "Mega Evolutions", "2025-11-14"],
 };
@@ -32,6 +37,7 @@ const TYPES: Record<string, string> = {
   miscellaneous: "Miscellaneous",
   binder_collection: "Binder Collection",
   ultra_premium_collection: "Ultra-Premium Collection",
+  special_illustration_collection: "Special Illustration Collection",
 };
 
 export function marketProduct(
@@ -87,4 +93,12 @@ export const CATALOGUE: MarketProduct[] = [
   marketProduct(31, "JTG", "booster_box", null),
   marketProduct(32, "WHT", "booster_bundle"),
   marketProduct(33, "BLK", "booster_bundle"),
+  marketProduct(34, "LOR", "ultra_premium_collection", 572, "Charizard"),
+  marketProduct(35, "LOR", "ultra_premium_collection", 300, "Arceus VSTAR"),
+  marketProduct(36, "SFA", "special_illustration_collection", 80, "Greninja ex"),
+  marketProduct(37, "SFA", "special_illustration_collection", 70, "Kingdra ex"),
+  marketProduct(38, "LOT", "booster_box"),
+  marketProduct(39, "LOT", "etb"),
+  marketProduct(40, "CEC", "premium_collection", 250, "TAG TEAM Generations"),
+  marketProduct(41, "GEN", "etb"),
 ];

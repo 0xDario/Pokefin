@@ -75,6 +75,73 @@ test("a shop with its own SKUs gets its products compared, and every row account
   assert.ok(!stored.includes("MY-1"), stored);
 });
 
+// Three guesses the seller can agree to, and a case the page warns about.
+const DOUBTFUL = Buffer.from(
+  [
+    "Title,Variant SKU,Variant Price",
+    "Destined Rivals Booster Box dented,D-1,700",
+    "Destined Rivals ETB dented,D-2,200",
+    "Destined Rivals Premium Collection,D-3,80",
+    "Destined Rivals Booster Pack dented,D-4,12",
+    "Destined Rivals Booster Box Case (6 boxes),D-5,2400",
+  ].join("\n")
+);
+
+test("many suggestions are accepted and taken back at once, but never a case", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  await upload(page, "doubtful.csv", DOUBTFUL);
+  await page.getByRole("button", { name: "See the 5 rows that are not compared" }).click();
+  await page.getByRole("button", { name: "Say yes to all 3 suggestions" }).click();
+  await visible(page.getByText("We read 5 product rows: 3 compared, 2 need your check."));
+  await visible(page.getByText(/reads like a case or several units/));
+  // The button is gone, so the keyboard goes on from the undo.
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Undo");
+  await page.keyboard.press("Enter");
+  await visible(page.getByText("We read 5 product rows: 0 compared, 5 need your check."));
+  assert.match(await page.evaluate(() => document.activeElement.textContent), /^Say yes to all 3/);
+});
+
+test("after a choice the keyboard goes on with the next row", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  await upload(page, "doubtful.csv", DOUBTFUL);
+  await page.getByRole("tab", { name: "Not compared (5)" }).click();
+  await page.getByRole("button", { name: "Row", exact: true }).click();
+  const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+  await page.getByRole("button", { name: "Choose product for Destined Rivals ETB dented" }).focus();
+  await page.keyboard.press("Enter");
+  await visible(page.getByRole("dialog"));
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await focused(), "Choose product for Destined Rivals Premium Collection");
+  await page.keyboard.press("Tab");
+  assert.match(await focused(), /^Yes, compare it: Destined Rivals Booster Pack dented/);
+  await page.keyboard.press("Enter");
+  await visible(page.getByRole("tab", { name: "Not compared (3)" }));
+  assert.match(await focused(), /^Yes, compare it: Destined Rivals Booster Box Case/);
+});
+
+test("the shop's file and costs are gone after signing out", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  await page.signIn(user.email);
+  await page.waitForURL((url) => !url.pathname.startsWith("/auth"));
+  await page.getByRole("link", { name: "Seller Tools" }).first().click();
+  await page.waitForURL("**/compare");
+  await upload(page, "costs.csv", SHOP);
+  await visible(page.getByText("costs.csv", { exact: true }));
+  await page.getByRole("link", { name: "Market View" }).first().click();
+  await page.waitForURL("**/market");
+  await page.getByRole("button", { name: new RegExp(user.username) }).click();
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  await visible(page.getByRole("link", { name: "Sign In" }).first());
+  await page.getByRole("link", { name: "Seller Tools" }).first().click();
+  await visible(page.getByText("Choose products_export.csv"));
+  assert.equal(await page.getByText("MY-1").count(), 0);
+});
+
 test("the SKU list opens in a spreadsheet and matches on its own", async () => {
   const page = await app.newPage();
   await page.goto("/compare", { waitUntil: "networkidle" });

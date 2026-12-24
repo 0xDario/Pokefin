@@ -41,6 +41,8 @@ export type RowMatch = {
   /** Why the row is not compared. Empty when it is. */
   reason: string;
   candidates: MarketProduct[];
+  /** The suggestion comes with a warning (a case, or a SKU and title that disagree), so it needs its own yes. */
+  careful: boolean;
 };
 
 export type ComparisonRow = RowMatch & {
@@ -113,7 +115,7 @@ export function createRowMatcher(
       const conflict = skuConflict(bySkuCode, title);
       const candidates = [bySkuCode, ...others.filter((product) => product.id !== bySkuCode.id)];
       return conflict
-        ? { row, status: "check", product: bySkuCode, matchedBy: "SKU", reason: conflict, candidates }
+        ? { row, status: "check", product: bySkuCode, matchedBy: "SKU", reason: conflict, candidates, careful: true }
         : settle(row, bySkuCode, "SKU", candidates);
     }
     if (title.product && title.kind === "sure") return settle(row, title.product, "title", others);
@@ -124,6 +126,7 @@ export function createRowMatcher(
       matchedBy: title.product ? "title" : null,
       reason: title.reason,
       candidates: others,
+      careful: title.careful,
     };
   };
 
@@ -164,7 +167,7 @@ function settle(
   matchedBy: MatchedBy,
   candidates: MarketProduct[]
 ): RowMatch {
-  const match = { row, product, matchedBy, candidates };
+  const match = { row, product, matchedBy, candidates, careful: false };
   if (row.shopifyPrice === null) return { ...match, ...withoutStorePrice(row) };
   return product.usd_price === null
     ? { ...match, status: "noMarketPrice", reason: "We have no current market price for this product." }
@@ -244,6 +247,11 @@ export function getPriceStatus(
   if (differencePct < -thresholdPct) return "Below";
   if (differencePct > thresholdPct) return "Above";
   return "OK";
+}
+
+/** The suggestions that one click may accept together: those without a warning. */
+export function plainSuggestions(rows: readonly ComparisonRow[]): ComparisonRow[] {
+  return rows.filter((row) => row.status === "check" && row.product !== null && !row.careful);
 }
 
 /** The five summary tiles. missingCost counts rows even when status is N/A. */

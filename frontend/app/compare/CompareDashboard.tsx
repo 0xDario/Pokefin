@@ -2,6 +2,7 @@
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
+import { useAuth } from "../context/AuthContext";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { formatInteger } from "../lib/format";
@@ -14,6 +15,7 @@ import {
   buildComparisonRows,
   createRowMatcher,
   filterComparisonRows,
+  plainSuggestions,
   summarizeComparison,
   type ComparisonRow,
 } from "./compareMath";
@@ -37,13 +39,23 @@ import CompareTabs, {
   compareTabDomId,
 } from "./CompareTabs";
 import ProductPicker from "./ProductPicker";
-import { setPicks, setSort, updateSellerSession, useSellerSession } from "./sellerSession";
+import {
+  acceptTogether,
+  setPicks,
+  setSort,
+  undoAcceptTogether,
+  updateSellerSession,
+  useSellerSession,
+} from "./sellerSession";
 import SkuListButton from "./SkuListButton";
 import UploadBox from "./UploadBox";
 import UploadSummary from "./UploadSummary";
+import { useFocusAfterRowLeaves } from "./useFocusAfterRowLeaves";
 
 /** Rows drawn at once. A shop can have thousands, and drawing them all freezes the tab. */
 const PAGE_ROWS = 200;
+const SMALL_BUTTON =
+  "rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400";
 const NO_PRODUCTS: MarketProduct[] = [];
 
 // Module scope, so the memoised tables see the same functions on every render.
@@ -51,9 +63,6 @@ const sortComparison = (sort: SortState<CompareSortKey>) => setSort("comparison"
 const sortShopifyMargin = (sort: SortState<ShopifyMarginSortKey>) => setSort("shopifyMargin", sort);
 const sortMarketMargin = (sort: SortState<MarketMarginSortKey>) => setSort("marketMargin", sort);
 const sortNotCompared = (sort: SortState<NotComparedSortKey>) => setSort("notCompared", sort);
-const acceptSuggestion = (row: ComparisonRow) => {
-  if (row.product) setPicks({ [row.row.key]: row.product.id });
-};
 
 type CompareDashboardProps = {
   /**
@@ -105,10 +114,16 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   // The store's prices are CAD, so without a rate that is what they stay in.
   const displayCurrency = exchangeRate === null ? "CAD" : currency;
   const market = useMarketProducts(initialMarketProducts);
-  const { upload, picks, search, thresholdPct, usdColumnOn, tab, sorts } = useSellerSession();
+  const { user, sessionStatus } = useAuth();
+  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, sorts } = useSellerSession(
+    sessionStatus === "unknown" ? undefined : (user?.id ?? null)
+  );
   const [choosing, setChoosing] = useState<number | null>(null);
   const [shownRows, setShownRows] = useState(PAGE_ROWS);
   const tablesRef = useRef<HTMLElement>(null);
+  const acceptAllRef = useRef<HTMLButtonElement>(null);
+  const undoRef = useRef<HTMLButtonElement>(null);
+  const rememberRow = useFocusAfterRowLeaves(tablesRef, picks);
 
   const matchRows = useMemo(
     () => (market.products ? createRowMatcher(market.products) : null),
@@ -127,8 +142,6 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
     () => summarizeComparison(comparedRows, thresholdPct),
     [comparedRows, thresholdPct]
   );
-  const suggestions = allRows.filter((row) => row.status === "check" && row.product);
-
   const tabRows = useMemo(() => {
     if (tab === "not-compared") return allRows.filter((row) => row.status !== "compared");
     if (tab === "shopify-margin") return allRows.filter((row) => row.shopifyPrice !== null);
@@ -144,6 +157,8 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
     () => filterComparisonRows(tabRows, deferredSearch),
     [tabRows, deferredSearch]
   );
+  // Only what the search leaves in the table: nobody should agree to rows they cannot see.
+  const suggestions = tab === "not-compared" ? plainSuggestions(filteredRows) : [];
   const activeSort = {
     comparison: sorts.comparison,
     "shopify-margin": sorts.shopifyMargin,
@@ -169,14 +184,21 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
     [displayCurrency, exchangeRate]
   );
   const columns = useMemo(() => {
-    const onChoose = (row: ComparisonRow) => setChoosing(row.line);
+    const onChoose = (row: ComparisonRow) => {
+      rememberRow();
+      setChoosing(row.line);
+    };
+    const onAccept = (row: ComparisonRow) => {
+      rememberRow();
+      if (row.product) setPicks({ [row.row.key]: row.product.id });
+    };
     return {
       comparison: buildCompareColumns({ formatCad, showUsd, thresholdPct, onChoose }),
       shopifyMargin: buildShopifyMarginColumns({ formatCad, onChoose }),
       marketMargin: buildMarketMarginColumns({ formatCad, showUsd, onChoose }),
-      notCompared: buildNotComparedColumns({ formatCad, onChoose, onAccept: acceptSuggestion }),
+      notCompared: buildNotComparedColumns({ formatCad, onChoose, onAccept }),
     };
-  }, [formatCad, showUsd, thresholdPct]);
+  }, [formatCad, showUsd, thresholdPct, rememberRow]);
 
   const activeTabMeta = COMPARE_TABS.find(({ id }) => id === tab) ?? COMPARE_TABS[0];
   const chosenRow = choosing === null ? undefined : allRows.find((row) => row.line === choosing);
@@ -230,7 +252,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
 
         <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6">
           <div className="grid gap-6 lg:grid-cols-2">
-            <UploadBox />
+            <UploadBox upload={upload} />
             <div className="space-y-4">
               <div>
                 <CurrencySelector value={displayCurrency} />
@@ -342,16 +364,38 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
               {activeTabMeta.title}
             </h2>
             <p className="text-xs text-slate-500">{activeTabMeta.description}</p>
-            {tab === "not-compared" && suggestions.length > 1 && (
+            {suggestions.length > 1 && (
               <button
+                ref={acceptAllRef}
                 type="button"
-                onClick={() =>
-                  setPicks(Object.fromEntries(suggestions.map((row) => [row.row.key, row.product!.id])))
-                }
-                className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400"
+                onClick={() => {
+                  acceptTogether(Object.fromEntries(suggestions.map((row) => [row.row.key, row.product!.id])));
+                  // This button goes away with its rows, and the undo takes its place.
+                  requestAnimationFrame(() => undoRef.current?.focus());
+                }}
+                className={`mt-3 ${SMALL_BUTTON}`}
               >
-                Say yes to all {formatInteger(suggestions.length)} suggestions
+                Say yes to {deferredSearch.trim() ? "the" : "all"} {formatInteger(suggestions.length)} suggestions
+                {deferredSearch.trim() && " found"}
               </button>
+            )}
+            {acceptedTogether && (
+              <p role="status" className="mt-3 flex flex-wrap items-center gap-3 text-sm text-slate-700">
+                You said yes to {formatInteger(Object.keys(acceptedTogether).length)} suggestions.
+                <button
+                  ref={undoRef}
+                  type="button"
+                  onClick={() => {
+                    undoAcceptTogether();
+                    requestAnimationFrame(() =>
+                      (acceptAllRef.current ?? document.getElementById(comparePanelDomId(tab)))?.focus()
+                    );
+                  }}
+                  className={SMALL_BUTTON}
+                >
+                  Undo
+                </button>
+              </p>
             )}
             {/* The columns end at the edge of a phone as if there were no more. */}
             {visibleRows.length > 0 && (
@@ -411,7 +455,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                   <button
                     type="button"
                     onClick={() => setShownRows((count) => count + PAGE_ROWS)}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400"
+                    className={SMALL_BUTTON}
                   >
                     Show {PAGE_ROWS} more
                   </button>

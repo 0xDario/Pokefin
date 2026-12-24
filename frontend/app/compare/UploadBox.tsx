@@ -4,11 +4,10 @@ import { useState } from "react";
 import FormAlert from "../components/ui/FormAlert";
 import { logCaughtError } from "../lib/logger";
 import { MAX_FILE_BYTES, decodeCsvBytes, parseShopifyCsv } from "./shopifyCsv";
-import { clearUpload, updateSellerSession, useSellerSession } from "./sellerSession";
+import { clearUpload, updateSellerSession, type SellerSession } from "./sellerSession";
 
 /** Chooses or receives the Shopify export and reads it. A file that cannot be read changes nothing. */
-export default function UploadBox() {
-  const { upload } = useSellerSession();
+export default function UploadBox({ upload }: { upload: SellerSession["upload"] }) {
   const [error, setError] = useState<{ fileName: string; message: string } | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -32,7 +31,7 @@ export default function UploadBox() {
       return;
     }
     setError(null);
-    updateSellerSession({ upload: { fileName: file.name, rows, pictureRows }, search: "" });
+    updateSellerSession({ upload: { fileName: file.name, rows, pictureRows }, acceptedTogether: null, search: "" });
   };
 
   return (
@@ -76,7 +75,7 @@ export default function UploadBox() {
       )}
       <p className="text-xs text-slate-600">
         In Shopify, open Products and choose Export. The file is read in your browser and is not sent
-        to us. It stays while this tab is open.
+        to us. It stays until you close this tab or sign out.
         {upload && (
           <>
             {" "}

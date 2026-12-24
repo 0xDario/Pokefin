@@ -10,7 +10,7 @@ import {
   type Picks,
 } from "../compareMath";
 import type { MarketProduct } from "../marketProducts";
-import type { ShopifyRow } from "../shopifyCsv";
+import { parseShopifyCsv, type ShopifyRow } from "../shopifyCsv";
 import { CATALOGUE } from "../testing/catalogue";
 
 const TODAY = Date.UTC(2026, 8, 28);
@@ -89,6 +89,31 @@ describe("matching", () => {
   it("trusts the sku when the title only leaves something out", () => {
     expect(match(shopify("PF-12", 700, 500, "Paradox Rift ETB")).status).toBe("compared");
     expect(match(shopify("PF-18", 700, 500, "Sword & Shield Evolvng Skies Booster Box")).status).toBe("compared");
+    expect(match(shopify("PF-34", 700, 500, "Sword & Shield Ultra-Premium Collection")).status).toBe("compared");
+  });
+
+  it("trusts the sku when the title counts the packs in the box or gives the set's code", () => {
+    expect(match(shopify("PF-1", 170, 120, "Destined Rivals ETB with 9 Booster Packs")).status).toBe("compared");
+    expect(match(shopify("PF-38", 700, 500, "Lost Thunder (LOT) Booster Box")).status).toBe("compared");
+    expect(match(shopify("PF-1", 1650, 1200, "Destined Rivals ETB 10 Pack"))).toMatchObject({
+      status: "check",
+      reason: expect.stringMatching(/the title says "10 pack"/),
+    });
+  });
+
+  it("compares each variant of a listing that names two products with its own product", () => {
+    const { rows } = parseShopifyCsv(
+      [
+        "Handle,Title,Option1 Value,Variant SKU,Variant Price",
+        "a,Destined Rivals ETB / Pokemon Center ETB,ETB,M-1,164.99",
+        "a,,Pokemon Center ETB,M-2,499.99",
+        "b,Destined Rivals Booster Box / Booster Bundle,Booster Box,M-3,499.99",
+        "b,,Booster Bundle,M-4,89.99",
+      ].join("\n")
+    );
+    expect(compare(rows, CATALOGUE).map(({ status, product }) => [status, product?.id])).toEqual([
+      ["compared", 1], ["compared", 5], ["compared", 3], ["compared", 2],
+    ]);
   });
 
   it("follows the seller's pick, and leaves a row out on request", () => {

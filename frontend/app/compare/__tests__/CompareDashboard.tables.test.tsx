@@ -15,6 +15,8 @@ jest.mock("../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
 }));
 jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
+let mockAuth: { user: { id: string } | null; sessionStatus: string } = { user: null, sessionStatus: "anonymous" };
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
 jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
 
 // Every browser has it; jsdom does not.
@@ -36,7 +38,10 @@ const CSV = [
   "c,Not in catalog,SKU-Z,10,5",
 ].join("\n");
 
-beforeEach(() => resetSellerSessionForTests());
+beforeEach(() => {
+  resetSellerSessionForTests();
+  mockAuth = { user: null, sessionStatus: "anonymous" };
+});
 
 async function choose(text: string, name = "products_export.csv") {
   const bytes = new Uint8Array(Buffer.from(text));
@@ -239,7 +244,104 @@ describe("rows that are not compared", () => {
   });
 });
 
+describe("saying yes to many suggestions at once", () => {
+  const DOUBTFUL = [
+    HEADER,
+    "a,Destined Rivals Booster Box damaged,X-1,60,30",
+    "b,Destined Rivals Booster Bundle dented,X-2,60,30",
+    "c,Paradox Rift ETB Roaring Moon dented,X-3,60,30",
+    "d,Destined Rivals Booster Box Case (6 boxes),X-4,2400,2000",
+    "e,Destined Rivals Booster Bundle (4),X-5,240,200",
+    "f,Destined Rivals Booster Bundle,SKU-A,60,30",
+  ].join("\n");
+
+  it("leaves out rows with a warning, and can be undone", async () => {
+    await upload(DOUBTFUL);
+    openTab(/Not compared/);
+    fireEvent.click(screen.getByRole("button", { name: "Say yes to all 3 suggestions" }));
+    expect(tile("Compared")).toHaveTextContent("3");
+    for (const sku of ["X-4", "X-5", "SKU-A"]) {
+      expect(within(screen.getByText(sku).closest("tr") as HTMLElement).getByRole("button", { name: /^Yes, compare/ })).toBeInTheDocument();
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toHaveFocus());
+
+    // A row decided by hand since then keeps its decision.
+    openTab(/Price comparison/);
+    fireEvent.click(screen.getByRole("button", { name: /^Change the product for Destined Rivals Booster Box damaged/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(tile("Compared")).toHaveTextContent("0");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    openTab(/Not compared/);
+    expect(screen.getByText("X-1").closest("tr")).toHaveTextContent("You left this row out.");
+    expect(screen.getByRole("button", { name: "Say yes to all 2 suggestions" })).toBeInTheDocument();
+  });
+
+  it("only takes the rows the search shows", async () => {
+    await upload(DOUBTFUL);
+    openTab(/Not compared/);
+    search("dented");
+    fireEvent.click(await screen.findByRole("button", { name: "Say yes to the 2 suggestions found" }));
+    expect(tile("Compared")).toHaveTextContent("2");
+    search("");
+    expect(await screen.findByText("X-1")).toBeInTheDocument();
+  });
+});
+
+describe("the keyboard focus", () => {
+  it("goes to the next row when a decision takes a row out of the table", async () => {
+    await upload([
+      HEADER,
+      "a,Paradox Rift ETB,X-1,60,30",
+      "b,Destined Rivals Booster Box damaged,X-2,60,30",
+      "c,Destined Rivals Booster Bundle dented,X-3,60,30",
+    ].join("\n"));
+    openTab(/Not compared/);
+    fireEvent.click(screen.getByRole("columnheader", { name: "Row" }).querySelector("button")!);
+    const press = (name: string | RegExp) => {
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      fireEvent.click(button);
+    };
+    press("Choose product for Paradox Rift ETB");
+    press(/Iron Valiant/);
+    expect(screen.getByRole("button", { name: /^Yes, compare it: Destined Rivals Booster Box damaged/ })).toHaveFocus();
+    // The last row has none after it.
+    press("Choose product for Destined Rivals Booster Bundle dented");
+    press(/^Destined Rivals Booster Bundle/);
+    expect(screen.getByRole("button", { name: /^Yes, compare it: Destined Rivals Booster Box damaged/ })).toHaveFocus();
+    press(/^Yes, compare it: Destined Rivals Booster Box damaged/);
+    expect(screen.getByRole("tabpanel")).toHaveFocus();
+  });
+});
+
 describe("the uploaded file", () => {
+  it("is gone once the account that used it is signed out, or another one is signed in", async () => {
+    for (const next of [null, { id: "someone-else" }]) {
+      mockAuth = { user: { id: "seller" }, sessionStatus: "authenticated" };
+      const view = await upload(CSV);
+      expect(screen.getByText("SKU-A")).toBeInTheDocument();
+      // A check that got no answer says nothing about the account.
+      mockAuth = { user: null, sessionStatus: "unknown" };
+      view.rerender(<CompareDashboard initialMarketProducts={MARKET} />);
+      expect(screen.getByText("SKU-A")).toBeInTheDocument();
+      // Signed out on another page.
+      view.unmount();
+      mockAuth = { user: next, sessionStatus: next ? "authenticated" : "anonymous" };
+      const later = render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper: currencyWrapper("CAD", 1.5) });
+      expect(screen.queryByText("SKU-A")).toBeNull();
+      expect(screen.queryByText("products_export.csv")).toBeNull();
+      later.unmount();
+    }
+  });
+
+  it("stays for a visitor without an account, also when they sign in", async () => {
+    const view = await upload(CSV);
+    mockAuth = { user: { id: "seller" }, sessionStatus: "authenticated" };
+    view.rerender(<CompareDashboard initialMarketProducts={MARKET} />);
+    expect(screen.getByText("SKU-A")).toBeInTheDocument();
+  });
+
   it("is still there after a look at another page, with the choices and settings", async () => {
     const { unmount } = await upload(CSV);
     openTab(/Shopify margin/);
