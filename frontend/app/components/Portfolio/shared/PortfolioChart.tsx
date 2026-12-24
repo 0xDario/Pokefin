@@ -26,7 +26,7 @@ const TIMEFRAMES: PortfolioTimeframe[] = ["7D", "1M", "3M", "6M", "1Y", "ALL"];
 function PortfolioChartSkeleton() {
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="text-lg font-semibold text-slate-900">Portfolio Value</h2>
         <div className="h-6 w-44 animate-pulse rounded bg-slate-100" />
       </div>
@@ -63,7 +63,7 @@ function PortfolioChartError({
   const action = "px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white rounded-lg";
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="text-lg font-semibold text-slate-900">Portfolio Value</h2>
         <div className="flex gap-1">
           {TIMEFRAMES.map((tf) => (
@@ -130,7 +130,7 @@ export default function PortfolioChart({
     if (loading) return <PortfolioChartSkeleton />;
     return (
       <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-lg font-semibold text-slate-900">
             Portfolio Value
           </h2>

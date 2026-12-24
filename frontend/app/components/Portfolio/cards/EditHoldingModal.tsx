@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Dialog from "../../ui/Dialog";
+import FormAlert from "../../ui/FormAlert";
+import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { updateHolding } from "../../../lib/portfolioApi";
 import { formatInteger } from "../../../lib/format";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
@@ -48,6 +50,7 @@ export default function EditHoldingModal({
   const [purchaseDate, setPurchaseDate] = useState(() => holding.purchase_date);
   const [notes, setNotes] = useState(() => holding.notes || "");
   const [loading, setLoading] = useState(false);
+  useFocusAfterBusy(loading);
   const [error, setError] = useState<string | null>(null);
   const fieldId = useId();
   const quantityId = `${fieldId}-quantity`;
@@ -204,11 +207,7 @@ export default function EditHoldingModal({
         </div>
 
         {/* Error */}
-        {error && (
-          <div role="alert" className="text-rose-600 text-sm">
-            {error}
-          </div>
-        )}
+        {error && <FormAlert message={error} className="text-rose-600 text-sm" />}
 
         {/* Footer */}
         <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">

@@ -293,6 +293,27 @@ it("asks in a dialog before it stops sharing", async () => {
   expect(confirmSpy).not.toHaveBeenCalled();
 });
 
+it("keeps the stop-sharing dialog open while the change runs and when it fails", async () => {
+  const shared = { ...SAVED, id: 4, name: "Shared box", shareCode: "d".repeat(32), isPublic: true };
+  hook.savedRecipes = [shared];
+  let resolve!: (r: BoxRecipe | null) => void;
+  hook.setRecipeSharing.mockReturnValue(new Promise<BoxRecipe | null>((r) => { resolve = r; }));
+  render(<BoxCalculator />);
+  fireEvent.click(screen.getByText(/Show saved recipes/));
+  fireEvent.click(screen.getByText("Shared box"));
+  fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
+  const dialog = screen.getByRole("dialog", { name: "Stop sharing this recipe?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Stop sharing" }));
+  expect(within(dialog).getByRole("button", { name: "Stopping…" })).toBeDisabled();
+  await act(async () => resolve(null));
+  // Once, in the dialog and not also on the page behind it.
+  expect(screen.getAllByText("Could not update sharing. Please try again.")).toHaveLength(1);
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Could not update sharing.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Copy share link" })).toBeInTheDocument();
+});
+
 it("keeps sharing when the stop-sharing dialog is cancelled", () => {
   const shared = { ...SAVED, id: 4, name: "Shared box", shareCode: "d".repeat(32), isPublic: true };
   hook.savedRecipes = [shared];

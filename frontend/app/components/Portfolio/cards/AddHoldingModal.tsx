@@ -3,6 +3,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import ProductSearchSelect from "../shared/ProductSearchSelect";
 import Dialog from "../../ui/Dialog";
+import FormAlert from "../../ui/FormAlert";
+import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { addHolding } from "../../../lib/portfolioApi";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import { formatInteger } from "../../../lib/format";
@@ -36,6 +38,7 @@ export default function AddHoldingModal({
   const [purchaseDate, setPurchaseDate] = useState(() => maxPurchaseDateKey());
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(false);
+  useFocusAfterBusy(loading);
   const [error, setError] = useState<string | null>(null);
   // One idempotency key per distinct submission (F033). A retry with the same
   // values reuses it, so a request that reached the database before its
@@ -216,11 +219,7 @@ export default function AddHoldingModal({
         </div>
 
         {/* Error */}
-        {error && (
-          <div role="alert" className="text-rose-600 text-sm">
-            {error}
-          </div>
-        )}
+        {error && <FormAlert message={error} className="text-rose-600 text-sm" />}
 
         {/* Footer */}
         <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">

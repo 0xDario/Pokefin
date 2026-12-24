@@ -12,6 +12,7 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
+import { useFocusAfterBusy } from "./useFocusAfterBusy";
 
 export interface ConfirmDialogProps {
   /** Short question, e.g. "Delete this holding?". Becomes the dialog's accessible name. */
@@ -70,12 +71,14 @@ export default function ConfirmDialog({
   const bodyId = useId();
   const inputId = useId();
   const [typed, setTyped] = useState("");
+  useFocusAfterBusy(busy);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const fallback = fallbackFocusRef?.current;
+    // Read when the dialog closes: the control may only have appeared by then.
+    const focusFallback = () => fallbackFocusRef?.current?.focus();
     if (!dialog.open) dialog.showModal();
     // React 19 runs autoFocus at commit, before this effect, while the dialog
     // is still closed, so it would be a no-op. Focus here instead.
@@ -86,7 +89,7 @@ export default function ConfirmDialog({
         dialog.close();
       }
       if (opener?.isConnected) opener.focus();
-      else if (fallback?.isConnected) fallback.focus();
+      else focusFallback();
     };
   }, [fallbackFocusRef]);
 

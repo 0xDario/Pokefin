@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import ConfirmDialog from "../ConfirmDialog";
 
@@ -99,6 +99,39 @@ it("shows a fixed error message as an alert inside the dialog", () => {
   expect(within(dialog).getByRole("alert")).toHaveTextContent(
     "We couldn't delete this holding. Please try again."
   );
+});
+
+it("hands focus to the fallback when the opener is gone, even one that only just appeared", () => {
+  function Harness() {
+    const [state, setState] = useState<"idle" | "asking" | "done">("idle");
+    const fallbackRef = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        {state === "done" ? (
+          <button type="button" ref={fallbackRef}>Start again</button>
+        ) : (
+          <button type="button" onClick={() => setState("asking")}>Stop</button>
+        )}
+        {state === "asking" && (
+          <ConfirmDialog
+            title="Sure?"
+            confirmLabel="Yes"
+            fallbackFocusRef={fallbackRef}
+            onConfirm={() => setState("done")}
+            onDismiss={() => setState("idle")}
+          >
+            <p>Body</p>
+          </ConfirmDialog>
+        )}
+      </>
+    );
+  }
+  render(<Harness />);
+  const opener = screen.getByRole("button", { name: "Stop" });
+  opener.focus();
+  fireEvent.click(opener);
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(screen.getByRole("button", { name: "Start again" })).toHaveFocus();
 });
 
 it("returns focus to the opener and does not call onDismiss again when it unmounts", () => {
