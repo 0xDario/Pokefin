@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "./context/AuthContext";
 import { CurrencyProvider } from "./context/CurrencyContext";
+import UploadPrivacy from "./compare/UploadPrivacy";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
 import { getCachedExchangeRate } from "./lib/serverMarketData";
@@ -79,6 +80,7 @@ export default async function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
         <AuthProvider>
+          <UploadPrivacy />
           <CurrencyProvider initialRate={exchangeRate}>
             <Header />
             {children}

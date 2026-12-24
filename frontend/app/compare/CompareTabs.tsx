@@ -2,7 +2,7 @@
 
 import type { KeyboardEvent } from "react";
 
-export type CompareTabId = "comparison" | "shopify-margin" | "market-margin";
+export type CompareTabId = "comparison" | "shopify-margin" | "market-margin" | "not-compared";
 
 export const COMPARE_TABS: ReadonlyArray<{
   id: CompareTabId;
@@ -14,19 +14,26 @@ export const COMPARE_TABS: ReadonlyArray<{
     id: "comparison",
     label: "Price comparison",
     title: "Shopify vs Market Comparison",
-    description: "Your prices against the market. Sort any column to explore.",
+    description: "Your prices against the current market price of the product each row was matched to.",
   },
   {
     id: "shopify-margin",
     label: "Shopify margin",
     title: "Shopify Margin Table",
-    description: "Your Shopify price against your cost. Sorted by lowest margin first.",
+    description: "Your Shopify price against your cost, for every row that has a price.",
   },
   {
     id: "market-margin",
     label: "Market margin",
     title: "Market Margin Table",
-    description: "The market price against your cost. Sorted by lowest margin first.",
+    description: "The market price against your cost.",
+  },
+  {
+    id: "not-compared",
+    label: "Not compared",
+    title: "Rows Not Compared",
+    description:
+      "Every row of your file that is missing from the comparison, and why. Confirm a suggestion or choose the product yourself.",
   },
 ];
 
@@ -40,8 +47,11 @@ export const comparePanelDomId = (id: CompareTabId) => `compare-panel-${id}`;
 export default function CompareTabs({
   active,
   onChange,
+  notComparedCount,
 }: {
   active: CompareTabId;
+  /** Rows waiting in the last tab. null before a file is loaded. */
+  notComparedCount: number | null;
   onChange: (next: CompareTabId) => void;
 }) {
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -86,6 +96,7 @@ export default function CompareTabs({
             }`}
           >
             {tab.label}
+            {tab.id === "not-compared" && notComparedCount !== null && ` (${notComparedCount})`}
           </button>
         );
       })}
