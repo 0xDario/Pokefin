@@ -1,5 +1,12 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
+import {
+  AuthApiError,
+  AuthPKCECodeVerifierMissingError,
+  AuthRetryableFetchError,
+} from "@supabase/supabase-js";
+
+jest.mock("server-only", () => ({}));
 
 const mockExchange = jest.fn();
 let mockCookieMethods: {
@@ -44,16 +51,27 @@ it("sends a recovery link to the reset form and sets HttpOnly cookies", async ()
 });
 
 describe("where the callback lands", () => {
-  const failed = {
-    data: { user: null, session: null, redirectType: null },
-    error: { name: "AuthPKCECodeVerifierMissingError", status: 400 },
-  };
+  const RESET = "next=/auth/reset-password";
+  const failed = (error: unknown) => ({ data: { user: null, session: null, redirectType: null }, error });
+  const noVerifier = failed(new AuthPKCECodeVerifierMissingError());
+  const wrongVerifier = failed(new AuthApiError("x", 400, "bad_code_verifier"));
+  const unknownCode = failed(new AuthApiError("x", 404, "flow_state_not_found"));
+  const outage = failed(new AuthRetryableFetchError("x", 503));
   const cases: Array<[string, unknown, string]> = [
     ["?code=abc", ok("recovery"), "/auth/reset-password"],
     ["?code=abc&next=/portfolio", ok(), "/portfolio"],
     ["?code=abc&next=//evil.example", ok(), "/"],
-    ["?code=abc&next=/auth/reset-password", failed, "/auth/reset-password"],
-    ["?code=abc", failed, "/auth/login?error=auth_link"],
+    [`?code=abc&${RESET}`, noVerifier, "/auth/reset-password?error=other_browser"],
+    [`?code=abc&${RESET}`, wrongVerifier, "/auth/reset-password?error=other_browser"],
+    [`?code=abc&${RESET}`, unknownCode, "/auth/reset-password?error=auth_link"],
+    [`?code=abc&${RESET}`, outage, "/auth/reset-password?error=unavailable"],
+    // The auth service confirmed the address before it sent the visitor here.
+    ["?code=abc&next=/", noVerifier, "/auth/login?notice=confirmed"],
+    ["?code=abc&next=/", wrongVerifier, "/auth/login?notice=confirmed"],
+    ["?code=abc&next=/", unknownCode, "/auth/login?error=auth_link"],
+    ["?code=abc&next=/", outage, "/auth/login?error=unavailable"],
+    // Without `next` nobody knows what the link was for.
+    ["?code=abc", noVerifier, "/auth/login?error=other_browser"],
   ];
   it.each(cases)("%s with a given exchange result", async (qs, result, path) => {
     mockExchange.mockResolvedValue(result);
@@ -63,12 +81,20 @@ describe("where the callback lands", () => {
   it.each([
     ["?next=/portfolio", "/portfolio"],
     ["?type=recovery", "/"],
-    ["?error=access_denied&error_code=otp_expired&next=/auth/reset-password", "/auth/reset-password"],
+    [`?error=access_denied&error_code=otp_expired&${RESET}`, "/auth/reset-password?error=auth_link"],
     ["?error=access_denied&error_code=otp_expired", "/auth/login?error=auth_link"],
   ])("%s without a code never exchanges", async (qs, path) => {
     expect((await get(qs)).headers.get("location")).toBe(`https://pokefin.ca${path}`);
     expect(mockExchange).not.toHaveBeenCalled();
   });
+});
+
+it("remembers for whom a reset link was opened, and only then", async () => {
+  mockExchange.mockResolvedValue({ ...ok("recovery"), data: { user: { id: "u1" }, redirectType: "recovery" } });
+  const cookie = (await get("?code=abc")).cookies.get("pf-recovery");
+  expect(cookie).toMatchObject({ value: "u1", httpOnly: true, sameSite: "lax" });
+  mockExchange.mockResolvedValue(ok());
+  expect((await get("?code=abc&next=/")).cookies.get("pf-recovery")).toBeUndefined();
 });
 
 it("passes sb_flow_id through to the exchange", async () => {

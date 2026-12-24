@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "How Pokéfin collects, uses, and protects your data.",
 };
 
-const LAST_UPDATED = "2026-05-27";
+const LAST_UPDATED = "2026-12-24";
 
 // Where privacy requests go. The owner should replace this with a mailto:
 // link (see the WP15 owner actions); a public issue is the fallback channel.
@@ -29,8 +29,9 @@ export default function PrivacyPage() {
       <h2 className="mt-8 mb-2 text-xl font-semibold">Data we collect</h2>
       <ul className="ml-6 list-disc space-y-1">
         <li>
-          <strong>Account data</strong>: your email address, an optional
-          username, and an encrypted password (managed by Supabase Auth).
+          <strong>Account data</strong>: your email address, your username,
+          and a scrambled (hashed) form of your password, managed by Supabase
+          Auth.
         </li>
         <li>
           <strong>Portfolio data</strong>: products you add to your
@@ -42,9 +43,15 @@ export default function PrivacyPage() {
           their names and pack compositions.
         </li>
         <li>
-          <strong>Operational data</strong>: timestamps of authentication
-          events (signup, password change, account deletion) in an audit log
-          accessible only to the operator.
+          <strong>Account events</strong>: the time you signed up, confirmed
+          your email, changed your password, exported your data or deleted
+          your account, with your user id.
+        </li>
+        <li>
+          <strong>Sign-in log</strong>: Supabase Auth records each sign-in,
+          sign-out, password reset and password change with your email address
+          and, in some cases, your IP address. Only the operator can read
+          either log.
         </li>
       </ul>
 
@@ -85,10 +92,11 @@ export default function PrivacyPage() {
       <p>
         Personal data is retained for as long as your account exists. When
         you delete your account, all per-user rows (profile, portfolios,
-        holdings, lots, box recipes) are removed atomically. An audit log
-        entry recording the deletion is kept indefinitely for security
-        purposes; it contains your user id and event type, not your email
-        or content.
+        holdings, lots, box recipes) and your entries in the sign-in log are
+        removed in one step. The list of account events is kept for security
+        purposes, including one that records the deletion. It holds your user
+        id, the type of event and the time, not your email address or
+        anything you saved.
       </p>
 
       <h2 className="mt-8 mb-2 text-xl font-semibold">Your rights</h2>
@@ -97,33 +105,34 @@ export default function PrivacyPage() {
       </p>
       <ul className="ml-6 list-disc space-y-1">
         <li>
-          <strong>Access &amp; portability</strong> — export every record we
-          hold about you as a single JSON file from your{" "}
+          <strong>Access &amp; portability</strong>: export your profile,
+          portfolios, holdings, lots and box recipes as a single JSON file
+          from your{" "}
           <Link href="/account" prefetch={false} className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
             account page
           </Link>
-          .
+          . Ask the operator for the log entries described above.
         </li>
         <li>
-          <strong>Rectification</strong> — edit your username and portfolio
+          <strong>Rectification</strong>: edit your username and portfolio
           fields directly in the app.
         </li>
         <li>
-          <strong>Erasure</strong> — delete your account from your{" "}
+          <strong>Erasure</strong>: delete your account from your{" "}
           <Link href="/account" prefetch={false} className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
             account page
           </Link>
           ; this triggers a cascading delete across all per-user tables.
         </li>
         <li>
-          <strong>Restriction &amp; objection</strong> —{" "}
+          <strong>Restriction &amp; objection</strong>:{" "}
           <a href="#contact" className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
             contact the operator
           </a>{" "}
           to discuss.
         </li>
         <li>
-          <strong>Complaint</strong> — you may lodge a complaint with your
+          <strong>Complaint</strong>: you may lodge a complaint with your
           local supervisory authority.
         </li>
       </ul>
@@ -132,7 +141,7 @@ export default function PrivacyPage() {
       <p>
         Data is transmitted over TLS, stored encrypted at rest by Supabase,
         and isolated per-user by Postgres row-level security. Sessions are
-        held in HttpOnly, SameSite=Lax cookies and rotated on every request.
+        held in HttpOnly, SameSite=Lax cookies and renewed about once an hour.
         Destructive endpoints require an origin allowlist and a custom
         request header to defeat CSRF.
       </p>

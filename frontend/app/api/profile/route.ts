@@ -1,16 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { createRouteSupabaseClient } from "../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../lib/csrf";
-import { isAuthoritativeSignedOut } from "../../lib/authSession";
+import { jsonNoStore as json, requireRouteUser } from "../../lib/routeAuth";
 import { logSupabaseError } from "../../lib/logger";
 import { USERNAME_FORMAT_MESSAGE, USERNAME_RE } from "../../lib/validation";
 
-const NO_STORE = { "Cache-Control": "no-store" } as const;
 const UPDATE_FAILED = "Could not update username. Please try again.";
-
-function json(body: unknown, status = 200) {
-  return NextResponse.json(body, { status, headers: NO_STORE });
-}
 
 /**
  * Update the caller's username. Replaces the browser-side
@@ -41,16 +36,9 @@ export async function PATCH(req: NextRequest) {
   }
 
   const supabase = await createRouteSupabaseClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-  if (!user) {
-    if (isAuthoritativeSignedOut(userError)) {
-      return json({ error: "Unauthorized" }, 401);
-    }
-    return json({ error: "Service temporarily unavailable. Please try again." }, 503);
-  }
+  const auth = await requireRouteUser(supabase, req);
+  if (auth.response) return auth.response;
+  const { user } = auth;
 
   const { data, error } = await supabase
     .from("profiles")
