@@ -75,7 +75,7 @@ describe("ProductSearchSelect price", () => {
 
   it("does not put a dollar sign in front of a missing price", () => {
     renderSelected(null);
-    expect(screen.getByText("Current: N/A")).toBeInTheDocument();
+    expect(screen.getByText("No current price")).toBeInTheDocument();
   });
 });
 

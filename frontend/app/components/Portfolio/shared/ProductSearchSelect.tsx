@@ -172,7 +172,9 @@ export default function ProductSearchSelect({
               {getProductDisplayName(selectedProduct)}
             </p>
             <p className="text-sm text-slate-600">
-              Current: {formatMoney(selectedProduct.usd_price, "USD", { missing: "N/A" })}
+              {selectedProduct.usd_price === null
+                ? "No current price"
+                : `Current: ${formatMoney(selectedProduct.usd_price, "USD")}`}
             </p>
           </div>
           <button
@@ -232,7 +234,9 @@ export default function ProductSearchSelect({
                 </div>
               ) : displayProducts.length === 0 ? (
                 <div className="p-4 text-center text-slate-500">
-                  {searchQuery.length >= 2 ? "No products found" : "Type at least 2 characters to search."}
+                  {searchQuery.trim().length >= 2
+                    ? "No products found. Try the set name, its code or the product type."
+                    : "Type at least 2 characters to search."}
                 </div>
               ) : (
                 <ul id={listboxId} role="listbox" aria-label="Matching products">
@@ -259,7 +263,7 @@ export default function ProductSearchSelect({
                         <div className="flex-1 min-w-0">
                           <p className="font-medium text-slate-900 truncate">{getProductDisplayName(product)}</p>
                           <p className="text-sm text-slate-600">
-                            {formatMoney(product.usd_price, "USD", { missing: "N/A" })}
+                            {formatMoney(product.usd_price, "USD", { missing: "No current price" })}
                           </p>
                         </div>
                       </li>

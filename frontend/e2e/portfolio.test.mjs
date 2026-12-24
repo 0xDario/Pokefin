@@ -64,13 +64,17 @@ test("a holding can be added, edited and deleted", async () => {
   assert.equal(holdingsOf(user.id), "");
 });
 
-test("Add Holding finds a product by its set and type", async () => {
+test("Add Holding finds a product by its set and type, and forgives typos", async () => {
   const { page } = await openPortfolio();
   await page.getByRole("button", { name: "Add Holding" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add Holding" });
-  await dialog.getByRole("combobox").fill("destined booster box");
-  await visible(dialog.getByRole("option", { name: /^Destined Rivals - Booster Box/ }));
-  assert.equal(await dialog.getByRole("option").count(), 1);
+  const search = dialog.getByRole("combobox");
+  for (const query of ["destined rivals booster box", "DRI box", "destind rivals booster box"]) {
+    await search.fill(query);
+    await visible(dialog.getByRole("option", { name: /^Destined Rivals - Booster Box/ }));
+  }
+  await search.fill("no such product");
+  await visible(dialog.getByText(/No products found\. Try/));
 });
 
 test("retrying an add whose response was lost saves it once", async () => {

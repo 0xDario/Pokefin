@@ -9,6 +9,7 @@ jest.mock("../clientMarketData", () => ({
   fetchNewestPricedAtClient: jest.fn().mockResolvedValue(new Map()),
 }));
 
+import { fetchMarketProductsClient } from "../clientMarketData";
 import { getAllProducts, searchProducts } from "../portfolio";
 
 const product = (id: number, set: [string, string, string], type: [string, string], variant: string | null = null) => ({
@@ -66,6 +67,12 @@ it("reaches products past the first 1000", async () => {
   catalog = [...filler, product(1001, SPARKS, BOX)];
   expect(await ids("surging")).toEqual([1001]);
   expect(await getAllProducts()).toHaveLength(1001);
+});
+
+it("still lists products, without a price, when current prices cannot be loaded", async () => {
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  (fetchMarketProductsClient as jest.Mock).mockRejectedValueOnce(new Error("statement timeout"));
+  expect(await searchProducts("dri")).toEqual([expect.objectContaining({ id: 4, usd_price: null })]);
 });
 
 it("rejects when the query fails, instead of answering that nothing matches", async () => {

@@ -28,6 +28,7 @@ import {
 } from "./priceFreshness";
 import { fetchPortfolioHistory, PortfolioApiError } from "./portfolioApi";
 import { logCaughtError, logSupabaseError } from "./logger";
+import { rankBySearch } from "./productSearch";
 import type {
   HoldingWithProduct,
   PortfolioSummary,
@@ -461,17 +462,14 @@ export async function getPortfolioHistory(
 // Product Search
 // ============================================
 
-/**
- * Escape Postgres LIKE/ILIKE special characters so user-supplied
- * input cannot be used to enumerate via wildcards (e.g. "%" matching
- * everything when a single character was intended).
- */
-function escapeLike(input: string): string {
-  return input.replace(/[%_\\]/g, "\\$&");
-}
-
 type CatalogRow = ProductSearchResult & {
-  sets: { name: string; code: string; release_date: string | null } | null;
+  sets: {
+    name: string;
+    code: string;
+    release_date: string | null;
+    era_number?: string | null;
+    generations?: { name: string } | null;
+  } | null;
 };
 
 const CATALOG_PAGE_SIZE = 1000; // PostgREST returns no more rows than this
@@ -485,7 +483,7 @@ async function fetchCatalog(): Promise<CatalogRow[]> {
       .from("products")
       .select(`
         id, usd_price, image_url, variant,
-        sets ( name, code, release_date ),
+        sets ( name, code, release_date, era_number, generations ( name ) ),
         product_types ( name, label )
       `)
       .order("id", { ascending: true })
@@ -500,84 +498,17 @@ async function fetchCatalog(): Promise<CatalogRow[]> {
 
 const SEARCH_RESULTS_MAX = 50;
 
-/** Lower case and without accents, so "pokemon" finds "Pokémon". */
-function foldText(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
 /**
- * Search products for adding to portfolio, newest sets first. Every word must
- * occur in the set's name or code, the product type or the variant: most
- * products have no variant, so that column alone finds few of them.
+ * Search products for adding to portfolio, best match first (./productSearch).
  *
  * Rejects when the search fails: an empty list would tell the visitor that the
  * product is not tracked.
  */
 export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
-  const words = foldText(query ?? "").split(/\s+/).filter(Boolean);
-  if (words.join(" ").length < 2) return [];
-
+  if (query.trim().length < 2) return [];
   const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
-  const matches = catalog
-    .filter((product) => {
-      const text = foldText(
-        [
-          product.sets?.name,
-          product.sets?.code,
-          product.product_types?.label,
-          product.product_types?.name,
-          product.variant,
-        ].join(" ")
-      );
-      return words.every((word) => text.includes(word));
-    })
-    .sort((a, b) =>
-      (b.sets?.release_date ?? "").localeCompare(a.sets?.release_date ?? "")
-    )
-    .slice(0, SEARCH_RESULTS_MAX);
+  const matches = rankBySearch(catalog, query).slice(0, SEARCH_RESULTS_MAX);
   return await applyFreshPricesToSearchResults(matches, productsById);
-}
-
-/**
- * Search products by set name
- */
-export async function searchProductsBySet(setName: string): Promise<ProductSearchResult[]> {
-  const supabase = await getSupabaseOrNull("sets_search_failed");
-  if (!supabase) return [];
-
-  // First, find sets matching the name
-  const { data: setsData, error: setsError } = await supabase
-    .from("sets")
-    .select("id")
-    .ilike("name", `%${escapeLike(setName)}%`);
-
-  if (setsError || !setsData || setsData.length === 0) {
-    if (setsError) logSupabaseError("sets_search_failed", setsError);
-    return [];
-  }
-
-  const setIds = setsData.map((s) => s.id);
-
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("products")
-      .select(`
-        id, usd_price, image_url, variant,
-        sets ( name, code ),
-        product_types ( name, label )
-      `)
-      .in("set_id", setIds)
-      .limit(50),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    logSupabaseError("products_by_set_search_failed", error);
-    return [];
-  }
-
-  const products = (data || []) as unknown as ProductSearchResult[];
-  return await applyFreshPricesToSearchResults(products, productsById);
 }
 
 /**
