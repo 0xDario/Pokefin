@@ -154,13 +154,14 @@ export default function Header() {
                   aria-controls={dropdownOpen ? "user-menu" : undefined}
                   className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2 rounded-full px-1.5 py-1.5"
                 >
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold shadow-sm">
+                  <div className="w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold shadow-sm">
                     {displayName.charAt(0).toUpperCase()}
                   </div>
-                  <span>{displayName}</span>
+                  {/* The whole name is in the menu. */}
+                  <span className="max-w-28 truncate lg:max-w-48 xl:max-w-80">{displayName}</span>
                   <svg
                     aria-hidden="true"
-                    className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                    className={`w-4 h-4 shrink-0 text-slate-400 transition-transform duration-200 ${
                       dropdownOpen ? "rotate-180" : ""
                     }`}
                     fill="none"
@@ -173,9 +174,9 @@ export default function Header() {
 
                 {dropdownOpen && (
                   <div id="user-menu" className="absolute right-0 mt-2 w-60 bg-white rounded-xl shadow-lg ring-1 ring-slate-200 py-1 z-50">
-                    <div className="px-4 py-3 border-b border-slate-100">
+                    <div className="px-4 py-3 border-b border-slate-100 break-words">
                       <p className="text-sm font-semibold text-slate-900">{displayName}</p>
-                      <p className="text-xs text-slate-500 truncate mt-0.5">{user.email}</p>
+                      <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
                     </div>
                     <div className="py-1">
                       <Link

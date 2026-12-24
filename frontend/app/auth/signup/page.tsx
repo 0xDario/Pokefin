@@ -15,14 +15,15 @@ import {
 } from "../../lib/validation";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import ResendConfirmation from "../ResendConfirmation";
-import { FormCard, FormError, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
+import FormError from "../FormError";
+import { FormCard, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
 
 export default function SignUpPage() {
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string } | null>(null);
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
@@ -38,28 +39,30 @@ export default function SignUpPage() {
     e.preventDefault();
     setError(null);
 
-    if (!USERNAME_RE.test(username)) {
-      setError(USERNAME_FORMAT_MESSAGE);
+    // Phone keyboards add a space after a word they complete.
+    const name = username.trim();
+    if (!USERNAME_RE.test(name)) {
+      setError({ message: USERNAME_FORMAT_MESSAGE });
       return;
     }
 
     if (password !== confirmPassword) {
-      setError("Passwords do not match");
+      setError({ message: "Passwords do not match" });
       return;
     }
 
     const problem = passwordProblem(password);
     if (problem) {
-      setError(problem);
+      setError({ message: problem });
       return;
     }
 
     setLoading(true);
 
-    const { error } = await signUp(email, password, username, captchaToken);
+    const { error } = await signUp(email, password, name, captchaToken);
 
     if (error) {
-      setError(error.message);
+      setError(error);
       setLoading(false);
       captcha.current?.reset();
     } else {
@@ -98,8 +101,6 @@ export default function SignUpPage() {
 
   return (
     <FormCard title="Create your account" intro="Start tracking your Pokémon sealed collection.">
-      <FormError message={error} />
-
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="username" className={labelClass}>Username</label>
@@ -166,6 +167,8 @@ export default function SignUpPage() {
         </div>
 
         <CaptchaCheck ref={captcha} onToken={setCaptchaToken} />
+
+        <FormError error={error} />
 
         <button type="submit" disabled={loading || !captchaToken} className={submitClass}>
           {loading ? "Creating account…" : "Create Account"}

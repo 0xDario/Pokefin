@@ -7,7 +7,8 @@ import SessionUnavailable from "../../components/SessionUnavailable";
 import { useAuth } from "../../context/AuthContext";
 import type { LinkFailure } from "../../lib/linkFailure";
 import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../../lib/validation";
-import { FormCard, FormError, LoadingCard, ResultCard, actionClass, fieldClass, labelClass, submitClass } from "../authUi";
+import FormError from "../FormError";
+import { FormCard, LoadingCard, ResultCard, actionClass, fieldClass, labelClass, submitClass } from "../authUi";
 
 const LINK_FAILED: Record<LinkFailure | "spent", { title: string; text: string }> = {
   invalid: {
@@ -57,7 +58,7 @@ export default function ResetPasswordForm({
   const { user, loading: authLoading, sessionStatus, refreshSession, updatePassword } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string } | null>(null);
   const [outcome, setOutcome] = useState<"saved" | "spent" | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
@@ -74,13 +75,13 @@ export default function ResetPasswordForm({
     setError(null);
 
     if (password !== confirmPassword) {
-      setError("Passwords do not match");
+      setError({ message: "Passwords do not match" });
       return;
     }
 
     const problem = passwordProblem(password);
     if (problem) {
-      setError(problem);
+      setError({ message: problem });
       return;
     }
 
@@ -88,7 +89,7 @@ export default function ResetPasswordForm({
     const { error } = await updatePassword(password);
     setLoading(false);
     if (error && error.code !== "currentPasswordRequired") {
-      setError(error.message);
+      setError(error);
       return;
     }
     finishedFor = recoveryUserId;
@@ -122,8 +123,6 @@ export default function ResetPasswordForm({
       <p className="-mt-4 mb-6 text-center text-sm text-slate-500">
         For <strong className="text-slate-900 break-words">{user.email}</strong>
       </p>
-      <FormError message={error} />
-
       <form onSubmit={handleSubmit} className="space-y-4">
         <input
           type="email"
@@ -164,6 +163,8 @@ export default function ResetPasswordForm({
             placeholder="••••••••"
           />
         </div>
+
+        <FormError error={error} />
 
         <button type="submit" disabled={loading} className={submitClass}>
           {loading ? "Updating…" : "Update Password"}

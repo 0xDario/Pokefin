@@ -27,6 +27,8 @@ export const DELETED_MAX_AGE_SECONDS = 10 * 60;
 // "-code-verifier" cookies: email links that are still unopened need those.
 const SESSION_COOKIE_RE = /^sb-.+-auth-token(?:\.\d+)?$/;
 
+export const isSessionCookie = (name: string) => SESSION_COOKIE_RE.test(name);
+
 type CookieStore = {
   getAll: () => Array<{ name: string }>;
   set: (name: string, value: string, options: ReturnType<typeof hardenCookieOptions>) => unknown;
@@ -40,7 +42,7 @@ type CookieStore = {
 export function expireSessionCookies(store: CookieStore, before: Array<{ name: string }> = []) {
   const names = new Set([...before, ...store.getAll()].map(({ name }) => name));
   for (const name of names) {
-    if (SESSION_COOKIE_RE.test(name) || name === RECOVERY_COOKIE) {
+    if (isSessionCookie(name) || name === RECOVERY_COOKIE) {
       store.set(name, "", { ...hardenCookieOptions(), maxAge: 0 });
     }
   }

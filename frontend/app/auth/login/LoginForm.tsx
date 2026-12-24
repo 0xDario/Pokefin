@@ -3,14 +3,15 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useAuth } from "../../context/AuthContext";
+import { UNKNOWN_RETRY_DELAYS_MS, useAuth } from "../../context/AuthContext";
 import { readLinkFailure, type LinkFailure } from "../../lib/linkFailure";
 import { safeReturnToPath } from "../../lib/redirects";
+import { SESSION_NOTICES } from "../../lib/sessionNotice";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import ResendConfirmation from "../ResendConfirmation";
+import FormError from "../FormError";
 import {
   FormCard,
-  FormError,
   ResultCard,
   actionClass,
   fieldClass,
@@ -52,12 +53,20 @@ const LINK_FAILED_SIGNED_IN: Record<LinkFailure, string> = {
   unavailable: "We couldn't open that link just now. You are still signed in.",
 };
 
-/** What became of the email link that led here (see app/lib/authLinks.ts). */
-function EmailLinkNotice() {
+/** Why the visitor is here: an email link (see app/lib/authLinks.ts), or a session that ended. */
+function ArrivalNotice() {
+  const { sessionNotice } = useAuth();
   const searchParams = useSearchParams();
-  const confirmed = searchParams.get("notice") === "confirmed";
+  const notice = searchParams.get("notice");
+  const confirmed = notice === "confirmed";
+  const ended = sessionNotice ?? (notice === "session_ended" ? notice : null);
   const failure = readLinkFailure(searchParams.get("error"));
-  if (!confirmed && !failure) return null;
+  const text = failure
+    ? LINK_FAILED[failure]
+    : confirmed
+      ? "Your email address is confirmed. Sign in below."
+      : ended && SESSION_NOTICES[ended];
+  if (!text) return null;
   return (
     <div
       role="status"
@@ -67,7 +76,7 @@ function EmailLinkNotice() {
           : "bg-amber-50 border-amber-200 text-amber-800"
       }`}
     >
-      {failure ? LINK_FAILED[failure] : "Your email address is confirmed. Sign in below."}
+      {text}
     </div>
   );
 }
@@ -82,9 +91,29 @@ function SkipWhenSignedIn({
   busy: boolean;
   onLinkOutcome: (outcome: LinkOutcome) => void;
 }) {
-  const { sessionStatus } = useAuth();
+  const { sessionStatus, refreshSession } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
+  // A page that needs a session may have sent the visitor here because the
+  // session has ended, which this tab has yet to notice: ask before going back,
+  // and keep asking until there is an answer.
+  const [isUnsure, setIsUnsure] = useState(sessionStatus === "authenticated");
+  useEffect(() => {
+    if (!isUnsure) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let isGone = false;
+    const ask = async (attempt: number) => {
+      const answered = await refreshSession();
+      if (isGone) return;
+      if (answered) setIsUnsure(false);
+      else timer = setTimeout(ask, UNKNOWN_RETRY_DELAYS_MS.at(attempt) ?? UNKNOWN_RETRY_DELAYS_MS.at(-1), attempt + 1);
+    };
+    void ask(0);
+    return () => {
+      isGone = true;
+      clearTimeout(timer);
+    };
+  }, [isUnsure, refreshSession]);
   const target = safeReturnToPath(searchParams.get("next"));
   const failure = readLinkFailure(searchParams.get("error"));
   const confirmed = searchParams.get("notice") === "confirmed";
@@ -93,7 +122,7 @@ function SkipWhenSignedIn({
     : confirmed
       ? "Your email address is confirmed, and you are signed in."
       : null;
-  const skip = sessionStatus === "authenticated" && !busy;
+  const skip = sessionStatus === "authenticated" && !busy && !isUnsure;
   useEffect(() => {
     if (!skip) return;
     if (text) onLinkOutcome({ text, target });
@@ -105,7 +134,7 @@ function SkipWhenSignedIn({
 export default function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string } | null>(null);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
@@ -127,7 +156,7 @@ export default function LoginForm() {
     const { error } = await signIn(email, password, captchaToken);
 
     if (error) {
-      setError(error.message);
+      setError(error);
       if (error.code === "emailNotConfirmed") setUnconfirmedEmail(email);
       setLoading(false);
       captcha.current?.reset();
@@ -154,20 +183,9 @@ export default function LoginForm() {
   return (
     <FormCard title="Welcome back" intro="Sign in to your Pokéfin account.">
       <Suspense fallback={null}>
-        <EmailLinkNotice />
+        <ArrivalNotice />
         <SkipWhenSignedIn busy={loading} onLinkOutcome={setLinkOutcome} />
       </Suspense>
-
-      <FormError message={error} />
-      {unconfirmedEmail && (
-        <div className="mb-4 text-slate-600">
-          <ResendConfirmation
-            key={unconfirmedEmail}
-            email={unconfirmedEmail}
-            label="Send me a new confirmation link"
-          />
-        </div>
-      )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <Suspense fallback={null}>
@@ -204,6 +222,17 @@ export default function LoginForm() {
         </div>
 
         <CaptchaCheck ref={captcha} onToken={setCaptchaToken} />
+
+        <FormError error={error} />
+        {unconfirmedEmail && (
+          <div className="text-slate-600">
+            <ResendConfirmation
+              key={unconfirmedEmail}
+              email={unconfirmedEmail}
+              label="Send me a new confirmation link"
+            />
+          </div>
+        )}
 
         <button type="submit" disabled={loading || !captchaToken} className={submitClass}>
           {loading ? "Signing in…" : "Sign In"}

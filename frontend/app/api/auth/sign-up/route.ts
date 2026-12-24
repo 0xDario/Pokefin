@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
 
   const email = typeof body.email === "string" ? body.email.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
-  const username = typeof body.username === "string" ? body.username : "";
+  const username = typeof body.username === "string" ? body.username.trim() : "";
   const captchaToken =
     typeof body.captchaToken === "string" ? body.captchaToken : "";
 
