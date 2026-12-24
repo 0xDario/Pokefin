@@ -159,9 +159,8 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
-- **Migration 0026_box_recipes_sharing_and_currency: pending apply** (WP06).
-  Apply it before deploying WP06: the routes select the new `currency`
-  column. It shares its number with 0026_sets_era_number.sql, which is
+- **Migration 0026_box_recipes_sharing_and_currency: applied to production
+  2026-12-24** (WP06), ahead of the code that needs it. It shares its number with 0026_sets_era_number.sql, which is
   already applied; the two are independent. Input for WP21's baseline: the
   `currency` column, three CHECK constraints and the share code trigger.
 - **Migrations 0008–0014 applied** (2026-05-27, via Supabase MCP).
