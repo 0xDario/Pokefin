@@ -23,7 +23,7 @@ export interface SearchableProduct {
 
 // What collectors call a product type besides its label, most wanted first.
 // The order also breaks ties between equally good matches.
-const TYPE_ALIASES: Record<string, string> = {
+export const TYPE_ALIASES: Record<string, string> = {
   booster_box: "bb display",
   etb: "etb",
   pokemon_center_etb: "etb pc pcetb",
@@ -45,7 +45,7 @@ type Entry = { words: string[]; code: string; era: string };
 const entries = new WeakMap<SearchableProduct, Entry>();
 
 /** Lower-case words without accents or punctuation; keeps the dot in "3.5". */
-function toWords(text: string): string[] {
+export function toWords(text: string): string[] {
   return text
     .normalize("NFD")
     .replace(/[\u0300-\u036f'’]/g, "")
@@ -79,7 +79,8 @@ function entryFor(product: SearchableProduct): Entry {
   return entry;
 }
 
-function toTokens(query: string): string[] {
+/** The words of a query or a product title, with "sv 3.5" joined into one era number. */
+export function toTokens(query: string): string[] {
   return toWords(
     query
       .toLowerCase()

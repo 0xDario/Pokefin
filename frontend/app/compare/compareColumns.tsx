@@ -2,7 +2,8 @@ import type { Currency } from "../lib/currency";
 import { formatDateOnly, formatMoney } from "../lib/format";
 import type { SortValue } from "../lib/sorting";
 import type { SortableColumn } from "../components/SortableTable/SortableTable";
-import { getPriceStatus, type ComparisonRow, type PriceStatus } from "./compareMath";
+import IntentLink from "../components/IntentLink";
+import { getPriceStatus, type ComparisonRow, type MatchedBy, type PriceStatus, type RowStatus } from "./compareMath";
 
 // Page convention: missing values render as an em dash character.
 const MISSING = "\u2014";
@@ -13,10 +14,14 @@ export type FormatCad = (cad: number | null, signed?: boolean) => string;
 // Shopify prices, costs and every derived figure of a row are CAD; only
 // marketPriceUsd is USD. Without a rate CAD amounts stay in CAD.
 export function createFormatCad(currency: Currency, exchangeRate: number | null): FormatCad {
-  return (cad, signed = false) =>
-    currency === "USD" && exchangeRate !== null
-      ? formatMoney(cad === null ? null : cad / exchangeRate, "USD", { signed, missing: MISSING })
-      : formatMoney(cad, "CAD", { signed, missing: MISSING });
+  return (cad, signed = false) => {
+    const inUsd = currency === "USD" && exchangeRate !== null;
+    const value = inUsd && cad !== null ? cad / exchangeRate : cad;
+    const print = (withSign: boolean) =>
+      formatMoney(value, inUsd ? "USD" : "CAD", { signed: withSign, missing: MISSING });
+    // A gap under half a cent is no gap: "C$0.00", not "+C$0.00".
+    return print(signed && /[1-9]/.test(print(false)));
+  };
 }
 
 const formatMarketUsd = (row: ComparisonRow) =>
@@ -24,7 +29,8 @@ const formatMarketUsd = (row: ComparisonRow) =>
 
 export function formatPercent(value: number | null): string {
   if (value === null || Number.isNaN(value)) return MISSING;
-  return `${value.toFixed(1)}%`;
+  const digits = value.toFixed(1);
+  return `${digits === "-0.0" ? "0.0" : digits}%`;
 }
 
 export type CompareSortKey =
@@ -56,17 +62,33 @@ export type MarketMarginSortKey =
   | "marketProfitPerDay"
   | "marketMargin";
 
-type AnySortKey = CompareSortKey | ShopifyMarginSortKey | MarketMarginSortKey;
+export type NotComparedSortKey = "line" | "sku" | "title" | "shopifyPrice" | "reason";
+
+type AnySortKey = CompareSortKey | ShopifyMarginSortKey | MarketMarginSortKey | NotComparedSortKey;
 type Column<K extends AnySortKey> = SortableColumn<ComparisonRow, K>;
 
-/** Every sort key is a number, string or null field of ComparisonRow. */
+/** Called with the row whose product the seller wants to change. */
+export type ChooseProduct = (row: ComparisonRow) => void;
+
+// What the seller can act on comes first.
+const STATUS_ORDER: Record<RowStatus, number> = {
+  check: 0,
+  noStorePrice: 1,
+  noMarketPrice: 2,
+  leftOut: 3,
+  unmatched: 4,
+  compared: 5,
+};
+
+/** Every other sort key is a number, string or null field of ComparisonRow. */
 export function comparisonSortValue(row: ComparisonRow, key: AnySortKey): SortValue {
+  if (key === "reason") return `${STATUS_ORDER[row.status]} ${row.reason}`;
   const value = row[key];
   return typeof value === "number" || typeof value === "string" ? value : null;
 }
 
 export function comparisonRowKey(row: ComparisonRow): string {
-  return row.sku;
+  return String(row.line);
 }
 
 // Case- and accent-insensitive, as the page always sorted titles and skus.
@@ -89,18 +111,47 @@ function skuColumn<K extends AnySortKey>(): Column<K> {
     sortKey: "sku" as K,
     widthClassName: "w-28",
     cellClassName: "px-3 py-3 font-medium text-slate-900 break-all",
-    cell: (row) => row.sku,
+    cell: (row) => row.sku || MISSING,
   };
 }
 
-function titleColumn<K extends AnySortKey>(): Column<K> {
+const MATCHED_BY: Record<MatchedBy, string> = {
+  SKU: "matched by SKU",
+  title: "matched by title",
+  you: "chosen by you",
+};
+
+const TEXT_BUTTON =
+  "font-semibold text-[var(--pf-pokeblue)] underline underline-offset-2 hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
+
+/** The shop's title and, under it, the product it was matched to and how. */
+function titleColumn<K extends AnySortKey>(onChoose: ChooseProduct): Column<K> {
   return {
     id: "title",
     label: "Title",
     sortKey: "title" as K,
     cellClassName: "px-3 py-3 text-slate-600 break-words",
-    cell: (row) => row.title,
-    cellTitle: (row) => row.title,
+    cell: (row) => (
+      <>
+        <span className="text-slate-900">{row.title}</span>
+        {row.product && row.matchedBy && row.status !== "check" && (
+          <span className="mt-1 block text-xs text-slate-600">
+            <IntentLink href={`/product/${row.product.id}`} className="underline underline-offset-2 hover:no-underline">
+              {row.productName}
+            </IntentLink>
+            , {MATCHED_BY[row.matchedBy]}.{" "}
+            <button
+              type="button"
+              onClick={() => onChoose(row)}
+              aria-label={`Change the product for ${row.title}`}
+              className={TEXT_BUTTON}
+            >
+              Change
+            </button>
+          </span>
+        )}
+      </>
+    ),
   };
 }
 
@@ -130,19 +181,21 @@ const RIGHT_MUTED = "px-3 py-3 text-right text-slate-500";
 const RIGHT_STRONG = "px-3 py-3 text-right font-semibold text-slate-900";
 
 // The title column takes what the others leave. The minWidthClassName values in
-// CompareDashboard.tsx are the sum of these widths plus 10rem for the title.
+// CompareDashboard.tsx are the sum of these widths plus 14rem for the title.
 export function buildCompareColumns({
   formatCad,
   showUsd,
   thresholdPct,
+  onChoose,
 }: {
   formatCad: FormatCad;
   showUsd: boolean;
   thresholdPct: number;
+  onChoose: ChooseProduct;
 }): Column<CompareSortKey>[] {
   const columns: Column<CompareSortKey>[] = [
     skuColumn(),
-    titleColumn(),
+    titleColumn(onChoose),
     moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
     moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
   ];
@@ -186,12 +239,14 @@ export function buildCompareColumns({
 
 export function buildShopifyMarginColumns({
   formatCad,
+  onChoose,
 }: {
   formatCad: FormatCad;
+  onChoose: ChooseProduct;
 }): Column<ShopifyMarginSortKey>[] {
   return [
     skuColumn(),
-    titleColumn(),
+    titleColumn(onChoose),
     moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
     moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
     moneyColumn("shopifyProfit", "Profit", RIGHT_STRONG, (row) =>
@@ -213,13 +268,15 @@ export function buildShopifyMarginColumns({
 export function buildMarketMarginColumns({
   formatCad,
   showUsd,
+  onChoose,
 }: {
   formatCad: FormatCad;
   showUsd: boolean;
+  onChoose: ChooseProduct;
 }): Column<MarketMarginSortKey>[] {
   const columns: Column<MarketMarginSortKey>[] = [
     skuColumn(),
-    titleColumn(),
+    titleColumn(onChoose),
     {
       id: "releaseDateMs",
       label: "Release Date",
@@ -256,4 +313,89 @@ export function buildMarketMarginColumns({
     }
   );
   return columns;
+}
+
+const ACTION_BUTTON =
+  "rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
+
+const STATUS_LABELS: Record<RowStatus, string> = {
+  compared: "Compared",
+  check: "Needs your check",
+  noMarketPrice: "No market price",
+  noStorePrice: "No store price",
+  leftOut: "Left out",
+  unmatched: "Not matched",
+};
+
+// The other rows wait for a price, not for a product.
+const CAN_CHOOSE: readonly RowStatus[] = ["check", "leftOut", "unmatched"];
+
+/** The rows missing from the comparison, why, and what the seller can do about it. */
+export function buildNotComparedColumns({
+  formatCad,
+  onChoose,
+  onAccept,
+}: {
+  formatCad: FormatCad;
+  onChoose: ChooseProduct;
+  /** The seller agrees with the suggestion. */
+  onAccept: ChooseProduct;
+}): Column<NotComparedSortKey>[] {
+  const title = titleColumn<NotComparedSortKey>(onChoose);
+  return [
+    {
+      id: "line",
+      label: "Row",
+      sortKey: "line",
+      widthClassName: "w-20",
+      cellClassName: "px-3 py-3 text-slate-600",
+      cell: (row) => row.line,
+    },
+    {
+      ...title,
+      // The reason and the buttons sit under the title: on a phone a column of
+      // their own would be out of sight.
+      cell: (row) => (
+        <>
+          {title.cell(row)}
+          <span className="mt-1 block text-xs">{row.reason}</span>
+          {row.status === "check" && row.product && (
+            <span className="mt-1 block font-semibold text-slate-900">Is it {row.productName}?</span>
+          )}
+          {CAN_CHOOSE.includes(row.status) && (
+            <span className="mt-2 flex flex-wrap gap-2">
+              {row.status === "check" && row.product && (
+                <button
+                  type="button"
+                  onClick={() => onAccept(row)}
+                  aria-label={`Yes, compare it: ${row.title} is ${row.productName}`}
+                  className={ACTION_BUTTON}
+                >
+                  Yes, compare it
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onChoose(row)}
+                aria-label={`Choose product for ${row.title}`}
+                className={ACTION_BUTTON}
+              >
+                Choose product
+              </button>
+            </span>
+          )}
+        </>
+      ),
+    },
+    skuColumn(),
+    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
+    {
+      id: "reason",
+      label: "Status",
+      sortKey: "reason",
+      widthClassName: "w-40",
+      cellClassName: "px-3 py-3 text-slate-600",
+      cell: (row) => STATUS_LABELS[row.status],
+    },
+  ];
 }
