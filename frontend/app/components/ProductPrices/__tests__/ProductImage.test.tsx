@@ -12,6 +12,15 @@ describe("ProductImage in the browser (review F069)", () => {
     expect(screen.getByAltText("Hero")).toHaveClass("opacity-100");
   });
 
+  it("priority: visible on a grey shape while it downloads, which goes once it has loaded", async () => {
+    render(<ProductImage imageUrl={SRC} productName="Hero" priority />);
+    const hero = screen.getByAltText("Hero");
+    expect(hero).toHaveClass("opacity-100", "from-slate-200");
+    fireEvent.load(hero);
+    await waitFor(() => expect(hero).not.toHaveClass("from-slate-200"));
+    expect(hero).toHaveClass("opacity-100");
+  });
+
   it("default: hidden behind the pulse until onLoad, then visible", async () => {
     render(<ProductImage imageUrl={SRC} productName="Card" />);
     expect(screen.getByText("Loading...")).toBeInTheDocument();

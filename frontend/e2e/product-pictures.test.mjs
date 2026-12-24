@@ -50,6 +50,42 @@ test("a product's picture shows before any JavaScript runs", async () => {
   assert.equal(asked.filter((name) => name === "1.png").length, 1, "preloaded and shown with one download");
 });
 
+test("while a product's picture downloads, a grey shape holds its place", async () => {
+  const page = await app.newPage();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(`${IMAGES}/**`, async (route) => {
+    await held;
+    await route.fulfill({ contentType: "image/png", body: PNG });
+  });
+  await page.goto("/product/1", { waitUntil: "domcontentloaded" });
+  const picture = page.getByAltText("Destined Rivals Booster Box", { exact: true });
+  const look = () => picture.evaluate((e) => {
+    const { opacity, backgroundImage } = getComputedStyle(e);
+    const { width, height } = e.getBoundingClientRect();
+    return { opacity, grey: backgroundImage !== "none", big: width > 150 && height > 150, loaded: e.naturalWidth > 0 };
+  });
+  assert.deepEqual(await look(), { opacity: "1", grey: true, big: true, loaded: false });
+
+  release();
+  await page.waitForFunction((e) => e.naturalWidth > 0 && getComputedStyle(e).backgroundImage === "none", await picture.elementHandle());
+  assert.equal((await look()).opacity, "1");
+});
+
+test("the grey shape doesn't show around a tall picture that arrives before the JavaScript", async () => {
+  const page = await app.newPage({ javaScriptEnabled: false });
+  await page.route(`${IMAGES}/**`, (route) => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="743" height="1000"><rect width="100%" height="100%" fill="white"/></svg>',
+  }));
+  await page.goto("/product/1", { waitUntil: "networkidle" });
+  const picture = page.getByAltText("Destined Rivals Booster Box", { exact: true });
+  assert.equal(await picture.evaluate((e) => e.naturalWidth), 743);
+  const shown = await picture.screenshot();
+  await picture.evaluate((e) => { e.style.background = "none"; });
+  assert.ok(shown.equals(await picture.screenshot()), "grey shows beside the picture");
+});
+
 test("the other products of the set use small pictures, or the original when there is no small one", async () => {
   const page = await app.newPage();
   const asked = await servePictures(page, ["3_thumb.webp"]);

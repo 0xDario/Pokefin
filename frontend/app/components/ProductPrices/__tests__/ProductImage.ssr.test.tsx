@@ -23,6 +23,8 @@ describe("ProductImage server markup (review F069)", () => {
     expect(img).toContain("opacity-100");
     expect(img).not.toContain("opacity-0");
     expect(html).not.toContain("Loading...");
+    // Grey until its bytes arrive, so the box isn't blank on a slow connection.
+    expect(img).toContain("from-slate-200");
   });
 
   it("default: lazy, hidden behind the pulse until onLoad, not preloaded", () => {
