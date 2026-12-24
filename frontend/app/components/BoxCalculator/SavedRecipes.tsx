@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { formatInteger, formatMoney } from "../../lib/format";
 import type { BoxRecipe } from "./types";
 
@@ -37,6 +37,18 @@ export default function SavedRecipes({
 }: SavedRecipesProps) {
   const [open, setOpen] = useState(false);
   const total = recipes.length + remaining;
+  const listRef = useRef<HTMLUListElement>(null);
+
+  // "Load more" goes away with the last page. The first recipe that it brought
+  // then takes its focus.
+  const lengthBefore = useRef<number | null>(null);
+  useEffect(() => {
+    const before = lengthBefore.current;
+    if (before === null || recipes.length <= before) return;
+    lengthBefore.current = null;
+    if (document.activeElement !== document.body) return;
+    listRef.current?.children[before]?.querySelector("button")?.focus({ preventScroll: true });
+  }, [recipes.length]);
 
   return (
     <div ref={focusRef} tabIndex={-1} role="group" aria-label="Saved recipes" className="min-h-10 text-sm outline-none sm:min-h-5">
@@ -44,7 +56,15 @@ export default function SavedRecipes({
       {failed && (
         <p role="alert" className="text-rose-600">
           Could not load your saved recipes.{" "}
-          <button type="button" onClick={onRetry} className="underline">
+          <button
+            type="button"
+            onClick={() => {
+              onRetry();
+              // This button goes away with the error.
+              focusRef.current?.focus();
+            }}
+            className="underline"
+          >
             Try again
           </button>
         </p>
@@ -64,7 +84,7 @@ export default function SavedRecipes({
       )}
       {total > 0 && open && (
         <div className="mt-3 max-h-72 overflow-y-auto">
-          <ul className="space-y-2">
+          <ul ref={listRef} className="space-y-2">
             {recipes.map((recipe) => (
               <li
                 key={recipe.id}
@@ -111,7 +131,10 @@ export default function SavedRecipes({
               <button
                 type="button"
                 // Not disabled while it loads: that would drop the keyboard focus.
-                onClick={onLoadMore}
+                onClick={() => {
+                  lengthBefore.current = recipes.length;
+                  onLoadMore();
+                }}
                 aria-busy={loadingMore}
                 className="rounded-lg bg-slate-100 px-4 py-2 font-medium text-slate-700 transition-colors hover:bg-slate-200"
               >

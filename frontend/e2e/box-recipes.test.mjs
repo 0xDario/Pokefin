@@ -137,6 +137,10 @@ test("saving again after a lost answer keeps one recipe, with the last values", 
 
 const nameIs = (page, name) =>
   page.waitForFunction((expected) => document.querySelector('[placeholder="Recipe name…"]')?.value === expected, name);
+const retailIs = (page, value) =>
+  page.waitForFunction((v) => document.querySelectorAll('[placeholder="0.00"]')[1]?.value === v, value);
+const focusIsOn = (page, text) =>
+  page.waitForFunction((expected) => document.activeElement?.textContent === expected, text);
 const menuLink = (page, name) => page.getByRole("banner").getByRole("link", { name, exact: true });
 
 test("leaving or reloading before the answer to Save never makes a second recipe", async () => {
@@ -229,6 +233,27 @@ test("an unsaved recipe is not lost to typing early, to signing out or to anothe
   assert.equal(recipesOf(user.id), "Second tab|0|0|CAD|false");
 });
 
+test("signing out in one tab leaves no recipe on the screen of another", async () => {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+  await addPacks(page);
+  await nameField(page).fill("Secret stash");
+  await page.getByLabel(/^Retail/).fill("50");
+  const other = await page.context().newPage();
+  await other.goto("/");
+  await other.getByRole("button", { name: new RegExp(user.username) }).first().click();
+  await other.getByRole("button", { name: "Sign Out" }).or(other.getByRole("menuitem", { name: "Sign Out" })).first().click();
+  await visible(page.getByRole("link", { name: "Sign in to save" }));
+  await nameIs(page, "My Collection Box");
+  await retailIs(page, "");
+  assert.equal(await page.getByRole("button", { name: /^Remove / }).count(), 0);
+  // It waits for its owner.
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await page.goto("/box-calculator");
+  await nameIs(page, "Secret stash");
+});
+
 test("a save that fails after New is reported, and the recipe is still there", async () => {
   const user = await app.createUser();
   const page = await signedIn(user);
@@ -280,8 +305,10 @@ test("unsaved work outlives a double click on New, and is offered when its owner
   // Discarding asks, and is for good.
   await button(page, "New").click();
   await page.getByLabel(/^Retail/).fill("5");
-  await button(page, "Discard Ten minutes of work").click();
-  await button(page, "Discard recipe").click();
+  await button(page, "Discard Ten minutes of work").press("Enter");
+  await button(page, "Discard recipe").press("Enter");
+  // The entry is gone; the keyboard goes on from New.
+  await focusIsOn(page, "New");
   await page.getByLabel(/^Retail/).fill("");
   await page.reload();
   await visible(button(page, "Save"));
@@ -307,21 +334,58 @@ test("a friend's recipe is kept on every way to an account, and changes to it st
     const tab = await page.context().newPage();
     await tab.goto("/box-calculator");
     await nameIs(tab, "Friend box");
+    await tab.close();
+
+    // They changed nothing, so the link shows what its owner has now.
+    app.stack.sql(`update public.box_recipes set retail_price = retail_price - 10 where user_id = '${user.id}'`);
+    const now = app.stack.sql(`select retail_price from public.box_recipes where user_id = '${user.id}'`);
+    await page.goBack();
+    await page.waitForURL(`**${link}`);
+    await retailIs(page, now);
+    assert.equal(await page.getByText(/last visit|We kept/).count(), 0);
   }
 
   const page = await app.newPage();
   await page.goto(link);
   await nameIs(page, "Friend box");
   await page.getByLabel(/^Retail/).fill("70");
-  const retailIs = (value) =>
-    page.waitForFunction((v) => document.querySelectorAll('[placeholder="0.00"]')[1]?.value === v, value);
   await menuLink(page, "Box Calculator").click();
   await page.waitForURL("**/box-calculator");
-  await retailIs("70");
+  await retailIs(page, "70");
   await page.goBack();
   await page.waitForURL(`**${link}`);
-  await retailIs("70");
+  await retailIs(page, "70");
   await visible(page.getByText(/We kept the recipe you were working on/));
+  // The owner's own is one press away, and so are the changes.
+  await button(page, "Open the shared recipe").press("Enter");
+  await retailIs(page, "55");
+  await button(page, "Bring them back").press("Enter");
+  await retailIs(page, "70");
+  await focusIsOn(page, "New");
+});
+
+test("changes kept here do not bring back a share link that was stopped on another device", async () => {
+  const { page, user } = await saveRecipe("Shared once");
+  await button(page, "Make shareable").press("Enter");
+  // The button that replaces it has the focus.
+  await focusIsOn(page, "Copy share link");
+  await page.getByLabel(/^Retail/).fill("70");
+  await visible(page.getByText(/Your share link shows the last saved version/));
+
+  const phone = await app.newPage();
+  await phone.signIn(user.email);
+  await phone.waitForURL("/");
+  await phone.goto("/box-calculator");
+  await button(phone, "Show saved recipes (1)").click();
+  await phone.getByRole("button", { name: /^Shared once/ }).click();
+  await button(phone, "Stop sharing").click();
+  await phone.getByRole("dialog").getByRole("button", { name: "Stop sharing" }).click();
+  await visible(button(phone, "Make shareable"));
+
+  await page.reload();
+  await retailIs(page, "70");
+  await visible(button(page, "Make shareable"));
+  assert.equal(await button(page, "Copy share link").count(), 0);
 });
 
 test("a shared link leaves the visitor's own recipe alone, and changes to it survive signing up", async () => {
@@ -413,6 +477,8 @@ test("every saved recipe can be reached and opened with the keyboard, also past 
   assert.ok(trash.x + trash.width <= 390, JSON.stringify(trash));
   await button(page, "Load more (10 left)").press("Enter");
   await visible(page.getByText("Bulk 110", { exact: true }));
+  // "Load more" is gone; the first recipe that it brought has the focus.
+  await page.waitForFunction(() => /^Bulk 10\d/.test(document.activeElement?.textContent ?? ""));
   const rows = page.getByRole("group", { name: "Saved recipes" }).getByRole("listitem");
   assert.equal(new Set(await rows.allInnerTexts()).size, 110);
   await page.getByRole("button", { name: /^Bulk 110/ }).press("Enter");

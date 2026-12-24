@@ -8,16 +8,17 @@ import { currencyWrapper } from "../../../lib/testing/currency";
 let mockSearch = new URLSearchParams();
 jest.mock("next/navigation", () => ({ useSearchParams: () => mockSearch }));
 
-const auth: { user: { id: string } | null; sessionStatus: string; signedOutHere: boolean; loading: boolean } = {
+const auth: { user: { id: string } | null; sessionStatus: string; sessionNotice: string | null; loading: boolean } = {
   user: null,
   sessionStatus: "unknown",
-  signedOutHere: false,
+  sessionNotice: null,
   loading: false,
 };
-const signedIn = (id: string | null, here = false) => {
+/** null: the session ended by itself, or `onPurpose`, in this tab or in another one. */
+const signedIn = (id: string | null, onPurpose = false) => {
   auth.user = id === null ? null : { id };
   auth.sessionStatus = id === null ? "anonymous" : "authenticated";
-  auth.signedOutHere = here;
+  auth.sessionNotice = id === null && !onPurpose ? "session_ended" : null;
 };
 const checkingSession = () => Object.assign(auth, { user: null, sessionStatus: "unknown" });
 jest.mock("../../../context/AuthContext", () => ({ useAuth: () => auth }));
@@ -353,6 +354,53 @@ describe("unsaved work stays when the visitor opens another recipe", () => {
   });
 });
 
+describe("discarding and reopening", () => {
+  it("does not claim that a recipe is only here when its save was not confirmed", async () => {
+    hook.saveRecipe.mockResolvedValue(failed);
+    await visit();
+    build("Lost one");
+    await click("Save");
+    await click("New");
+    expect(screen.queryByText(/were not saved/)).toBeNull();
+    expect(screen.getByText(/Your last save of .Lost one. was not confirmed/)).toBeInTheDocument();
+    type(retail(), "5");
+    await click("Discard Lost one");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/was not confirmed, so a copy may be in your account/);
+    expect(dialog).not.toHaveTextContent(/only in this browser/);
+    await click("Discard recipe");
+    expect(hook.reloadRecipes).toHaveBeenCalled();
+  });
+
+  it("leaves the focus on New", async () => {
+    await visit();
+    build("First");
+    screen.getByRole("button", { name: "New" }).focus();
+    await click("New");
+    screen.getByRole("button", { name: "Bring them back" }).focus();
+    await click("Bring them back");
+    expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
+    await click("New");
+    type(retail(), "5");
+    screen.getByRole("button", { name: "Discard First" }).focus();
+    await click("Discard First");
+    await click("Discard recipe");
+    expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
+  });
+
+  it("does not leave the name in a dialog when its owner signs out", async () => {
+    const page = await visit();
+    build("Secret stash");
+    await click("New");
+    type(retail(), "5");
+    await click("Discard Secret stash");
+    signedIn(null, true);
+    page.rerender(<BoxCalculator />);
+    await settle();
+    expect(screen.queryByText(/Secret stash/)).toBeNull();
+  });
+});
+
 describe("typing before the kept recipe is back", () => {
   it("offers the kept one, also while the visitor types on", async () => {
     const page = await visit();
@@ -509,11 +557,156 @@ describe("a shared recipe that a visitor changed before signing up", () => {
     signedIn("u1");
     await visit();
     expect(name()).toHaveValue("Theirs");
+    expect(screen.getByText(/as it was on your last visit/)).toBeInTheDocument();
+  });
+
+  describe("and that was not changed", () => {
+    const NEWER = { status: "found", recipe: { ...THEIRS.recipe, retailPrice: 99 } };
+    const lookAndSignIn = async () => {
+      signedIn(null);
+      const page = await visit(CODE);
+      fireEvent.click(screen.getByText("Sign in to save"));
+      page.unmount();
+    };
+
+    it.each([null, "u1"])("is the owner's current one at its link, for %p", async (id) => {
+      await lookAndSignIn();
+      hook.loadSharedRecipe.mockResolvedValue(NEWER);
+      signedIn(id);
+      const page = await visit(CODE);
+      expect(retail()).toHaveValue("99");
+      expect(screen.queryByText(/We kept/)).toBeNull();
+      page.unmount();
+      // The old copy is of no use any more.
+      await visit();
+      expect(name()).toHaveValue(EMPTY);
+    });
+
+    it("is still there when it is no longer shared, which the page says", async () => {
+      await lookAndSignIn();
+      hook.loadSharedRecipe.mockResolvedValue({ status: "missing" });
+      await visit(CODE);
+      expect(retail()).toHaveValue("150");
+      expect(screen.getByText(/as it was on your last visit/)).toBeInTheDocument();
+      expect(screen.getByText(/invalid or is no longer shared/)).toBeInTheDocument();
+    });
+
+    it("makes room for the current one when trying again works", async () => {
+      await lookAndSignIn();
+      hook.loadSharedRecipe.mockResolvedValueOnce({ status: "failed" }).mockResolvedValue(NEWER);
+      await visit(CODE);
+      expect(retail()).toHaveValue("150");
+      await click("Try again");
+      expect(retail()).toHaveValue("99");
+    });
+
+    it("counts as the visitor's work once it is changed or sent to be saved", async () => {
+      await lookAndSignIn();
+      signedIn("u1");
+      let page = await visit();
+      hook.saveRecipe.mockResolvedValue(failed);
+      await click("Save");
+      page.unmount();
+      page = await visit(CODE);
+      expect(screen.getByText(/Your last save was not confirmed/)).toBeInTheDocument();
+      type(retail(), "70");
+      page.unmount();
+      await visit(CODE);
+      expect(retail()).toHaveValue("70");
+    });
+  });
+
+  it("offers the current shared one next to the changes", async () => {
+    const page = await visit(CODE);
+    type(retail(), "70");
+    page.unmount();
+    hook.loadSharedRecipe.mockResolvedValue({
+      status: "found",
+      recipe: { ...THEIRS.recipe, retailPrice: 99 },
+    });
+    await visit(CODE);
+    expect(retail()).toHaveValue("70");
+    await click("Open the shared recipe");
+    expect(retail()).toHaveValue("99");
+    await click("Bring them back");
+    expect(retail()).toHaveValue("70");
+  });
+
+  it("says next to the changes that it is no longer shared", async () => {
+    const page = await visit(CODE);
+    type(retail(), "70");
+    page.unmount();
+    hook.loadSharedRecipe.mockResolvedValue({ status: "missing" });
+    await visit(CODE);
+    expect(retail()).toHaveValue("70");
+    expect(screen.getByText(/invalid or is no longer shared/)).toBeInTheDocument();
+  });
+
+  it("does not come back over a recipe that was saved before it arrived", async () => {
+    let resolve!: (answer: unknown) => void;
+    hook.loadSharedRecipe.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    hook.saveRecipe.mockResolvedValue({ ok: true, recipe: { ...SAVED, id: 9, name: "Quick" } });
+    await visit(CODE);
+    build("Quick");
+    await click("Save");
+    await act(async () => resolve(THEIRS));
+    expect(name()).toHaveValue("Quick");
+    expect(screen.queryByText(/shared recipe/)).toBeNull();
+  });
+});
+
+describe("the share link of kept changes", () => {
+  const SHARED = { ...SAVED, shareCode: "d".repeat(32), isPublic: true };
+  afterEach(() => Object.assign(hook, { savedRecipes: [SAVED], recipesLoading: false }));
+  const changeShared = async () => {
+    hook.savedRecipes = [SHARED];
+    const page = await visit();
+    fireEvent.click(screen.getByText(/Show saved recipes/));
+    await click(/^Saved box/);
+    type(retail(), "80");
+    return page;
+  };
+
+  it("is not offered after sharing was stopped on another device", async () => {
+    (await changeShared()).unmount();
+    hook.savedRecipes = [SAVED];
+    await visit();
+    expect(retail()).toHaveValue("80");
+    expect(screen.queryByRole("button", { name: "Copy share link" })).toBeNull();
+    expect(screen.queryByText(/Your share link shows/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Make shareable" })).toBeInTheDocument();
+  });
+
+  it("is not offered after sharing was stopped here meanwhile", async () => {
+    const page = await changeShared();
+    await click("New");
+    hook.savedRecipes = [SAVED];
+    page.rerender(<BoxCalculator />);
+    await click("Bring them back");
+    expect(retail()).toHaveValue("80");
+    expect(screen.queryByRole("button", { name: "Copy share link" })).toBeNull();
+  });
+
+  it("is not offered when the saved recipe is gone", async () => {
+    (await changeShared()).unmount();
+    hook.savedRecipes = [];
+    await visit();
+    expect(screen.queryByRole("button", { name: "Copy share link" })).toBeNull();
+  });
+
+  it("is the new one after it was shared again", async () => {
+    (await changeShared()).unmount();
+    hook.savedRecipes = [{ ...SHARED, shareCode: "f".repeat(32) }];
+    const writeText = jest.fn();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await visit();
+    await click("Copy share link");
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("f".repeat(32)));
   });
 });
 
 describe("an unsaved recipe waits for its owner", () => {
-  it("when they sign out here", async () => {
+  it("when they sign out, here or in another tab", async () => {
     const page = await visit();
     build("Unsaved find");
     signedIn(null, true);
@@ -643,6 +836,25 @@ it("does not count US dollars as Canadian ones", async () => {
   hook.saveRecipe.mockResolvedValue(failed);
   await click("Save");
   expect(hook.saveRecipe.mock.calls[0][0]).toMatchObject({ retailPrice: 50, currency: "USD" });
+});
+
+it.each([
+  [/^Promo/, "US$20", "Correct the promo value to see the result."],
+  [/^Retail/, "abc", "Correct the retail price to see the result."],
+])("gives no verdict while %p holds %p", async (field, text, hint) => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+  await settle();
+  build("Refused amount");
+  type(screen.getByLabelText(/^Promo/), "4");
+  type(retail(), "20");
+  expect(screen.getByText("Overpriced")).toBeInTheDocument();
+  type(screen.getByLabelText(field), text);
+  expect(screen.queryByText(/^(Good Deal|Fair Price|Overpriced)$/)).toBeNull();
+  expect(screen.getByText(hint)).toBeInTheDocument();
+  expect(screen.queryByText(/Enter the retail price to see/)).toBeNull();
+  type(screen.getByLabelText(field), "20");
+  expect(screen.getByText(/^(Good Deal|Fair Price|Overpriced)$/)).toBeInTheDocument();
+  expect(screen.queryByText(hint)).toBeNull();
 });
 
 it("does not save an amount that it cannot convert, and says why", async () => {

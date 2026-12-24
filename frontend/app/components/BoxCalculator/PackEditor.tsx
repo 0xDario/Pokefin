@@ -6,6 +6,7 @@ import { formatInteger, formatMoney } from "../../lib/format";
 import { QUANTITY_MAX, RECIPE_PACKS_MAX } from "../../lib/validation";
 import type { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useEarlyInput } from "./hooks/useEarlyInput";
+import { packAmounts } from "./nav";
 import { parseQuantity } from "./recipeForm";
 import type { NamedPack, PackEntry } from "./types";
 
@@ -41,7 +42,9 @@ export default function PackEditor({
   useEarlyInput(setRef, setSetId);
   useEarlyInput(quantityRef, setQuantity);
 
-  const priceText = (usd: number) => formatMoney(convertPrice(usd), currency);
+  /** What the breakdown below shows for them, too. */
+  const priceText = (usd: number, quantity = 1) =>
+    formatMoney(packAmounts(usd, quantity, convertPrice)?.total, currency);
 
   const add = (setId: string, quantity: string, alreadyAdded?: Map<number, number>) => {
     const set = sets.find((s) => String(s.id) === setId);
@@ -104,7 +107,15 @@ export default function PackEditor({
       {error && (
         <p role="alert" className="mb-4 text-sm text-rose-600">
           We could not load the booster pack prices.{" "}
-          <button type="button" onClick={reload} className="underline">
+          <button
+            type="button"
+            onClick={() => {
+              reload();
+              // This button goes away with the error.
+              headingRef.current?.focus();
+            }}
+            className="underline"
+          >
             Try again
           </button>
         </p>
@@ -228,7 +239,7 @@ export default function PackEditor({
                   </div>
                   <span className="shrink-0 text-sm font-semibold text-slate-900 ml-auto text-right sm:min-w-20">
                     {/* "--", not 0: the row already says that there is no price. */}
-                    {packPrice === null ? "--" : priceText(packPrice * pack.quantity)}
+                    {packPrice === null ? "--" : priceText(packPrice, pack.quantity)}
                   </span>
                   <button
                     type="button"

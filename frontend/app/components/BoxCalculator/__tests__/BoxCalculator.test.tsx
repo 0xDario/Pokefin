@@ -12,9 +12,8 @@ jest.mock("next/navigation", () => ({
 const auth: {
   user: { id: string } | null;
   sessionStatus: string;
-  signedOutHere: boolean;
   loading: boolean;
-} = { user: null, sessionStatus: "unknown", signedOutHere: false, loading: false };
+} = { user: null, sessionStatus: "unknown", loading: false };
 const signedIn = (id: string | null) => {
   auth.user = id === null ? null : { id };
   auth.sessionStatus = id === null ? "anonymous" : "authenticated";
@@ -77,7 +76,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   window.localStorage.clear();
   signedIn("u1");
-  auth.signedOutHere = false;
   Object.assign(prices, { sets: SETS, loading: false, error: false, getPackPrice });
   mockSearch = new URLSearchParams();
   Object.assign(hook, { savedRecipes: [SAVED], remainingRecipes: 0 });
@@ -131,6 +129,38 @@ it("converts the typed amounts when the currency changes, and keeps the verdict"
   choose(/CAD/);
   expect(retail()).toHaveValue("150");
   expect(promo()).toHaveValue("15");
+});
+
+describe("the figures on the page add up", () => {
+  const show = (usd: number, rate: number, quantity: string, price: string) => {
+    Object.assign(prices, { getPackPrice: () => usd });
+    render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", rate) });
+    add(quantity);
+    type(retail(), price);
+    const row = within(screen.getByRole("table")).getByText("Surging Sparks").closest("tr")!;
+    return Array.from(row.cells).map((cell) => cell.textContent);
+  };
+
+  it.each([
+    // [US$ a pack, rate, quantity, per pack, value]
+    [2.92, 1.375, "1", "C$4.02", "C$4.02"],
+    [9.02, 1.4377, "36", "C$12.97", "C$466.92"],
+    [8.54, 1.4377, "5", "C$12.28", "C$61.40"],
+  ])("US$%p at %p, %s packs", (usd, rate, quantity, perPack, value) => {
+    expect(show(usd, rate, quantity, "50")).toEqual(["Surging Sparks", perPack, quantity, value]);
+    // The row in the pack list, the breakdown, "Pack Value", "NAV" and "Total NAV".
+    expect(screen.getByText(`${perPack}/pack`)).toBeInTheDocument();
+    const list = screen.getByRole("button", { name: "Remove Surging Sparks" }).parentElement!;
+    expect(list).toHaveTextContent(value);
+    expect(screen.getAllByText(value).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("and the same amount is at NAV", () => {
+    show(5.68, 1.4377, "1", "8.17");
+    expect(screen.getByText("At NAV")).toBeInTheDocument();
+    const row = screen.getByText("Difference").closest("tr")!;
+    expect(row).toHaveTextContent("C$0.00 (0.0%)");
+  });
 });
 
 it.each([39.99, 100, 149.99, 199.99])("gives back the typed %p after a look in USD", (typed) => {
@@ -200,9 +230,11 @@ it("saves with the display currency and without isPublic (F055, F059)", async ()
 });
 
 it("offers Make shareable for a saved recipe and then the copy link (F055)", async () => {
-  hook.setRecipeSharing.mockResolvedValue(
-    done({ ...SAVED, shareCode: "d".repeat(32), isPublic: true })
-  );
+  hook.setRecipeSharing.mockImplementation(async () => {
+    // The hook also puts the answer in the list.
+    hook.savedRecipes = [{ ...SAVED, shareCode: "d".repeat(32), isPublic: true }];
+    return done(hook.savedRecipes[0]);
+  });
   render(<BoxCalculator />);
   expect(screen.queryByRole("button", { name: "Make shareable" })).not.toBeInTheDocument();
   openSavedAndLoad();
@@ -394,11 +426,30 @@ it("keeps saying why a save failed until the visitor goes on, with the button re
   }
 });
 
+it("gives the focus of Make shareable to the button that replaces it", async () => {
+  const shared = { ...SAVED, shareCode: "d".repeat(32), isPublic: true };
+  hook.setRecipeSharing.mockImplementation(async () => {
+    hook.savedRecipes = [shared];
+    return done(shared);
+  });
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  screen.getByRole("button", { name: "Make shareable" }).focus();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Make shareable" }));
+  });
+  expect(screen.getByRole("button", { name: "Copy share link" })).toHaveFocus();
+});
+
 it("asks in a dialog before it stops sharing", async () => {
   const confirmSpy = jest.spyOn(window, "confirm").mockImplementation(() => true);
   const shared = { ...SAVED, id: 4, name: "Shared box", shareCode: "d".repeat(32), isPublic: true };
   hook.savedRecipes = [shared];
-  hook.setRecipeSharing.mockResolvedValue(done({ ...shared, shareCode: null, isPublic: false }));
+  hook.setRecipeSharing.mockImplementation(async () => {
+    // The hook also puts the answer in the list.
+    hook.savedRecipes = [{ ...shared, shareCode: null, isPublic: false }];
+    return done(hook.savedRecipes[0]);
+  });
   render(<BoxCalculator />);
   fireEvent.click(screen.getByText(/Show saved recipes/));
   fireEvent.click(screen.getByText("Shared box"));

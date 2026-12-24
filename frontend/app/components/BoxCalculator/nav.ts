@@ -19,7 +19,27 @@ export function packValueBandsText(): string {
   return `${PACK_VALUE_LABELS.buy}: ${below}% or more below NAV. ${PACK_VALUE_LABELS.avoid}: more than ${near}% above. ${PACK_VALUE_LABELS.hold}: anything between.`;
 }
 
-const toCents = (value: number) => Math.round(value * 100) / 100;
+const CENTS = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2, useGrouping: false });
+/**
+ * Rounded exactly as formatMoney prints it. Math.round(value * 100) makes 4.01
+ * of 4.015, which is printed as 4.02. The sum turns -0 into 0.
+ */
+const toCents = (value: number) => Number(CENTS.format(value)) + 0;
+
+/**
+ * The price of one pack in the display currency, rounded to cents, and what
+ * `quantity` of them cost at that price. null when `convert` has no rate.
+ */
+export function packAmounts(
+  usdPrice: number,
+  quantity: number,
+  convert: (usd: number) => number | null
+): { perPack: number; total: number } | null {
+  const converted = convert(usdPrice);
+  if (converted === null) return null;
+  const perPack = toCents(converted);
+  return { perPack, total: toCents(perPack * quantity) };
+}
 
 /**
  * Calculate NAV in the user's display currency.
@@ -48,13 +68,14 @@ export function calculateNav(
   const packBreakdown: NavResult["packBreakdown"] = [];
   for (const pack of packs) {
     const usdPrice = getPackPrice(pack.setId);
-    const perPackPrice = usdPrice === null ? null : convertPackPrice(usdPrice);
-    if (perPackPrice === null) return null;
+    const amounts =
+      usdPrice === null ? null : packAmounts(usdPrice, pack.quantity, convertPackPrice);
+    if (amounts === null) return null;
     packBreakdown.push({
       setName: pack.setName,
       quantity: pack.quantity,
-      perPackPrice,
-      totalValue: toCents(perPackPrice * pack.quantity),
+      perPackPrice: amounts.perPack,
+      totalValue: amounts.total,
     });
   }
 

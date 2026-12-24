@@ -59,6 +59,10 @@ export function parseAmount(text: string, currency: Currency): number | null {
   return Math.round(Number(value) * 100) / 100;
 }
 
+/** The field shows an error for it. As an amount it would count as zero. */
+export const isRefused = (typed: TypedAmount): boolean =>
+  parseAmount(typed.text, typed.currency) === null;
+
 const amountOf = (typed: TypedAmount): number => parseAmount(typed.text, typed.currency) ?? 0;
 
 /** A stored amount as text for its field. */
@@ -98,7 +102,7 @@ export function withCurrency(form: RecipeForm, next: Currency, rate: number | nu
   if (rate === null && !isEmpty(form)) return form;
   // What is no amount yet has no value to convert. "US$45" becomes one in a USD field.
   const moved = (typed: TypedAmount): TypedAmount =>
-    typed.currency !== next && parseAmount(typed.text, typed.currency) === null
+    typed.currency !== next && isRefused(typed)
       ? { ...typed, currency: next }
       : typed;
   const promo = moved(form.promo);
@@ -218,10 +222,10 @@ export function formProblem(form: RecipeForm, recipe: BoxRecipe | null): string 
   if (recipe === null) {
     return "We could not get the exchange rate, so amounts in two currencies cannot be saved together. Enter both in the same currency, or try again later.";
   }
-  if (parseAmount(form.retail.text, form.retail.currency) === null || recipe.retailPrice > PRICE_MAX) {
+  if (isRefused(form.retail) || recipe.retailPrice > PRICE_MAX) {
     return `Enter a retail price between 0 and ${formatInteger(PRICE_MAX)}.`;
   }
-  if (parseAmount(form.promo.text, form.promo.currency) === null || recipe.promoValue > PRICE_MAX) {
+  if (isRefused(form.promo) || recipe.promoValue > PRICE_MAX) {
     return `Enter a promo value between 0 and ${formatInteger(PRICE_MAX)}.`;
   }
   return null;

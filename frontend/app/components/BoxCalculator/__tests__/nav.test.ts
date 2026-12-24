@@ -1,4 +1,5 @@
-import { calculateNav, packValueBandsText } from "../nav";
+import { formatMoney } from "../../../lib/format";
+import { calculateNav, packAmounts, packValueBandsText } from "../nav";
 import type { NamedPack } from "../types";
 
 const pack = (setId: number, quantity: number, setName = `Set ${setId}`): NamedPack => ({
@@ -59,12 +60,21 @@ describe("calculateNav", () => {
     });
   });
 
-  it("adds up to the cent", () => {
+  it("adds up to the cent, from the pack prices as they are printed", () => {
     const nav = calculateNav([pack(1, 3), pack(2, 7)], 1.1, 50, priced({ 1: 2.337, 2: 3.333 }), identity)!;
-    expect(nav.packBreakdown.map((row) => row.totalValue)).toEqual([7.01, 23.33]);
-    expect(nav.totalPackValue).toBe(30.34);
-    expect(nav.nav).toBe(31.44);
-    expect(nav.premiumDiscount).toBe(18.56);
+    expect(nav.packBreakdown.map((row) => row.perPackPrice)).toEqual([2.34, 3.33]);
+    expect(nav.packBreakdown.map((row) => row.totalValue)).toEqual([7.02, 23.31]);
+    expect(nav.totalPackValue).toBe(30.33);
+    expect(nav.nav).toBe(31.43);
+    expect(nav.premiumDiscount).toBe(18.57);
+  });
+
+  it("rounds a pack price like formatMoney does", () => {
+    for (let cents = 200; cents <= 6000; cents += 1) {
+      const { perPack, total } = packAmounts(cents / 100, 1, (usd) => usd * 1.375)!;
+      expect(formatMoney(perPack)).toBe(formatMoney((cents / 100) * 1.375));
+      expect(total).toBe(perPack);
+    }
   });
 
   it("states the bands it uses", () => {

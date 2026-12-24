@@ -2,6 +2,7 @@ import { isIdempotencyKey } from "../../lib/boxRecipes";
 import { isCurrency } from "../../lib/currency";
 import { QUANTITY_MAX } from "../../lib/validation";
 import {
+  isUnconfirmed,
   isUnsaved,
   withSaved,
   type RecipeForm,
@@ -27,7 +28,17 @@ export interface RecipeDraft {
   ownerId: string | null;
   /** The shared link that shows it, because it started there. null: the visitor's own. */
   sharedCode: string | null;
+  /** Kept because the visitor went to sign in, and not because they changed it. */
+  unchanged?: boolean;
 }
+
+/**
+ * A shared recipe as it was when the visitor went to sign in. At its own link
+ * the shared recipe itself goes first: its owner can have changed it since.
+ * One that was sent to be saved is the visitor's, and has a key to keep.
+ */
+export const isCopy = ({ unchanged, form }: RecipeDraft): boolean =>
+  unchanged === true && !isUnconfirmed(form);
 
 export const DRAFT_PREFIX = "pokefin.boxDraft.";
 export const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -48,12 +59,12 @@ export function writeDraft(draft: RecipeDraft, address = draft.sharedCode): void
   }
 }
 
-function store({ id, form, ownerId, sharedCode }: RecipeDraft): void {
+function store({ id, form, ownerId, sharedCode, unchanged }: RecipeDraft): void {
   try {
     const isNew = window.localStorage.getItem(DRAFT_PREFIX + id) === null;
     window.localStorage.setItem(
       DRAFT_PREFIX + id,
-      JSON.stringify({ form, ownerId, sharedCode, savedAt: Date.now() })
+      JSON.stringify({ form, ownerId, sharedCode, unchanged, savedAt: Date.now() })
     );
     if (!isNew) return;
     const others = readAll().filter((draft) => draft.id !== id);
@@ -139,7 +150,7 @@ function read(id: string): StoredDraft | null {
   if (ownerId !== null && typeof ownerId !== "string") return null;
   if (sharedCode !== null && typeof sharedCode !== "string") return null;
   const form = readForm(raw.form);
-  return form && { id, form, ownerId, sharedCode, savedAt };
+  return form && { id, form, ownerId, sharedCode, unchanged: raw.unchanged === true, savedAt };
 }
 
 // ---- One page at a time works on a recipe ----
