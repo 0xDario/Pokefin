@@ -154,9 +154,13 @@ const STATE = new Set(
     "open opened used unopened unsealed resealed shrink wrap wrapped wrapping plastic no not without"
   ).split(" ")
 );
-/** Can the word be the name of a version? "1 Box", "Regular" and "Dented" name none. */
-const namesVersion = (word: string) =>
-  !NOISE.has(word) && !LOOSE_TYPES.has(word) && !REGULAR.has(word) && !STATE.has(word);
+// How a shop describes an offer.
+const OFFER = new Set(
+  "online local pickup pick up store shop sale clearance deal special price product gift yes none n na any only per".split(" ")
+);
+const NO_VERSION = [NOISE, LOOSE_TYPES, REGULAR, STATE, OFFER, UNIT_WORDS, BEFORE_COUNT];
+/** Can the word be the name of a version? "1 piece", "Regular" and "Dented" name none. */
+const namesVersion = (word: string) => !NO_VERSION.some((words) => words.has(word));
 
 // A Map: in a plain object the word "constructor" would find a function.
 const PLURALS = new Map(Object.entries({
@@ -401,9 +405,12 @@ export function createTitleMatcher(
      * era, in "Scarlet & Violet / Paldea Evolved" and as an option it is the set.
      */
     const isSet = ({ generation, span }: (typeof whole)[number]): boolean => {
-      const near = others.filter((other) => other.generation === generation).map((other) => other.span);
+      const ofEra = others.filter((other) => other.generation === generation).map((other) => other.span);
+      // The names in the same part of the title count first, the title's or the option's.
+      const samePart = ofEra.filter(({ start }) => start >= optionStart === span.start >= optionStart);
+      const near = samePart.length > 0 ? samePart : ofEra;
       // The name of another era contradicts the set: "Destined Rivals Mega Evolution".
-      if (near.length === 0) return named.length > 0;
+      if (near.length === 0) return whole.some((other) => other.generation !== generation);
       const next = near.filter(({ start }) => start >= span.end).sort((a, b) => a.start - b.start)[0];
       const last = near.filter(({ end }) => end <= span.start).sort((a, b) => b.end - a.end)[0];
       const apart: boolean[] = [];
@@ -441,7 +448,7 @@ export function createTitleMatcher(
         const at = places.filter((place) => place.set === set).map(({ span }) => span.start);
         return at.some((start) => start < optionStart) && at.some((start) => start >= optionStart);
       });
-      if (chosen.length === 1) return { found: chosen, spans, era: null, listed: false, added: false, chosen: true };
+      if (chosen.length === 1) return { found: chosen, spans, era: null, listed: false, added: false, chosen: specific.length > 1 };
       const added = places.some(
         ({ set, span }, i) =>
           i > 0 && set !== places[i - 1].set &&

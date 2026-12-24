@@ -95,6 +95,8 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals Booster Bundle Display", 2, /case or several units/],
   ["Destined Rivals ETB + Pokemon Center ETB", null, /names more than one product/],
   ["Destined Rivals Booster Box & Destined Rivals Booster Box", null, /names more than one product/],
+  ["Destined Rivals Booster Box + Destined Rivals Booster Box (Destined Rivals)", null, /names more than one product/],
+  ["Scarlet & Violet Booster Box & Scarlet & Violet Booster Box (Scarlet & Violet)", null, /names more than one product/],
   ["Destined Rivals 3-Pack Blister Kangaskhan plus Booster Pack", null, /names more than one product/],
   ["Destined Rivals ETB / Pokemon Center ETB", null, /names more than one product/],
   ["Destined Rivals ETB / Pokemon Center", null, /names more than one product/],
@@ -217,6 +219,7 @@ const FIRST_SETS: [first: string, id: number, other: string, id: number, type: s
   ["Sword & Shield", 24, "Evolving Skies", 18, "Booster Box"],
   ["Sun & Moon", 43, "Lost Thunder", 38, "Booster Box"],
   ["XY", 22, "Evolutions", 23, "Booster Box"],
+  ["XY", 22, "Sword & Shield", 24, "Booster Box"],
   ["Mega Evolution", 27, "Phantasmal Flames", 44, "Booster Bundle"],
 ];
 

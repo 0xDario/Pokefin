@@ -150,6 +150,10 @@ describe("matching", () => {
     ["PF-5", "Destined Rivals", ["Pokemon Center", "Pokemon Center ETB"]],
     ["PF-46", "Evolving Skies ETB", ["", "Umbreon", "Leafeon, Umbreon", "Umbreon, dented", "Dented"]],
     ["PF-12", "Paradox Rift ETB", ["Dented", "Damaged Box", "Near Mint", "Minor shelf wear", "Opened", "No Shrink Wrap"]],
+    ["PF-12", "Paradox Rift ETB", [
+      "1 piece", "1 pc", "1pc", "Buy 1", "Qty 1", "1 unit", "1 item", "1 copy", "One Set", "Local Pickup", "In Store",
+      "Online", "Sale", "Clearance", "Gift Wrapped", "Yes", "None", "N/A", "Sealed Product",
+    ]],
     ["PF-45", "151 ex Box", ["Dented", "NM", "Slightly Damaged"]],
     ["PF-12", "Paradox Rift ETB Roaring Moon", ["", "dented"]],
     ["PF-34", "Lost Origin Ultra-Premium Collection", ["", "Charizard", "1 Box", "Default", "Regular", "Ships May 30, 2025"]],
@@ -174,6 +178,7 @@ describe("matching", () => {
     ["PF-5", "Destined Rivals", ["ETB", "Regular", "Non Pokemon Center"]],
     ["PF-4", "Destined Rivals Booster Pack", ["Packs: 10", "10 Packs", "Set"]],
     ["PF-6", "Destined Rivals 3-Pack Blister", ["3 Blisters"]],
+    ["PF-3", "Destined Rivals Booster Box + Destined Rivals Booster Box", ["Destined Rivals", "Destined Rivals Booster Box"]],
     ["PF-17", "Scarlet & Violet / Destined Rivals Booster Box", ["Destined Rivals"]],
     ["PF-28", "Mega Evolution / Phantasmal Flames Booster Box", ["Mega Evolution"]],
   ])("asks when %s of %p sits on another version", (sku, title, options) => {
