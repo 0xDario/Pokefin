@@ -1,6 +1,6 @@
 -- Owner checks that go with the scraper update of December 2026.
 -- Run in the Supabase SQL editor, one block at a time, nothing selected.
--- Blocks 1 to 3 only read. Block 4 is a template: fill it in first.
+-- They only read.
 
 
 -- 1. Before migration 0030: rows it would refuse. Expect no rows.
@@ -35,9 +35,9 @@ SELECT p.id, s.name AS set_name, t.label AS product_type, p.variant, p.usd_price
  ORDER BY p.id;
 
 
--- 3. Different products that carry the same name on the site. On 2026-12-24:
---    344 and 369 (Destined Rivals Premium Collection), 358 and 360 (Lost
---    Origin Ultra-Premium Collection). The url column shows which is which.
+-- 3. Different products that carry the same name on the site. Done on
+--    2026-12-24 (344, 358, 360 and 369 got a variant); migration 0056 keeps it
+--    from happening again. Expect no rows.
 SELECT s.name AS set_name, t.label AS product_type, p.variant, p.id, p.usd_price, p.url
   FROM public.products p
   JOIN public.sets s ON s.id = p.set_id
@@ -48,15 +48,3 @@ SELECT s.name AS set_name, t.label AS product_type, p.variant, p.id, p.usd_price
                   AND o.set_id = p.set_id AND o.product_type_id = p.product_type_id
                   AND coalesce(o.variant, '') = coalesce(p.variant, ''))
  ORDER BY 1, 2, p.id;
-
-
--- 4. Name them apart, then stop it from happening again. Replace each <...>
---    with what the TCGplayer page calls the product, for example the Pokemon
---    on the box. The index can only be created once block 3 returns no rows.
--- UPDATE public.products SET variant = '<...>' WHERE id = 344;
--- UPDATE public.products SET variant = '<...>' WHERE id = 369;
--- UPDATE public.products SET variant = '<...>' WHERE id = 358;
--- UPDATE public.products SET variant = '<...>' WHERE id = 360;
--- CREATE UNIQUE INDEX IF NOT EXISTS products_one_name_per_product_uidx
---   ON public.products (set_id, product_type_id, (coalesce(variant, '')))
---   WHERE active;

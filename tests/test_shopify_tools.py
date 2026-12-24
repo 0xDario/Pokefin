@@ -70,14 +70,76 @@ class TestGenerateSkus:
 # --------------------------------------------------------------------------- #
 # update_shopify_skus.py
 # --------------------------------------------------------------------------- #
-def mapping(sku, variant="", product_type="Booster Box"):
-    return {"product_id": "1", "sku": sku, "generation": "SV", "set_code": "BLK", "set_name": "Black Bolt",
+def mapping(sku, variant="", product_type="Booster Box", set_name="Black Bolt", generation="Scarlet & Violet"):
+    return {"product_id": "1", "sku": sku, "generation": generation, "set_code": "BLK", "set_name": set_name,
             "product_type": product_type, "variant": variant, "shopify_handle": ""}
 
 
-def match(title, *entries):
-    found = update_shopify_skus.find_best_match({"title": title, "tags": "", "handle": ""}, list(entries))
+def match(title, *entries, tags="", handle=""):
+    found = update_shopify_skus.find_best_match({"title": title, "tags": tags, "handle": handle}, list(entries))
     return found and found["sku"]
+
+
+# One of each naming pattern in the catalogue: (generation, set, type, variant).
+ETB, CENTER = "Elite Trainer Box", "Pokemon Center Exclusive Elite Trainer Box"
+SV, SWSH, MEGA = "Scarlet & Violet", "Sword & Shield", "Mega Evolutions"
+CATALOGUE = [
+    (SV, "Scarlet & Violet", "Booster Box", ""), (SV, "Scarlet & Violet", ETB, "Miraidon"),
+    (SV, "Scarlet & Violet", ETB, "Koraidon"), (SV, "Scarlet & Violet", "Booster Bundle", ""),
+    (SV, "151", "Booster Bundle", ""), (SV, "151", ETB, ""), (SV, "151", CENTER, ""), (SV, "151", "ex Box", "Zapdos"),
+    (SV, "151", "Premium Collection", "Blooming Waters"),
+    (SV, "Paradox Rift", "Booster Box", ""), (SV, "Paradox Rift", ETB, "Roaring Moon"),
+    (SV, "Paradox Rift", ETB, "Iron Valiant"), (SV, "Paradox Rift", CENTER, "Roaring Moon"),
+    (SV, "Paradox Rift", CENTER, "Iron Valiant"),
+    (SV, "Temporal Forces", "Booster Box", ""), (SV, "Temporal Forces", ETB, "Iron Leaves"),
+    (SV, "Temporal Forces", ETB, "Walking Wake"),
+    (SV, "Destined Rivals", "Booster Box", ""), (SV, "Destined Rivals", "Booster Bundle", ""),
+    (SV, "Destined Rivals", "Booster Pack", ""), (SV, "Destined Rivals", "Sleeved Booster Pack", ""),
+    (SV, "Destined Rivals", ETB, ""), (SV, "Destined Rivals", CENTER, ""),
+    (SV, "Destined Rivals", "3-Pack Blister", "Kangaskhan"),
+    (SV, "Prismatic Evolutions", ETB, ""), (SV, "Prismatic Evolutions", "Booster Bundle", ""),
+    (SV, "Prismatic Evolutions", "Miscellaneous", "Surprise Box"),
+    (SV, "Prismatic Evolutions", "Miscellaneous", "Costco 8-Pack"),
+    (SV, "Prismatic Evolutions", "Binder Collection", "Binder"),
+    (SWSH, "Sword & Shield", ETB, "Zacian"), (SWSH, "Sword & Shield", ETB, "Zamazenta"),
+    (SWSH, "Chilling Reign", "Booster Box", ""), (SWSH, "Chilling Reign", ETB, "Ice Rider Calyrex"),
+    (SWSH, "Chilling Reign", ETB, "Shadow Rider Calyrex"),
+    (SWSH, "Astral Radiance", ETB, ""), (SWSH, "Astral Radiance", "Premium Collection", "Darkrai VSTAR"),
+    (SWSH, "Vivid Voltage", ETB, ""), (SWSH, "Vivid Voltage", ETB, "ETB Plus Zacian"),
+    (SWSH, "Celebrations", ETB, ""), (SWSH, "Pokemon GO", ETB, ""), (SWSH, "Champion's Path", ETB, ""),
+    ("XY", "XY", "Booster Box", ""), ("XY", "XY", ETB, "Xerneas"), ("XY", "XY", ETB, "Yveltal"),
+    ("XY", "Evolutions", "Booster Box", ""), ("XY", "Evolutions", ETB, "Mega Charizard Y"),
+    ("XY", "BREAKthrough", ETB, "Mewtwo X"), ("XY", "BREAKthrough", ETB, "Mewtwo Y"),
+    ("XY", "Generations", "Super-Premium Collection", "Mew & Mewtwo"),
+    (MEGA, "Mega Evolution", "Booster Box", ""), (MEGA, "Mega Evolution", "Booster Box", "Enhanced Booster Box"),
+    (MEGA, "Mega Evolution", ETB, "Mega Lucario"), (MEGA, "Mega Evolution", ETB, "Mega Gardevoir"),
+    (MEGA, "Phantasmal Flames", "Booster Box", ""), (MEGA, "30th Celebration", ETB, ""),
+    (MEGA, "30th Celebration", "Ultra-Premium Collection", "Day"),
+    (MEGA, "30th Celebration", "Ultra-Premium Collection", "Night"),
+]
+
+
+def catalogue_mapping():
+    return [mapping(" | ".join(entry), variant=entry[3], product_type=entry[2], set_name=entry[1],
+                    generation=entry[0]) for entry in CATALOGUE]
+
+
+def in_parentheses(generation, set_name, product_type, variant):
+    return f"{set_name} {product_type}" + (f" ({variant})" if variant else "")
+
+
+def with_generation(generation, set_name, product_type, variant):
+    return f"{generation} - {set_name} {product_type}" + (f" - {variant}" if variant else "")
+
+
+def store_style(generation, set_name, product_type, variant):
+    short = product_type.replace("Pokemon Center Exclusive", "Pok\u00e9mon Center").replace(ETB, "ETB")
+    return (f"Pok\u00e9mon TCG: {generation} \u2013 {set_name} {short}"
+            + (f" [{variant}]" if variant else "") + " (Sealed, English)")
+
+
+def variant_first(generation, set_name, product_type, variant):
+    return f"{variant} {product_type} - {set_name}".strip()
 
 
 class TestUpdateShopifySkus:
@@ -91,6 +153,70 @@ class TestUpdateShopifySkus:
         plain = mapping("BLK-ETB", product_type="Elite Trainer Box")
         center = mapping("BLK-ETB-PC", "Pokemon Center", "Elite Trainer Box")
         assert match("Black Bolt Elite Trainer Box", center, plain) == "BLK-ETB"
+
+    @pytest.mark.parametrize("title_of", [in_parentheses, with_generation, store_style, variant_first])
+    def test_every_product_is_found_by_its_own_name(self, title_of):
+        entries = catalogue_mapping()
+        titles = {" | ".join(entry): title_of(*entry) for entry in CATALOGUE}
+        assert {sku: match(title, *entries, handle=title.lower().replace(" ", "-"))
+                for sku, title in titles.items()} == {sku: sku for sku in titles}
+
+    @pytest.mark.parametrize("title_of", [with_generation, store_style, variant_first])
+    def test_a_product_that_is_not_in_the_mapping_takes_no_other_products_sku(self, title_of):
+        entries = catalogue_mapping()
+        found = {}
+        for entry in CATALOGUE:
+            sku = match(title_of(*entry), *[e for e in entries if e["sku"] != " | ".join(entry)])
+            if sku:
+                found[entry] = tuple(sku.split(" | "))
+        # What is left: a set and type with only one SKU, where the title or the
+        # mapping has extra words. Those can be sales text, so they still match.
+        assert all(entry[:3] == other[:3] for entry, other in found.items()), found
+        assert len(found) <= 4, found
+
+    def test_named_variants_do_not_take_the_booster_box_sku(self):
+        entries = [mapping("BB"), mapping("ETB-RM", "Roaring Moon", ETB), mapping("ETB-IV", "Iron Valiant", ETB)]
+        assert match("Black Bolt Elite Trainer Box (Roaring Moon)", *entries) == "ETB-RM"
+        assert match("Black Bolt ETB - Iron Valiant", *entries) == "ETB-IV"
+        assert match("Black Bolt Booster Box", *entries) == "BB"
+
+    def test_pokemon_center_is_part_of_the_type(self):
+        entries = [mapping("BB"), mapping("ETB", product_type=ETB), mapping("PC", product_type=CENTER)]
+        assert match("Scarlet & Violet - Black Bolt Pokemon Center Exclusive Elite Trainer Box", *entries) == "PC"
+        assert match("Black Bolt Elite Trainer Box", *entries) == "ETB"
+        assert match("Black Bolt Pok\u00e9mon Center ETB", *entries[:2]) is None
+
+    def test_the_variant_can_come_from_the_tags_or_the_handle(self):
+        entries = [mapping("RM", "Roaring Moon", ETB), mapping("IV", "Iron Valiant", ETB)]
+        assert match("Black Bolt ETB", *entries, tags="sealed, Iron Valiant") == "IV"
+        assert match("Black Bolt ETB", *entries, handle="black-bolt-etb-roaring-moon") == "RM"
+        # A copied listing keeps the handle of the original.
+        assert match("Black Bolt ETB (Iron Valiant)", *entries, handle="copy-of-black-bolt-etb-roaring-moon") == "IV"
+        assert match("Black Bolt ETB (Iron Valiant)", entries[0], handle="copy-of-black-bolt-etb-roaring-moon") is None
+
+    @pytest.mark.parametrize("title", [
+        "SV10: Destined Rivals Booster Box", "Destined Rivals Booster Boxes - 36 Packs", "Destined Rival Booster Box",
+        "NEW! 2025 Pokemon SV Destined Rivals Booster Box", "Destined Rivals Booster Box - Free Shipping in Canada",
+    ])
+    def test_ordinary_title_differences_still_match(self, title):
+        assert match(title, *catalogue_mapping()) == f"{SV} | Destined Rivals | Booster Box | "
+
+    def test_two_equal_fits_are_reported_not_guessed(self, tmp_path, capsys):
+        export, skus_csv = tmp_path / "export.csv", tmp_path / "skus.csv"
+        with open(export, "w", newline="") as f:
+            csv.writer(f).writerows([["Handle", "Title", "Tags", "Variant SKU"],
+                                     ["etb", "Black Bolt Elite Trainer Box", "", "OLD-1"]])
+        with open(skus_csv, "w", newline="") as f:
+            csv.writer(f).writerows([
+                ["Product ID", "SKU", "Generation", "Set Code", "Set Name", "Product Type", "Variant",
+                 "Shopify Handle (suggested)"],
+                ["1", "RM", SV, "BLK", "Black Bolt", ETB, "Roaring Moon", ""],
+                ["2", "IV", SV, "BLK", "Black Bolt", ETB, "Iron Valiant", ""],
+            ])
+        matched, unmatched, rows = update_shopify_skus.process_shopify_export(str(export), str(skus_csv))
+        assert matched == [] and rows[1][3] == "OLD-1"
+        update_shopify_skus.print_summary(matched, unmatched)
+        assert "more than one SKU: RM, IV" in capsys.readouterr().out
 
     def test_variant_rows_keep_their_own_sku(self, tmp_path):
         export, skus_csv = tmp_path / "export.csv", tmp_path / "skus.csv"

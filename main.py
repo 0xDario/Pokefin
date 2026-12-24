@@ -22,6 +22,7 @@ from selenium.webdriver.chrome.service import Service
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from supabase import create_client
+from typing import NamedTuple
 from urllib.parse import urlparse, parse_qs
 from urllib3.exceptions import NotOpenSSLWarning
 from webdriver_manager.chrome import ChromeDriverManager
@@ -403,14 +404,18 @@ def fetch_latest_market_data_from_api(session, product_id, referer=None,
             ]
         elif buckets and month_is_empty:
             # TCGplayer reports on this product, so its empty month means zero
-            # sales, unless this range contradicts it with a sale inside the
-            # same 30 days.
-            result["no_sales_last_month"] = not any(
+            # sales, unless this range has a sale that may fall inside the same
+            # 30 days. A bucket counts when any of its days does: the sale can
+            # be on any of them.
+            window_start = today - timedelta(days=SALES_WINDOW_DAYS - 1)
+            contradicted = any(
                 _bucket_start(b) is not None
-                and _bucket_start(b) >= today - timedelta(days=SALES_WINDOW_DAYS - 1)
-                and (_parse_bucket_count(b.get("quantitySold")) or 0) > 0
+                and _bucket_start(b) + timedelta(days=bucket_days - 1) >= window_start
+                and _parse_bucket_count(b.get("quantitySold")) != 0
                 for b in buckets
             )
+            result["no_sales_last_month"] = not contradicted
+            month_is_empty = not contradicted  # a coarser range cannot undo that
 
         if price is not None:
             last_day = min(start + timedelta(days=bucket_days - 1), today)
@@ -1292,15 +1297,25 @@ def _exchange_rate_is_stale(rate_day):
     return True
 
 
+class RateResult(NamedTuple):
+    """
+    What fetch_and_store_exchange_rate did.
+
+    stored  a new row was written, so the site has something new to show
+    stale   the newest rate is more than FX_MAX_AGE_BUSINESS_DAYS business days
+            old, whether or not it was only stored now: someone has to look
+    """
+
+    stored: bool
+    stale: bool
+
+
 def fetch_and_store_exchange_rate():
     """
     Store the newest Bank of Canada USD to CAD rate in exchange_rates, once
     per observation date (the run every 4 hours used to insert the same rate
-    again each time). Never raises. Returns
-      True   a new row was stored;
-      False  nothing new to store, or one failed attempt (the next run retries);
-      None   nothing stored, and the newest rate the site has is more than
-             FX_MAX_AGE_BUSINESS_DAYS business days old: someone has to look.
+    again each time). Never raises; a single failed attempt is not reported as
+    stale, because the next run retries.
     """
     try:
         logger.info("Fetching USD→CAD exchange rate from the Bank of Canada Valet API...")
@@ -1315,13 +1330,10 @@ def fetch_and_store_exchange_rate():
             logger.info("Exchange rate stored.")
         else:
             logger.info(f"Exchange rate for {rate_day} is already stored; nothing to write.")
-        stale = _exchange_rate_is_stale(rate_day)
-        if already_stored:
-            return None if stale else False
-        return True
+        return RateResult(stored=not already_stored, stale=_exchange_rate_is_stale(rate_day))
     except Exception as e:
         logger.error(f"Failed to fetch or store exchange rate: {e}")
-        return None if _exchange_rate_is_stale(newest_stored_exchange_rate_day()) else False
+        return RateResult(stored=False, stale=_exchange_rate_is_stale(newest_stored_exchange_rate_day()))
 
 
 # === Main Logic ===
@@ -1381,6 +1393,8 @@ PRICE_LARGE_DELTA_RATIO = 3.0
 PRICE_CONFIRM_TOLERANCE = 0.10
 # A held observation older than this is stale and starts a new hold.
 PRICE_PENDING_MAX_AGE = timedelta(hours=48)
+# Reads of product_price_pending before a run goes on without it.
+PENDING_READ_ATTEMPTS = 3
 
 
 def evaluate_scraped_price(new_price, current_price, pending, now):
@@ -1426,22 +1440,34 @@ def load_pending_prices():
     Read every held observation from product_price_pending.
 
     Returns {product_id: {"usd_price": float, "observed_at": datetime}}, or
-    None when the table cannot be read (for example migration 0030 is not
-    applied yet). None makes update_prices accept large moves unconfirmed,
-    which is the behaviour before this guard existed, and logs an ERROR.
+    None when the table does not exist (migration 0030 is not applied yet).
+    None makes update_prices accept large moves unconfirmed, which is the
+    behaviour before this guard existed, and logs an ERROR. Any other failure
+    is retried, and then reads as "nothing held": a large move is held again
+    instead of written, and the next run confirms it.
     The table only ever holds a handful of rows, so one request is enough.
     """
-    try:
-        response = supabase.table("product_price_pending")\
-            .select("product_id, usd_price, observed_at")\
-            .execute()
-    except Exception as e:
-        logger.error(
-            "product_price_pending could not be read (has "
-            "migrations/0030_price_plausibility_guard.sql been applied?); "
-            f"large price moves will be accepted unconfirmed this run: {e}"
-        )
-        return None
+    for attempt in range(1, PENDING_READ_ATTEMPTS + 1):
+        try:
+            response = supabase.table("product_price_pending")\
+                .select("product_id, usd_price, observed_at")\
+                .execute()
+            break
+        except Exception as e:
+            if _is_missing_table_error(e):
+                logger.error(
+                    "product_price_pending does not exist (has "
+                    "migrations/0030_price_plausibility_guard.sql been applied?); "
+                    f"large price moves will be accepted unconfirmed this run: {e}"
+                )
+                return None
+            if attempt == PENDING_READ_ATTEMPTS:
+                logger.error(
+                    f"product_price_pending could not be read; every large price "
+                    f"move waits for the next run: {e}"
+                )
+                return {}
+            time.sleep(API_RETRY_DELAY_SECONDS)
 
     pending = {}
     for row in response.data or []:
@@ -1489,6 +1515,10 @@ class HistoryWriter:
         self._listings = []
         self.sales_written = self.sales_failed = 0
         self.listings_written = self.listings_failed = 0
+
+    @property
+    def rows_written(self):
+        return self.sales_written + self.listings_written
 
     def add_sales(self, rows):
         for row in rows:
@@ -1558,7 +1588,7 @@ def _record_price(product, price, pending_prices, now):
     if decision == "hold" and pending_prices is None:
         logger.error(
             f"   Large price move {current_price} -> {price} accepted "
-            f"UNCONFIRMED: product_price_pending is unavailable"
+            f"UNCONFIRMED: product_price_pending does not exist"
         )
         decision = "accept"
 
@@ -1656,21 +1686,25 @@ def _visit_price(product, session, pending_prices, history, now):
         history.add_sales(sales_rows)
         logger.info(f"   Captured {len(sales_rows)} daily sales-volume rows")
     elif market.get("no_sales_last_month"):
-        _store_zero_sales_days(product_id, now.date())
+        history.sales_written += _store_zero_sales_days(product_id, now.date())
 
     if market.get("tcgplayer_product_id"):
         _capture_listings(product, market["tcgplayer_product_id"], session, history)
     return outcome
 
 
-def update_prices():
+def update_prices(history=None):
     """
     Main function to update product prices and images.
 
     Returns the number of products whose row was updated. Raises PriceRunError
-    when the run went through but half or more of the due products could not be
-    collected or stored, or when Chrome was needed and could not start.
+    when TCGplayer blocked the run partway, when half or more of the products
+    visited could not be collected or stored, or when Chrome was needed and
+    could not start. Pass a HistoryWriter to learn how many sales and listings
+    rows were written, whichever way the run ends.
     """
+    history = history or HistoryWriter()
+
     # Calculate timestamps in UTC.
     #
     # Deliberately UNDER 24h. With a flat 24h gate a product scraped at 08:03
@@ -1722,17 +1756,17 @@ def update_prices():
     for key, count in products_by_type.items():
         logger.info(f"   - {key}: {count} products")
 
-    # Held large-move observations from earlier runs. None means the table is
-    # unavailable and large moves are accepted unconfirmed.
+    # Held large-move observations from earlier runs. None means the table does
+    # not exist yet and large moves are accepted unconfirmed.
     pending_prices = load_pending_prices()
 
     api_session = requests.Session()
     browser = LazyBrowser()
-    history = HistoryWriter()
     outcomes = Counter()  # one entry per price visit
     not_recent = []
     updated_count = 0
     refused_in_a_row = 0
+    problems = []
 
     try:
         for idx, product in enumerate(products_to_update, 1):
@@ -1777,6 +1811,12 @@ def update_prices():
                     f"TCGplayer refused {refused_in_a_row} products in a row; stopping this run. "
                     f"The remaining products stay due."
                 )
+                # A problem whatever the share of refusals: the products never
+                # visited do not show up in the outcomes.
+                problems.append(
+                    f"TCGplayer blocked the run: {refused_in_a_row} refusals in a row, "
+                    f"{len(products_to_update) - idx} of {len(products_to_update)} products not visited"
+                )
                 break
 
             time.sleep(1)  # polite delay between requests
@@ -1808,7 +1848,6 @@ def update_prices():
         f"listings snapshots written: {history.listings_written} (failed: {history.listings_failed})"
     )
 
-    problems = []
     visits = sum(outcomes.values())
     failures = outcomes["refused"] + outcomes["write_failed"] + outcomes["failed"]
     if failures and failures * 2 >= visits:
@@ -1983,21 +2022,24 @@ def _store_zero_sales_days(product_id, today):
     """
     Record "nothing sold" for each complete day of the last 30 that has no row
     yet. Days already stored are left alone, so a real sale is never replaced
-    by a zero. Never raises.
+    by a zero. Returns the number of rows added. Never raises.
     """
     global _volume_tables_missing
     if _volume_tables_missing:
-        return
+        return 0
     try:
         response = supabase.table("product_sales_history").upsert(
             zero_sales_rows(product_id, today),
             on_conflict="product_id,bucket_date,granularity",
             ignore_duplicates=True,
         ).execute()
-        logger.info(f"   No sales in the last {SALES_WINDOW_DAYS} days; {len(response.data or [])} zero days recorded")
+        added = len(response.data or [])
+        logger.info(f"   No sales in the last {SALES_WINDOW_DAYS} days; {added} zero days recorded")
+        return added
     except Exception as e:
         _volume_tables_missing = _is_missing_table_error(e)
         logger.warning(f"   Could not record zero sales for product {product_id}: {e}")
+        return 0
 
 
 def run_jobs_once():
@@ -2012,17 +2054,18 @@ def run_jobs_once():
 
     rate_stored = False
     try:
-        rate_result = fetch_and_store_exchange_rate()
-        rate_stored = bool(rate_result)
-        ok = rate_result is not None
+        rate = fetch_and_store_exchange_rate()
+        rate_stored = rate.stored
+        ok = not rate.stale
     except Exception as e:
         logger.error(f"fetch_and_store_exchange_rate failed: {e}")
         ok = False
 
     prices_ok = False
     updated_count = 0
+    history = HistoryWriter()
     try:
-        updated_count = update_prices() or 0
+        updated_count = update_prices(history) or 0
         prices_ok = True
     except PriceRunError as e:
         # The run went through, so what it did write is worth showing.
@@ -2034,7 +2077,8 @@ def run_jobs_once():
         logger.error(f"update_prices failed: {e}")
         ok = False
 
-    if should_revalidate_site(rate_stored=rate_stored, prices_ok=prices_ok, updated_count=updated_count):
+    if should_revalidate_site(rate_stored=rate_stored, prices_ok=prices_ok,
+                              updated_count=updated_count, history_rows=history.rows_written):
         try:
             trigger_site_revalidation()
         except Exception as e:  # trigger_site_revalidation never raises; belt and braces

@@ -799,7 +799,7 @@ class TestBackfillPricesLoop:
              patch.object(bhp, '_request_price_history',
                           side_effect=lambda session, product_id, range_key, **kw: response_for(product_id)) as request, \
              patch('time.sleep'):
-            bhp.backfill_prices(**kwargs)
+            self.finished = bhp.backfill_prices(**kwargs)
 
         return checkpoint, limiter, insert, request
 
@@ -833,6 +833,16 @@ class TestBackfillPricesLoop:
         insert.assert_called_once()
         assert insert.call_args[0][0][0]["product_id"] == 503
         checkpoint.mark_failed.assert_not_called()
+
+    def test_a_stopped_run_does_not_call_itself_complete(self, caplog):
+        with caplog.at_level("INFO"):
+            self._run([self._product(i, 90000 + i) for i in range(1, 21)], lambda tcg_id: BLOCKED)
+        assert self.finished is False
+        assert "stopped early: 15 of 20 products not visited" in caplog.text
+        assert "Backfill Complete" not in caplog.text
+
+        self._run([self._product(229, 95284)], lambda tcg_id: EMPTY_ANSWER)
+        assert self.finished is True
 
     def test_blocked_requests_are_retried_then_the_run_stops(self):
         import backfill_historical_prices as bhp

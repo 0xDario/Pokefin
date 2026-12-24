@@ -37,6 +37,7 @@ import time
 import random
 import json
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, parse_qs
 import requests
@@ -631,6 +632,9 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
         checkpoint_file: Path to checkpoint file for resume capability
         product_ids: Optional iterable of DB product ids; when given, only
             those products are processed (index range is ignored)
+
+    Returns False when TCGplayer blocked the run before every product had its
+    turn, True otherwise.
     """
     # Validate days parameter
     if days > 365:
@@ -695,6 +699,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
     session_product_count = 0
     consecutive_failed_products = 0
+    not_visited = None  # a number once TCGplayer has blocked the run
     api_session = None
 
     try:
@@ -863,6 +868,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                         f"TCGPlayer is probably blocking or down. Stopping."
                     )
                     logger.info(f"Resume with: python backfill_historical_prices.py --resume {checkpoint.checkpoint_file}")
+                    not_visited = len(products_to_process) - idx
                     break
                 continue
 
@@ -945,12 +951,17 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
     # Print final statistics
     stats = checkpoint.data['stats']
     logger.info("="*60)
-    logger.info("Backfill Complete!")
+    if not_visited is not None:
+        logger.error(f"Backfill stopped early: {not_visited} of {len(products_to_process)} products not visited")
+    else:
+        logger.info("Backfill Complete!")
     logger.info(f"  Total inserted: {stats['total_inserted']} price records")
     logger.info(f"  Total skipped:  {stats['total_skipped']} products")
     logger.info(f"  Total failed:   {stats['total_failed']} operations")
     logger.info(f"  Checkpoint:     {checkpoint.checkpoint_file}")
     logger.info("="*60)
+    return not_visited is None
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
@@ -1044,7 +1055,7 @@ Examples:
         reverse = False
         logger.info("Processing ALL products")
 
-    backfill_prices(
+    finished = backfill_prices(
         start_idx=start_idx,
         end_idx=end_idx,
         reverse=reverse,
@@ -1053,3 +1064,4 @@ Examples:
         gaps_only=args.gaps_only,
         product_ids=product_ids,
     )
+    sys.exit(0 if finished else 1)

@@ -197,6 +197,23 @@ class TestZeroSales:
         result, _ = market({"quarter": answer(bucket(TODAY - timedelta(days=3), "50", "2"))})
         assert result["no_sales_last_month"] is False
 
+    @pytest.mark.parametrize("key, bucket_days", [("quarter", 3), ("annual", 7)])
+    @pytest.mark.parametrize("quantity, days_inside, zero", [
+        ("2", 1, False),   # only the bucket's last day is in the window
+        ("2", 0, True),    # it ends the day before
+        ("0", 1, True),
+        (None, 1, False),  # the count is missing: unknown, not zero
+    ])
+    def test_a_sale_in_a_bucket_that_reaches_into_the_month(self, key, bucket_days, quantity, days_inside, zero):
+        start = TODAY - timedelta(days=main.SALES_WINDOW_DAYS - 1 + bucket_days - days_inside)
+        result, _ = market({key: answer(bucket(start, "50", quantity))})
+        assert result["no_sales_last_month"] is zero
+
+    def test_a_coarser_range_does_not_undo_a_sale(self):
+        result, _ = market({"quarter": answer(bucket(TODAY - timedelta(days=3), None, "2")),
+                            "annual": answer(bucket(TODAY - timedelta(days=60), "50", "0"))})
+        assert result["no_sales_last_month"] is False
+
     def test_zero_rows_cover_the_complete_days_only(self):
         rows = main.zero_sales_rows(7, TODAY)
         assert rows[0]["bucket_date"] == "2026-11-25"
@@ -279,6 +296,27 @@ class TestPendingPriceStore:
         with patch.object(main, "supabase") as sb:
             sb.table.return_value.select.return_value.execute.side_effect = Exception("PGRST205")
             assert main.load_pending_prices() is None
+
+    def _read(self, *outcomes):
+        with patch.object(main, "supabase") as sb:
+            read = sb.table.return_value.select.return_value.execute
+            read.side_effect = outcomes
+            return main.load_pending_prices(), read.call_count
+
+    TIMEOUT = Exception("{'code': '57014', 'message': 'canceling statement due to statement timeout'}")
+
+    def test_a_passing_failure_is_retried(self):
+        row = {"product_id": 7, "usd_price": 99.5, "observed_at": "2026-09-28T08:00:00+00:00"}
+        pending, reads = self._read(self.TIMEOUT, MagicMock(data=[row]))
+        assert list(pending) == [7] and reads == 2
+
+    def test_a_lasting_failure_does_not_turn_the_check_off(self):
+        """None would write every large move unconfirmed; {} holds it for the next run."""
+        pending, reads = self._read(*[self.TIMEOUT] * main.PENDING_READ_ATTEMPTS)
+        assert pending == {} and reads == main.PENDING_READ_ATTEMPTS
+        _, db, _ = run([product(1)], [priced(340.0)], pending=pending)
+        assert not db.did("products", "update") and not db.did("product_price_history", "insert")
+        assert db.did("product_price_pending", "upsert")[0]["usd_price"] == 340.0
 
 
 # --------------------------------------------------------------------------- #
@@ -442,7 +480,16 @@ class TestRunStatus:
         result, _, _ = run(visits, [REFUSED] * main.MAX_CONSECUTIVE_REFUSALS)  # a further call would raise
         assert isinstance(result, main.PriceRunError)
 
-    def _jobs(self, rate=False, prices=0):
+    @pytest.mark.parametrize("answered", [11, 30])
+    def test_a_block_partway_is_an_error_too(self, answered):
+        """The products after the stop were never visited, so the share of refusals stays small."""
+        due = [product(i) for i in range(1, 101)]
+        result, _, _ = run(due, [priced(110.0)] * answered + [REFUSED] * main.MAX_CONSECUTIVE_REFUSALS)
+        assert isinstance(result, main.PriceRunError)
+        assert result.updated_count == answered
+        assert f"{100 - answered - main.MAX_CONSECUTIVE_REFUSALS} of 100 products not visited" in str(result)
+
+    def _jobs(self, rate=main.RateResult(stored=False, stale=False), prices=0):
         with patch.object(main, "fetch_and_store_exchange_rate", return_value=rate), \
              patch.object(main, "update_prices",
                           **({"side_effect": prices} if isinstance(prices, Exception) else {"return_value": prices})), \
@@ -452,7 +499,26 @@ class TestRunStatus:
     def test_run_jobs_once_reports_the_outcome(self):
         assert self._jobs(prices=3)[0] is True
         assert self._jobs(prices=RuntimeError("no database"))[0] is False
-        assert self._jobs(rate=None, prices=3)[0] is False
+        assert self._jobs(rate=main.RateResult(stored=False, stale=True), prices=3)[0] is False
+
+    def test_an_old_rate_that_was_only_stored_now_fails_the_run_and_refreshes_the_site(self):
+        ok, hook = self._jobs(rate=main.RateResult(stored=True, stale=True))
+        assert ok is False
+        hook.assert_called_once()
+
+    @pytest.mark.parametrize("visit, refreshed", [
+        ({"status": "stale", "price": None, "sales_buckets":
+          [{"product_id": 1, "bucket_date": "2026-12-23", "granularity": "day", "quantity_sold": 2}]}, True),
+        ({"status": "none", "price": None}, False),
+    ])
+    def test_sales_of_a_product_without_a_price_refresh_the_site(self, visit, refreshed):
+        with patch.object(main, "supabase", FakeDb()), \
+             patch.object(main, "fetch_and_store_exchange_rate", return_value=main.RateResult(False, False)), \
+             patch.object(main, "fetch_products_needing_update", return_value=[product(1, price=None)]), \
+             patch.object(main, "fetch_product_market_data", return_value=visit), \
+             patch.object(main, "trigger_site_revalidation") as hook:
+            assert main.run_jobs_once() is True
+        assert hook.called is refreshed
 
     def test_a_partial_run_still_refreshes_the_site(self):
         ok, hook = self._jobs(prices=main.PriceRunError("Chrome could not start", updated_count=40))

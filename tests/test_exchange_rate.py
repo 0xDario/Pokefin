@@ -87,35 +87,43 @@ def job(fetched, stored=(), today=date(2026, 10, 1)):
 class TestFetchAndStoreExchangeRate:
     def test_stores_a_new_date(self):
         result, table = job((date(2026, 9, 30), 1.3702), stored={"2026-09-29"})
-        assert result is True
+        assert result == (True, False)
         table.insert.assert_called_once_with({"usd_to_cad": 1.3702, "recorded_at": "2026-09-30T00:00:00"})
 
     def test_skips_a_date_already_stored(self):
         result, table = job((date(2026, 9, 30), 1.3702), stored={"2026-09-30"})
-        assert result is False
+        assert result == (False, False)
         table.insert.assert_not_called()
 
     def test_one_failed_attempt_is_not_an_alarm(self, caplog):
         with caplog.at_level(logging.ERROR):
             result, _ = job(RuntimeError("down"), stored={"2026-09-30"})
-        assert result is False
+        assert result == (False, False)
         assert "exchange_rate_stale" not in caplog.text
 
     def test_a_source_that_stopped_working_is_reported(self, caplog):
         """The bank's answer changed for good: the stored rate is what gets old."""
         with caplog.at_level(logging.ERROR):
             result, _ = job(RuntimeError("Valet response has no 'observations' list"), stored={"2026-09-24"})
-        assert result is None
+        assert result == (False, True)
         assert "exchange_rate_stale" in caplog.text
 
     def test_a_source_that_stopped_publishing_is_reported(self, caplog):
         with caplog.at_level(logging.ERROR):
             result, _ = job((date(2026, 9, 24), 1.36), stored={"2026-09-24"})
-        assert result is None
+        assert result == (False, True)
+        assert "exchange_rate_stale" in caplog.text
+
+    def test_an_old_rate_is_reported_even_when_it_was_only_stored_now(self, caplog):
+        """After host downtime the newest rate can be new to us and still too old."""
+        with caplog.at_level(logging.ERROR):
+            result, table = job((date(2026, 9, 24), 1.36), stored={"2026-09-10"})
+        table.insert.assert_called_once()
+        assert result == main.RateResult(stored=True, stale=True)
         assert "exchange_rate_stale" in caplog.text
 
     def test_never_raises_when_the_database_is_down_too(self):
         with patch.object(main, "supabase") as sb, \
              patch.object(main, "fetch_latest_boc_usd_cad", side_effect=RuntimeError("down")):
             sb.table.side_effect = RuntimeError("no database")
-            assert main.fetch_and_store_exchange_rate() is False
+            assert main.fetch_and_store_exchange_rate() == (False, False)

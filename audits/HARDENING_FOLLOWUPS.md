@@ -178,6 +178,11 @@ All probes should return the expected 401/403/429/redirect results.
   retry), not WP16's `_insert_price_history_row`; WP21 step 8 should wrap that
   one. `scraper_db.py` does not exist yet, so WP38's `pg_db` branches are left
   for WP21.
+- **WP38 step 18 as built.** `update_shopify_skus.py` does not use the variant
+  points of step 18: they gave an Elite Trainer Box with a named variant the
+  Booster Box SKU. `match_score` compares words instead: a listing must name the
+  SKU's set and full product type, and a listing that fits no SKU, or several
+  equally well, keeps the SKU it has. Do not bring `detect_variant` back.
 - **Migration 0056 applied (2026-12-24, via Supabase MCP).** Adds
   `products_one_name_per_product_uidx`: two active products of the same set and
   type need different variants. Products 344, 358, 360 and 369 got theirs the

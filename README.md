@@ -124,9 +124,10 @@ chmod 600 ~/.config/pokefin/env
 cp secretsFileTemplate.py secretsFile.py   # then edit it
 ```
 
-After each run that writes data, the scraper POSTs to `REVALIDATE_URL` so the
-site refreshes its caches at once; leave both `REVALIDATE_*` lines out locally to
-skip it. Use the `www` address: `pokefin.ca` redirects there, and the hook does
+After each run that writes something the site shows (a price, picture, exchange
+rate, sales or listings), the scraper POSTs to `REVALIDATE_URL` so the site
+refreshes its caches at once; leave both `REVALIDATE_*` lines out locally to skip
+it. Use the `www` address: `pokefin.ca` redirects there, and the hook does
 not follow redirects.
 
 `secrets_loader` reads `os.environ` and falls back to `secretsFile.py`. It does
@@ -154,10 +155,11 @@ python main.py
 "skipping this run" and exits 0.
 
 **Exit code.** `run_scraper.sh` exits 1 when someone should look at
-`scraper.log`: TCGplayer refused, or the database did not store, half or more of
-the products that were due; Chrome was needed and could not start; or the newest
-exchange rate is more than 4 business days old (`exchange_rate_stale` in the
-log). Products without a recent price are normal and do not count.
+`scraper.log`: TCGplayer refused 10 products in a row, which stops the run (the
+products it did not reach stay due); TCGplayer refused, or the database did not
+store, half or more of the products visited; Chrome was needed and could not
+start; or the newest exchange rate is more than 4 business days old
+(`exchange_rate_stale` in the log). Products without a recent price are normal and do not count.
 
 **Chrome** is only started when TCGplayer's image server does not have a
 product's picture. Run the scraper as an unprivileged user: Chrome keeps its
@@ -180,7 +182,7 @@ source venv/bin/activate && pip install -r requirements.txt && deactivate
 A good run logs "Acquired run lock" near the top and "Prices held for
 confirmation" near the end, and exits with code 0. Until migration
 `0030_price_plausibility_guard.sql` is applied, each run also logs
-"product_price_pending could not be read"; prices are still collected, but a
+"product_price_pending does not exist"; prices are still collected, but a
 price that jumps 3x or more is written without waiting for a second look. The
 order does not matter: apply 0030 before or after the update.
 
@@ -322,7 +324,8 @@ To test without waiting for Friday:
    - A price that is not a finite positive number, or is $500,000 or more, is
      dropped. A price that moved 3x or more against the stored one is held in
      `product_price_pending` and written only when the next run sees it again
-     (within 10%).
+     (within 10%). If that table can't be read for a moment, the move waits
+     for another run.
    Each price's history row is written before its product row, so an
    interrupted run never leaves a product marked updated without its history.
 3. **Listing depth** is snapshotted per product per day from TCGPlayer's
