@@ -94,10 +94,19 @@ jobs:
       # Retry up to 3 times with backoff so transient flakes don't redden
       # CI; real CVE findings still exit non-zero on the first attempt
       # and again on retries, so the job still fails.
+      #
+      # Ignored advisories:
+      # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): Pillow ImageMath integer
+      # divide/modulo crashes on INT32_MIN / -1. No patched release exists
+      # (13.0.0 is the latest on PyPI), so no pin can fix it. We never call
+      # ImageMath: Pillow is only used to open, composite and resize product
+      # thumbnails (main.py build_thumbnail). Remove this flag and bump the
+      # Pillow pin in requirements.txt once a fixed version ships.
       - name: pip-audit (with retry on network flakes)
         run: |
           for attempt in 1 2 3; do
-            if pip-audit --requirement requirements.txt --strict; then
+            if pip-audit --requirement requirements.txt --strict \
+              --ignore-vuln GHSA-rr9w-vmjp-9cg9; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
