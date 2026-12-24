@@ -1,8 +1,8 @@
 /** The Add Holding search and the import catalog. */
 
-const mockOrder = jest.fn();
+const mockRange = jest.fn();
 jest.mock("../supabase", () => ({
-  supabase: { from: () => ({ select: () => ({ order: mockOrder }) }) },
+  supabase: { from: () => ({ select: () => ({ order: () => ({ range: mockRange }) }) }) },
 }));
 jest.mock("../clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn().mockResolvedValue([]),
@@ -31,7 +31,15 @@ const CATALOG = [
   product(4, RIVALS, BOX),
 ];
 
-beforeEach(() => mockOrder.mockResolvedValue({ data: CATALOG, error: null }));
+let catalog = CATALOG;
+beforeEach(() => {
+  catalog = CATALOG;
+  // Like the hosted project: at most 1000 rows, and nothing said about the rest.
+  mockRange.mockImplementation(async (from: number, to: number) => ({
+    data: catalog.slice(from, Math.min(to + 1, from + 1000)),
+    error: null,
+  }));
+});
 
 const ids = async (query: string) => (await searchProducts(query)).map((p) => p.id);
 
@@ -53,8 +61,15 @@ it("needs two characters that are not spaces", async () => {
   expect(await ids("  ")).toEqual([]);
 });
 
+it("reaches products past the first 1000", async () => {
+  const filler = Array.from({ length: 1000 }, (_, i) => product(i + 1, GO, BOX));
+  catalog = [...filler, product(1001, SPARKS, BOX)];
+  expect(await ids("surging")).toEqual([1001]);
+  expect(await getAllProducts()).toHaveLength(1001);
+});
+
 it("rejects when the query fails, instead of answering that nothing matches", async () => {
-  mockOrder.mockResolvedValue({ data: null, error: { code: "57014", message: "canceling statement" } });
+  mockRange.mockResolvedValue({ data: null, error: { code: "57014", message: "canceling statement" } });
   await expect(searchProducts("surging")).rejects.toThrow("57014: canceling statement");
   await expect(getAllProducts()).rejects.toThrow("57014: canceling statement");
 });

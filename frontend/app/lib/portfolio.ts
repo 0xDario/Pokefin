@@ -474,20 +474,28 @@ type CatalogRow = ProductSearchResult & {
   sets: { name: string; code: string; release_date: string | null } | null;
 };
 
+const CATALOG_PAGE_SIZE = 1000; // PostgREST returns no more rows than this
+
 /** Every product, by id. Rejects when it cannot be read; the caller logs that. */
 async function fetchCatalog(): Promise<CatalogRow[]> {
   const supabase = await getSupabase();
-  const { data, error } = await supabase
-    .from("products")
-    .select(`
-      id, usd_price, image_url, variant,
-      sets ( name, code, release_date ),
-      product_types ( name, label )
-    `)
-    .order("id", { ascending: true });
-  // supabase-js returns a plain object, which the logger cannot describe.
-  if (error) throw new Error(`${error.code || "no code"}: ${error.message}`);
-  return (data || []) as unknown as CatalogRow[];
+  const rows: CatalogRow[] = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .from("products")
+      .select(`
+        id, usd_price, image_url, variant,
+        sets ( name, code, release_date ),
+        product_types ( name, label )
+      `)
+      .order("id", { ascending: true })
+      .range(rows.length, rows.length + CATALOG_PAGE_SIZE - 1);
+    // supabase-js returns a plain object, which the logger cannot describe.
+    if (error) throw new Error(`${error.code || "no code"}: ${error.message}`);
+    const page = (data || []) as unknown as CatalogRow[];
+    rows.push(...page);
+    if (page.length < CATALOG_PAGE_SIZE) return rows;
+  }
 }
 
 const SEARCH_RESULTS_MAX = 50;
