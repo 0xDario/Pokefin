@@ -15,7 +15,7 @@ interface MiniSparklineProps {
 const VIEW_WIDTH = 96;
 const VIEW_HEIGHT = 40;
 // Keeps a 2px stroke at the extremes from being clipped.
-const PAD_Y = 2;
+const PAD = 2;
 // Site palette: gain = emerald-600, loss = rose-600 (globals.css --pf-gain/--pf-loss).
 const GAIN_STROKE = "#059669";
 const LOSS_STROKE = "#e11d48";
@@ -81,15 +81,15 @@ export function buildSparklinePath(
   }
 
   const span = max - min;
-  const stepX = VIEW_WIDTH / (prices.length - 1);
-  const usableHeight = VIEW_HEIGHT - PAD_Y * 2;
+  const stepX = (VIEW_WIDTH - PAD * 2) / (prices.length - 1);
+  const usableHeight = VIEW_HEIGHT - PAD * 2;
   const points = prices
     .map((price, index) => {
-      const x = index * stepX;
+      const x = PAD + index * stepX;
       const y =
         span === 0
           ? VIEW_HEIGHT / 2
-          : PAD_Y + (1 - (price - min) / span) * usableHeight;
+          : PAD + (1 - (price - min) / span) * usableHeight;
       return `${x.toFixed(2)},${y.toFixed(2)}`;
     })
     .join(" ");

@@ -16,6 +16,7 @@ INSERT INTO public.products (set_id, product_type_id, usd_price, url)
 INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
   SELECT p.id, p.usd_price, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
   FROM public.products p, generate_series(0, 40) d WHERE p.id > 4;
+UPDATE public.products SET image_url = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' WHERE id = 1;
 `;
 
 let app;
@@ -203,6 +204,91 @@ for (const view of ["grouped", "flat"]) {
     assert.deepEqual(await heights(), before);
   });
 }
+
+for (const view of ["grouped", "type_grouped", "flat"]) {
+  test(`Back from a product shows the card that was clicked where it was (${view})`, async () => {
+    // Low enough that the last card is far down and the others are off screen.
+    const page = await app.newPage({ viewport: { width: 390, height: 300 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    const all = page.locator(".pf-card-grid > *");
+    // Like a visitor: every card is seen, and so has its real height, on the way down.
+    for (let i = 0; i < 6; i += 1) {
+      await all.nth(i).scrollIntoViewIfNeeded();
+      await lineDrawn(all.nth(i));
+    }
+    const link = all.last().locator("h2, h3").first();
+    await link.scrollIntoViewIfNeeded();
+    const top = () => link.evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    const before = await top();
+    await link.click();
+    await page.waitForURL("**/product/*");
+    await page.goBack();
+    await lineDrawn(all.last());
+    await page.waitForTimeout(500);
+    const after = await top();
+    assert.ok(Math.abs(after - before) <= 2, `was at ${before}, now at ${after}`);
+
+    // The heights were for that width only.
+    assert.notEqual(await all.last().evaluate((e) => e.style.getPropertyValue("--pf-card-height")), "");
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.waitForFunction(() => !document.querySelector(".pf-card-grid > [style*='--pf-card-height']"));
+  });
+
+  test(`the keyboard focus ring of a card's picture is drawn on all sides (${view})`, async () => {
+    const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    // The one card with a picture; "No Image" is drawn differently.
+    const picture = card(page, 1).locator("a").first();
+    await visible(picture.locator("img"));
+    // The browser shows the ring after keyboard use only.
+    await page.keyboard.press("Tab");
+    await picture.focus();
+    const png = (await page.screenshot({ clip: await picture.boundingBox() })).toString("base64");
+    const drawn = await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const { width, height } = image;
+      const context = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d");
+      context.drawImage(image, 0, 0);
+      const isBlue = (x, y) => {
+        const [red, , blue] = context.getImageData(x, y, 1, 1).data;
+        return red < 90 && blue > 180;
+      };
+      // Per side: the share of its length, without the rounded corners, that
+      // has the ring somewhere in the outer four pixels.
+      const share = (length, at) => {
+        const spots = Array.from({ length: length - 40 }, (_, i) => i + 20);
+        return spots.filter((i) => [0, 1, 2, 3].some((depth) => isBlue(...at(i, depth)))).length / spots.length;
+      };
+      return {
+        top: share(width, (i, depth) => [i, depth]),
+        bottom: share(width, (i, depth) => [i, height - 1 - depth]),
+        left: share(height, (i, depth) => [depth, i]),
+        right: share(height, (i, depth) => [width - 1 - depth, i]),
+      };
+    }, png);
+    assert.deepEqual(drawn, { top: 1, bottom: 1, left: 1, right: 1 });
+  });
+}
+
+test("the price line on a home page card keeps its distance from the price", async () => {
+  const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto("/");
+  const cards = page.locator(".pf-card-flat");
+  assert.equal(await cards.count(), 6);
+  for (let i = 0; i < 6; i += 1) {
+    await cards.nth(i).scrollIntoViewIfNeeded();
+    await lineDrawn(cards.nth(i));
+    const gap = await cards.nth(i).evaluate((card) => {
+      const line = card.querySelector("polyline");
+      const price = document.createRange();
+      price.selectNodeContents(line.closest("div").parentElement.querySelector("p"));
+      return line.getBoundingClientRect().left - price.getBoundingClientRect().right;
+    });
+    assert.ok(gap >= 5, `card ${i + 1}: ${gap.toFixed(1)} px`);
+  }
+});
 
 test("a card off screen loads its history when it is scrolled to, at the timeframe picked before", async () => {
   const page = await app.newPage({ viewport: { width: 390, height: 500 } });

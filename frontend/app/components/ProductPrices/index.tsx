@@ -32,6 +32,7 @@ import {
   groupProductsByType,
 } from "./utils/filtering";
 import { sortProducts } from "./utils/sorting";
+import { getCardHeights, rememberCardHeights } from "./utils/cardHeights";
 import {
   PRICES_URL_KEYS,
   PricesUrlState,
@@ -280,6 +281,21 @@ export default function ProductPrices({
   });
   useLayoutEffect(() => finishHydration(), []);
 
+  // Back from a product: the cards take the height they had, so the scroll
+  // position the browser restores shows the same cards. No longer true once
+  // the page has another width.
+  const [cardHeights, setCardHeights] = useState(getCardHeights);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    // Phones also resize when their address bar slides away; same heights then.
+    const onResize = () => setCardHeights(getCardHeights);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (root) rememberCardHeights(root);
+    };
+  }, []);
+
   // The search box renders `searchTerm` (urgent, every keystroke paints
   // immediately); filtering, grouping and the card lists key off the deferred
   // copy and render at transition priority, like MarketView.tsx.
@@ -342,6 +358,7 @@ export default function ProductPrices({
               exchangeRate={exchangeRate}
               formatPrice={formatPrice}
               onLoadChart={ensureHistoryLoaded}
+              cardHeights={cardHeights}
             />
           ))}
         </ProductGrid>
@@ -376,6 +393,7 @@ export default function ProductPrices({
                     exchangeRate={exchangeRate}
                     formatPrice={formatPrice}
                     onLoadChart={ensureHistoryLoaded}
+                    cardHeights={cardHeights}
                   />
                 ))}
               </ProductGrid>
@@ -411,6 +429,7 @@ export default function ProductPrices({
                     exchangeRate={exchangeRate}
                     formatPrice={formatPrice}
                     onLoadChart={ensureHistoryLoaded}
+                    cardHeights={cardHeights}
                   />
                 ))}
               </ProductGrid>
@@ -433,6 +452,7 @@ export default function ProductPrices({
     exchangeRate,
     formatPrice,
     ensureHistoryLoaded,
+    cardHeights,
   ]);
 
   return (

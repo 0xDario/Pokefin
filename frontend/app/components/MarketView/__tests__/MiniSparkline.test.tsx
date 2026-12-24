@@ -35,13 +35,13 @@ describe("buildSparklinePath", () => {
     ).toBeNull();
   });
 
-  it("scales a rising series into the 96x40 box", () => {
+  it("scales a rising series into the 96x40 box, with room for the stroke at every edge", () => {
     const path = buildSparklinePath(daily([10, 15, 20]), 7)!;
     expect(path.isUp).toBe(true);
     const points = parsePoints(path.points);
     expect(points).toHaveLength(3);
-    expect(points[0]).toEqual([0, 38]);
-    expect(points[2]).toEqual([96, 2]);
+    expect(points[0]).toEqual([2, 38]);
+    expect(points[2]).toEqual([94, 2]);
   });
 
   it("is the same for any currency scale", () => {
@@ -65,8 +65,8 @@ describe("buildSparklinePath", () => {
     const path = buildSparklinePath(history, 7)!;
     const points = parsePoints(path.points);
     expect(points).toHaveLength(7);
-    expect(points[0]).toEqual([0, 38]);
-    expect(points[6]).toEqual([96, 2]);
+    expect(points[0]).toEqual([2, 38]);
+    expect(points[6]).toEqual([94, 2]);
     expect(buildSparklinePath([...history].reverse(), 7)).toEqual(path);
   });
 

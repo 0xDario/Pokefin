@@ -103,10 +103,10 @@ table {
  * The card root's own box is still laid out at the placeholder size, so the
  * IntersectionObserver in ProductCard keeps firing. `auto` makes the browser
  * remember each card's real size after its first render; the lengths are for
- * cards not rendered yet. They set the page's length, and so where Back puts
- * the visitor: they are the average real heights on 2026-12-24, and need new
- * measurements when a card changes. Tailwind 4 has no utility for these
- * properties.
+ * cards not rendered yet. They set the length of the scroll bar: they are the
+ * average real heights on 2026-12-24, and need new measurements when a card
+ * changes. On Back, ProductCard sets the height each card had instead
+ * (utils/cardHeights.ts). Tailwind 4 has no utility for these properties.
  */
 .pf-card-grid > .pf-card-flat,
 .pf-card-grid > .pf-card-grouped {
