@@ -2,6 +2,7 @@ import "server-only";
 
 import { logSupabaseError } from "../../lib/logger";
 import { jsonNoStore } from "../../lib/routeAuth";
+import { RECIPES_FULL_MESSAGE, ROW_LIMIT_CODE } from "../../lib/rowLimits";
 
 /**
  * Map a failed box_recipes INSERT/UPDATE to a fixed client message.
@@ -15,6 +16,10 @@ export function recipeWriteFailed(
 ) {
   if (error.code === "23514") {
     return jsonNoStore({ error: "Invalid recipe" }, 400);
+  }
+  // `code` tells the page that this text is meant for the visitor.
+  if (error.code === ROW_LIMIT_CODE) {
+    return jsonNoStore({ error: RECIPES_FULL_MESSAGE, code: "recipeLimit" }, 400);
   }
   logSupabaseError(label, error);
   return jsonNoStore({ error: "Could not save recipe. Please try again." }, 500);
