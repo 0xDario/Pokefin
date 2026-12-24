@@ -18,7 +18,7 @@ import {
 import { PRICE_STALENESS_TOLERANCE_DAYS, utcMidnightMs } from "./marketPulse";
 import { resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
-import { supabase } from "./supabase";
+import { getSupabase, getSupabaseOrNull } from "./supabaseLoader";
 
 /**
  * How long a fetched market-products array may be reused.
@@ -108,6 +108,10 @@ export async function fetchNewestPricedAtClient(
   const newestByProduct = new Map<number, NewestPricedAt>();
   if (productIds && productIds.length === 0) return newestByProduct;
 
+  const supabase = await getSupabaseOrNull("client_price_freshness_failed");
+  // Same fail-closed answer as a query error below.
+  if (!supabase) return new Map();
+
   const windowStart = new Date(
     utcMidnightMs() - PRICE_STALENESS_TOLERANCE_DAYS * 24 * 60 * 60 * 1000
   )
@@ -169,6 +173,7 @@ export async function fetchNewestPricedAtClient(
  * path in the frontend that rendered raw products.usd_price.
  */
 async function fetchProductsFallback(): Promise<Product[]> {
+  const supabase = await getSupabase();
   const [{ data, error }, newestPricedAt] = await Promise.all([
     supabase
       .from("products")
@@ -224,6 +229,7 @@ export async function fetchMarketProductsClient(): Promise<Product[]> {
 
   marketProductsPromise = (async () => {
     try {
+      const supabase = await getSupabase();
       const { data, error } = await supabase.rpc("get_market_product_summaries");
       if (error) {
         if (!isMissingRpc(error)) {
@@ -334,6 +340,7 @@ async function queryHistoryChunk(
   productIds: number[],
   timeframe: ChartTimeframe
 ): Promise<Record<number, PriceHistoryEntry[]>> {
+  const supabase = await getSupabase();
   const startDate = getHistoryStartDate(timeframe);
   const rows: HistoryRow[] = [];
 
@@ -467,6 +474,7 @@ export async function fetchVolumeMetrics(): Promise<Record<number, ProductVolume
 
   volumeMetricsPromise = (async () => {
     try {
+      const supabase = await getSupabase();
       const { data, error } = await supabase.rpc(
         "get_market_product_volume_metrics"
       );
@@ -532,6 +540,7 @@ export async function fetchSalesHistory(
 
     let sales: SalesHistoryEntry[] = [];
     try {
+      const supabase = await getSupabase();
       const { data, error } = await supabase
         .from("product_sales_history")
         .select(

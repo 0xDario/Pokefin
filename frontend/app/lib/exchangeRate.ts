@@ -1,7 +1,7 @@
 "use client";
 
 import { DEFAULT_EXCHANGE_RATE, ExchangeRateSnapshot } from "./marketData";
-import { supabase } from "./supabase";
+import { getSupabase } from "./supabaseLoader";
 import { logCaughtError } from "./logger";
 
 /**
@@ -30,6 +30,7 @@ export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnaps
 
   const request = (async (): Promise<ExchangeRateSnapshot> => {
     try {
+      const supabase = await getSupabase();
       const { data, error } = await supabase
         .from("exchange_rates")
         .select("usd_to_cad, recorded_at")

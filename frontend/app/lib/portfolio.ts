@@ -4,7 +4,7 @@
  * value history (the primary path is GET /api/portfolio/history). Everything
  * here reads tables and RPCs the anonymous role may read (products, sets,
  * product_types, product_price_history, get_market_product_summaries), which
- * is why it can use the browser client in ./supabase.
+ * is why it can use the browser client (loaded lazily through ./supabaseLoader).
  *
  * It must never touch portfolios, portfolio_holdings or portfolio_lots: the
  * browser client has no session (the session cookie is HttpOnly) and RLS plus
@@ -13,7 +13,7 @@
  * reached from the browser through lib/portfolioApi.ts. eslint.config.mjs
  * enforces this.
  */
-import { supabase } from "./supabase";
+import { getSupabaseOrNull } from "./supabaseLoader";
 import {
   fetchMarketProductsClient,
   fetchNewestPricedAtClient,
@@ -133,6 +133,10 @@ async function fetchPortfolioPriceHistory(
   error: Parameters<typeof logSupabaseError>[1];
   aborted?: boolean;
 }> {
+  const supabase = await getSupabaseOrNull("portfolio_price_history_failed");
+  if (!supabase) {
+    return { rows: null, error: new Error("Supabase client failed to load.") };
+  }
   const rows: PortfolioPriceHistoryRow[] = [];
 
   for (let page = 0; page < PRICE_HISTORY_MAX_PAGES; page++) {
@@ -472,6 +476,9 @@ function escapeLike(input: string): string {
 export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
   if (!query || query.length < 2) return [];
 
+  const supabase = await getSupabaseOrNull("product_search_failed");
+  if (!supabase) return [];
+
   const [{ data, error }, productsById] = await Promise.all([
     supabase
       .from("products")
@@ -498,6 +505,9 @@ export async function searchProducts(query: string): Promise<ProductSearchResult
  * Search products by set name
  */
 export async function searchProductsBySet(setName: string): Promise<ProductSearchResult[]> {
+  const supabase = await getSupabaseOrNull("sets_search_failed");
+  if (!supabase) return [];
+
   // First, find sets matching the name
   const { data: setsData, error: setsError } = await supabase
     .from("sets")
@@ -537,6 +547,9 @@ export async function searchProductsBySet(setName: string): Promise<ProductSearc
  * Get all products (for initial load or dropdown)
  */
 export async function getAllProducts(): Promise<ProductSearchResult[]> {
+  const supabase = await getSupabaseOrNull("all_products_fetch_failed");
+  if (!supabase) return [];
+
   const [{ data, error }, productsById] = await Promise.all([
     supabase
       .from("products")

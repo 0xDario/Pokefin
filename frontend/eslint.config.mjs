@@ -55,6 +55,33 @@ export default [
       "@typescript-eslint/no-explicit-any": "off",
     },
   },
+  // WP12 (review F011/F013): supabase-js is about 66 kB gzip and must stay off
+  // every page's initial script list. Only app/lib/supabaseLoader.ts may load
+  // app/lib/supabase, through a dynamic import(). Everything else calls
+  // `await getSupabase()` from app/lib/supabaseLoader.
+  {
+    files: ["app/**/*.{ts,tsx}"],
+    ignores: ["app/lib/supabaseLoader.ts", "**/__tests__/**"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "(^|/)lib/supabase$",
+              message:
+                "A static import of app/lib/supabase puts supabase-js (~66 kB gzip) on the page's initial load. Use `await getSupabase()` from app/lib/supabaseLoader.",
+            },
+            {
+              regex: "^\\.{1,2}/supabase$",
+              message:
+                "A static import of app/lib/supabase puts supabase-js (~66 kB gzip) on the page's initial load. Use `await getSupabase()` from app/lib/supabaseLoader.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   {
     files: ANON_CLIENT_FORBIDDEN_FILES,
     rules: {
@@ -70,12 +97,12 @@ export default [
           ],
           patterns: [
             {
-              regex: "(^|/)lib/supabase$",
+              regex: "(^|/)lib/supabase(Loader)?$",
               message:
                 "app/lib/supabase is the anonymous browser client; RLS rejects it on user tables. Call a route handler instead.",
             },
             {
-              regex: "^\\.{1,2}/supabase$",
+              regex: "^\\.{1,2}/supabase(Loader)?$",
               message:
                 "app/lib/supabase is the anonymous browser client; RLS rejects it on user tables. Use a route handler (app/api/*) instead.",
             },
