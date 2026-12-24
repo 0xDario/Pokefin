@@ -14,6 +14,21 @@ const PROTECTED_PATTERNS: RegExp[] = [
   /^\/portfolio(?:\/|$)/,
 ];
 
+// Supabase sends an email link to the bare Site URL, not to /auth/callback,
+// whenever its redirect allow list does not accept the callback address.
+// Without this the visitor would land on the home page, still signed out, with
+// an unused code in the address bar. The code is always a UUID.
+const AUTH_CODE_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function strayAuthLink(req: NextRequest): URL | null {
+  if (req.nextUrl.pathname !== "/") return null;
+  const params = req.nextUrl.searchParams;
+  if (!AUTH_CODE_RE.test(params.get("code") ?? "") && !params.has("error_code")) return null;
+  const url = req.nextUrl.clone();
+  url.pathname = "/auth/callback";
+  return url;
+}
+
 function tooManyRequests(resetSeconds: number) {
   return new NextResponse("Too Many Requests", {
     status: 429,
@@ -26,6 +41,11 @@ function tooManyRequests(resetSeconds: number) {
 
 export async function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname;
+
+  if (path === "/") {
+    const callback = strayAuthLink(req);
+    return callback ? NextResponse.redirect(callback) : NextResponse.next();
+  }
 
   // 1) Rate limit credential endpoints, /api/* and /auth/callback before
   //    any auth work. Static /auth/* pages are not limited (F077).
@@ -99,5 +119,8 @@ export const config = {
     "/portfolio/:path*",
     "/api/:path*",
     "/auth/:path*",
+    // Only with these parameters, so the home page itself stays cached.
+    { source: "/", has: [{ type: "query", key: "code" }] },
+    { source: "/", has: [{ type: "query", key: "error_code" }] },
   ],
 };
