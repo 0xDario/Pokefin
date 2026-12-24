@@ -36,9 +36,10 @@ const serverReturns = { "1D": null, "7D": 5, "1M": null, "3M": -3, "6M": null, "
 describe("buildMarketRow", () => {
   it("derives every figure of a priced product", () => {
     const row = buildMarketRow(makeProduct(), history, volume, identity, TODAY);
-    // No server returns, so they are measured from the history: 80 to 120 since
-    // the last price before the 7D and 1M start, 100 to 120 for 3M.
-    expect(row.returns).toEqual({ ...NO_RETURNS, "7D": 50, "1M": 50, "3M": 20 });
+    // No server returns, so they are measured from the history: 100 to 120 for
+    // 3M. The last price before the 7D and 1M start is 60 days old, too old to
+    // call the change since then a one-week or one-month return.
+    expect(row.returns).toEqual({ ...NO_RETURNS, "3M": 20 });
     expect(row.releaseMs).toBe(Date.UTC(2026, 5, 27));
     expect(row.daysSinceRelease).toBe(90);
     expect(row.price).toBe(120);
@@ -59,7 +60,6 @@ describe("buildMarketRow", () => {
     const row = buildMarketRow(makeProduct(), history, volume, (usd) => usd * 1.5, TODAY);
     expect(row.price).toBe(180);
     expect(row.pricePerDay).toBe(2);
-    expect(row.returns["1M"]).toBeCloseTo(50);
     expect(row.returns["3M"]).toBeCloseTo(20);
   });
 

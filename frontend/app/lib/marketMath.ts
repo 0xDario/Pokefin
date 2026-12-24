@@ -152,10 +152,22 @@ export function percentChange(from: number, to: number): number | null {
 }
 
 /**
+ * How many days before its target day a return's past price may be recorded.
+ * The same limits as get_market_product_returns (migration 0028) and
+ * RETURN_ANCHORS in serverMarketData.ts: without them a hole in the history
+ * would show a 60-day change as a one-month return. 1D has no limit.
+ */
+function anchorToleranceDays(days: number): number {
+  if (days <= 1) return Infinity;
+  return days <= 30 ? 7 : 14;
+}
+
+/**
  * N-day return: newest reading vs the newest reading whose UTC date is on or
  * before (the UTC date of `referenceDate`) minus `days`. Null when the newest
  * reading is itself on or before that day (no current point to measure to),
- * when no reading is old enough, or when the past price is not positive.
+ * when no reading is old enough or the closest one is too old for the window
+ * (anchorToleranceDays), or when the past price is not positive.
  * History must be oldest first.
  */
 export function getReturnPercent(
@@ -183,7 +195,10 @@ export function getReturnPercent(
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const key = recordedAtDateKey(history[i].recorded_at);
     if (key !== null && key <= targetKey) {
-      return percentChange(history[i].usd_price, latestEntry.usd_price);
+      const gapDays = (Date.parse(targetKey) - Date.parse(key)) / DAY_MS;
+      return gapDays <= anchorToleranceDays(days)
+        ? percentChange(history[i].usd_price, latestEntry.usd_price)
+        : null;
     }
   }
 

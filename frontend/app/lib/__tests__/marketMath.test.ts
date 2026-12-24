@@ -67,6 +67,27 @@ describe("getReturnPercent", () => {
     ]);
     expect(getReturnPercent(history, 7, new Date("2026-02-10T12:00:00Z"))).toBeNull();
   });
+
+  // Same limits as migration 0028: 7 days for 7D and 1M, 14 for the rest.
+  it.each([
+    [1, "2026-06-01", 50],
+    [7, "2026-09-16", 50],
+    [7, "2026-09-15", null],
+    [30, "2026-08-24", 50],
+    [30, "2026-08-23", null],
+    [90, "2026-06-18", 50],
+    [90, "2026-06-17", null],
+    [365, "2025-09-16", 50],
+    [365, "2025-09-15", null],
+  ])("measures a %i-day return from %s only if that is close enough", (days, day, expected) => {
+    const history = makeHistory([
+      { recordedAt: `${day}T04:00:00Z`, usdPrice: 100 },
+      { recordedAt: "2026-09-30T04:00:00Z", usdPrice: 150 },
+    ]);
+    const result = getReturnPercent(history, days, new Date("2026-09-30T12:00:00Z"));
+    if (expected === null) expect(result).toBeNull();
+    else expect(result).toBeCloseTo(expected, 6);
+  });
 });
 
 describe("offset-less recorded_at is UTC (F122)", () => {

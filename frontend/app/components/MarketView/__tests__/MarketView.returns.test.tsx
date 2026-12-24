@@ -31,11 +31,11 @@ function product(returns: Product["returns"]): Product {
   };
 }
 
-// No price recorded between 131 and 5 days ago.
+// No price recorded between 95 and 5 days ago.
 beforeEach(() => {
   jest.clearAllMocks();
   (fetchProductHistoryClient as jest.Mock).mockResolvedValue([
-    { usd_price: 100, recorded_at: daysAgo(131) },
+    { usd_price: 100, recorded_at: daysAgo(95) },
     { usd_price: 105, recorded_at: daysAgo(5) },
     { usd_price: 110, recorded_at: daysAgo(0) },
   ]);
