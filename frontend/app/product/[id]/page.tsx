@@ -245,6 +245,7 @@ export default async function ProductPage({
             imageUrl={product.image_url}
             productName={`${setName} ${label}`}
             className="w-full h-72"
+            priority
           />
         </div>
 
@@ -421,6 +422,7 @@ export default async function ProductPage({
                   imageUrl={sib.image_url}
                   productName={getProductLabel(sib)}
                   className="w-full h-28"
+                  preferThumbnail
                 />
                 <div className="mt-2 text-xs font-semibold text-slate-900 leading-tight group-hover:text-[var(--pf-pokeball)] transition-colors line-clamp-2">
                   {getProductLabel(sib)}
