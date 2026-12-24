@@ -33,7 +33,7 @@ export function useProductSearch(): UseProductSearchReturn {
   const [response, setResponse] = useState<SearchResponse | null>(null);
 
   useEffect(() => {
-    if (searchQuery.length < 2) return;
+    if (searchQuery.trim().length < 2) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       searchProducts(searchQuery).then(
@@ -57,7 +57,7 @@ export function useProductSearch(): UseProductSearchReturn {
     };
   }, [searchQuery]);
 
-  const active = searchQuery.length >= 2;
+  const active = searchQuery.trim().length >= 2;
   const current = active && response?.query === searchQuery ? response : null;
 
   return {

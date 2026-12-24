@@ -15,7 +15,7 @@ export default function ProductSearchSelect({
   selectedProduct,
   placeholder = "Search for a product...",
 }: ProductSearchSelectProps) {
-  const { searchQuery, setSearchQuery, results, loading } = useProductSearch();
+  const { searchQuery, setSearchQuery, results, loading, error } = useProductSearch();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -38,6 +38,9 @@ export default function ProductSearchSelect({
     const variant = product.variant ? ` (${product.variant})` : "";
     return `${setName} - ${productType}${variant}`;
   };
+
+  const formatCurrentPrice = ({ usd_price }: ProductSearchResult) =>
+    usd_price === null ? "No current price" : `Current: $${usd_price.toFixed(2)} USD`;
 
   const handleSelect = (product: ProductSearchResult) => {
     onSelect(product);
@@ -62,7 +65,7 @@ export default function ProductSearchSelect({
               {getProductDisplayName(selectedProduct)}
             </p>
             <p className="text-sm text-slate-500">
-              Current: ${selectedProduct.usd_price?.toFixed(2) || "N/A"}
+              {formatCurrentPrice(selectedProduct)}
             </p>
           </div>
           <button
@@ -94,10 +97,12 @@ export default function ProductSearchSelect({
                 <div className="p-4 text-center text-slate-500">
                   <div className="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full mx-auto"></div>
                 </div>
+              ) : error ? (
+                <div role="alert" className="p-4 text-center text-rose-600">{error}</div>
               ) : displayProducts.length === 0 ? (
                 <div className="p-4 text-center text-slate-500">
                   {searchQuery.length >= 2
-                    ? "No products found"
+                    ? "No products found. Try the set name, its code or the product type."
                     : "Type at least 2 characters to search."}
                 </div>
               ) : (
@@ -123,7 +128,7 @@ export default function ProductSearchSelect({
                             {getProductDisplayName(product)}
                           </p>
                           <p className="text-sm text-slate-500">
-                            ${product.usd_price?.toFixed(2) || "N/A"}
+                            {formatCurrentPrice(product)}
                           </p>
                         </div>
                       </button>
