@@ -21,15 +21,25 @@ export const visible = (locator) => locator.waitFor({ state: "visible" });
 
 // Cloudflare's widget cannot run offline. This stand-in keeps the properties
 // the forms rely on: a token arrives by callback, every reset issues a new
-// one, and a token works once (the gateway in stack.mjs checks that).
+// one, and a token works once (the gateway in stack.mjs checks that). It also
+// takes the same space as Cloudflare's box.
 const TURNSTILE_STUB = `(() => {
   const widgets = {};
   const solve = (id) => setTimeout(() => widgets[id]?.callback?.("token-" + crypto.randomUUID()), 20);
   window.turnstile = {
     ready: (cb) => cb(),
-    render: (_el, opts) => { const id = "w" + Object.keys(widgets).length; widgets[id] = opts; solve(id); return id; },
+    render: (el, opts) => {
+      const id = "w" + Object.keys(widgets).length;
+      const box = document.createElement("div");
+      box.dataset.captchaBox = "";
+      box.style.cssText = opts.size === "compact" ? "width:150px;height:140px" : "width:300px;height:65px";
+      el.append(box);
+      widgets[id] = { ...opts, box };
+      solve(id);
+      return id;
+    },
     reset: (id) => solve(id ?? Object.keys(widgets).at(-1)),
-    remove: (id) => { delete widgets[id]; },
+    remove: (id) => { widgets[id]?.box.remove(); delete widgets[id]; },
     execute: () => {}, getResponse: () => undefined, isExpired: () => false,
   };
   const onload = new URL(document.currentScript.src).searchParams.get("onload");

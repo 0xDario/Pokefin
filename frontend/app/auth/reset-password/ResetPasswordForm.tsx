@@ -9,7 +9,7 @@ import type { LinkFailure } from "../../lib/linkFailure";
 import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../../lib/validation";
 import { FormCard, FormError, LoadingCard, ResultCard, actionClass, fieldClass, labelClass, submitClass } from "../authUi";
 
-const LINK_FAILED: Record<LinkFailure, { title: string; text: string }> = {
+const LINK_FAILED: Record<LinkFailure | "spent", { title: string; text: string }> = {
   invalid: {
     title: "Link invalid or expired",
     text: "This password reset link is invalid or has expired, or was already used. Please request a new one.",
@@ -18,13 +18,24 @@ const LINK_FAILED: Record<LinkFailure, { title: string; text: string }> = {
     title: "This link needs the browser that asked for it",
     text: "For your security, a reset link only opens in the browser where it was requested, and each link works once. Request a new link here, then open the email on this device in this same browser.",
   },
+  spent: {
+    title: "This link no longer works",
+    text: "It was already used, or it was opened too long ago. If you just changed your password, the new one is saved. Otherwise, request a new link.",
+  },
   unavailable: {
     title: "We couldn't open your link",
     text: "Our sign-in service did not answer. Please wait a minute and request a new link.",
   },
 };
 
-function LinkFailed({ failure }: { failure: LinkFailure }) {
+/**
+ * Whose reset link was used up in this document. Back restores this page with
+ * the props it had before, and the form must not come back with it. Opening
+ * another link loads a new document, which starts without this.
+ */
+let finishedFor: string | null = null;
+
+function LinkFailed({ failure }: { failure: keyof typeof LINK_FAILED }) {
   const { title, text } = LINK_FAILED[failure];
   return (
     <ResultCard icon="problem" title={title}>
@@ -47,13 +58,13 @@ export default function ResetPasswordForm({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
+  const [outcome, setOutcome] = useState<"saved" | "spent" | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
 
   // Signed in the ordinary way: /account asks for the current password.
   const belongsOnAccount =
-    !linkFailure && !success && user !== null && user.id !== recoveryUserId;
+    !linkFailure && !outcome && user !== null && (user.id !== recoveryUserId || user.id === finishedFor);
   useEffect(() => {
     if (belongsOnAccount) router.replace("/account");
   }, [belongsOnAccount, router]);
@@ -76,18 +87,19 @@ export default function ResetPasswordForm({
     setLoading(true);
     const { error } = await updatePassword(password);
     setLoading(false);
-    if (error?.code === "currentPasswordRequired") {
-      setError("This link was opened too long ago. Please request a new one from the sign-in page.");
-    } else if (error) {
+    if (error && error.code !== "currentPasswordRequired") {
       setError(error.message);
-    } else {
-      setSuccess(true);
+      return;
     }
+    finishedFor = recoveryUserId;
+    setOutcome(error ? "spent" : "saved");
   };
 
   if (linkFailure) return <LinkFailed failure={linkFailure} />;
 
-  if (success) {
+  if (outcome === "spent") return <LinkFailed failure="spent" />;
+
+  if (outcome === "saved") {
     return (
       <ResultCard icon="ok" title="Password updated">
         <p>You are signed in. Use your new password the next time.</p>

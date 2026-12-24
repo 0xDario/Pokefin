@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 const mockReplace = jest.fn();
 const mockRouter = { replace: mockReplace };
@@ -47,4 +47,39 @@ it("offers a new link to a visitor without a session", () => {
   mockAuth = signedInAs(null);
   render(<ResetPasswordForm recoveryUserId={null} linkFailure={null} />);
   expect(title()).toBe("Link invalid or expired");
+});
+
+describe("sending a new password", () => {
+  const send = async (id: string, error: object | null) => {
+    mockAuth = { ...signedInAs(id), updatePassword: jest.fn().mockResolvedValue({ error }) };
+    const view = render(<ResetPasswordForm recoveryUserId={id} linkFailure={null} />);
+    for (const label of ["New Password", "Confirm New Password"]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: "Different-horse-battery-2" } });
+    }
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Password" }));
+    });
+    return view;
+  };
+
+  it.each([
+    ["saved", null, "Password updated"],
+    // Used up in another tab, or opened over an hour ago.
+    ["spent", { code: "currentPasswordRequired", message: "x" }, "This link no longer works"],
+  ])("does not bring the form back once the link is %s", async (id, error, heading) => {
+    const { unmount } = await send(id, error);
+    expect(title()).toBe(heading);
+    expect(mockReplace).not.toHaveBeenCalled();
+    // Leaving and pressing Back mounts the page again as the server first sent it.
+    unmount();
+    render(<ResetPasswordForm recoveryUserId={id} linkFailure={null} />);
+    expect(screen.queryByLabelText("New Password")).toBeNull();
+    expect(mockReplace).toHaveBeenCalledWith("/account");
+  });
+
+  it("keeps the form after any other refusal", async () => {
+    await send("again", { code: "samePassword", message: "Choose another one." });
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose another one.");
+    expect(title()).toBe("Set new password");
+  });
 });

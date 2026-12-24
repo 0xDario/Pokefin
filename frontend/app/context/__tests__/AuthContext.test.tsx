@@ -10,6 +10,7 @@ import { NETWORK_ERROR_MESSAGE } from "../../lib/userMessages";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import {
   AuthProvider,
+  PASSWORD_ANSWER_LOST,
   FOCUS_REFRESH_MIN_INTERVAL_MS,
   FAILED_RETRY_MIN_INTERVAL_MS,
   UNKNOWN_RETRY_DELAYS_MS,
@@ -483,6 +484,31 @@ describe("updatePassword", () => {
     expect(body(init)).toEqual(expected);
     expect(status()).toHaveTextContent("anonymous");
   });
+
+  // The change may have been saved. "Try again" then ends in "your current
+  // password is incorrect", as if the old one had broken.
+  it.each([
+    ["the connection drops", () => Promise.reject(new TypeError("Failed to fetch")), PASSWORD_ANSWER_LOST],
+    ["the server gives up", () => jsonResponse(504, "<html>"), "We couldn't change your password. Please try again."],
+  ])("remembers that a change may have been saved when %s", async (_name, answer, first) => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    const change = async (reply: () => unknown) => {
+      route("/api/auth/update-password", reply);
+      let message: string | undefined;
+      await act(async () => { message = (await auth().updatePassword("new", "old")).error?.message; });
+      return message;
+    };
+    const refusal = (code: "currentPasswordIncorrect" | "samePassword") => () =>
+      jsonResponse(400, { error: AUTH_MESSAGES[code], code });
+    expect(await change(refusal("currentPasswordIncorrect"))).toBe(AUTH_MESSAGES.currentPasswordIncorrect);
+    expect(await change(answer)).toBe(first);
+    expect(await change(refusal("currentPasswordIncorrect"))).toMatch(/earlier change may have been saved/);
+    expect(await change(refusal("samePassword"))).toMatch(/This is already your password/);
+    // Until a change is confirmed.
+    expect(await change(() => jsonResponse(200, { ok: true }))).toBeUndefined();
+    expect(await change(refusal("samePassword"))).toBe(AUTH_MESSAGES.samePassword);
+  });
 });
 
 describe("resetPassword", () => {
@@ -624,6 +650,60 @@ describe("while no check has succeeded", () => {
       expect(status()).toHaveTextContent("authenticated");
       await act(async () => { await jest.advanceTimersByTimeAsync(600_000); });
       expect(meCalls()).toBe(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe("while the profile cannot be read", () => {
+  const NO_PROFILE = { user: ME_SIGNED_IN.user, profile: null, profileError: true };
+
+  it.each([
+    ["the profile query fails", () => jsonResponse(200, NO_PROFILE)],
+    ["the check after signing in fails", () => jsonResponse(503, { error: "x" })],
+  ])("stays signed in, says so and tries again when %s", async (_name, answer) => {
+    jest.useFakeTimers();
+    try {
+      let auth!: Auth;
+      const passes = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+      render(<AuthProvider><TestConsumer onRender={(a) => { auth = a; }} /></AuthProvider>);
+      await passes(0);
+      expect(auth.profileUnavailable).toBe(false);
+      fetchMock.mockImplementation(async (url: string) =>
+        url === "/api/auth/sign-in" ? jsonResponse(200, { user: ME_SIGNED_IN.user }) : answer()
+      );
+      await act(async () => { await auth.signIn("ash@example.com", "pw"); });
+      await passes(0);
+      expect(meCalls()).toBe(2);
+      expect(status()).toHaveTextContent("authenticated");
+      expect(auth.profileUnavailable).toBe(true);
+      await passes(UNKNOWN_RETRY_DELAYS_MS[0]);
+      expect(meCalls()).toBe(3);
+      // The delays grow: a slow database is not helped by more questions.
+      await passes(UNKNOWN_RETRY_DELAYS_MS[0]);
+      expect(meCalls()).toBe(3);
+
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      await passes(UNKNOWN_RETRY_DELAYS_MS[1]);
+      expect(screen.getByTestId("profile")).toHaveTextContent("ash");
+      expect(auth.profileUnavailable).toBe(false);
+      await passes(600_000);
+      expect(meCalls()).toBe(4);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("asks no more when the account simply has none", async () => {
+    jest.useFakeTimers();
+    try {
+      let auth!: Auth;
+      fetchMock.mockImplementation(async () => jsonResponse(200, { user: ME_SIGNED_IN.user, profile: null }));
+      render(<AuthProvider><TestConsumer onRender={(a) => { auth = a; }} /></AuthProvider>);
+      await act(async () => { await jest.advanceTimersByTimeAsync(600_000); });
+      expect(meCalls()).toBe(1);
+      expect(auth.profileUnavailable).toBe(false);
     } finally {
       jest.useRealTimers();
     }
