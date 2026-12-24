@@ -10,7 +10,7 @@ import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
-import { formatDateOnly, formatTimestamp } from "../../../lib/format";
+import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 
 interface ProductCardProps {
@@ -55,14 +55,18 @@ function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
 }
 
 // A withheld price renders as a bare "--", which reads as a rendering fault.
-// Say why and when it was last priced, as /product/[id] does.
+// Say why and when it was last priced, as /product/[id] does. An undefined date
+// means the lookup could not tell, so the note then claims nothing about it.
 function StalePriceNote({ product }: { product: Product }) {
   if (hasCurrentPrice(product)) return null;
+  const recordedAt = product.price_recorded_at;
   return (
     <p className="mt-1 text-[11px] text-slate-500">
-      {product.price_recorded_at
-        ? `No current price, last recorded ${formatDateOnly(product.price_recorded_at)}`
-        : "No current price yet"}
+      {recordedAt
+        ? `No current price, last recorded ${formatRecordedDate(recordedAt)}`
+        : recordedAt === null
+        ? "No current price yet"
+        : "No current price"}
     </p>
   );
 }

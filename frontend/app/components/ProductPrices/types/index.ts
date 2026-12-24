@@ -53,6 +53,7 @@ export interface Product {
   // When the price above was last recorded. Kept even when usd_price was
   // withheld, so a caller can still say when the product was last priced —
   // same reasoning as listings_snapshot_date surviving the listings guard.
+  // Null means it never was; undefined means the read could not tell.
   price_recorded_at?: string | null;
   last_updated: string;
   variant?: string | null;

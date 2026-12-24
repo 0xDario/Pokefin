@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { utcMidnightMs } from "../lib/marketPulse";
-import { formatDateOnly, formatMoney, type CurrencyCode } from "../lib/format";
+import { formatDateOnly, formatMoney, formatRecordedDate, type CurrencyCode } from "../lib/format";
 
 type ShopifyProduct = {
   sku: string;
@@ -548,7 +548,7 @@ export default function CompareDashboardPage() {
                 </span>
                 {exchangeRateDate && (
                   <span>
-                    Updated: {formatDateOnly(exchangeRateDate)}
+                    Updated: {formatRecordedDate(exchangeRateDate)}
                   </span>
                 )}
                 {loadingMarket && <span>Loading market data…</span>}

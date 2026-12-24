@@ -5,6 +5,8 @@ import {
   formatInteger,
   formatMoney,
   formatMonthDay,
+  formatRecordedDate,
+  formatRecordedTime,
   formatTimestamp,
   parseRecordedAt,
   recordedAtDateKey,
@@ -97,6 +99,32 @@ describe("parseRecordedAt", () => {
     expect(recordedAtDateKey("2026-09-25T23:30:00")).toBe("2026-09-25");
     expect(recordedAtDateKey("2026-09-25T00:30:00")).toBe("2026-09-25");
     expect(recordedAtDateKey("nope")).toBeNull();
+  });
+});
+
+describe("formatRecordedDate and formatRecordedTime", () => {
+  it("print the two halves of formatTimestamp", () => {
+    for (const instant of ["2026-05-08T00:25:54", "2026-09-25 04:12:00", "2027-01-01T04:59:59Z"]) {
+      expect(`${formatRecordedDate(instant)}, ${formatRecordedTime(instant)}`).toBe(
+        formatTimestamp(instant)
+      );
+    }
+    expect(formatRecordedDate("2027-01-01T04:59:59")).toBe("Dec 31, 2026");
+    expect(formatRecordedDate("2026-05-08T00:25:54", { withYear: false })).toBe("May 7");
+    expect(formatRecordedTime("2026-05-08T00:25:54")).toBe("8:25 PM EDT");
+  });
+
+  it("leaves a value that is only a date alone", () => {
+    expect(formatRecordedDate("2026-05-08")).toBe("May 8, 2026");
+    expect(formatRecordedDate("2026-05-08", { withYear: false })).toBe("May 8");
+  });
+
+  it("uses the fallback for missing or unparseable values", () => {
+    expect(formatRecordedDate(null)).toBe("Unknown");
+    expect(formatRecordedDate("nope", { fallback: "--" })).toBe("--");
+    expect(formatRecordedDate(new Date(Number.NaN))).toBe("Unknown");
+    expect(formatRecordedTime(undefined)).toBe("");
+    expect(formatRecordedTime("nope", "--")).toBe("--");
   });
 });
 

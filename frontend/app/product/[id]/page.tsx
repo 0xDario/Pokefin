@@ -25,7 +25,7 @@ import {
 import { getCachedProductDetail } from "../../lib/serverMarketData";
 import { Product } from "../../components/ProductPrices/types";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly, formatMoney } from "../../lib/format";
+import { formatDateOnly, formatMoney, formatRecordedDate } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -252,10 +252,12 @@ export default async function ProductPage({
           {!hasCurrentPrice(product) && (
             <p className="mt-1 text-xs text-slate-500">
               {product.price_recorded_at
-                ? `No current price — last recorded ${formatDateOnly(
+                ? `No current price — last recorded ${formatRecordedDate(
                     product.price_recorded_at
                   )}`
-                : "No current price — this product has never been priced"}
+                : product.price_recorded_at === null
+                ? "No current price — this product has never been priced"
+                : "No current price"}
             </p>
           )}
 

@@ -11,7 +11,8 @@ import {
 import {
   formatInteger,
   formatMoney,
-  formatTimestamp,
+  formatRecordedDate,
+  formatRecordedTime,
   parseRecordedAt,
 } from "./lib/format";
 import { Product } from "./components/ProductPrices/types";
@@ -185,7 +186,6 @@ export default async function Home() {
   const latestUpdateIso = Number.isNaN(latestUpdate.getTime())
     ? undefined
     : latestUpdate.toISOString();
-  const latestUpdateLabel = formatTimestamp(latestUpdate, { withYear: false });
 
   return (
     <main className="p-3 md:p-6 space-y-8">
@@ -314,7 +314,8 @@ export default async function Home() {
           />
           <StatCard
             label="Last Refreshed"
-            value={latestUpdateLabel}
+            value={formatRecordedDate(latestUpdate, { withYear: false })}
+            sub={formatRecordedTime(latestUpdate) || undefined}
             dateTime={latestUpdateIso}
           />
         </div>

@@ -81,4 +81,32 @@ describe("ProductCard formatting", () => {
     );
     expect(screen.getByText("No current price yet")).toBeInTheDocument();
   });
+
+  it("grouped: claims no date when the last price date is unknown", () => {
+    render(
+      <ProductCard
+        {...baseProps}
+        product={makeProduct({ usd_price: null, price_recorded_at: undefined })}
+        viewMode="grouped"
+      />
+    );
+    expect(screen.getByText("No current price")).toBeInTheDocument();
+  });
+
+  it("flat: the note and the Updated line give one scrape the same day", () => {
+    // 00:25 UTC is still the previous evening in Toronto.
+    render(
+      <ProductCard
+        {...baseProps}
+        product={makeProduct({
+          usd_price: null,
+          price_recorded_at: "2026-05-08T00:25:54",
+          last_updated: "2026-05-08T00:25:54",
+        })}
+        viewMode="flat"
+      />
+    );
+    expect(screen.getByText("No current price, last recorded May 7, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Updated: May 7, 2026, 8:25 PM EDT")).toBeInTheDocument();
+  });
 });

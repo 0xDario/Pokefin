@@ -47,7 +47,8 @@ for (const visitor of VISITORS) {
     await visible(page.getByText("Release: May 30, 2025").first());
     await visible(page.getByText("Updated: Sep 25, 2026, 12:12 AM EDT").first());
     const refreshed = page.locator("time");
-    assert.equal(await refreshed.innerText(), "Sep 25, 12:12 AM EDT");
+    assert.equal(await refreshed.innerText(), "Sep 25");
+    await visible(page.getByText("12:12 AM EDT", { exact: true }));
     assert.equal(await refreshed.getAttribute("datetime"), "2026-09-25T04:12:00.123Z");
     await visible(page.getByText("$1,649.99").first());
     assert.deepEqual(hydrationErrors(), []);
@@ -71,7 +72,8 @@ test("the catalog groups thousands and explains a withheld price", async () => {
   await page.goto("/prices");
   // 1649.99 x 1.38; the catalog opens in CAD.
   await visible(page.getByText("C$2,276.99").first());
-  await visible(page.getByText("No current price, last recorded Jan 2, 2026"));
+  // 04:00 UTC on January 2 is 11 PM on January 1 in Toronto.
+  await visible(page.getByText("No current price, last recorded Jan 1, 2026"));
 });
 
 test("catalog cards keep their text inside at every width", async () => {
