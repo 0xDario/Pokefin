@@ -12,6 +12,7 @@ import {
   type ProductWithPrice,
 } from "../priceFreshness";
 import { logCaughtError, logSupabaseError } from "../logger";
+import { PORTFOLIO_FULL_MESSAGE, ROW_LIMIT_CODE } from "../rowLimits";
 import type {
   HoldingWithProduct,
   NewHoldingInput,
@@ -258,6 +259,7 @@ function toInsertRow(portfolioId: number, row: NewHoldingInput) {
 
 function importErrorMessage(code: string | null | undefined): string {
   if (code === "23503") return "Product no longer exists";
+  if (code === ROW_LIMIT_CODE) return PORTFOLIO_FULL_MESSAGE;
   if (code === "23514" || code === "22007" || code === "22008" || code === "22P02") {
     return "A value is out of range";
   }
@@ -273,7 +275,8 @@ function importErrorMessage(code: string | null | undefined): string {
  *    cannot be passed), so upsert/ignoreDuplicates would fail with 42P10.
  * 2. The rest go in batches of INSERT_BATCH. A batch that fails (a concurrent
  *    retry, a deleted product, a CHECK violation) is retried row by row so one
- *    bad row cannot sink its neighbours.
+ *    bad row cannot sink its neighbours. Once the portfolio is full, no later
+ *    row can fit, so the rest is not tried.
  * Throws only when the key lookup itself fails; the route turns that into 500
  * and the client retries with the same keys.
  */
@@ -313,8 +316,13 @@ export async function insertImportedHoldings(
     }
   });
 
+  let isFull = false;
   for (let b = 0; b < pending.length; b += INSERT_BATCH) {
     const batch = pending.slice(b, b + INSERT_BATCH);
+    if (isFull) {
+      for (const i of batch) outcomes[i] = { status: "error", error: PORTFOLIO_FULL_MESSAGE };
+      continue;
+    }
     const { error } = await supabase
       .from("portfolio_holdings")
       .insert(batch.map((i) => toInsertRow(portfolioId, rows[i])));
@@ -324,9 +332,14 @@ export async function insertImportedHoldings(
     }
     logSupabaseError("import_batch_insert_failed", error);
     for (const i of batch) {
+      if (isFull) {
+        outcomes[i] = { status: "error", error: PORTFOLIO_FULL_MESSAGE };
+        continue;
+      }
       const { error: rowError } = await supabase
         .from("portfolio_holdings")
         .insert(toInsertRow(portfolioId, rows[i]));
+      isFull = rowError?.code === ROW_LIMIT_CODE;
       outcomes[i] = !rowError
         ? { status: "imported" }
         : rowError.code === "23505"

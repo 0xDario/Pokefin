@@ -71,11 +71,14 @@ it("parseImportEnvelope limits the batch", () => {
 });
 
 it("describeWriteError never leaks the database code", () => {
-  for (const [code, status] of [["23503", 400], ["23514", 400], ["XX000", 500], [undefined, 500]] as const) {
+  for (const [code, status] of [["23503", 400], ["23514", 400], ["54000", 400], ["XX000", 500], [undefined, 500]] as const) {
     const { httpStatus, message } = describeWriteError(code);
     expect(httpStatus).toBe(status);
     if (code) expect(message).not.toContain(code);
   }
+  expect(describeWriteError("54000").message).toBe(
+    "Your portfolio is full. It can hold 1,000 holdings, so delete some before you add more."
+  );
 });
 
 describe("parseHistoryDays", () => {

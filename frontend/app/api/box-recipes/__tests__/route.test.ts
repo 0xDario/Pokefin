@@ -187,6 +187,13 @@ describe("POST /api/box-recipes", () => {
   it("maps a CHECK violation to 400 and anything else to a fixed 500", async () => {
     mockFrom.mockReturnValue(builder({ data: null, error: { code: "23514", message: "violates check" } }));
     expect((await POST(post(BODY))).status).toBe(400);
+    mockFrom.mockReturnValue(builder({ data: null, error: { code: "54000", message: "box_recipes row limit" } }));
+    const full = await POST(post(BODY));
+    expect(full.status).toBe(400);
+    expect(await full.json()).toEqual({
+      error: "You can save up to 100 recipes. Delete one you no longer need, then save again.",
+      code: "recipeLimit",
+    });
     mockFrom.mockReturnValue(builder({ data: null, error: { code: "XX000", message: "secret detail" } }));
     const res = await POST(post(BODY));
     expect(res.status).toBe(500);
