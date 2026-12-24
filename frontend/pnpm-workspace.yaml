@@ -16,8 +16,21 @@ overrides:
   # Reached via @sentry/nextjs -> glob -> minimatch@10.
   brace-expansion@5: ^5.0.11
   # Four host-confusion / SSRF advisories in 3.0.0-3.1.5 (GHSA-5jgf-p345-68v8 et al.).
+  # Four more in <3.1.9 (GHSA-wjr9-j795-jxcr, GHSA-w74x-v6f9-j3xg, GHSA-333x-w4r6-6crp,
+  # GHSA-xhq7-xmqj-769h).
   # Reached only via @sentry/nextjs -> webpack -> ajv, hence an override.
-  fast-uri: ^3.1.6
+  fast-uri: ^3.1.9
+  # Input source map contents leak into output in <5.51.3 (GHSA-6jpm-p5cq-9q44).
+  # Reached only via @sentry/nextjs -> webpack -> terser-webpack-plugin.
+  terser: ^5.51.3
+  # DoS and escape() advisories with no fix below 11 (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4).
+  # Dev only: jest -> test-exclude / glob, and typescript-eslint -> typescript-estree.
+  minimatch@9: ^11.0.8
+  minimatch@10: ^11.0.8
+  # Unbounded brace expansion in `ignore` patterns, 13.0.5-14.0.5 (GHSA-qxr8-q827-836c).
+  # Dev only, via jest. glob 10 moves too because it expects minimatch 9.
+  glob@10: ^14.0.6
+  glob@13: ^14.0.6
   # Event-loop DoS advisory in 1.0.0-1.2.1 (GHSA-68fv-2mgg-jv7q).
   # Reached via postcss (next, tailwind, and @sentry/nextjs's webpack tooling).
   source-map-js: ^1.2.2

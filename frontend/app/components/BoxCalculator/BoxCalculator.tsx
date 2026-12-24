@@ -18,6 +18,12 @@ import {
   isFiniteInRange,
 } from "../../lib/validation";
 
+type ShareStatus = "idle" | "working" | "error";
+
+/** Clear a sharing error, but not a request that is still running. */
+const keepWorking = (status: ShareStatus): ShareStatus =>
+  status === "working" ? status : "idle";
+
 /** Format a value already expressed in `currency`; never converts. */
 function formatInCurrency(value: number, currency: Currency): string {
   return `${currency === "CAD" ? "C$" : "$"}${value.toFixed(2)}`;
@@ -121,7 +127,7 @@ export default function BoxCalculator() {
   // UI state
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const [shareStatus, setShareStatus] = useState<"idle" | "working" | "error">("idle");
+  const [shareStatus, setShareStatus] = useState<ShareStatus>("idle");
   const [sharedLinkMissing, setSharedLinkMissing] = useState(false);
   const [showSavedRecipes, setShowSavedRecipes] = useState(false);
 
@@ -146,7 +152,7 @@ export default function BoxCalculator() {
       setCurrentRecipeId(recipe.id);
       setCurrentShareCode(recipe.shareCode ?? null);
       setCopyState("idle");
-      setShareStatus("idle");
+      setShareStatus(keepWorking);
       // Retail and promo were typed in the recipe's currency. Show them in
       // it rather than reinterpreting them in the current one (review F059).
       setSelectedCurrency(recipe.currency);
@@ -221,6 +227,10 @@ export default function BoxCalculator() {
     if (quantity < 1) return;
     setPacks((prev) => prev.map((p) => (p.id === id ? { ...p, quantity } : p)));
   }, []);
+
+  // One save or sharing change at a time: overlapping answers for the same
+  // recipe could replace a new share code with an old one.
+  const busy = saveStatus === "saving" || shareStatus === "working";
 
   const handleSave = async () => {
     if (!user) return;
@@ -309,7 +319,10 @@ export default function BoxCalculator() {
     setShareStatus("working");
     const generation = formGeneration.current;
     const updated = await setRecipeSharing(currentRecipeId, makePublic);
-    if (generation !== formGeneration.current) return;
+    if (generation !== formGeneration.current) {
+      setShareStatus("idle");
+      return;
+    }
     if (updated) {
       setCurrentShareCode(updated.shareCode ?? null);
       setCopyState("idle");
@@ -328,7 +341,7 @@ export default function BoxCalculator() {
     setCurrentRecipeId(undefined);
     setCurrentShareCode(null);
     setCopyState("idle");
-    setShareStatus("idle");
+    setShareStatus(keepWorking);
   };
 
   const handleDeleteRecipe = async (recipeId: number) => {
@@ -390,7 +403,7 @@ export default function BoxCalculator() {
             {user && (
               <button
                 onClick={handleSave}
-                disabled={saveStatus === "saving" || packs.length === 0}
+                disabled={busy || packs.length === 0}
                 className="px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white rounded-lg transition-colors"
               >
                 {saveStatus === "saving"
@@ -407,7 +420,7 @@ export default function BoxCalculator() {
             {user && currentRecipeId !== undefined && !currentShareCode && (
               <button
                 onClick={() => handleSetSharing(true)}
-                disabled={shareStatus === "working"}
+                disabled={busy}
                 title="Anyone with the link can view the last saved version of this recipe"
                 className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 rounded-lg transition-colors"
               >
@@ -424,7 +437,7 @@ export default function BoxCalculator() {
                 </button>
                 <button
                   onClick={() => handleSetSharing(false)}
-                  disabled={shareStatus === "working"}
+                  disabled={busy}
                   className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 rounded-lg transition-colors"
                 >
                   Stop sharing

@@ -217,3 +217,20 @@ describe("an answer that arrives after the form moved on", () => {
     expect(screen.getByPlaceholderText("Recipe name...")).toHaveValue("Second box");
   });
 });
+
+it("runs one save or sharing change at a time", async () => {
+  // Overlapping answers for one recipe could replace a new share code with an old null.
+  let resolve!: (r: BoxRecipe) => void;
+  hook.saveRecipe.mockReturnValue(new Promise<BoxRecipe>((r) => { resolve = r; }));
+  hook.setRecipeSharing.mockReturnValue(new Promise<BoxRecipe>(() => {}));
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  expect(screen.getByRole("button", { name: "Make shareable" })).toBeDisabled();
+  await act(async () => resolve(SAVED));
+  fireEvent.click(screen.getByRole("button", { name: "Make shareable" }));
+  expect(screen.getByRole("button", { name: "Saved!" })).toBeDisabled();
+  // Reopening the recipe must not unlock Save while the change is running.
+  fireEvent.click(screen.getByText("Saved CAD box"));
+  expect(screen.getByRole("button", { name: "Saved!" })).toBeDisabled();
+});
