@@ -72,6 +72,20 @@ function createYAxisTicks(min: number, max: number, tickCount = 5): number[] {
   return uniqueTicks;
 }
 
+/**
+ * Whole dollars, or cents when the ticks are less than a dollar apart and
+ * whole dollars would print the same label more than once.
+ */
+function tickDecimals(ticks: number[]): 0 | 2 {
+  return ticks.length > 1 && ticks[1] - ticks[0] < 1 ? 2 : 0;
+}
+
+// The tick line and its gap, then about 6 px a character at font size 11.
+function yAxisWidth(labels: string[]): number {
+  const longest = Math.max(0, ...labels.map((label) => label.length));
+  return Math.max(56, Math.ceil(8 + longest * 6.1));
+}
+
 // Module scope so Recharts gets the same component type on every render
 // (review F056).
 export function PriceTooltip({
@@ -456,7 +470,8 @@ const PriceChart = memo(function PriceChart({
     const rawMax = Math.max(...prices);
     const span = rawMax - rawMin;
     const minSpan = Math.max(Math.abs(rawMax) * 0.02, 1); // avoid collapsed domains
-    const effectiveSpan = span === 0 ? minSpan : span;
+    // Under 5 cents, five ticks would be less than a cent apart and share labels.
+    const effectiveSpan = span < 0.05 ? minSpan : span;
     const padding = effectiveSpan * 0.1; // 10% padding
 
     const min = Math.max(0, rawMin - padding);
@@ -470,10 +485,12 @@ const PriceChart = memo(function PriceChart({
     return { min, max };
   }, [displayData]);
 
-  const yAxisTicks = useMemo(
-    () => createYAxisTicks(priceStats.min, priceStats.max),
-    [priceStats.min, priceStats.max]
-  );
+  const yAxis = useMemo(() => {
+    const ticks = createYAxisTicks(priceStats.min, priceStats.max);
+    const decimals = tickDecimals(ticks);
+    const format = (value: number) => formatMoney(value, currency, { decimals });
+    return { ticks, format, width: yAxisWidth(ticks.map(format)) };
+  }, [priceStats.min, priceStats.max, currency]);
 
   // The chips describe the CHARTED series (the downsampled 3M/6M/1Y points),
   // not the daily history: range ROI, range CAGR and range max drawdown.
@@ -643,12 +660,12 @@ const PriceChart = memo(function PriceChart({
               {/* Y-Axis with price labels */}
               <YAxis
                 domain={[priceStats.min, priceStats.max]}
-                ticks={yAxisTicks}
+                ticks={yAxis.ticks}
                 tick={{ fill: "#64748b", fontSize: 11 }}
                 tickLine={{ stroke: "#cbd5e1" }}
                 axisLine={{ stroke: "#cbd5e1" }}
-                tickFormatter={(value) => formatMoney(value, currency, { decimals: 0 })}
-                width={56}
+                tickFormatter={yAxis.format}
+                width={yAxis.width}
               />
 
               {/* Hidden right-hand axis keeps volume bars in the bottom

@@ -4,6 +4,8 @@
  * percentages of the charted series), and a CSS height class must replace the
  * JS height so phones do not render twice.
  */
+type AxisProps = { ticks: number[]; tickFormatter: (tick: number) => string; width: number };
+
 jest.mock("recharts", () => {
   const Empty = () => null;
   const Container = ({ children }: { children?: React.ReactNode }) => (
@@ -11,12 +13,18 @@ jest.mock("recharts", () => {
   );
   return {
     ResponsiveContainer: Container,
-    ComposedChart: Empty,
+    ComposedChart: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
     Area: Empty,
     Bar: Empty,
     Line: Empty,
     XAxis: Empty,
-    YAxis: Empty,
+    YAxis: ({ ticks, tickFormatter, width }: AxisProps) => (
+      <ol data-testid="price-axis" data-width={width}>
+        {ticks.map((tick) => (
+          <li key={tick}>{tickFormatter(tick)}</li>
+        ))}
+      </ol>
+    ),
     Tooltip: Empty,
     CartesianGrid: Empty,
     ReferenceLine: Empty,
@@ -89,5 +97,47 @@ describe("PriceChart memoisation and chips", () => {
     expect(wrapper).toHaveClass("h-[150px]");
     expect(wrapper.style.height).toBe("");
     expect(wrapper).not.toContainElement(screen.getByText("ROI: -10.00%"));
+  });
+});
+
+describe("PriceChart price axis", () => {
+  const axis = () => screen.getByTestId("price-axis");
+  const labels = () => Array.from(axis().children, (tick) => tick.textContent);
+  function renderPrices(prices: number[], props: { currency?: "USD" | "CAD"; exchangeRate?: number } = {}) {
+    const data = prices.map((usd_price, i) => ({ usd_price, recorded_at: isoDaysAgo(prices.length - 1 - i) }));
+    return render(<PriceChart data={data} range="7D" {...props} />);
+  }
+
+  it.each([
+    ["a pack that barely moves", [5.9, 5.95, 5.93]],
+    ["a one-cent move", [8.17, 8.17, 8.18]],
+    ["a flat price", [8.17, 8.17, 8.17]],
+    ["a cheap product", [0.05, 0.06, 0.05]],
+    ["a narrow range on a dearer product", [33.1, 34.2, 33.6]],
+    ["a narrow range above a thousand", [1234.5, 1236.1, 1235]],
+    ["a wide range", [449.95, 520, 610]],
+  ])("labels no two ticks alike for %s", (_name, prices) => {
+    for (const props of [{}, { currency: "CAD", exchangeRate: 1.38 }] as const) {
+      const { unmount } = renderPrices(prices, props);
+      expect(labels()).toHaveLength(5);
+      expect(new Set(labels()).size).toBe(5);
+      unmount();
+    }
+  });
+
+  it("shows cents only when whole dollars would repeat", () => {
+    const { unmount } = renderPrices([449.95, 520, 610]);
+    expect(labels().every((label) => /^\$\d+$/.test(label!))).toBe(true);
+    expect(axis()).toHaveAttribute("data-width", "56");
+    unmount();
+    renderPrices([5.9, 5.95, 5.93]);
+    expect(labels().every((label) => /^\$\d+\.\d\d$/.test(label!))).toBe(true);
+    expect(axis()).toHaveAttribute("data-width", "56");
+  });
+
+  it("makes room for a long label", () => {
+    renderPrices([1234.5, 1236.1, 1235], { currency: "CAD", exchangeRate: 1.38 });
+    expect(labels()[0]).toMatch(/^C\$1,\d{3}\.\d\d$/);
+    expect(Number(axis().dataset.width)).toBeGreaterThan(64);
   });
 });
