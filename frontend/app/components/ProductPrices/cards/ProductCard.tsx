@@ -258,9 +258,12 @@ const ProductCard = memo(function ProductCard({
           />
         </Link>
 
-        <div className="flex-1 p-3 md:p-4">
-          <div className="flex flex-col sm:flex-row sm:justify-between gap-2">
-            <div className="flex-1">
+        {/* The price goes beside the name only when this column has room for
+            both. That depends on the column, not the screen: three cards at
+            1440px are each narrower than one card at 700px. */}
+        <div className="@container min-w-0 flex-1 p-3 md:p-4">
+          <div className="flex flex-col @sm:flex-row @sm:justify-between gap-2">
+            <div className="min-w-0 flex-1">
               {showSetAsPrimary ? (
                 <>
                   <Link
@@ -292,8 +295,8 @@ const ProductCard = memo(function ProductCard({
               )}
             </div>
 
-            <div className="text-left sm:text-right sm:ml-2">
-              <div className="flex items-center gap-3 sm:justify-end">
+            <div className="text-left @sm:text-right @sm:ml-2">
+              <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
                 <MiniSparkline
                   history={history}
                   currency={selectedCurrency}
@@ -318,7 +321,7 @@ const ProductCard = memo(function ProductCard({
               />
 
               {unitsSold30d !== null && (
-                <div className="mt-1 flex sm:justify-end">
+                <div className="mt-1 flex @sm:justify-end">
                   <VolumeChip unitsSold30d={unitsSold30d} />
                 </div>
               )}
