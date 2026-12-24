@@ -4,6 +4,8 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
 import { supabase } from "../lib/supabase";
+import { AUTH_MESSAGES } from "../lib/authErrors";
+import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../lib/validation";
 
 export default function AccountPage() {
   const { user, profile, loading, updatePassword, signOut } = useAuth();
@@ -17,6 +19,7 @@ export default function AccountPage() {
 
   // Password update
   const [newPassword, setNewPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
@@ -91,20 +94,27 @@ export default function AccountPage() {
       return;
     }
 
-    if (newPassword.length < 8) {
-      setPasswordError("Password must be at least 8 characters long");
+    const problem = passwordProblem(newPassword);
+    if (problem) {
+      setPasswordError(problem);
+      return;
+    }
+
+    if (!currentPassword) {
+      setPasswordError(AUTH_MESSAGES.currentPasswordRequired);
       return;
     }
 
     setPasswordLoading(true);
 
-    const { error } = await updatePassword(newPassword);
+    const { error } = await updatePassword(newPassword, currentPassword);
 
     if (error) {
       setPasswordError(error.message);
     } else {
       setPasswordSuccess(true);
       setNewPassword("");
+      setCurrentPassword("");
       setConfirmPassword("");
       setTimeout(() => setPasswordSuccess(false), 3000);
     }
@@ -232,7 +242,7 @@ export default function AccountPage() {
             </div>
 
             {usernameError && (
-              <div className="text-rose-600 text-sm">
+              <div role="alert" className="text-rose-600 text-sm">
                 {usernameError}
               </div>
             )}
@@ -260,6 +270,35 @@ export default function AccountPage() {
           </h2>
 
           <form onSubmit={handlePasswordUpdate} className="space-y-4">
+            <input
+              type="email"
+              name="username"
+              autoComplete="username"
+              value={user.email ?? ""}
+              readOnly
+              hidden
+            />
+
+            <div>
+              <label
+                htmlFor="currentPassword"
+                className="block text-sm font-medium mb-1"
+              >
+                Current Password
+              </label>
+              <input
+                id="currentPassword"
+                name="current-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                required
+                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                placeholder="••••••••"
+              />
+            </div>
+
             <div>
               <label
                 htmlFor="newPassword"
@@ -270,13 +309,15 @@ export default function AccountPage() {
               <input
                 id="newPassword"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
-              <p className="text-xs text-slate-500 mt-1">At least 8 characters</p>
+              <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
             </div>
 
             <div>
@@ -289,6 +330,8 @@ export default function AccountPage() {
               <input
                 id="confirmPassword"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
@@ -298,7 +341,7 @@ export default function AccountPage() {
             </div>
 
             {passwordError && (
-              <div className="text-rose-600 text-sm">
+              <div role="alert" className="text-rose-600 text-sm">
                 {passwordError}
               </div>
             )}
@@ -329,7 +372,7 @@ export default function AccountPage() {
             portfolios, holdings, lots, and box recipes - as a JSON file.
           </p>
           {exportError && (
-            <div className="text-rose-600 text-sm mb-4">{exportError}</div>
+            <div role="alert" className="text-rose-600 text-sm mb-4">{exportError}</div>
           )}
           <button
             onClick={handleExportData}
@@ -350,7 +393,7 @@ export default function AccountPage() {
             cannot be undone.
           </p>
           {deleteError && (
-            <div className="text-rose-600 text-sm mb-4">
+            <div role="alert" className="text-rose-600 text-sm mb-4">
               {deleteError}
             </div>
           )}

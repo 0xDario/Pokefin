@@ -4,10 +4,16 @@ import {
   isValidPastDate,
   isValidPrice,
   isValidQuantity,
+  isValidUsername,
   NOTES_MAX_LEN,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_TOO_SHORT_MESSAGE,
+  PASSWORD_WEAK_MESSAGE,
+  passwordProblem,
   PRICE_MAX,
   QUANTITY_MAX,
   stripControlChars,
+  USERNAME_RE,
 } from "../validation";
 
 describe("isFiniteInRange", () => {
@@ -94,5 +100,38 @@ describe("stripControlChars", () => {
   });
   it("preserves printable ASCII", () => {
     expect(stripControlChars("/foo/bar?x=1")).toBe("/foo/bar?x=1");
+  });
+});
+
+describe("passwordProblem", () => {
+  it("mirrors the Supabase minimum of 12", () => {
+    expect(PASSWORD_MIN_LENGTH).toBe(12);
+    expect(passwordProblem("Abcdefghi1!")).toBe(PASSWORD_TOO_SHORT_MESSAGE); // 11
+    expect(passwordProblem("Abcdefghij1!")).toBeNull(); // 12
+  });
+  it.each([
+    ["no uppercase", "abcdefghij1!"],
+    ["no lowercase", "ABCDEFGHIJ1!"],
+    ["no number", "Abcdefghijk!"],
+    ["no symbol", "Abcdefghij12"],
+    ["a space is not a symbol", "Abcdefghij1 "],
+    ["an accented letter is not a symbol", "Abcdefghij1é"],
+  ])("rejects a long password with %s", (_name, pw) => {
+    expect(passwordProblem(pw)).toBe(PASSWORD_WEAK_MESSAGE);
+  });
+  it("accepts every symbol Supabase accepts", () => {
+    for (const c of "!@#$%^&*()_+-=[]{};':\"\\|<>?,./`~") {
+      expect(passwordProblem(`Abcdefghij1${c}`)).toBeNull();
+    }
+  });
+});
+
+describe("username rules", () => {
+  it("accepts 3 to 32 letters, numbers and underscores", () => {
+    for (const s of ["abc", "a_1", "x".repeat(32)]) expect(USERNAME_RE.test(s)).toBe(true);
+  });
+  it("rejects anything else", () => {
+    for (const s of ["ab", "x".repeat(33), "bad name", "émile", ""]) expect(USERNAME_RE.test(s)).toBe(false);
+    expect(isValidUsername(42)).toBe(false);
   });
 });

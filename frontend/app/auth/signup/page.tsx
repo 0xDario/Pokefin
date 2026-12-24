@@ -1,10 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Turnstile } from "@marsidev/react-turnstile";
+import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 import { useAuth } from "../../context/AuthContext";
+import {
+  PASSWORD_HINT,
+  PASSWORD_MIN_LENGTH,
+  USERNAME_FORMAT_MESSAGE,
+  USERNAME_HINT,
+  USERNAME_MAX_LENGTH,
+  USERNAME_RE,
+  passwordProblem,
+} from "../../lib/validation";
 
 function PokeballGlyph({ className = "w-8 h-8" }: { className?: string }) {
   return (
@@ -38,6 +47,7 @@ export default function SignUpPage() {
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
+  const turnstileRef = useRef<TurnstileInstance | undefined>(undefined);
   const { signUp } = useAuth();
   const router = useRouter();
 
@@ -45,13 +55,8 @@ export default function SignUpPage() {
     e.preventDefault();
     setError(null);
 
-    if (username.length < 3) {
-      setError("Username must be at least 3 characters long");
-      return;
-    }
-
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      setError("Username can only contain letters, numbers, and underscores");
+    if (!USERNAME_RE.test(username)) {
+      setError(USERNAME_FORMAT_MESSAGE);
       return;
     }
 
@@ -60,8 +65,9 @@ export default function SignUpPage() {
       return;
     }
 
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters long");
+    const problem = passwordProblem(password);
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -72,6 +78,9 @@ export default function SignUpPage() {
     if (error) {
       setError(error.message);
       setLoading(false);
+      // Turnstile tokens are single use: a retry needs a fresh one.
+      setCaptchaToken(undefined);
+      turnstileRef.current?.reset();
     } else {
       setSuccess(true);
       setLoading(false);
@@ -115,7 +124,7 @@ export default function SignUpPage() {
           </div>
 
           {error && (
-            <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm">
+            <div role="alert" className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm">
               {error}
             </div>
           )}
@@ -125,21 +134,26 @@ export default function SignUpPage() {
               <label htmlFor="username" className={labelClass}>Username</label>
               <input
                 id="username"
+                name="nickname"
                 type="text"
+                autoComplete="nickname"
+                maxLength={USERNAME_MAX_LENGTH}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 required
                 className={fieldClass}
                 placeholder="pokefan123"
               />
-              <p className="text-xs text-slate-500 mt-1">Letters, numbers, and underscores only</p>
+              <p className="text-xs text-slate-500 mt-1">{USERNAME_HINT}</p>
             </div>
 
             <div>
               <label htmlFor="email" className={labelClass}>Email</label>
               <input
                 id="email"
+                name="email"
                 type="email"
+                autoComplete="username"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -152,14 +166,17 @@ export default function SignUpPage() {
               <label htmlFor="password" className={labelClass}>Password</label>
               <input
                 id="password"
+                name="new-password"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
                 className={fieldClass}
                 placeholder="••••••••"
               />
-              <p className="text-xs text-slate-500 mt-1">At least 8 characters</p>
+              <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
             </div>
 
             <div>
@@ -167,6 +184,8 @@ export default function SignUpPage() {
               <input
                 id="confirmPassword"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
@@ -176,8 +195,11 @@ export default function SignUpPage() {
             </div>
 
             <Turnstile
+              ref={turnstileRef}
               siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY!}
               onSuccess={(token) => setCaptchaToken(token)}
+              onExpire={() => setCaptchaToken(undefined)}
+              onError={() => setCaptchaToken(undefined)}
             />
 
             <button

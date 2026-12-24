@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "../../context/AuthContext";
+import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../../lib/validation";
 
 function PokeballGlyph({ className = "w-8 h-8" }: { className?: string }) {
   return (
@@ -32,8 +33,9 @@ export default function ResetPasswordPage() {
   const [loading, setLoading] = useState(false);
   const router = useRouter();
 
-  // Recovery flow: the email link points at /auth/callback?code=…&type=recovery,
-  // which exchanges the PKCE code for a session (HttpOnly cookies) and
+  // Recovery flow: POST /api/auth/forgot-password sends a link whose
+  // redirect is /auth/callback?next=/auth/reset-password. The callback
+  // exchanges the PKCE code for a session (HttpOnly cookies) and
   // redirects here. We just check whether AuthContext sees a user.
   //
   // The old implicit-flow branch that parsed access_token from
@@ -50,8 +52,9 @@ export default function ResetPasswordPage() {
       return;
     }
 
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters long");
+    const problem = passwordProblem(password);
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -137,24 +140,35 @@ export default function ResetPasswordPage() {
           </div>
 
           {error && (
-            <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm">
+            <div role="alert" className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm">
               {error}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            <input
+              type="email"
+              name="username"
+              autoComplete="username"
+              value={user.email ?? ""}
+              readOnly
+              hidden
+            />
             <div>
               <label htmlFor="password" className={labelClass}>New Password</label>
               <input
                 id="password"
+                name="new-password"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
                 className={fieldClass}
                 placeholder="••••••••"
               />
-              <p className="text-xs text-slate-500 mt-1">At least 8 characters</p>
+              <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
             </div>
 
             <div>
@@ -162,6 +176,8 @@ export default function ResetPasswordPage() {
               <input
                 id="confirmPassword"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required

@@ -15,6 +15,48 @@ export const NOTES_MAX_LEN = 1_000;
 export const RECIPE_NAME_MAX_LEN = 200;
 export const RECIPE_PACKS_MAX = 50;
 
+/**
+ * Password rule. Mirrors Supabase Auth > Password Security: "Minimum
+ * password length" and "Password requirements" (audits/HARDENING_FOLLOWUPS.md
+ * section 2). Supabase stays the authority; this copy lets the forms and
+ * the /api/auth/* routes name the exact problem before a round trip,
+ * which also saves the single-use captcha token.
+ */
+export const PASSWORD_MIN_LENGTH = 12;
+export const PASSWORD_HINT = `At least ${PASSWORD_MIN_LENGTH} characters, with a lowercase letter, an uppercase letter, a number, and a symbol`;
+export const PASSWORD_TOO_SHORT_MESSAGE = `Password must be at least ${PASSWORD_MIN_LENGTH} characters long.`;
+export const PASSWORD_WEAK_MESSAGE = `Password must be at least ${PASSWORD_MIN_LENGTH} characters and include a lowercase letter, an uppercase letter, a number, and a symbol.`;
+
+const PASSWORD_CLASSES: RegExp[] = [
+  /[a-z]/,
+  /[A-Z]/,
+  /[0-9]/,
+  // Exactly Supabase's symbol set. A space or an accented letter does not count.
+  /[!@#$%^&*()_+\-=[\]{};':"\\|<>?,./`~]/,
+];
+
+/** The message for the first password rule broken, or null when it passes. */
+export function passwordProblem(password: string): string | null {
+  if (password.length < PASSWORD_MIN_LENGTH) return PASSWORD_TOO_SHORT_MESSAGE;
+  if (!PASSWORD_CLASSES.every((re) => re.test(password))) return PASSWORD_WEAK_MESSAGE;
+  return null;
+}
+
+/**
+ * Username rule. Mirrors CHECK profiles_username_format in
+ * migrations/0003_integrity_constraints.sql:66-68. Keep all three in sync.
+ */
+export const USERNAME_MIN_LENGTH = 3;
+export const USERNAME_MAX_LENGTH = 32;
+export const USERNAME_RE = /^[A-Za-z0-9_]{3,32}$/;
+export const USERNAME_HINT = "3 to 32 characters: letters, numbers, and underscores";
+export const USERNAME_FORMAT_MESSAGE =
+  "Username must be 3 to 32 characters and use only letters, numbers, and underscores.";
+
+export function isValidUsername(s: unknown): s is string {
+  return typeof s === "string" && USERNAME_RE.test(s);
+}
+
 export function isFiniteInRange(
   n: unknown,
   min: number,

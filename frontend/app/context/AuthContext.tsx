@@ -17,8 +17,8 @@ interface AuthContextType {
   signUp: (email: string, password: string, username: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   signIn: (email: string, password: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   signOut: () => Promise<void>;
-  resetPassword: (email: string) => Promise<{ error: AuthError | null }>;
-  updatePassword: (newPassword: string) => Promise<{ error: AuthError | null }>;
+  resetPassword: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
+  updatePassword: (newPassword: string, currentPassword?: string) => Promise<{ error: AuthError | null }>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -177,21 +177,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const resetPassword = async (email: string) => {
-    // resetPasswordForEmail just sends an email - no session change,
-    // safe to call from the browser client. Server-side hardening
-    // would just add a hop with no security benefit.
-    const { error } = await supabase.auth.resetPasswordForEmail(email);
-    return { error };
+  const resetPassword = async (email: string, captchaToken?: string) => {
+    // Server route: forwards the captcha token and a fixed redirectTo,
+    // and stores the PKCE verifier in an HttpOnly cookie (F019, F079).
+    try {
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: FETCH_HEADERS,
+        credentials: "same-origin",
+        body: JSON.stringify({ email, captchaToken }),
+      });
+      if (!res.ok) {
+        const message = await readErrorMessage(res, "Could not send the reset email");
+        return { error: asAuthError(message) };
+      }
+      return { error: null };
+    } catch {
+      return { error: asAuthError("Network error") };
+    }
   };
 
-  const updatePassword = async (newPassword: string) => {
+  const updatePassword = async (newPassword: string, currentPassword?: string) => {
     try {
       const res = await fetch("/api/auth/update-password", {
         method: "POST",
         headers: FETCH_HEADERS,
         credentials: "same-origin",
-        body: JSON.stringify({ password: newPassword }),
+        body: JSON.stringify({ password: newPassword, currentPassword }),
       });
       if (!res.ok) {
         const message = await readErrorMessage(res, "Failed to update password");

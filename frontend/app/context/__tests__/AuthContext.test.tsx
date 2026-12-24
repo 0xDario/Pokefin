@@ -2,9 +2,8 @@
  * AuthContext tests after the server-route auth refactor.
  *
  * The provider now talks to /api/auth/{me,sign-in,sign-up,sign-out,
- * update-password} via fetch for every session-changing operation;
- * `supabase` is only used for the profiles SELECT and the (email-only)
- * resetPasswordForEmail call.
+ * update-password,forgot-password} via fetch for every session-changing operation;
+ * `supabase` is only used for the profiles SELECT.
  */
 
 import React from "react";
@@ -17,7 +16,6 @@ interface MockUser {
   user_metadata?: { username?: string };
 }
 
-const mockResetPasswordForEmail = jest.fn();
 const mockMaybeSingle = jest.fn();
 const mockFrom = jest.fn();
 const mockSelect = jest.fn();
@@ -25,9 +23,6 @@ const mockEq = jest.fn();
 
 jest.mock("../../lib/supabase", () => ({
   supabase: {
-    auth: {
-      resetPasswordForEmail: (email: string) => mockResetPasswordForEmail(email),
-    },
     from: (table: string) => mockFrom(table),
   },
 }));
@@ -260,23 +255,69 @@ describe("AuthContext", () => {
         password: "newSecurePassword123",
       });
     });
-  });
 
-  describe("resetPassword", () => {
-    it("still calls supabase.auth.resetPasswordForEmail (browser-safe)", async () => {
+    it("includes the current password when given one", async () => {
       setFetchResponse({ ok: true, json: { user: null } });
-      mockResetPasswordForEmail.mockResolvedValue({ error: null });
-
       let capturedAuth: ReturnType<typeof useAuth> | null = null;
       await renderWithProviderAndWait(
         <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
       );
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) });
 
       await act(async () => {
-        await capturedAuth!.resetPassword("reset@example.com");
+        await capturedAuth!.updatePassword("newSecurePassword123", "oldPassword12");
       });
 
-      expect(mockResetPasswordForEmail).toHaveBeenCalledWith("reset@example.com");
+      const [, init] = fetchMock.mock.calls.at(-1)!;
+      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+        password: "newSecurePassword123",
+        currentPassword: "oldPassword12",
+      });
+    });
+  });
+
+  describe("resetPassword", () => {
+    it("POSTs the email and captcha token to /api/auth/forgot-password", async () => {
+      setFetchResponse({ ok: true, json: { user: null } });
+      let capturedAuth: ReturnType<typeof useAuth> | null = null;
+      await renderWithProviderAndWait(
+        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
+      );
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) });
+
+      let result: { error: unknown } | null = null;
+      await act(async () => {
+        result = await capturedAuth!.resetPassword("reset@example.com", "captcha-r");
+      });
+
+      expect(result!.error).toBeNull();
+      const [url, init] = fetchMock.mock.calls.at(-1)!;
+      expect(url).toBe("/api/auth/forgot-password");
+      expect((init as RequestInit).method).toBe("POST");
+      const headers = (init as RequestInit).headers as Record<string, string>;
+      expect(headers["x-pokefin-request"]).toBe("1");
+      expect(headers["Content-Type"]).toBe("application/json");
+      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+        email: "reset@example.com",
+        captchaToken: "captcha-r",
+      });
+    });
+
+    it("returns the server's message on failure", async () => {
+      setFetchResponse({ ok: true, json: { user: null } });
+      let capturedAuth: ReturnType<typeof useAuth> | null = null;
+      await renderWithProviderAndWait(
+        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
+      );
+      const message = "Too many emails requested. Please wait a few minutes and try again.";
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({ error: message }) });
+
+      let result: { error: { message?: string } | null } = { error: null };
+      await act(async () => {
+        result = await capturedAuth!.resetPassword("reset@example.com", "captcha-r");
+      });
+
+      expect(result.error?.message).toBe(message);
     });
   });
 
