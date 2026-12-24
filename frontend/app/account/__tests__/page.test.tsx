@@ -27,6 +27,7 @@ const makeAuth = () => ({
   updateUsername: jest.fn().mockResolvedValue({ error: null }),
   refreshSession: jest.fn().mockResolvedValue(undefined),
   accountChanged: jest.fn(),
+  sessionEnded: jest.fn(),
   updatePassword: jest.fn().mockResolvedValue({ error: null }),
   accountHeaders: () => ({ "x-pokefin-account": "u1" }),
   accountDeleted: jest.fn(),
@@ -318,6 +319,7 @@ describe("export and deletion (WP15)", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       "Your session has expired. Please sign in again."
     );
+    expect(mockAuth.sessionEnded).toHaveBeenCalledTimes(1);
   });
 
   it("forgets a failure and the typed text when the dialog is closed", async () => {
