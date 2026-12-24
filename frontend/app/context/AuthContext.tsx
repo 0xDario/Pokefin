@@ -369,6 +369,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const body = (await res.json()) as { profile?: UserProfile | null };
         const saved = body.profile;
         if (saved) {
+          // A session check still in flight may have read the old name.
+          invalidatePending();
           setSnapshot((prev) =>
             prev.user && prev.user.id === saved.id && !sameJson(prev.profile, saved)
               ? { ...prev, profile: saved }
