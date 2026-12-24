@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMoney } from "../../../lib/format";
 import { calculateHoldingPerformance } from "../../../lib/portfolio";
 import type { HoldingWithProduct } from "../types";
 
@@ -22,15 +23,12 @@ export default function HoldingCard({
   const isPositive =
     performance.gain_loss !== null && performance.gain_loss >= 0;
 
-  const formatCurrency = (value: number | null) => {
-    if (value === null) return "--";
-    const convertedValue = currency === "CAD" ? value * exchangeRate : value;
-    const symbol = currency === "CAD" ? "C$" : "$";
-    return `${symbol}${convertedValue.toLocaleString(undefined, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  };
+  const formatCurrency = (value: number | null, signed = false) =>
+    formatMoney(
+      value === null ? null : currency === "CAD" ? value * exchangeRate : value,
+      currency,
+      { signed }
+    );
 
   const formatPercent = (value: number | null) => {
     if (value === null) return "--";
@@ -120,7 +118,7 @@ export default function HoldingCard({
                   ? "text-emerald-600"
                   : "text-rose-600"
             }`}>
-              {isPositive ? "+" : ""}{formatCurrency(performance.gain_loss)}
+              {formatCurrency(performance.gain_loss, true)}
               <span className="text-xs ml-1">
                 {performance.gain_loss_percent === null
                   ? ""

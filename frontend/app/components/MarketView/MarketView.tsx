@@ -15,7 +15,7 @@ import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConvers
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import { getVolumeTrendPercent, utcMidnightMs } from "../../lib/marketPulse";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly } from "../../lib/formatDate";
+import { formatDateOnly, formatMoney } from "../../lib/format";
 import {
   filterProducts,
   getAvailableGenerations,
@@ -131,11 +131,6 @@ function renderReturnValue(value: number | null) {
       {value.toFixed(2)}%
     </span>
   );
-}
-
-function formatRatio(value: number | null, currencySymbol: string) {
-  if (value === null || Number.isNaN(value)) return "--";
-  return `${currencySymbol}${value.toFixed(2)}`;
 }
 
 // Module-level (not closures) so the memoised table body below has no unstable
@@ -438,8 +433,6 @@ export default function MarketView({
     return sortDirection === "asc" ? " ^" : " v";
   };
 
-  const currencySymbol = selectedCurrency === "CAD" ? "C$" : "$";
-
   // The ~300 table rows are the expensive part of this component. Building them
   // inside a useMemo means the *urgent* keystroke render (which only changes
   // `searchTerm`, not `deferredSearchTerm`) reuses the exact same element
@@ -489,7 +482,7 @@ export default function MarketView({
                 )}
                 {showAllColumns && (
                   <td className="px-3 py-4 text-right text-slate-600">
-                    {formatRatio(pricePerDay, currencySymbol)}
+                    {formatMoney(pricePerDay, selectedCurrency)}
                   </td>
                 )}
                 {showAllColumns && (
@@ -621,7 +614,6 @@ export default function MarketView({
       selectedCurrency,
       exchangeRate,
       chartTimeframe,
-      currencySymbol,
       formatPrice,
       toggleExpanded,
     ]

@@ -1,6 +1,6 @@
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
-import { formatDateOnly } from "../../../lib/formatDate";
+import { formatDateOnly } from "../../../lib/format";
 
 interface GroupHeaderProps {
   setName: string;

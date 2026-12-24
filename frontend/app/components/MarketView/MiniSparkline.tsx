@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useMemo } from "react";
 import { Currency, PriceHistoryEntry } from "../ProductPrices/types";
+import { recordedAtDateKey } from "../../lib/format";
 
 interface MiniSparklineProps {
   history?: PriceHistoryEntry[];
@@ -64,7 +65,10 @@ export default function MiniSparkline({
 
     const map = new Map<string, number>();
     for (const entry of history) {
-      const dateKey = new Date(entry.recorded_at).toISOString().split("T")[0];
+      // UTC day of the row, the same key the rest of the site uses (F122).
+      // new Date(raw) read the offset-less value as local time.
+      const dateKey = recordedAtDateKey(entry.recorded_at);
+      if (dateKey === null) continue;
       if (!map.has(dateKey)) {
         const price =
           currency === "CAD" ? entry.usd_price * exchangeRate : entry.usd_price;

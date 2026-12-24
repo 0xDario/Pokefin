@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { updateHolding } from "../../../lib/portfolioApi";
+import { formatInteger } from "../../../lib/format";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
 import {
   QUANTITY_MAX,
@@ -71,7 +72,7 @@ export default function EditHoldingModal({
 
     const price = parseFloat(purchasePrice);
     if (!isValidPrice(price)) {
-      setError(`Purchase price must be between ${PRICE_MIN} and ${PRICE_MAX.toLocaleString()}`);
+      setError(`Purchase price must be between ${PRICE_MIN} and ${formatInteger(PRICE_MAX)}`);
       return;
     }
 

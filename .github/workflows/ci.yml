@@ -49,6 +49,12 @@ jobs:
       # pnpm forwards a literal `--` to the script, which jest treats as a
       # path pattern; pass --ci directly instead of via `pnpm test -- --ci`.
       - run: pnpm test --ci
+      # Formatting and return math must not depend on the runtime zone.
+      # Vercel runs in UTC; these zones are west (UTC-7/-8) and east (UTC+9).
+      - name: Timezone-sensitive tests (Vancouver, Tokyo)
+        run: |
+          TZ=America/Vancouver pnpm exec jest --ci app/lib/__tests__/format.test.ts app/components/MarketView/__tests__/returns.test.ts app/components/ProductPrices/__tests__/GroupHeader.test.tsx app/components/ProductPrices/__tests__/ProductCard.format.test.tsx app/components/ProductPrices/__tests__/ReturnMetrics.test.tsx
+          TZ=Asia/Tokyo pnpm exec jest --ci app/lib/__tests__/format.test.ts app/components/MarketView/__tests__/returns.test.ts app/components/ProductPrices/__tests__/GroupHeader.test.tsx app/components/ProductPrices/__tests__/ProductCard.format.test.tsx app/components/ProductPrices/__tests__/ReturnMetrics.test.tsx
       - name: Build-harness tests (node --test)
         run: pnpm run test:scripts
       # Full `next build` against a local Supabase stub (no secrets, no

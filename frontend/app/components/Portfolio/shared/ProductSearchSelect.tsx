@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { formatMoney } from "../../../lib/format";
 import { useProductSearch } from "../hooks";
 import type { ProductSearchResult } from "../types";
 
@@ -62,7 +63,7 @@ export default function ProductSearchSelect({
               {getProductDisplayName(selectedProduct)}
             </p>
             <p className="text-sm text-slate-500">
-              Current: ${selectedProduct.usd_price?.toFixed(2) || "N/A"}
+              Current: {formatMoney(selectedProduct.usd_price, "USD", { missing: "N/A" })}
             </p>
           </div>
           <button
@@ -123,7 +124,7 @@ export default function ProductSearchSelect({
                             {getProductDisplayName(product)}
                           </p>
                           <p className="text-sm text-slate-500">
-                            ${product.usd_price?.toFixed(2) || "N/A"}
+                            {formatMoney(product.usd_price, "USD", { missing: "N/A" })}
                           </p>
                         </div>
                       </button>

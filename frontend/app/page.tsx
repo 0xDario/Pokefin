@@ -1,31 +1,23 @@
-import type { ReactNode } from "react";
 import Link from "next/link";
 import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
-import LocalDateTime from "./components/ProductPrices/shared/LocalDateTime";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
   getCachedExchangeRate,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "./lib/serverMarketData";
+import {
+  formatInteger,
+  formatMoney,
+  formatTimestamp,
+  parseRecordedAt,
+} from "./lib/format";
 import { Product } from "./components/ProductPrices/types";
-
-const LAST_REFRESHED_FORMAT: Intl.DateTimeFormatOptions = {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-};
 
 function sevenDayReturn(product: Product): number | null {
   return product.returns?.["7D"] ?? null;
-}
-
-function formatUsd(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "--";
-  return `$${value.toFixed(2)}`;
 }
 
 function getProductLabel(product: Product): string {
@@ -70,7 +62,7 @@ function MoverCard({ product }: { product: Product }) {
       <div className="text-[11px] text-slate-500 truncate">{setName}</div>
       <div className="mt-1.5 flex items-center justify-between">
         <span className="text-sm font-bold text-slate-900 tabular-nums">
-          {formatUsd(product.usd_price)}
+          {formatMoney(product.usd_price, "USD")}
         </span>
         <span
           className={`text-xs font-bold tabular-nums ${
@@ -94,10 +86,13 @@ function StatCard({
   label,
   value,
   sub,
+  dateTime,
 }: {
   label: string;
-  value: ReactNode;
+  value: string;
   sub?: string;
+  /** ISO instant behind `value`, for a machine-readable <time>. */
+  dateTime?: string;
 }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -105,7 +100,7 @@ function StatCard({
         {label}
       </div>
       <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums">
-        {value}
+        {dateTime ? <time dateTime={dateTime}>{value}</time> : value}
       </div>
       {sub && <div className="mt-0.5 text-xs text-slate-500 truncate">{sub}</div>}
     </div>
@@ -183,17 +178,14 @@ export default async function Home() {
     if (!p.last_updated) return latest;
     return !latest || p.last_updated > latest ? p.last_updated : latest;
   }, "");
-  // last_updated is UTC but usually stored without an offset. Spell the offset
-  // out and leave the formatting to the browser: formatted here it would be in
-  // the server's zone, which showed visitors a time hours ahead of their own.
-  let latestUpdateIso: string | null = null;
-  if (latestUpdateRaw) {
-    const hasTz =
-      latestUpdateRaw.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(latestUpdateRaw);
-    latestUpdateIso = hasTz
-      ? latestUpdateRaw
-      : `${latestUpdateRaw.replace(" ", "T")}Z`;
-  }
+  // products.last_updated is a UTC instant without an offset. Shown in Eastern
+  // time with its abbreviation, so the ISR HTML says what zone it is in instead
+  // of printing the build machine's UTC clock unlabeled (F096).
+  const latestUpdate = parseRecordedAt(latestUpdateRaw);
+  const latestUpdateIso = Number.isNaN(latestUpdate.getTime())
+    ? undefined
+    : latestUpdate.toISOString();
+  const latestUpdateLabel = formatTimestamp(latestUpdate, { withYear: false });
 
   return (
     <main className="p-3 md:p-6 space-y-8">
@@ -299,7 +291,7 @@ export default async function Home() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <StatCard
             label="Products Tracked"
-            value={products.length.toLocaleString()}
+            value={formatInteger(products.length)}
           />
           <StatCard
             label="Avg 1M Return"
@@ -311,7 +303,7 @@ export default async function Home() {
           />
           <StatCard
             label="Most Expensive"
-            value={formatUsd(mostExpensive?.usd_price)}
+            value={formatMoney(mostExpensive?.usd_price, "USD")}
             sub={
               mostExpensive
                 ? `${mostExpensive.sets?.name ?? ""} ${getProductLabel(
@@ -322,16 +314,8 @@ export default async function Home() {
           />
           <StatCard
             label="Last Refreshed"
-            value={
-              latestUpdateIso ? (
-                <LocalDateTime
-                  iso={latestUpdateIso}
-                  format={LAST_REFRESHED_FORMAT}
-                />
-              ) : (
-                "Unknown"
-              )
-            }
+            value={latestUpdateLabel}
+            dateTime={latestUpdateIso}
           />
         </div>
       </section>

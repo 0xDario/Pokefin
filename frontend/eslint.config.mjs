@@ -102,4 +102,20 @@ export default [
       ],
     },
   },
+  {
+    // WP07: user-visible dates, times and numbers go through app/lib/format.ts.
+    // Bare toLocale* uses the runtime's locale and zone, which differ between
+    // the server (en-US, UTC) and each browser: release dates printed a day
+    // early and "/" failed hydration (F007, F089).
+    files: ["app/**/*.{ts,tsx}"],
+    ignores: ["app/**/__tests__/**", "app/**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        { property: "toLocaleDateString", message: "Use formatDateOnly or formatMonthDay from app/lib/format.ts." },
+        { property: "toLocaleTimeString", message: "Use formatTimestamp from app/lib/format.ts." },
+        { property: "toLocaleString", message: "Use formatMoney, formatInteger or formatTimestamp from app/lib/format.ts." },
+      ],
+    },
+  },
 ];

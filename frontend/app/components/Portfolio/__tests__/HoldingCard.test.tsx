@@ -270,8 +270,8 @@ describe("HoldingCard", () => {
       );
 
       // Cost: 200, Value: 100, Loss: -100
-      // toLocaleString formats as $-100.00
-      const lossElement = screen.getByText("$-100.00");
+      // Negative values print the sign before the symbol.
+      const lossElement = screen.getByText("-$100.00");
       expect(lossElement).toHaveClass("text-rose-600");
     });
 
@@ -413,7 +413,7 @@ describe("HoldingCard", () => {
 
       expect(screen.getAllByText("--")).toHaveLength(2);
       expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
-      expect(screen.queryByText("$-200.00")).not.toBeInTheDocument();
+      expect(screen.queryByText("-$200.00")).not.toBeInTheDocument();
     });
 
     it("should handle missing set name gracefully", () => {

@@ -9,6 +9,7 @@ import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConvers
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import { PackEntry, BoxRecipe, NavResult } from "./types";
 import type { Currency } from "../ProductPrices/types";
+import { CURRENCY_SYMBOL, formatInteger, formatMoney } from "../../lib/format";
 import { logCaughtError } from "../../lib/logger";
 import { BOX_RECIPES_LIST_LIMIT } from "../../lib/boxRecipes";
 import {
@@ -26,7 +27,7 @@ const keepWorking = (status: ShareStatus): ShareStatus =>
 
 /** Format a value already expressed in `currency`; never converts. */
 function formatInCurrency(value: number, currency: Currency): string {
-  return `${currency === "CAD" ? "C$" : "$"}${value.toFixed(2)}`;
+  return formatMoney(value, currency);
 }
 
 /**
@@ -243,12 +244,12 @@ export default function BoxCalculator() {
     }
     if (!isFiniteInRange(retailPrice, 0, PRICE_MAX)) {
       setSaveStatus("idle");
-      alert(`Retail price must be between 0 and ${PRICE_MAX.toLocaleString()}`);
+      alert(`Retail price must be between 0 and ${formatInteger(PRICE_MAX)}`);
       return;
     }
     if (!isFiniteInRange(promoValue, 0, PRICE_MAX)) {
       setSaveStatus("idle");
-      alert(`Promo value must be between 0 and ${PRICE_MAX.toLocaleString()}`);
+      alert(`Promo value must be between 0 and ${formatInteger(PRICE_MAX)}`);
       return;
     }
     if (packs.length === 0 || packs.length > RECIPE_PACKS_MAX) {
@@ -374,7 +375,7 @@ export default function BoxCalculator() {
     );
   }
 
-  const currencySymbol = selectedCurrency === "CAD" ? "C$" : "$";
+  const currencySymbol = CURRENCY_SYMBOL[selectedCurrency];
 
   // Format a value that is already in the display currency (no conversion needed)
   const fmtPrice = (value: number) => formatInCurrency(value, selectedCurrency);
@@ -875,8 +876,7 @@ export default function BoxCalculator() {
                       }`}
                     >
                       {navResult.premiumDiscount > 0 ? "+" : "-"}
-                      {currencySymbol}
-                      {Math.abs(navResult.premiumDiscount).toFixed(2)} (
+                      {formatMoney(Math.abs(navResult.premiumDiscount), selectedCurrency)} (
                       {Math.abs(navResult.premiumDiscountPercent).toFixed(1)}%)
                     </td>
                   </tr>

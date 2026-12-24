@@ -1,7 +1,7 @@
 import CardRinkPromo from "../components/CardRinkPromo";
 import StickyHeaderTable from "../components/StickyHeaderTable";
 import { getCachedSetAnalytics } from "../lib/serverMarketData";
-import { formatDateOnly } from "../lib/formatDate";
+import { formatDateOnly, formatMoney } from "../lib/format";
 
 const STAT_TOOLTIPS = {
   rank: "Rank based on composite Invest Score (higher is better).",
@@ -52,11 +52,6 @@ function StatHeader({ label, tooltip }: { label: string; tooltip: string }) {
 function formatScore(value: number | null) {
   if (value === null || Number.isNaN(value)) return "--";
   return value.toFixed(2);
-}
-
-function formatCurrency(value: number | null) {
-  if (value === null || Number.isNaN(value)) return "--";
-  return `$${value.toFixed(2)}`;
 }
 
 function ReturnCell({
@@ -253,7 +248,7 @@ export default async function StatsPage() {
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.maxDrawdown365} signed={false} /></td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.trend90} /></td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.trend365} /></td>
-                      <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{formatCurrency(set.pricePerDay)}</td>
+                      <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{formatMoney(set.pricePerDay, "USD")}</td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.momentumScore} /></td>
                       <td className="px-3 py-3 text-right"><ScoreCell value={set.investScore} /></td>
                     </tr>

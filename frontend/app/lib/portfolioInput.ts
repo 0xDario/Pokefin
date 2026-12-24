@@ -8,6 +8,7 @@ import {
   isValidPrice,
   isValidQuantity,
 } from "./validation";
+import { formatInteger } from "./format";
 import type { NewHoldingInput, UpdateHolding } from "../components/Portfolio/types";
 
 /**
@@ -31,7 +32,7 @@ export type ImportRowResult = {
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export const QUANTITY_MESSAGE = `Quantity must be a whole number between ${QUANTITY_MIN} and ${QUANTITY_MAX}`;
-export const PRICE_MESSAGE = `Purchase price must be between ${PRICE_MIN} and ${PRICE_MAX.toLocaleString("en-US")}`;
+export const PRICE_MESSAGE = `Purchase price must be between ${PRICE_MIN} and ${formatInteger(PRICE_MAX)}`;
 export const DATE_MESSAGE = "Purchase date must be a real date that is not in the future";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

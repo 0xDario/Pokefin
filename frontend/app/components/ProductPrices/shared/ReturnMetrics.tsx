@@ -1,5 +1,7 @@
 import React from "react";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
+import { recordedAtDateKey } from "../../../lib/format";
+import { utcMidnightMs } from "../../../lib/marketPulse";
 import {
   ChartTimeframe,
   Currency,
@@ -28,6 +30,8 @@ interface ReturnData {
   percent: number;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 function getHistoricalReturn(
   history: PriceHistoryEntry[] | undefined,
   days: number,
@@ -37,19 +41,19 @@ function getHistoricalReturn(
 
   const latestEntry = history[history.length - 1];
   const currentPrice = convertPrice(latestEntry.usd_price);
-  const targetDate = new Date();
-  targetDate.setDate(targetDate.getDate() - days);
+  // UTC calendar days, the RPC's `day <= current_date - N` anchor (F122).
+  const targetKey = new Date(utcMidnightMs() - days * DAY_MS).toISOString().slice(0, 10);
 
-  // The newest reading must fall inside the window, or there is no "now" to
+  // The newest reading must fall after the target day, or there is no "now" to
   // measure to: without this the loop's first match is that same newest row
   // and the function returns a flat 0.00%, reading as a stable product rather
-  // than an unpriced one. Mirrors the identical bail in
-  // MarketView/returns.ts, which this helper was otherwise a copy of.
-  if (new Date(latestEntry.recorded_at) <= targetDate) return null;
+  // than an unpriced one. Mirrors the identical bail in MarketView/returns.ts.
+  const latestKey = recordedAtDateKey(latestEntry.recorded_at);
+  if (latestKey === null || latestKey <= targetKey) return null;
 
   for (let i = history.length - 1; i >= 0; i -= 1) {
-    const entryDate = new Date(history[i].recorded_at);
-    if (entryDate <= targetDate) {
+    const key = recordedAtDateKey(history[i].recorded_at);
+    if (key !== null && key <= targetKey) {
       const pastPrice = convertPrice(history[i].usd_price);
       if (pastPrice === 0) return null;
       return {

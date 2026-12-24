@@ -178,9 +178,8 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      // The toLocaleString formats negative as $-300.00 or -$300.00 depending on locale
-      // Match the actual output format
-      expect(screen.getByText("$-300.00")).toBeInTheDocument();
+      // Negative values print the sign before the symbol.
+      expect(screen.getByText("-$300.00")).toBeInTheDocument();
     });
 
     it("should display negative ROI", () => {
@@ -207,7 +206,7 @@ describe("PortfolioSummaryCard", () => {
       );
 
       // Find the gain/loss value element - it should have red text class
-      const lossValue = screen.getByText("$-100.00");
+      const lossValue = screen.getByText("-$100.00");
       expect(lossValue).toHaveClass("text-rose-600");
     });
   });

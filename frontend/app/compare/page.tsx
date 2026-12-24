@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { utcMidnightMs } from "../lib/marketPulse";
-import { formatDateOnly } from "../lib/formatDate";
+import { formatDateOnly, formatMoney, type CurrencyCode } from "../lib/format";
 
 type ShopifyProduct = {
   sku: string;
@@ -199,15 +199,17 @@ function parseShopifyCsv(text: string): {
   return { products };
 }
 
-function formatCurrency(value: number | null): string {
-  if (value === null || Number.isNaN(value)) return "—";
-  return `$${value.toFixed(2)}`;
+// Page convention: missing values render as an em dash.
+const MISSING = "\u2014"; // em dash
+
+// Shopify prices, costs and every derived figure here are CAD; only
+// marketPriceUsd is USD and passes "USD" explicitly.
+function formatCurrency(value: number | null, currency: CurrencyCode = "CAD"): string {
+  return formatMoney(value, currency, { missing: MISSING });
 }
 
 function formatSignedCurrency(value: number | null): string {
-  if (value === null || Number.isNaN(value)) return "—";
-  const sign = value >= 0 ? "+" : "-";
-  return `${sign}$${Math.abs(value).toFixed(2)}`;
+  return formatMoney(value, "CAD", { signed: true, missing: MISSING });
 }
 
 function formatPercent(value: number | null): string {
@@ -765,7 +767,7 @@ export default function CompareDashboardPage() {
                       </td>
                       {showUsd && (
                         <td className="px-3 py-3 text-right text-slate-500">
-                          {formatCurrency(row.marketPriceUsd)}
+                          {formatCurrency(row.marketPriceUsd, "USD")}
                         </td>
                       )}
                       <td className="px-3 py-3 text-right text-slate-900">
@@ -1033,7 +1035,7 @@ export default function CompareDashboardPage() {
                       </td>
                       {showUsd && (
                         <td className="px-3 py-3 text-right text-slate-500">
-                          {formatCurrency(row.marketPriceUsd)}
+                          {formatCurrency(row.marketPriceUsd, "USD")}
                         </td>
                       )}
                       <td className="px-3 py-3 text-right text-slate-900">

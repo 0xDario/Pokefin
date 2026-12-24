@@ -8,10 +8,10 @@ import EraNumberBadge from "../shared/EraNumberBadge";
 import VariantBadge from "../shared/VariantBadge";
 import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
-import LocalDateTime from "../shared/LocalDateTime";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
-import { formatDateOnly } from "../../../lib/formatDate";
+import { formatDateOnly, formatTimestamp } from "../../../lib/format";
+import { hasCurrentPrice } from "../../../lib/priceGuard";
 
 interface ProductCardProps {
   product: Product;
@@ -54,6 +54,19 @@ function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
   );
 }
 
+// A withheld price renders as a bare "--", which reads as a rendering fault.
+// Say why and when it was last priced, as /product/[id] does.
+function StalePriceNote({ product }: { product: Product }) {
+  if (hasCurrentPrice(product)) return null;
+  return (
+    <p className="mt-1 text-[11px] text-slate-500">
+      {product.price_recorded_at
+        ? `No current price, last recorded ${formatDateOnly(product.price_recorded_at)}`
+        : "No current price yet"}
+    </p>
+  );
+}
+
 const ProductCard = memo(function ProductCard({
   product,
   viewMode,
@@ -77,11 +90,6 @@ const ProductCard = memo(function ProductCard({
   const setCode = product.sets?.code || "N/A";
   const eraNumber = product.sets?.era_number ?? null;
   const releaseDate = formatDateOnly(product.sets?.release_date);
-  const lastUpdated = product.last_updated ? (
-    <LocalDateTime iso={product.last_updated + "Z"} />
-  ) : (
-    "Unknown"
-  );
 
   const accentClass = getAccentClass(product.returns?.["1M"]);
 
@@ -124,6 +132,10 @@ const ProductCard = memo(function ProductCard({
   const fullChartToggleLabel = showFullChart ? "Hide chart" : "Show full chart";
 
   if (viewMode === "flat") {
+    // Only the flat card shows it, so only the flat card pays for it (F072).
+    // Fixed zone with its label: identical on the server and in every browser.
+    const lastUpdated = formatTimestamp(product.last_updated);
+
     return (
       <div
         ref={cardRef}
@@ -174,6 +186,7 @@ const ProductCard = memo(function ProductCard({
               days={365}
             />
           </div>
+          <StalePriceNote product={product} />
 
           <ReturnMetrics
             chartTimeframe={chartTimeframe}
@@ -291,6 +304,7 @@ const ProductCard = memo(function ProductCard({
                   {formatPrice(product.usd_price)}
                 </p>
               </div>
+              <StalePriceNote product={product} />
 
               <ReturnMetrics
                 chartTimeframe={chartTimeframe}

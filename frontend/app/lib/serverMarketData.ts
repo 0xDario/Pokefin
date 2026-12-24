@@ -22,6 +22,7 @@ import {
   PRICE_STALENESS_TOLERANCE_DAYS,
   utcMidnightMs,
 } from "./marketPulse";
+import { recordedAtDateKey } from "./format";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
 const supabaseUrl =
@@ -230,15 +231,15 @@ function getReturnPercent(
   if (!history || history.length < 2) return null;
 
   const latestEntry = history[history.length - 1];
-  const latestEntryDate = new Date(latestEntry.recorded_at);
-  const targetDate = new Date();
-  targetDate.setDate(targetDate.getDate() - days);
+  // UTC calendar days, the anchor of the RPC this path stands in for (F122).
+  const targetKey = new Date(utcMidnightMs() - days * DAY_MS).toISOString().slice(0, 10);
 
-  if (latestEntryDate <= targetDate) return null;
+  const latestKey = recordedAtDateKey(latestEntry.recorded_at);
+  if (latestKey === null || latestKey <= targetKey) return null;
 
   for (let i = history.length - 1; i >= 0; i -= 1) {
-    const entryDate = new Date(history[i].recorded_at);
-    if (entryDate <= targetDate) {
+    const key = recordedAtDateKey(history[i].recorded_at);
+    if (key !== null && key <= targetKey) {
       const pastPrice = history[i].usd_price;
       if (pastPrice === 0) return null;
       return ((latestEntry.usd_price - pastPrice) / pastPrice) * 100;
@@ -256,7 +257,8 @@ function buildDailySeries(
 
   const map = new Map<string, number>();
   for (const entry of history) {
-    const dateKey = new Date(entry.recorded_at).toISOString().split("T")[0];
+    const dateKey = recordedAtDateKey(entry.recorded_at);
+    if (dateKey === null) continue;
     if (!map.has(dateKey)) {
       map.set(dateKey, entry.usd_price);
     }

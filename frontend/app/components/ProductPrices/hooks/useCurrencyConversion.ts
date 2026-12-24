@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { fetchLatestExchangeRateClient } from "../../../lib/exchangeRate";
 import { Currency } from "../types";
+import { formatMoney } from "../../../lib/format";
 import { logCaughtError } from "../../../lib/logger";
 
 /**
@@ -58,7 +59,7 @@ export function useCurrencyConversion(initialExchangeRate?: number, initialCurre
   // means the price is unknown — nothing was ever scraped, or the newest one
   // is past PRICE_STALENESS_TOLERANCE_DAYS and the guard in marketPulse.ts
   // withheld it — and "$0.00" reads as a real, and very wrong, market price.
-  // Matches formatUsd on the dashboard and /product/[id]. A literal 0 still
+  // Formatting lives in lib/format.ts (formatMoney). A literal 0 still
   // formats as 0.00; the scraper rejects non-positive prices, so it does not
   // occur for products, and calculator subtotals do legitimately reach 0.
   const formatPrice = useCallback((usdPrice: number | null | undefined): string => {
@@ -66,8 +67,7 @@ export function useCurrencyConversion(initialExchangeRate?: number, initialCurre
       return "--";
     }
     const price = selectedCurrency === "CAD" ? usdPrice * exchangeRate : usdPrice;
-    const symbol = selectedCurrency === "CAD" ? "C$" : "$";
-    return `${symbol}${price.toFixed(2)}`;
+    return formatMoney(price, selectedCurrency);
   }, [selectedCurrency, exchangeRate]);
 
   return {

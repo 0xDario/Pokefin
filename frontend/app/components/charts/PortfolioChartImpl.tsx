@@ -11,6 +11,7 @@ import {
   Line,
   ComposedChart,
 } from "recharts";
+import { CURRENCY_SYMBOL, formatMoney, formatMonthDay } from "../../lib/format";
 import type {
   PortfolioHistoryPoint,
   PortfolioTimeframe,
@@ -38,15 +39,11 @@ export default function PortfolioChartImpl({
   exchangeRate = 1.36,
   height = 250,
 }: PortfolioChartImplProps) {
-  const currencySymbol = currency === "CAD" ? "C$" : "$";
+  const currencySymbol = CURRENCY_SYMBOL[currency];
 
   const chartData = useMemo(() => {
     return data.map((point) => ({
-      date: new Date(point.date).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-        timeZone: "UTC",
-      }),
+      date: formatMonthDay(point.date),
       value:
         point.value === null
           ? null
@@ -98,11 +95,7 @@ export default function PortfolioChartImpl({
           <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
           <p className="text-lg font-bold">
             <span className="text-emerald-400">
-              {currencySymbol}
-              {payload[0].value.toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {formatMoney(payload[0].value, currency)}
             </span>
             <span className="text-xs text-slate-400 ml-1">{currency}</span>
           </p>

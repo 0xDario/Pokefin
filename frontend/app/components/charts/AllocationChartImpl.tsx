@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import { formatMoney } from "../../lib/format";
 import { calculateHoldingPerformance } from "../../lib/portfolio";
 import type { HoldingWithProduct, AllocationItem } from "../Portfolio/types";
 
@@ -36,8 +37,6 @@ export default function AllocationChartImpl({
   currency = "USD",
   exchangeRate = 1.36,
 }: AllocationChartImplProps) {
-  const currencySymbol = currency === "CAD" ? "C$" : "$";
-
   // One pass over the holdings produces both the slices and the count of what
   // had to be left out: two memos calling calculateHoldingPerformance over the
   // same list did the arithmetic twice and let the two answers drift.
@@ -87,11 +86,7 @@ export default function AllocationChartImpl({
         <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl">
           <p className="font-semibold mb-1">{data.name}</p>
           <p className="text-sm">
-            {currencySymbol}
-            {data.value.toLocaleString(undefined, {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}
+            {formatMoney(data.value, currency)}
           </p>
           <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>
         </div>

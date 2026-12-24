@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMoney } from "../../../lib/format";
 import type { PortfolioSummary } from "../types";
 
 interface PortfolioSummaryCardProps {
@@ -13,15 +14,12 @@ export default function PortfolioSummaryCard({
   currency = "USD",
   exchangeRate = 1.36,
 }: PortfolioSummaryCardProps) {
-  const formatCurrency = (value: number | null) => {
-    if (value === null) return "--";
-    const convertedValue = currency === "CAD" ? value * exchangeRate : value;
-    const symbol = currency === "CAD" ? "C$" : "$";
-    return `${symbol}${convertedValue.toLocaleString(undefined, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  };
+  const formatCurrency = (value: number | null, signed = false) =>
+    formatMoney(
+      value === null ? null : currency === "CAD" ? value * exchangeRate : value,
+      currency,
+      { signed }
+    );
 
   const formatPercent = (value: number | null) => {
     if (value === null) return "--";
@@ -94,8 +92,7 @@ export default function PortfolioSummaryCard({
                   : "text-rose-600"
             }`}
           >
-            {isPositive ? "+" : ""}
-            {formatCurrency(summary.total_gain_loss)}
+            {formatCurrency(summary.total_gain_loss, true)}
           </p>
         </div>
 

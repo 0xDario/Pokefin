@@ -49,6 +49,16 @@ Unit tests mock the Supabase client, so they cannot see a request that runs
 without a session. If you change auth, cookies, row level security or a route
 under `app/api/`, this is the suite that tells you whether it still works.
 
+## Dates, times and money
+
+Every date, timestamp and amount a visitor sees goes through
+`app/lib/format.ts`. Pages render on the server in UTC and again in the
+visitor's browser, so a bare `toLocaleString()` can print two different strings
+and break hydration; ESLint rejects it.
+
+Jest runs in `America/Toronto` unless `TZ` is set. To check another zone:
+`TZ=Asia/Tokyo pnpm exec jest app/lib/__tests__/format.test.ts`.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

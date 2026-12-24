@@ -9,6 +9,7 @@ import {
   CSV_MAX_ROWS,
 } from "../../../lib/import";
 import type { ImportMatchResult } from "../types";
+import { formatMoney } from "../../../lib/format";
 import { logCaughtError } from "../../../lib/logger";
 
 const CSV_ACCEPTED_MIME = new Set([
@@ -389,7 +390,7 @@ export default function ImportHoldingsModal({
                                 From: {result.csvRow.set} - {result.csvRow.productName}
                               </p>
                               <p className="text-xs text-slate-500">
-                                Qty: {result.csvRow.quantity} @ ${result.csvRow.averageCostPaid.toFixed(2)} each
+                                Qty: {result.csvRow.quantity} @ {formatMoney(result.csvRow.averageCostPaid, "USD")} each
                               </p>
                             </div>
                           </div>

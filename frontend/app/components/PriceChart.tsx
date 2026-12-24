@@ -2,6 +2,7 @@
 
 import React, { useMemo, memo } from "react";
 import { resolvePrice } from "../lib/priceGuard";
+import { formatMoney, formatMonthDay, parseRecordedAt } from "../lib/format";
 import {
   ResponsiveContainer,
   Area,
@@ -89,20 +90,10 @@ const PriceChart = memo(function PriceChart({
     // even if the UTC timestamp is "2026-02-05T01:00:00").
     const map = new Map<string, PriceHistoryEntry>();
     for (const entry of data) {
-      // Parse the recorded_at timestamp and convert to local date string
-      // Handles "2026-01-25T14:30:00Z", "2026-01-25 14:30:00", "2026-01-25T14:30:00+00:00"
-      let dateObj: Date;
-      const raw = entry.recorded_at;
-      if (raw.endsWith("Z") || raw.includes("+") || /T\d{2}:\d{2}:\d{2}.\d+[+-]/.test(raw)) {
-        // Already has timezone info, parse directly
-        dateObj = new Date(raw);
-      } else if (raw.includes("T")) {
-        // ISO-ish format without timezone — treat as UTC
-        dateObj = new Date(raw + "Z");
-      } else {
-        // "YYYY-MM-DD HH:MM:SS" format — treat as UTC
-        dateObj = new Date(raw.replace(" ", "T") + "Z");
-      }
+      // recorded_at is a UTC instant, usually without an offset. The bucket
+      // below is deliberately the viewer's LOCAL date (see comment above).
+      const dateObj = parseRecordedAt(entry.recorded_at);
+      if (Number.isNaN(dateObj.getTime())) continue;
 
       // Format as local YYYY-MM-DD
       const yyyy = dateObj.getFullYear();
@@ -119,12 +110,7 @@ const PriceChart = memo(function PriceChart({
     const result: Array<{ date: string; price: number | null; timestamp: string; recordedAt?: string }> = Array.from(map.entries())
       .map(([dateStr]) => {
         const entry = map.get(dateStr)!;
-        // Parse date parts directly to avoid timezone issues with Date constructor
-        const [year, month, day] = dateStr.split("-").map(Number);
-        const displayDate = new Date(year, month - 1, day).toLocaleDateString(undefined, {
-          month: "short",
-          day: "numeric",
-        });
+        const displayDate = formatMonthDay(dateStr);
         return {
           date: displayDate,
           price: currency === "CAD" ? entry.usd_price * exchangeRate : entry.usd_price,
@@ -183,7 +169,7 @@ const PriceChart = memo(function PriceChart({
     const cursor = new Date(startDate);
     while (cursor <= endDate) {
       const key = toKey(cursor);
-      const displayDate = cursor.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      const displayDate = formatMonthDay(key);
       const existing = dataByDate.get(key);
 
       // Expiry is asked of isPriceFresh, the same helper the price itself is
@@ -371,9 +357,6 @@ const PriceChart = memo(function PriceChart({
     };
   }, [range, slicedData]);
 
-  // Get the currency symbol
-  const currencySymbol = currency === "CAD" ? "C$" : "$";
-
   // Calculate min and max for better Y-axis domain
   const priceStats = useMemo(() => {
     const prices = chartDataWithTrend
@@ -478,7 +461,7 @@ const PriceChart = memo(function PriceChart({
       <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-blue-500">
         <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
         <p className="text-lg font-bold">
-          <span className="text-blue-400">{currencySymbol}{priceEntry.value.toFixed(2)}</span>
+          <span className="text-blue-400">{formatMoney(priceEntry.value, currency)}</span>
           <span className="text-xs text-slate-400 ml-1">{currency}</span>
         </p>
         {showVolume && (
@@ -642,8 +625,8 @@ const PriceChart = memo(function PriceChart({
               tick={{ fill: "#64748b", fontSize: 11 }}
               tickLine={{ stroke: "#cbd5e1" }}
               axisLine={{ stroke: "#cbd5e1" }}
-              tickFormatter={(value) => `${currencySymbol}${value.toFixed(0)}`}
-              width={45}
+              tickFormatter={(value) => formatMoney(value, currency, { decimals: 0 })}
+              width={56}
             />
 
             {/* Hidden right-hand axis keeps volume bars in the bottom

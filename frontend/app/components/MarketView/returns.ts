@@ -1,4 +1,6 @@
 import { PriceHistoryEntry } from "../ProductPrices/types";
+import { parseRecordedAt, recordedAtDateKey } from "../../lib/format";
+import { utcMidnightMs } from "../../lib/marketPulse";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -31,19 +33,24 @@ export function getReturnPercent(
 
   // History is normalized to oldest -> newest in useProductData.
   const latestEntry = history[history.length - 1];
-  const latestEntryDate = new Date(latestEntry.recorded_at);
 
-  const targetDate = new Date(referenceDate);
-  targetDate.setDate(targetDate.getDate() - days);
+  // Same anchor as the get_market_product_summaries RPC this falls back for:
+  // UTC calendar days, `day <= current_date - N`. Not setDate() on the local
+  // calendar, nor recorded_at parsed as local time: both depend on the runtime's zone,
+  // and east of UTC they found an anchor the RPC does not have (F122).
+  const targetKey = new Date(utcMidnightMs(referenceDate) - days * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
 
-  // If the latest point is already older than the target window,
+  // If the latest point is already on or before the target day,
   // there is not enough recent data to compute that return.
-  if (latestEntryDate <= targetDate) return null;
+  const latestKey = recordedAtDateKey(latestEntry.recorded_at);
+  if (latestKey === null || latestKey <= targetKey) return null;
 
   let pastEntry: PriceHistoryEntry | undefined;
   for (let i = history.length - 1; i >= 0; i--) {
-    const entryDate = new Date(history[i].recorded_at);
-    if (entryDate <= targetDate) {
+    const key = recordedAtDateKey(history[i].recorded_at);
+    if (key !== null && key <= targetKey) {
       pastEntry = history[i];
       break;
     }
@@ -71,8 +78,8 @@ export function getCagrPercent(
   const endPrice = convertPrice(last.usd_price);
   if (startPrice <= 0 || endPrice <= 0) return null;
 
-  const startMs = new Date(first.recorded_at).getTime();
-  const endMs = new Date(last.recorded_at).getTime();
+  const startMs = parseRecordedAt(first.recorded_at).getTime();
+  const endMs = parseRecordedAt(last.recorded_at).getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     return null;
   }

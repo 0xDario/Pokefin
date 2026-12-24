@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import ProductSearchSelect from "../shared/ProductSearchSelect";
 import { addHolding } from "../../../lib/portfolioApi";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
+import { formatInteger } from "../../../lib/format";
 import type { HoldingWithProduct, ProductSearchResult } from "../types";
 import {
   QUANTITY_MAX,
@@ -76,7 +77,7 @@ export default function AddHoldingModal({
 
     const price = parseFloat(purchasePrice);
     if (!isValidPrice(price)) {
-      setError(`Purchase price must be between ${PRICE_MIN} and ${PRICE_MAX.toLocaleString()}`);
+      setError(`Purchase price must be between ${PRICE_MIN} and ${formatInteger(PRICE_MAX)}`);
       return;
     }
 

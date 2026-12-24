@@ -124,9 +124,10 @@ export async function startApp({ seed } = {}) {
         return { id: body.user.id, email, username };
       },
 
-      /** A page in its own cookie jar. Each gets its own IP so the rate limiter never links tests. */
-      async newPage() {
+      /** A page in its own cookie jar. Each gets its own IP so the rate limiter never links tests. `contextOptions` sets e.g. the visitor's timezoneId and locale. */
+      async newPage(contextOptions = {}) {
         const context = await browser.newContext({
+          ...contextOptions,
           baseURL: BASE_URL,
           // The shipped CSP only allows https://*.supabase.co, not a local stack.
           bypassCSP: true,

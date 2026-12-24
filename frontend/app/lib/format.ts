@@ -1,0 +1,202 @@
+/**
+ * Every user-visible date, timestamp and money string on the site.
+ *
+ * The rule: output must not depend on the runtime's locale or time zone. The
+ * same component renders on Vercel (en-US, UTC) and then hydrates in each
+ * visitor's browser; any difference is a React hydration error, and formatting
+ * a UTC date key in the viewer's zone printed release dates one day early west
+ * of Greenwich (F007). So:
+ *
+ * - Date-only values (YYYY-MM-DD keys such as sets.release_date) are formatted
+ *   by string split and a fixed month table. No Date, no Intl, no zone.
+ * - Instants (recorded_at, last_updated) are shown in DISPLAY_TIME_ZONE with
+ *   its abbreviation, assembled from formatToParts so ICU punctuation changes
+ *   between Node and browser versions cannot leak into the text.
+ * - Money uses the site's symbols ($ for USD, C$ for CAD) and en-US digit
+ *   grouping.
+ *
+ * Every Intl object here is built once at module scope (F072). Do not build
+ * formatters inside components or per call.
+ */
+
+export type CurrencyCode = "USD" | "CAD";
+
+export const CURRENCY_SYMBOL: Readonly<Record<CurrencyCode, string>> = {
+  USD: "$",
+  CAD: "C$",
+};
+
+/**
+ * The zone every timestamp is shown in. Fixed, not the viewer's, so that the
+ * server render and every browser print the same string; the abbreviation
+ * (EDT/EST) is always shown next to it.
+ */
+export const DISPLAY_TIME_ZONE = "America/Toronto";
+
+const MONTHS_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+] as const;
+
+// A leading YYYY-MM-DD. Accepts "2026-09-26", "2026-09-26T04:12:00" and
+// "2026-09-26 04:12:00"; the date part of a recorded_at is its UTC date.
+const DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]|$)/;
+
+function splitDateKey(value: string): [number, number, number] | null {
+  const match = DATE_KEY_RE.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return [year, month, day];
+}
+
+/** "2026-09-26" -> "Sep 26, 2026". Fallback for empty or malformed input. */
+export function formatDateOnly(
+  value: string | null | undefined,
+  fallback = "Unknown"
+): string {
+  if (!value) return fallback;
+  const parts = splitDateKey(value);
+  if (!parts) return fallback;
+  const [year, month, day] = parts;
+  return `${MONTHS_SHORT[month - 1]} ${day}, ${year}`;
+}
+
+/** "2026-09-26" -> "Sep 26". For chart axes and tooltips. */
+export function formatMonthDay(
+  value: string | null | undefined,
+  fallback = ""
+): string {
+  if (!value) return fallback;
+  const parts = splitDateKey(value);
+  if (!parts) return fallback;
+  const [, month, day] = parts;
+  return `${MONTHS_SHORT[month - 1]} ${day}`;
+}
+
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const OFFSET_RE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+const HOUR_ONLY_OFFSET_RE = /([+-]\d{2})$/;
+const EXTRA_FRACTION_RE = /(\.\d{3})\d+/;
+
+/**
+ * Parse a recorded_at / last_updated value as the UTC instant it is.
+ *
+ * Those columns are `timestamp without time zone` holding UTC, so PostgREST
+ * returns them with no offset ("2026-09-25T04:12:00.123456"). new Date() reads
+ * an offset-less date-time as LOCAL time, shifting it by the runtime's UTC
+ * offset (F122). This appends Z when there is no offset, accepts a space
+ * separator and date-only values, keeps explicit offsets, and trims
+ * microseconds. Returns an Invalid Date (getTime() is NaN) for garbage, like
+ * new Date() does, so it is a drop-in replacement.
+ */
+export function parseRecordedAt(raw: string | null | undefined): Date {
+  if (!raw) return new Date(Number.NaN);
+  const value = raw.trim().replace(" ", "T");
+  if (DATE_ONLY_RE.test(value)) return new Date(`${value}T00:00:00Z`);
+  const tIndex = value.indexOf("T");
+  if (tIndex === -1) return new Date(Number.NaN);
+  const normalised = value.replace(EXTRA_FRACTION_RE, "$1");
+  // Only look for an offset after the "T": the date part's "-26" is not one.
+  const timePart = normalised.slice(tIndex + 1);
+  if (OFFSET_RE.test(timePart)) {
+    // V8 rejects a bare "+00"; psql-style output uses it.
+    return new Date(normalised.replace(HOUR_ONLY_OFFSET_RE, "$1:00"));
+  }
+  return new Date(`${normalised}Z`);
+}
+
+/** The UTC calendar date (YYYY-MM-DD) of a recorded_at, or null if unparseable. */
+export function recordedAtDateKey(raw: string | null | undefined): string | null {
+  const date = parseRecordedAt(raw);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+// Numeric parts only (plus the zone abbreviation). hourCycle h23 so AM/PM is
+// computed here rather than taken from ICU's dayPeriod text.
+const TIMESTAMP_PARTS = new Intl.DateTimeFormat("en-US", {
+  timeZone: DISPLAY_TIME_ZONE,
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZoneName: "short",
+});
+
+export interface FormatTimestampOptions {
+  /** Default true. False drops the year: "Sep 25, 12:12 AM EDT". */
+  withYear?: boolean;
+  /** Returned for null, "" or an unparseable value. Default "Unknown". */
+  fallback?: string;
+}
+
+/**
+ * An instant in DISPLAY_TIME_ZONE with its abbreviation:
+ * "Sep 25, 2026, 12:12 AM EDT". Strings go through parseRecordedAt.
+ */
+export function formatTimestamp(
+  value: string | Date | null | undefined,
+  { withYear = true, fallback = "Unknown" }: FormatTimestampOptions = {}
+): string {
+  if (value === null || value === undefined || value === "") return fallback;
+  const date = typeof value === "string" ? parseRecordedAt(value) : value;
+  if (Number.isNaN(date.getTime())) return fallback;
+
+  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  for (const part of TIMESTAMP_PARTS.formatToParts(date)) {
+    parts[part.type] = part.value;
+  }
+  const month = Number(parts.month);
+  const day = Number(parts.day);
+  // % 24 guards engines that report midnight as "24" despite h23.
+  const hour24 = Number(parts.hour) % 24;
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  const period = hour24 < 12 ? "AM" : "PM";
+  const monthDay = `${MONTHS_SHORT[month - 1]} ${day}`;
+  const datePart = withYear ? `${monthDay}, ${parts.year}` : monthDay;
+  return `${datePart}, ${hour12}:${parts.minute} ${period} ${parts.timeZoneName}`;
+}
+
+const MONEY_FORMATTERS = {
+  0: new Intl.NumberFormat("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 }),
+  2: new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+} as const;
+
+export interface FormatMoneyOptions {
+  /** Default 2. Use 0 for chart axis ticks. */
+  decimals?: 0 | 2;
+  /** Prefix "+" on zero and positive values (gains). Negative is always "-". */
+  signed?: boolean;
+  /** Returned for null, undefined, NaN and Infinity. Default "--". */
+  missing?: string;
+}
+
+/**
+ * A value ALREADY in `currency` (this does not convert):
+ * formatMoney(1649.99, "CAD") -> "C$1,649.99"; formatMoney(-100) -> "-$100.00".
+ */
+export function formatMoney(
+  value: number | null | undefined,
+  currency: CurrencyCode = "USD",
+  { decimals = 2, signed = false, missing = "--" }: FormatMoneyOptions = {}
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return missing;
+  const digits = MONEY_FORMATTERS[decimals].format(Math.abs(value));
+  // -0.001 must print "$0.00", not "-$0.00".
+  const roundsToZero = !/[1-9]/.test(digits);
+  const negative = value < 0 && !roundsToZero;
+  const sign = negative ? "-" : signed ? "+" : "";
+  return `${sign}${CURRENCY_SYMBOL[currency]}${digits}`;
+}
+
+const INTEGER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+
+/** 1234 -> "1,234". Counts and limits in copy. */
+export function formatInteger(value: number): string {
+  return INTEGER_FORMAT.format(value);
+}

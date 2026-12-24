@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { formatDateOnly } from "../lib/format";
 
 export const metadata: Metadata = {
   title: "Privacy Policy — Pokefin",
@@ -12,7 +13,7 @@ export default function PrivacyPage() {
   return (
     <main className="mx-auto max-w-3xl px-6 py-12 text-sm leading-6 text-gray-800 dark:text-gray-100">
       <h1 className="mb-2 text-3xl font-bold">Privacy Policy</h1>
-      <p className="mb-6 text-xs text-gray-500">Last updated: {LAST_UPDATED}</p>
+      <p className="mb-6 text-xs text-gray-500">Last updated: {formatDateOnly(LAST_UPDATED)}</p>
 
       <p className="mb-4">
         This policy describes how Pokefin handles personal data. Pokefin is

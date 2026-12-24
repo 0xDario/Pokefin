@@ -25,7 +25,7 @@ import {
 import { getCachedProductDetail } from "../../lib/serverMarketData";
 import { Product } from "../../components/ProductPrices/types";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly } from "../../lib/formatDate";
+import { formatDateOnly, formatMoney } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,11 +44,6 @@ function getReleaseMs(releaseDate?: string | null): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
   const [year, month, day] = dateKey.split("-").map(Number);
   return Date.UTC(year, month - 1, day);
-}
-
-function formatUsd(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "--";
-  return `$${value.toFixed(2)}`;
 }
 
 function ReturnValue({
@@ -247,7 +242,7 @@ export default async function ProductPage({
 
           <div className="mt-4">
             <span className="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900 tabular-nums">
-              {formatUsd(product.usd_price)}
+              {formatMoney(product.usd_price, "USD")}
             </span>
             <span className="ml-1.5 text-sm font-semibold text-slate-400">USD</span>
           </div>
@@ -277,7 +272,7 @@ export default async function ProductPage({
             </MetricTile>
             <MetricTile label="Price / Day">
               <span className="font-semibold text-slate-900 tabular-nums">
-                {formatUsd(pricePerDay)}
+                {formatMoney(pricePerDay, "USD")}
               </span>
             </MetricTile>
           </div>
@@ -406,7 +401,7 @@ export default async function ProductPage({
                   {getProductLabel(sib)}
                 </div>
                 <div className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
-                  {formatUsd(sib.usd_price)}
+                  {formatMoney(sib.usd_price, "USD")}
                 </div>
               </Link>
             ))}
