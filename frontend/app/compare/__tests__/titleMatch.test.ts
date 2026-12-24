@@ -267,6 +267,11 @@ it.each([
   expect(match(title)).toMatchObject({ kind: "doubtful", careful: true });
 });
 
+it("does not take a condition for a version", () => {
+  expect(match("Pokemon 151 ex Box dented")).toMatchObject({ product: { id: 45 }, reason: 'The title also says "dented".' });
+  expect(match("Pokemon 151 Alakazam ex Box dented").reason).toBe('The title says "alakazam", not "Zapdos".');
+});
+
 it.each(["Destined Rivals ETB dented", "Destined Rivals Booster Box damaged"])("offers %p with the others", (title) => {
   expect(match(title)).toMatchObject({ kind: "doubtful", careful: false });
 });

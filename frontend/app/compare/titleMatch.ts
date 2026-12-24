@@ -146,8 +146,17 @@ const CENTER_PHRASES = [
 const NOT = new Set(["non", "not", "no", "without"]);
 // The ETB that is not Pokemon Center's.
 const REGULAR = new Set(["regular", "normal", "standard", "retail"]);
-/** Can the word be the name of a version? "1 Box" and "Regular" name none. */
-const namesVersion = (word: string) => !NOISE.has(word) && !LOOSE_TYPES.has(word) && !REGULAR.has(word);
+// How a shop describes the state of a box.
+const STATE = new Set(
+  (
+    "dent dents dented ding dings damage damaged slight slightly minor major light heavy imperfect flaw flawed torn tear " +
+    "tears crushed creased corner corners shelf wear worn mint near nm lp mp hp excellent good fair poor condition " +
+    "open opened used unopened unsealed resealed shrink wrap wrapped wrapping plastic no not without"
+  ).split(" ")
+);
+/** Can the word be the name of a version? "1 Box", "Regular" and "Dented" name none. */
+const namesVersion = (word: string) =>
+  !NOISE.has(word) && !LOOSE_TYPES.has(word) && !REGULAR.has(word) && !STATE.has(word);
 
 // A Map: in a plain object the word "constructor" would find a function.
 const PLURALS = new Map(Object.entries({
@@ -946,12 +955,13 @@ export function createTitleMatcher(
     const { product: nearest, extra, missing } = closest[0];
     const product = elsewhere.length === 1 ? elsewhere[0] : closest.length === 1 ? nearest : null;
     // "151 Alakazam ex Box" is not the one with Zapdos.
-    const isOther = product === nearest && missing.length > 0;
-    const optionNames = extra.filter((word) => namesVersion(word) && words.lastIndexOf(word) >= optionStart);
+    const names = extra.filter(namesVersion);
+    const isOther = product === nearest && missing.length > 0 && names.length > 0;
+    const optionNames = names.filter((word) => words.lastIndexOf(word) >= optionStart);
     if (inOption.length === 0 && optionNames.length > 0) says.otherVersion = quote(optionNames);
     return answer(
       isOther && !mayBeSet
-        ? `The title says "${quote(extra)}", not "${nearest.variant}".`
+        ? `The title says "${quote(names)}", not "${nearest.variant}".`
         : `The title also says "${quote(extra)}".${mayBeSet ? " If that is the name of a set, this is another product." : ""}`,
       product,
       others,
