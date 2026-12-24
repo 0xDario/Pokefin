@@ -13,6 +13,7 @@ jest.mock("server-only", () => ({}));
 
 const rpcMock = jest.fn();
 const fromMock = jest.fn();
+const lastPricedLookup = jest.fn();
 
 jest.mock("@supabase/supabase-js", () => ({
   createClient: () => ({
@@ -78,9 +79,15 @@ function recordedDaysAgo(days: number): string {
  *
  * `longWindow` is the 367-day fetch the returns are built from; `recentWindow`
  * is the freshness query. They are distinguished by their `gte` bound, exactly
- * as the real ones are.
+ * as the real ones are. `lastPriced` answers the lookup for products the
+ * freshness query did not find; `lastPricedLookup` records what it asked for.
  */
-function mockSupabase(longWindow: HistoryRow[], recentWindow: HistoryRow[]) {
+function mockSupabase(
+  longWindow: HistoryRow[],
+  recentWindow: HistoryRow[],
+  // The newest row of a product outside the window; an Error fails the lookup.
+  lastPriced: string | null | Error = null
+) {
   const toleranceBound = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000)
     .toISOString()
     .split("T")[0];
@@ -91,6 +98,25 @@ function mockSupabase(longWindow: HistoryRow[], recentWindow: HistoryRow[]) {
         select: () => ({
           eq: () => ({
             order: () => Promise.resolve({ data: [PRODUCT_ROW], error: null }),
+          }),
+          in: (_column: string, ids: number[]) => ({
+            order: (column: string, options: unknown) => ({
+              limit: (count: number) => {
+                lastPricedLookup(ids, column, options, count);
+                return Promise.resolve(
+                  lastPriced instanceof Error
+                    ? { data: null, error: { code: "57014", message: lastPriced.message } }
+                    : {
+                        data: ids.map((id) => ({
+                          id,
+                          product_price_history:
+                            lastPriced === null ? [] : [{ recorded_at: lastPriced }],
+                        })),
+                        error: null,
+                      }
+                );
+              },
+            }),
           }),
         }),
       };
@@ -151,6 +177,8 @@ describe("market products fallback freshness", () => {
     expect(products).toHaveLength(1);
     expect(products[0].usd_price).toBe(449.95);
     expect(products[0].price_recorded_at).toBe(recordedDaysAgo(1));
+    // Dated already, so nothing more is asked.
+    expect(lastPricedLookup).not.toHaveBeenCalled();
   });
 
   it("withholds a price the newest history row disagrees with", async () => {
@@ -178,7 +206,8 @@ describe("market products fallback freshness", () => {
           recorded_at: recordedDaysAgo(95),
         },
       ],
-      []
+      [],
+      recordedDaysAgo(95)
     );
 
     const products = await getCachedMarketProductSummaries();
@@ -187,6 +216,41 @@ describe("market products fallback freshness", () => {
     expect(products[0].usd_price).toBeNull();
     // The last-known date still survives the guard, for the product page.
     expect(products[0].price_recorded_at).toBe(recordedDaysAgo(95));
+  });
+
+  it("dates a stale product by its newest row, not by where the page cap cut the history", async () => {
+    mockSupabase(
+      // The newest row the capped fetch still contains is half a year old.
+      [{ product_id: 42, usd_price: 449.95, recorded_at: recordedDaysAgo(183) }],
+      [],
+      recordedDaysAgo(40)
+    );
+
+    const products = await getCachedMarketProductSummaries();
+
+    expect(products[0].usd_price).toBeNull();
+    expect(products[0].price_recorded_at).toBe(recordedDaysAgo(40));
+    expect(lastPricedLookup).toHaveBeenCalledWith(
+      [42],
+      "recorded_at",
+      { referencedTable: "product_price_history", ascending: false },
+      1
+    );
+  });
+
+  it("tells a product that was never priced from one whose date is unknown", async () => {
+    mockSupabase([], [], null);
+    expect((await getCachedMarketProductSummaries())[0].price_recorded_at).toBeNull();
+
+    mockSupabase(
+      [{ product_id: 42, usd_price: 449.95, recorded_at: recordedDaysAgo(183) }],
+      [],
+      new Error("timeout")
+    );
+    const [unknown] = await getCachedMarketProductSummaries();
+    expect(unknown.usd_price).toBeNull();
+    expect(unknown.price_recorded_at).toBeUndefined();
+    expect(logSupabaseError).toHaveBeenCalledWith("server_last_priced_at_failed", expect.anything());
   });
 });
 
