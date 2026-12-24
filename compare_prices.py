@@ -33,6 +33,7 @@ from secrets_loader import (
     load_shopify_credentials,
     load_supabase_credentials,
 )
+from update_shopify_skus import OPTION_COLUMNS, variant_title
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 try:
@@ -93,9 +94,10 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
         response.raise_for_status()
         payload = response.json()
         for product in payload.get("products", []):
-            title = (product.get("title") or "").strip()
+            product_title = (product.get("title") or "").strip()
             handle = (product.get("handle") or "").strip()
             for variant in product.get("variants", []):
+                title = variant_title(product_title, (variant.get(f"option{n}") for n in (1, 2, 3)))
                 sku = (variant.get("sku") or "").strip()
                 price_str = (variant.get("price") or "").strip()
                 cost_str = (variant.get("cost") or "").strip()
@@ -190,23 +192,28 @@ def fetch_exchange_rate() -> tuple[float, str]:
 
 
 def load_shopify_products(filepath: str) -> dict:
-    """Load Shopify products with SKUs and prices."""
+    """Load every variant with a SKU and a price from a Shopify export."""
     products = {}
+    titles: dict[str, str] = {}
     duplicate_titles: dict[str, list[str]] = {}
 
-    with open(filepath, 'r', encoding='utf-8') as f:
+    with open(filepath, 'r', encoding='utf-8-sig') as f:
         reader = csv.DictReader(f)
 
         for row in reader:
-            sku = row.get('Variant SKU', '').strip()
-            title = row.get('Title', '').strip()
-            price_str = row.get('Variant Price', '').strip()
-            cost_str = row.get('Cost per item', '').strip()
-            handle = row.get('Handle', '').strip()
+            sku = (row.get('Variant SKU') or '').strip()
+            price_str = (row.get('Variant Price') or '').strip()
+            cost_str = (row.get('Cost per item') or '').strip()
+            handle = (row.get('Handle') or '').strip()
 
-            # Skip rows without SKU or title (image rows)
-            if not sku or not title:
+            # Only the first variant's row has the listing's title.
+            if (row.get('Title') or '').strip():
+                titles[handle] = row['Title'].strip()
+
+            # Image rows have no SKU
+            if not sku:
                 continue
+            title = variant_title(titles.get(handle) or handle or sku, (row.get(name) for name in OPTION_COLUMNS))
 
             # Parse price
             try:
@@ -420,14 +427,14 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} {market_usd_str} "
                     f"{market_cad_str} {diff_str} {diff_pct_str}  "
-                    f"{item['title'][:25]}"
+                    f"{item['title']}"
                 )
             else:
                 market_cad_str = _fmt_currency(item['market_price_cad'], 12)
                 diff_pct_str = f"{item['difference_pct']:>7.1f}%"
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} "
-                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title'][:30]}"
+                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title']}"
                 )
 
     # Info: Above market
@@ -456,14 +463,14 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} {market_usd_str} "
                     f"{market_cad_str} {diff_str} {diff_pct_str}  "
-                    f"{item['title'][:25]}"
+                    f"{item['title']}"
                 )
             else:
                 market_cad_str = _fmt_currency(item['market_price_cad'], 12)
                 diff_pct_str = f"+{item['difference_pct']:>6.1f}%" if item['difference_pct'] >= 0 else f"{item['difference_pct']:>7.1f}%"
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} "
-                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title'][:30]}"
+                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title']}"
                 )
 
         if len(above) > 10:
@@ -520,7 +527,7 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
             shopify_price_str = _fmt_currency(item['shopify_price'], 10)
             shopify_cost_str = _fmt_currency(item.get('shopify_cost'), 10)
             print(
-                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title'][:45]}"
+                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title']}"
             )
 
     # No market price
@@ -532,7 +539,7 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
             shopify_cost_str = _fmt_currency(item.get('shopify_cost'), 10)
             last_priced = f"last priced {item['price_date']}" if item.get('price_date') else "never priced"
             print(
-                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title'][:40]}  ({last_priced})"
+                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title']}  ({last_priced})"
             )
 
     if matched:

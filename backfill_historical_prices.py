@@ -959,9 +959,12 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
     if unfinished:
         logger.error(f"{len(unfinished)} product(s) failed: {', '.join(map(str, unfinished))}")
     if not_visited is not None or unfinished:
-        # The same products again: without its flag a resume covers all of them.
+        # The same products and requests again: without its flags a resume
+        # covers all products, and asks four ranges for each instead of one.
         scope = (f"--products {','.join(map(str, product_ids))} " if product_ids
                  else "--reverse " if reverse else "--forward " if end_idx is not None else "")
+        if gaps_only:
+            scope += "--gaps-only "
         logger.error(f"Resume with: python backfill_historical_prices.py {scope}--resume {checkpoint.checkpoint_file}")
     if missing:
         logger.error(f"Product ids not found in products table: {missing}")

@@ -856,6 +856,16 @@ class TestBackfillPricesLoop:
         assert "backfill_historical_prices.py --products 20,21,22 --resume checkpoint_test.json" in caplog.text
         assert "Backfill Complete" not in caplog.text
 
+    @pytest.mark.parametrize("scope, flags", [
+        ({"product_ids": [20, 21]}, "--products 20,21 --gaps-only"), ({}, "--gaps-only"),
+        ({"start_idx": 0, "end_idx": 2}, "--forward --gaps-only"),
+        ({"start_idx": 0, "end_idx": 2, "reverse": True}, "--reverse --gaps-only"),
+    ])
+    def test_the_resume_command_of_a_gaps_only_run_keeps_the_flag(self, scope, flags, caplog):
+        """Without it the resumed run asks for all four ranges of every product that is left."""
+        self._run([self._product(i, 90000 + i) for i in (20, 21)], lambda tcg_id: BLOCKED, gaps_only=True, **scope)
+        assert f"backfill_historical_prices.py {flags} --resume checkpoint_test.json" in caplog.text
+
     def test_an_unknown_product_id_is_not_a_complete_run(self, caplog):
         self._run([self._product(20, 90020)], lambda tcg_id: EMPTY_ANSWER, product_ids=[20, 999])
         assert self.finished is False
