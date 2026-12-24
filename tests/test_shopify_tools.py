@@ -222,6 +222,31 @@ class TestUpdateShopifySkus:
     def test_another_quantity_or_product_takes_no_sku(self, title):
         assert match(title, *catalogue_mapping()) is None
 
+    @pytest.mark.parametrize("title", [
+        "Destined Rivals ETB / Pokemon Center ETB", "Destined Rivals ETB / Pokemon Center ETB - ETB",
+        "Destined Rivals Pokemon Center ETB & ETB", "Destined Rivals ETB or Pok\u00e9mon Center Elite Trainer Box",
+        "Destined Rivals Elite Trainer Box, Pokemon Center Elite Trainer Box", "Destined Rivals ETB and PC ETB",
+        "Destined Rivals Booster Box / Booster Bundle",
+    ])
+    def test_a_title_that_offers_two_products_takes_neither_sku(self, title):
+        assert match(title, *catalogue_mapping()) is None
+
+    @pytest.mark.parametrize("title,expected", [
+        ("Destined Rivals ETB / Elite Trainer Box", f"{SV} | Destined Rivals | {ETB} | "),
+        ("Destined Rivals ETB - Pokemon Center ETB", f"{SV} | Destined Rivals | {CENTER} | "),
+        ("Destined Rivals Elite Trainer Box, Pokemon Center", f"{SV} | Destined Rivals | {CENTER} | "),
+        ("Scarlet & Violet / Destined Rivals / Booster Box", f"{SV} | Destined Rivals | Booster Box | "),
+        ("Destined Rivals Booster Box / 36 Booster Packs", f"{SV} | Destined Rivals | Booster Box | "),
+    ])
+    def test_a_slash_alone_does_not_make_two_products(self, title, expected):
+        assert match(title, *catalogue_mapping()) == expected
+
+    def test_the_reason_says_that_a_title_offers_two_products(self):
+        listing = {"title": "Destined Rivals ETB / Pokemon Center ETB", "tags": "", "handle": ""}
+        entries = catalogue_mapping()
+        fits = update_shopify_skus.best_matches(listing, entries)
+        assert "names more than one product" in update_shopify_skus.why_unmatched(listing, fits, entries)
+
     @pytest.mark.parametrize("quantity", [
         "10 Count", "(10ct)", "10 ct", "10-Pack", "10 Pack", "6 Pack", "2 Pack", "3-Pack", "12 ct", "Case of 10",
         "10 Booster Packs Lot",

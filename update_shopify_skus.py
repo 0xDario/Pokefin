@@ -289,11 +289,34 @@ def judge(shopify_product: dict, sku_entry: dict) -> tuple[float, list[str]] | N
     return 100.0 - 20 * (1 - named / len(variant_words)), unknown
 
 
+def names_two_products(title: str, sku_mapping: list[dict]) -> bool:
+    """
+    Whether a title offers a choice, like "ETB / Pokemon Center ETB". One SKU
+    cannot be right for both. The words alone do not show it: every word of the
+    first is also a word of the second.
+    """
+    parts = [part for part in re.split(r"[/|,;&+]|\b(?:and|or)\b", title, flags=re.IGNORECASE)
+             if not re.match(r"\s*\d+ ", part)]  # "36 booster packs" is what a box holds
+    if len(parts) < 2:
+        return False
+    types = {entry["product_type"]: words_of(entry["product_type"]) for entry in sku_mapping}
+    named = set()
+    for words in map(words_of, parts):
+        fitting = [name for name, type_words in types.items()
+                   if (needed := meaningful(type_words)) and all(word in words for word in needed)
+                   and names_pokemon_center(type_words) == names_pokemon_center(words)]
+        if fitting:  # "Sleeved Booster Pack" is not also a "Booster Pack"
+            named.add(max(fitting, key=lambda name: len(meaningful(types[name]))))
+    return len(named) > 1
+
+
 def best_matches(shopify_product: dict, sku_mapping: list[dict]) -> list[dict]:
     """
     The best fitting SKUs: one, none, or several that fit equally well. A fit
     below MIN_MATCH_SCORE is only a hint for the summary.
     """
+    if names_two_products(shopify_product["title"], sku_mapping):
+        return []
     best, best_score = [], 0
     for sku_entry in sku_mapping:
         score, unknown = judge(shopify_product, sku_entry) or (0, [])
@@ -320,6 +343,8 @@ def why_unmatched(shopify_product: dict, fits: list[dict], sku_mapping: list[dic
         return f"Fits more than one SKU: {', '.join(fit['sku'] for fit in fits)}. Name the variant in the title."
     if fits:
         return f"Could be {fits[0]['sku']}, but the title does not say {fits[0]['variant']}."
+    if names_two_products(shopify_product["title"], sku_mapping):
+        return "The title names more than one product. Give each its own listing, or set the SKUs by hand."
     # "Booster Bundle (6-Pack)" is as close to the Booster Pack: name the longer type.
     near = [(len(result[1]), -len(words_of(entry["product_type"])), entry["sku"], result[1]) for entry in sku_mapping
             if (result := judge(shopify_product, entry)) and result[1]]
