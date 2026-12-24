@@ -447,8 +447,11 @@ Likewise `0011` reports a volatility `MISMATCH` for `export_my_data` once
 `0024` is applied, and `0025` prints no query at all because its indexes are
 created inside a `DO` block; check it with the query in that file's header.
 After `0027`, `0022` also reports a body `MISMATCH` for
-`get_market_product_volume_metrics`, and after `0028`, `20260506` one for
-`get_market_product_metrics`, both correct.
+`get_market_product_volume_metrics`. After `0028`, `20260506` reports one for
+`get_market_product_metrics`, `0026_sets_era_number` one for
+`get_market_product_summaries` and `0023` one for `get_set_analytics`. All
+correct. (`20260506` already mismatches in production before `0028`: see
+`audits/remediation/sql/WP10-live-metrics-20260508.sql`.)
 
 The editor's own trap is worth knowing: it runs **the selected text** when
 there is a selection, so a stray click before Run silently applies a fragment.
@@ -471,6 +474,9 @@ replaying a subset:
   it as the earliest file, not the latest. It must also precede `0028`, which
   re-defines `get_market_product_metrics` with bounded reads; replaying
   `20260506` after `0028` silently restores the unbounded body.
+- `0023` and `0026_sets_era_number` must precede `0028`, which re-defines
+  `get_set_analytics` and `get_market_product_summaries` (same shape as
+  `0026`). Replaying either after `0028` silently restores the slow body.
 - Otherwise apply numbered files in numeric order.
 
 All history tables are readable by `anon`/`authenticated` under RLS and written

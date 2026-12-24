@@ -55,6 +55,10 @@
 -- callers: they are SECURITY INVOKER, so anon must be able to execute it.
 -- The CREATE INDEX blocks writes to product_price_history for about a second.
 --
+-- Cost, live body to this one, median ms and buffers per call (328 products,
+-- 169k prices, production's planner settings): summaries 220 to 9 (290k to 8k),
+-- set analytics 249 to 61 (291k to 11k), metrics 192 to 60 (123k to 10k).
+--
 -- Idempotent.
 --
 -- Verification:
