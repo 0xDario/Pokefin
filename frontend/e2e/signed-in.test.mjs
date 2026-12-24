@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { PASSWORD, startApp, visible } from "./app.mjs";
+import { BASE_URL, PASSWORD, startApp, visible } from "./app.mjs";
 
 let app;
 before(async () => {
@@ -128,7 +128,13 @@ test("Back after signing in does not lead to the login form", async () => {
 });
 
 test("a link cannot send anyone to another site, or back to the login form, after signing in", async () => {
-  for (const next of ["https://example.com/", "//example.com", "/%5Cexample.com", "/auth/login", "/api/account/export"]) {
+  for (const next of [
+    "https://example.com/", "//example.com", "/%5Cexample.com", "/auth/login", "/api/account/export",
+    // The browser drops the "." or ".." and is left with "//example.com".
+    "/.//example.com/", "/portfolio/..//example.com", "/%2e//example.com", "/./\\example.com", "/.//example.com/%2e%2e/",
+    // Long enough for the server to refuse the app's own request for the page.
+    `/.//example.com/?${"a".repeat(13_000)}`,
+  ]) {
     const user = await app.createUser();
     const page = await app.newPage();
     await page.goto(`/auth/login?next=${encodeURIComponent(next)}`);
@@ -136,6 +142,8 @@ test("a link cannot send anyone to another site, or back to the login form, afte
     await page.getByLabel("Password").fill(PASSWORD);
     await page.getByRole("button", { name: "Sign In" }).click();
     await page.waitForURL("/");
+    await visible(page.getByRole("button", { name: user.username, exact: false }));
+    assert.equal(new URL(page.url()).origin, BASE_URL, next.slice(0, 60));
   }
 });
 
@@ -164,6 +172,40 @@ test("signing out ends the session on the server", async () => {
   await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
   await page.goto("/account");
   assert.equal(new URL(page.url()).pathname, "/auth/login");
+});
+
+for (const [path, heading] of [["/portfolio", "My Portfolio"], ["/account", "Account Settings"]]) {
+  test(`signing out on ${path} leads to the home page, and Back from there to the login form`, async () => {
+    const { page, user } = await signedInPage();
+    await page.goto(path);
+    await visible(page.getByRole("heading", { name: heading }));
+    const visited = [];
+    page.on("framenavigated", (frame) => visited.push(new URL(frame.url()).pathname));
+    await page.getByRole("button", { name: user.username, exact: false }).click();
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
+    await page.waitForURL("/");
+    await page.waitForLoadState("networkidle");
+    assert.equal(new URL(page.url()).pathname, "/");
+    assert.ok(!visited.includes("/auth/login"), visited.join(" "));
+
+    await page.goBack();
+    await page.waitForURL(`**/auth/login?next=${encodeURIComponent(path)}`);
+    await visible(page.getByRole("heading", { name: "Welcome back" }));
+  });
+}
+
+test("deleting the account leads to the home page", async () => {
+  const { page, user } = await signedInPage();
+  await page.goto("/account");
+  await visible(page.getByRole("heading", { name: "Account Settings" }));
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete Account" }).click();
+  await page.waitForURL("/");
+  await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
+  await page.waitForLoadState("networkidle");
+  assert.equal(new URL(page.url()).pathname, "/");
+  assert.equal(app.stack.sql(`select count(*) from auth.users where id = '${user.id}'`), "0");
 });
 
 // Runs last: covers everything the tests above did.
