@@ -18,6 +18,7 @@ jest.mock("../hooks", () => {
         results: searchQuery.length >= 2 ? mockResults : [],
         loading: false,
         error: null,
+        retry: jest.fn(),
       };
     },
   };
@@ -29,6 +30,7 @@ jest.mock("../../../lib/import", () => ({
   calculateImportSummary: jest.fn(() => ({ total: 0, matched: 0, unmatched: 0, imported: 0, skipped: 0, errors: 0 })),
   CSV_MAX_BYTES: 2 * 1024 * 1024,
   CSV_MAX_ROWS: 10_000,
+  COLLECTR_SEALED_PORTFOLIO: "Sealed Product",
 }));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
@@ -200,6 +202,28 @@ describe("ImportHoldingsModal", () => {
     expect(screen.getByRole("checkbox", { name: "151 - Booster Box" })).toBeChecked();
     expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
     expect(document.activeElement).toHaveTextContent("Matched Products (1)");
+  });
+
+  it("names the Collectr portfolio it reads, before and after a file without it", async () => {
+    renderImport();
+    expect(screen.getByText(/Only the Collectr portfolio named "Sealed Product" is read/)).toBeInTheDocument();
+    processMock.mockResolvedValue([]);
+    fireEvent.change(textarea(), { target: { value: "a,b" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Process CSV" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent('Collectr portfolio named "Sealed Product"');
+  });
+
+  it("does not blame the file when the product list cannot be loaded", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    renderImport();
+    processMock.mockRejectedValue(new Error("57014: canceling statement"));
+    fireEvent.change(textarea(), { target: { value: "a,b" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Process CSV" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("We couldn't load the product list to match your file. Please try again.");
   });
 
   it("closed while parsing: the result does not appear in the next opening", async () => {

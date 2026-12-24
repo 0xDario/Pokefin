@@ -18,6 +18,8 @@ import {
 
 export const CSV_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const CSV_MAX_ROWS = 10_000;
+/** The only Collectr portfolio the import reads; the dialog names it. */
+export const COLLECTR_SEALED_PORTFOLIO = "Sealed Product";
 
 function safeFloat(raw: string | undefined, min: number, max: number): number {
   if (raw === undefined) return 0;
@@ -270,8 +272,8 @@ function matchesTokenGroups(
  * byte-identical selects returning the same type, and only that one had the
  * freshness guard applied — so an import match carried a raw, possibly
  * months-old products.usd_price while every other ProductSearchResult in the
- * app carried a guarded one. The duplicated error-fallback went with it; the
- * two branches ran the same query and getAllProducts already degrades to [].
+ * app carried a guarded one. It rejects when the catalog cannot be read: with
+ * an empty one, every row would be reported as "Set not found in database".
  */
 async function fetchSupportedProducts(): Promise<ProductSearchResult[]> {
   const products = await getAllProducts();
@@ -393,7 +395,7 @@ export async function processCollectrImport(
 
   for (const csvRow of csvRows) {
     // Skip non-Pokemon or non-sealed products
-    if (csvRow.category !== "Pokemon" || csvRow.portfolioName !== "Sealed Product") {
+    if (csvRow.category !== "Pokemon" || csvRow.portfolioName !== COLLECTR_SEALED_PORTFOLIO) {
       continue;
     }
 

@@ -80,4 +80,11 @@ it("reports a failed search in fixed words and logs the original", async () => {
     error: "Search failed. Please try again.",
   });
   expect(logCaughtError).toHaveBeenCalledWith("product_search_failed", cause);
+
+  // Typing the same text would not search again; retry does.
+  searchMock.mockResolvedValue([P1]);
+  act(() => result.current.retry());
+  expect(result.current).toMatchObject({ loading: true, error: null });
+  await act(async () => jest.advanceTimersByTime(300));
+  expect(result.current).toMatchObject({ loading: false, results: [P1], error: null });
 });

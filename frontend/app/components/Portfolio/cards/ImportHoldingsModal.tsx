@@ -2,12 +2,15 @@
 
 import { useState, useRef, useId, useEffect } from "react";
 import Dialog from "../../ui/Dialog";
+import FormAlert from "../../ui/FormAlert";
+import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import {
   processCollectrImport,
   importHoldings,
   calculateImportSummary,
   CSV_MAX_BYTES,
   CSV_MAX_ROWS,
+  COLLECTR_SEALED_PORTFOLIO,
 } from "../../../lib/import";
 import type { ImportMatchResult } from "../types";
 import { formatMoney } from "../../../lib/format";
@@ -39,6 +42,7 @@ export default function ImportHoldingsModal({
   const [matchResults, setMatchResults] = useState<ImportMatchResult[]>([]);
   const [selectedMatches, setSelectedMatches] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
+  useFocusAfterBusy(loading);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadButtonRef = useRef<HTMLButtonElement>(null);
@@ -121,7 +125,9 @@ export default function ImportHoldingsModal({
       if (sessionRef.current !== session) return;
 
       if (results.length === 0) {
-        setError("No valid products found in this CSV. Make sure it's a Collectr export that includes Pokémon sealed products.");
+        setError(
+          `No Pokémon products found in a Collectr portfolio named "${COLLECTR_SEALED_PORTFOLIO}". Check the portfolio's name in Collectr, then export and try again.`
+        );
         setLoading(false);
         return;
       }
@@ -140,8 +146,9 @@ export default function ImportHoldingsModal({
       setStep("preview");
     } catch (err) {
       if (sessionRef.current !== session) return;
-      setError("Failed to parse CSV file. Please check the format.");
-      logCaughtError("csv_parse_failed", err);
+      // Parsing skips bad rows and never throws: the product list failed to load.
+      setError("We couldn't load the product list to match your file. Please try again.");
+      logCaughtError("collectr_match_failed", err);
     }
 
     setLoading(false);
@@ -288,7 +295,7 @@ export default function ImportHoldingsModal({
         {step === "upload" && (
           <div className="space-y-6">
             <p className="text-slate-600">
-              Import your sealed Pokémon TCG collection from Collectr. Export your collection as CSV from Collectr, then upload it here.
+              Import your sealed Pokémon TCG collection from Collectr. Export your collection as CSV from Collectr, then upload it here. Only the Collectr portfolio named &quot;{COLLECTR_SEALED_PORTFOLIO}&quot; is read.
             </p>
 
             <div className="text-sm text-slate-500 bg-slate-50 rounded-lg p-3">
@@ -360,9 +367,7 @@ export default function ImportHoldingsModal({
             </div>
 
             {error && (
-              <div role="alert" className="text-rose-700 text-sm bg-rose-50 p-3 rounded-lg">
-                {error}
-              </div>
+              <FormAlert message={error} className="text-rose-700 text-sm bg-rose-50 p-3 rounded-lg" />
             )}
           </div>
         )}
@@ -511,9 +516,7 @@ export default function ImportHoldingsModal({
             )}
 
             {error && (
-              <div role="alert" className="text-rose-700 text-sm bg-rose-50 p-3 rounded-lg">
-                {error}
-              </div>
+              <FormAlert message={error} className="text-rose-700 text-sm bg-rose-50 p-3 rounded-lg" />
             )}
           </div>
         )}

@@ -82,7 +82,6 @@ describe("a failed load degrades exactly like a failed query", () => {
       fetchSalesHistory,
       fetchNewestPricedAtClient,
     } = await import("../clientMarketData");
-    const { getAllProducts, searchProducts } = await import("../portfolio");
     const { fetchSharedRecipe } = await import(
       "../../components/BoxCalculator/sharedRecipe"
     );
@@ -95,14 +94,18 @@ describe("a failed load degrades exactly like a failed query", () => {
     await expect(fetchSalesHistory(1, 30)).resolves.toEqual([]);
     const newest = await fetchNewestPricedAtClient([1]);
     expect(newest.size).toBe(0);
-    await expect(getAllProducts()).resolves.toEqual([]);
-    await expect(searchProducts("ev")).resolves.toEqual([]);
     await expect(
       fetchSharedRecipe("0123456789abcdef0123456789abcdef")
     ).resolves.toBeNull();
 
     expect(mockFrom).not.toHaveBeenCalled();
     expect(mockRpc).not.toHaveBeenCalled();
+  });
+
+  it("the product search and the import catalog reject: an empty list would read as an answer", async () => {
+    const { getAllProducts, searchProducts } = await import("../portfolio");
+    await expect(getAllProducts()).rejects.toThrow(/ChunkLoadError/);
+    await expect(searchProducts("ev")).rejects.toThrow(/ChunkLoadError/);
   });
 
   it("fetchMarketProductsClient rejects, as it does on a query error", async () => {
