@@ -40,13 +40,12 @@ beforeEach(() => {
 });
 
 it("calls the RPC with the caller's portfolio id and maps the rows", async () => {
-  rpcMock.mockResolvedValue({
+  rpcMock.mockReturnValue(q({
     data: [
       { point_date: "2026-09-27", value: 10.5, priced_products: 1, held_products: 2 },
       { point_date: "2026-09-28", value: null, priced_products: 0, held_products: 2 },
     ],
-    error: null,
-  });
+  }));
   const result = await loadPortfolioHistory(supabase, "user-1", 30);
   expect(rpcMock).toHaveBeenCalledWith("get_portfolio_history", { p_portfolio_id: 7, p_days: 30 });
   expect(result).toEqual({
@@ -64,11 +63,18 @@ it("returns no points and skips the RPC when the user has no portfolio", async (
   expect(rpcMock).not.toHaveBeenCalled();
 });
 
+it("reads a history longer than one answer to its end", async () => {
+  const days = (count: number) => ({ data: Array.from({ length: count }, () => ({ point_date: "2026-09-27", value: 1 })) });
+  rpcMock.mockReturnValueOnce(q(days(1000))).mockReturnValueOnce(q(days(96)));
+  const result = await loadPortfolioHistory(supabase, "user-1", 30);
+  expect(result.status === "ok" && result.points).toHaveLength(1096);
+});
+
 describe("the ALL range", () => {
   const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
   const daysAsked = async (firstDay: { data?: unknown; error?: unknown }) => {
-    rpcMock.mockImplementation(async (name: string) =>
-      name === "get_portfolio_first_day" ? { data: null, error: null, ...firstDay } : { data: [], error: null }
+    rpcMock.mockImplementation((name: string) =>
+      q(name === "get_portfolio_first_day" ? (firstDay as Result) : { data: [] })
     );
     await loadPortfolioHistory(supabase, "user-1", "all");
     return rpcMock.mock.calls.at(-1)![1].p_days;
@@ -88,7 +94,7 @@ describe("the ALL range", () => {
 });
 
 it("reports error when the RPC fails", async () => {
-  rpcMock.mockResolvedValue({ data: null, error: { code: "57014", message: "statement timeout" } });
+  rpcMock.mockReturnValue(q({ error: { code: "57014", message: "statement timeout" } }));
   expect(await loadPortfolioHistory(supabase, "user-1", 30)).toEqual({ status: "error" });
 });
 

@@ -431,16 +431,21 @@ export async function loadPortfolioHistory(
   const portfolioId = await findPortfolioId(supabase, userId);
   if (portfolioId === null) return { status: "ok", points: [] };
 
-  const { data, error } = await supabase.rpc("get_portfolio_history", {
-    p_portfolio_id: portfolioId,
-    p_days: days === "all" ? await daysSinceFirstPrice(supabase, portfolioId) : days,
-  });
-  if (error) {
-    logSupabaseError("portfolio_history_rpc_failed", error);
-    return { status: "error" };
+  const p_days = days === "all" ? await daysSinceFirstPrice(supabase, portfolioId) : days;
+  const rows: PortfolioHistoryRow[] = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .rpc("get_portfolio_history", { p_portfolio_id: portfolioId, p_days })
+      .order("point_date")
+      .range(rows.length, rows.length + PAGE_SIZE - 1);
+    if (error) {
+      logSupabaseError("portfolio_history_rpc_failed", error);
+      return { status: "error" };
+    }
+    const page = (Array.isArray(data) ? data : []) as PortfolioHistoryRow[];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) break;
   }
-
-  const rows = (Array.isArray(data) ? data : []) as PortfolioHistoryRow[];
   return {
     status: "ok",
     points: rows.map((row) => ({

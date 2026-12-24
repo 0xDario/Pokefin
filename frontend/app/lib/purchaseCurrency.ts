@@ -12,6 +12,7 @@
  */
 import type { Currency, ExchangeRateSnapshot } from "./currency";
 import { formatDateOnly, formatMoney } from "./format";
+import { utcDateKey } from "./validation";
 
 /** The last rate of each day we have one for: [YYYY-MM-DD, CAD for one USD], oldest first. */
 export type DailyRates = ReadonlyArray<readonly [date: string, rate: number]>;
@@ -75,9 +76,12 @@ export type DayRate = ExchangeRateSnapshot & {
 export function rateForDay(day: string, rates: RatesForCad): DayRate;
 export function rateForDay(day: string, rates: KnownRates): DayRate | null;
 export function rateForDay(day: string, { latestRate, dailyRates }: KnownRates): DayRate | null {
-  // The newest rate comes from the page, so that a purchase of today and its
-  // current value are converted alike.
-  if (latestRate && day >= latestRate.date) return { ...latestRate, basis: "day" };
+  // Today uses the page's rate, like every current price on it. So does a past
+  // day after that rate, unless we know a newer one: a tab keeps its rate for hours.
+  const newestDay = dailyRates.at(-1)?.[0] ?? "";
+  if (latestRate && day >= latestRate.date && (day >= utcDateKey() || newestDay <= latestRate.date)) {
+    return { ...latestRate, basis: "day" };
+  }
   if (dailyRates.length === 0) return latestRate && { ...latestRate, basis: "latest" };
   if (day < dailyRates[0][0]) {
     return { date: dailyRates[0][0], rate: dailyRates[0][1], basis: "earliest" };

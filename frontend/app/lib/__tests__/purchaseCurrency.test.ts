@@ -25,6 +25,14 @@ describe("rateForDay", () => {
     expect(rateForDay(day, known)).toEqual({ date, rate, basis });
   });
 
+  it("uses a newer daily rate for a past day when the tab's own rate is old, but not for today", () => {
+    jest.useFakeTimers({ now: new Date("2026-12-23T15:00:00Z") });
+    const old = { latestRate: { rate: 1.35, date: "2026-12-21" }, dailyRates: [["2026-12-21", 1.35], ["2026-12-22", 1.4]] as const };
+    expect(rateForDay("2026-12-22", old)).toEqual({ rate: 1.4, date: "2026-12-22", basis: "day" });
+    expect(rateForDay("2026-12-23", old)).toEqual({ rate: 1.35, date: "2026-12-21", basis: "day" });
+    jest.useRealTimers();
+  });
+
   it("falls back to the latest rate and says so, or knows none", () => {
     expect(rateForDay("2026-01-15", { latestRate, dailyRates: [] })).toEqual({ ...latestRate, basis: "latest" });
     expect(rateForDay("2026-01-15", { latestRate: null, dailyRates: [] })).toBeNull();
