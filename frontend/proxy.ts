@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { authMessage } from "./app/lib/authErrors";
+import { isSessionCookie } from "./app/lib/authCookies";
 import { isAuthoritativeSignedOut } from "./app/lib/authSession";
 import { createRequestSupabaseClient } from "./app/lib/requestSupabase";
+import type { SessionNotice } from "./app/lib/sessionNotice";
 import { hasSupabaseEnv } from "./app/lib/supabaseEnv";
 import {
   RATE_LIMITS,
@@ -77,6 +79,9 @@ export async function proxy(req: NextRequest) {
   // 4) Refresh the session. Rotated cookies are collected by the helper and
   //    written onto whichever response we return, so a rotation is never lost
   //    on the login redirect (audit session-cookie F-5).
+  // Signing out takes the cookie away, so whoever still has one did not sign
+  // out here. Read now: the check removes the cookie of an ended session.
+  const hadSession = req.cookies.getAll().some(({ name }) => isSessionCookie(name));
   const { supabase, applyTo } = createRequestSupabaseClient(req, {
     checkTimeoutMs: SESSION_CHECK_TIMEOUT_MS,
   });
@@ -92,6 +97,7 @@ export async function proxy(req: NextRequest) {
     // The page's own query belongs to the page to return to.
     url.search = "";
     url.searchParams.set("next", `${path}${req.nextUrl.search}`);
+    if (hadSession) url.searchParams.set("notice", "session_ended" satisfies SessionNotice);
     return applyTo(NextResponse.redirect(url));
   }
 

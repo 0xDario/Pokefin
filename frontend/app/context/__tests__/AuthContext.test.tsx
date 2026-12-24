@@ -423,6 +423,7 @@ describe("signOut", () => {
     await act(async () => { await auth().refreshSession(); });
     expect(status()).toHaveTextContent("anonymous");
     expect(auth().signedOutHere).toBe(false);
+    expect(auth().sessionNotice).toBe("session_ended");
   });
 
   it.each([
@@ -508,6 +509,41 @@ describe("updatePassword", () => {
     // Until a change is confirmed.
     expect(await change(() => jsonResponse(200, { ok: true }))).toBeUndefined();
     expect(await change(refusal("samePassword"))).toBe(AUTH_MESSAGES.samePassword);
+  });
+});
+
+describe("a change that is refused because the session has ended", () => {
+  const signedIn = async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    await waitFor(() => expect(status()).toHaveTextContent("authenticated"));
+    return auth;
+  };
+  const NOBODY = { user: null, profile: null };
+  const expired = () =>
+    jsonResponse(401, { error: AUTH_MESSAGES.sessionExpired, code: "sessionExpired" });
+
+  it.each<[string, string, (auth: Auth) => unknown]>([
+    ["a password", "/api/auth/update-password", (auth) => auth.updatePassword("new", "old")],
+    ["a username", "/api/profile", (auth) => auth.updateUsername("ash_k")],
+    ["anything else", "/none", (auth) => auth.sessionEnded()],
+  ])("is remembered for the login form (%s)", async (_name, url, change) => {
+    const auth = await signedIn();
+    route(url, expired, NOBODY);
+    await act(async () => { await change(auth()); });
+    await flush();
+    expect(status()).toHaveTextContent("anonymous");
+    expect(auth().sessionNotice).toBe("nothing_changed");
+  });
+
+  it("does not claim that nothing was changed after a password change without an answer", async () => {
+    const auth = await signedIn();
+    route("/api/auth/update-password", () => Promise.reject(new TypeError("Failed to fetch")), ME_SIGNED_IN);
+    await act(async () => { await auth().updatePassword("new", "old"); });
+    route("/api/auth/update-password", expired, NOBODY);
+    await act(async () => { await auth().updatePassword("new", "old"); });
+    await flush();
+    expect(auth().sessionNotice).toBe("password_unclear");
   });
 });
 
@@ -735,8 +771,34 @@ describe("other tabs", () => {
     await flush();
     expect(meCalls()).toBe(2);
     expect(status()).toHaveTextContent("anonymous");
-    // The other tab signed out, not this page.
+    // The session ended, and the other tab noticed first.
     expect(auth().signedOutHere).toBe(false);
+    expect(auth().sessionNotice).toBe("session_ended");
+    expect(channel.postMessage).toHaveBeenLastCalledWith(null);
+  });
+
+  it("say when the visitor signed out, which needs no explanation, and pass that on", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    const [channel] = FakeChannel.open;
+    fetchMock.mockImplementation(async () => jsonResponse(200, { user: null, profile: null }));
+    act(() => {
+      channel.onmessage!({ data: "signed-out" });
+      channel.onmessage!({ data: null }); // from a tab that knows no more
+    });
+    await flush();
+    expect(status()).toHaveTextContent("anonymous");
+    expect(auth().signedOutHere).toBe(false);
+    expect(auth().sessionNotice).toBeNull();
+    expect(channel.postMessage).toHaveBeenLastCalledWith("signed-out");
+  });
+
+  it("hear about a sign-out here", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    route("/api/auth/sign-out", () => jsonResponse(200, { ok: true }));
+    await act(async () => { await auth().signOut(); });
+    expect(FakeChannel.open[0].postMessage).toHaveBeenLastCalledWith("signed-out");
   });
 
   // A dozen tabs that open or follow a sign-in together report one after the

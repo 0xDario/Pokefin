@@ -44,8 +44,10 @@ async function setNewPassword(page) {
 
 test("signing up sends a link that confirms the account and signs in", async () => {
   const page = await app.newPage();
-  await signUp(page, "brock", "brock@example.com");
+  // Phone keyboards add a space after a word they complete.
+  await signUp(page, "brock ", "brock@example.com");
   await visible(page.getByRole("heading", { name: "Check your email" }));
+  assert.equal(app.stack.sql("select username from public.profiles where email = 'brock@example.com'"), "brock");
   const mail = await app.stack.mailTo("brock@example.com");
   await page.goto(mail.links[0]);
   await visible(inHeader(page, /brock/));
