@@ -161,6 +161,12 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migration 0056 applied (2026-12-24, via Supabase MCP).** Adds
+  `products_one_name_per_product_uidx`: two active products of the same set and
+  type need different variants. Products 344, 358, 360 and 369 got theirs the
+  same day. Also revokes EXECUTE on the unused SECURITY DEFINER function
+  `get_price_history_deduplicated` from PUBLIC, anon and authenticated; 0012
+  had only revoked it from anon, which PUBLIC's grant made ineffective.
 - **Migrations 0027, 0028 and 0029: applied (2026-12-24, via Supabase MCP)**
   (WP10, review findings F148, F142, F145). 0027 re-defines `get_market_product_volume_metrics`
   (`day_freshness` and `latest_listings` become one index probe per product;
