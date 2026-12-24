@@ -68,3 +68,9 @@ it("knows an edit from the same content typed differently", () => {
   expect(isEdited({ ...saved, retail: { text: "45.50", currency: "USD" } })).toBe(true);
   expect(isEdited({ ...saved, packs: [{ id: "a", setId: 7, quantity: 5 }] })).toBe(true);
 });
+
+it("opens in the currency of its amounts, and follows the site when it has none", () => {
+  const recipe = { name: "Box", retailPrice: 45, promoValue: 0, currency: "CAD", packs: [] } as const;
+  expect(formFromRecipe({ ...recipe, packs: [] }).amountsCurrency).toBe("CAD");
+  expect(formFromRecipe({ ...recipe, packs: [], retailPrice: 0 }).amountsCurrency).toBeNull();
+});

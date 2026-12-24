@@ -181,7 +181,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     if (draft && draft.ownerId !== null && sessionStatus === "unknown") return;
     draftReadFor.current = sharedCode;
     if (draft && (draft.ownerId === null || draft.ownerId === userId) && !isEdited(latestForm.current)) {
-      formOwner.current = draft.ownerId;
+      formOwner.current = userId;
       replaceForm(draft.form, { kind: "restored" });
     } else if (sharedCode !== null) {
       const generation = (formGeneration.current += 1);
@@ -281,6 +281,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     const sent = asSaved(form);
     setForm((current) => ({ ...current, saveKey }));
     clearTimeout(flashTimer.current);
+    setCopyState("idle");
     setSaveStatus("saving");
 
     const generation = formGeneration.current;
@@ -324,8 +325,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       copied = false;
     }
     if (generation !== formGeneration.current) return;
-    setCopyState(copied ? "copied" : "failed");
+    // One timer for both buttons: this ends a "Saved!" that is still shown.
     clearTimeout(flashTimer.current);
+    setSaveStatus((status) => (status === "saved" ? "idle" : status));
+    setCopyState(copied ? "copied" : "failed");
     if (copied) flashTimer.current = setTimeout(() => setCopyState("idle"), 2000);
   };
 

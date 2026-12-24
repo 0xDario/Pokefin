@@ -118,14 +118,15 @@ export const EMPTY_FORM: RecipeForm = asSaved({
   baseline: "",
 });
 
-/** A saved or shared recipe opens in the currency it was saved in (review F059). */
+/** A saved or shared recipe with amounts opens in the currency they were saved in (review F059). */
 export function formFromRecipe(recipe: BoxRecipe): RecipeForm {
   return asSaved({
     name: recipe.name,
     packs: recipe.packs,
     promo: { text: amountText(recipe.promoValue), currency: recipe.currency },
     retail: { text: amountText(recipe.retailPrice), currency: recipe.currency },
-    amountsCurrency: recipe.currency,
+    amountsCurrency:
+      recipe.retailPrice === 0 && recipe.promoValue === 0 ? null : recipe.currency,
     id: recipe.id,
     shareCode: recipe.shareCode ?? null,
     baseline: "",

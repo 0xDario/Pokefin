@@ -751,6 +751,20 @@ describe("the recipe of a visitor who has to sign in first (box-6)", () => {
     expect(name()).toHaveValue("My find");
   });
 
+  it("belongs to the account that was signed in when it came back", () => {
+    signedIn(null);
+    const visit = render(<BoxCalculator />);
+    build();
+    visit.unmount();
+    signedIn("u1");
+    const back = render(<BoxCalculator />);
+    type(name(), "My find, changed");
+    back.unmount();
+    signedIn("u2");
+    render(<BoxCalculator />);
+    expect(name()).toHaveValue("My Collection Box");
+  });
+
   it("goes away when another account signs in while the page is open", () => {
     const { rerender } = render(<BoxCalculator />);
     openSavedAndLoad();
@@ -870,6 +884,22 @@ it("does not show Saved! on a new form (box-17)", async () => {
   expect(screen.getByRole("button", { name: "Saved!" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "New" }));
   expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+});
+
+it("ends Saved! also when the link is copied right after the save", async () => {
+  const shared = { ...SAVED, shareCode: "d".repeat(32), isPublic: true };
+  hook.savedRecipes = [shared];
+  hook.saveRecipe.mockResolvedValue(done(shared));
+  writeText.mockResolvedValue(undefined);
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  for (const label of ["Update", "Copy share link"]) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+    });
+  }
+  expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copied!" })).toBeInTheDocument();
 });
 
 it("says which sets cannot be valued (box-13)", () => {
