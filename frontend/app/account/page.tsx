@@ -85,7 +85,8 @@ export default function AccountPage() {
       setUsernameError(error);
       return;
     }
-    setUsernameDraft(null);
+    // Keep anything typed while the save was running.
+    setUsernameDraft((draft) => (draft?.trim() === candidate ? null : draft));
     setUsernameSuccess(true);
     setTimeout(() => setUsernameSuccess(false), 3000);
   };
