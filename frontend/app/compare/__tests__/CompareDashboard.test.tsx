@@ -2,9 +2,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import CompareDashboard from "../CompareDashboard";
 import { fetchLatestExchangeRateClient } from "../../lib/exchangeRate";
 import { fetchMarketProductsClient } from "../../lib/clientMarketData";
+import { logCaughtError } from "../../lib/logger";
 
 jest.mock("../../lib/exchangeRate", () => ({ fetchLatestExchangeRateClient: jest.fn() }));
 jest.mock("../../lib/clientMarketData", () => ({ fetchMarketProductsClient: jest.fn() }));
+jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
 const rateMock = fetchLatestExchangeRateClient as jest.Mock;
 const productsMock = fetchMarketProductsClient as jest.Mock;
@@ -51,4 +53,15 @@ it("names the search and the file field, and keeps the file field reachable by k
   expect(screen.getByRole("textbox", { name: "Search by SKU or title" })).toBeInTheDocument();
   // display:none would take it out of the tab order.
   expect(screen.getByLabelText(/^Upload Shopify CSV/)).toHaveClass("sr-only");
+});
+
+it("explains missing market prices without the backend's words (F103)", async () => {
+  const cause = new Error("permission denied for table products");
+  productsMock.mockRejectedValue(cause);
+  render(<CompareDashboard initialExchangeRate={RATE} />);
+  expect(
+    await screen.findByText("We couldn't load current market prices. Refresh the page to try again.")
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/permission denied|Supabase/)).toBeNull();
+  expect(logCaughtError).toHaveBeenCalledWith("compare_market_data_failed", cause);
 });

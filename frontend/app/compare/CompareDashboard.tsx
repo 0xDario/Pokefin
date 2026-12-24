@@ -3,10 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
+import { logCaughtError } from "../lib/logger";
 import { utcMidnightMs } from "../lib/marketPulse";
 import { formatDateOnly, formatMoney, formatRecordedDate, type CurrencyCode } from "../lib/format";
 import type { ExchangeRateSnapshot } from "../lib/marketData";
 import { buildMarketProductMap, type MarketProduct } from "./marketProducts";
+
+const MARKET_DATA_UNAVAILABLE =
+  "We couldn't load current market prices. Refresh the page to try again.";
 
 type ShopifyProduct = {
   sku: string;
@@ -372,12 +376,11 @@ export default function CompareDashboard({
         if (productData) {
           setMarketProducts(buildMarketProductMap(productData));
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (cancelled) return;
-        setErrorMessage(
-          err?.message ||
-            "Unable to load market data. Check your Supabase connection."
-        );
+        // Never show err.message: it carries PostgREST / fetch wording.
+        logCaughtError("compare_market_data_failed", err);
+        setErrorMessage(MARKET_DATA_UNAVAILABLE);
       } finally {
         if (!cancelled) setLoadingMarket(false);
       }

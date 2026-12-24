@@ -47,7 +47,7 @@ export default async function BoxCalculatorPage() {
           initialExchangeRate={exchangeRate.date !== null ? exchangeRate.rate : undefined}
         />
       </Suspense>
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

@@ -2,6 +2,8 @@ import { act, renderHook } from "@testing-library/react";
 import type { ProductSearchResult } from "../types";
 
 jest.mock("../../../lib/portfolio", () => ({ searchProducts: jest.fn() }));
+jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
+import { logCaughtError } from "../../../lib/logger";
 import { searchProducts } from "../../../lib/portfolio";
 import { useProductSearch } from "../hooks/useProductSearch";
 
@@ -64,4 +66,18 @@ it("never searches for fewer than two characters, and debounces the rest", () =>
   type("pik", 100);
   type("pika");
   expect(searchMock.mock.calls).toEqual([["pika"]]);
+});
+
+it("reports a failed search in fixed words and logs the original", async () => {
+  const cause = new TypeError("Failed to fetch");
+  searchMock.mockRejectedValue(cause);
+  const { result, type } = setup();
+  type("pika");
+  await act(async () => {});
+  expect(result.current).toMatchObject({
+    loading: false,
+    results: [],
+    error: "Search failed. Please try again.",
+  });
+  expect(logCaughtError).toHaveBeenCalledWith("product_search_failed", cause);
 });

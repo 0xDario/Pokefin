@@ -168,7 +168,7 @@ table {
   display: none;
 }
 [data-url-pending]::before {
-  content: "Loading results...";
+  content: "Loading results…";
   color: var(--color-slate-600);
   font-size: var(--text-sm);
 }

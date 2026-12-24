@@ -5,7 +5,10 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
 import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
 import { AUTH_MESSAGES } from "../lib/authErrors";
+import { logCaughtError } from "../lib/logger";
+import { apiFailureMessage, NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
 import {
   PASSWORD_HINT,
   PASSWORD_MIN_LENGTH,
@@ -15,6 +18,9 @@ import {
   USERNAME_RE,
   passwordProblem,
 } from "../lib/validation";
+
+const EXPORT_FAILED_MESSAGE = "We couldn't prepare your data export. Please try again.";
+const DELETE_FAILED_MESSAGE = "We couldn't delete your account. Please try again.";
 
 export default function AccountPage() {
   const {
@@ -47,6 +53,7 @@ export default function AccountPage() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Account deletion
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -132,8 +139,9 @@ export default function AccountPage() {
         headers: { "x-pokefin-request": "1" },
       });
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.error || "Failed to export data");
+        // Server bodies are "Forbidden"/"Unauthorized"/...: map by status instead.
+        setExportError(apiFailureMessage(response.status, EXPORT_FAILED_MESSAGE));
+        return;
       }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -145,39 +153,37 @@ export default function AccountPage() {
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : "Failed to export data");
+      logCaughtError("account_export_failed", err);
+      setExportError(NETWORK_ERROR_MESSAGE);
     } finally {
       setExportLoading(false);
     }
   };
 
   const handleDeleteAccount = async () => {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete your account? This action cannot be undone."
-    );
-
-    if (!confirmed) return;
-
     setDeleteLoading(true);
     setDeleteError(null);
-
+    let response: Response;
     try {
-      const response = await fetch("/api/account/delete", {
+      response = await fetch("/api/account/delete", {
         method: "DELETE",
         headers: { "x-pokefin-request": "1" },
       });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Failed to delete account");
-      }
-
-      await signOut();
-      router.push("/");
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Failed to delete account");
+      logCaughtError("account_delete_failed", err);
+      setDeleteError(NETWORK_ERROR_MESSAGE);
       setDeleteLoading(false);
+      return;
     }
+    if (!response.ok) {
+      setDeleteError(apiFailureMessage(response.status, DELETE_FAILED_MESSAGE));
+      setDeleteLoading(false);
+      return;
+    }
+    // The account is gone. Only the network call sits inside the try, so a
+    // later failure here can never be reported as "couldn't delete".
+    await signOut();
+    router.push("/");
   };
 
   if (sessionStatus === "unknown") {
@@ -265,7 +271,7 @@ export default function AccountPage() {
               disabled={usernameLoading}
               className="bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
             >
-              {usernameLoading ? "Saving..." : "Update Username"}
+              {usernameLoading ? "Saving…" : "Update Username"}
             </button>
           </form>
         </div>
@@ -364,14 +370,14 @@ export default function AccountPage() {
               disabled={passwordLoading}
               className="bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
             >
-              {passwordLoading ? "Updating..." : "Update Password"}
+              {passwordLoading ? "Updating…" : "Update Password"}
             </button>
           </form>
         </div>
 
         {/* Your data (GDPR Art. 15 / 20) */}
-        <div className="bg-white rounded-xl shadow-sm ring-1 ring-slate-200 p-6">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600 mb-4">
+        <div className="bg-white rounded-xl shadow-sm ring-1 ring-slate-200 p-6 mb-6">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 mb-4">
             Your data
           </h2>
           <p className="text-sm text-slate-600 mb-4">
@@ -386,7 +392,7 @@ export default function AccountPage() {
             disabled={exportLoading}
             className="bg-slate-700 hover:bg-slate-800 text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
           >
-            {exportLoading ? "Preparing..." : "Export my data"}
+            {exportLoading ? "Preparing…" : "Export my data"}
           </button>
         </div>
 
@@ -399,19 +405,40 @@ export default function AccountPage() {
             Permanently delete your account and all associated data. This action
             cannot be undone.
           </p>
-          {deleteError && (
-            <div role="alert" className="text-rose-600 text-sm mb-4">
-              {deleteError}
-            </div>
-          )}
           <button
-            onClick={handleDeleteAccount}
-            disabled={deleteLoading}
+            type="button"
+            onClick={() => {
+              setDeleteError(null);
+              setDeleteDialogOpen(true);
+            }}
             className="bg-rose-600 hover:bg-rose-700 text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
           >
-            {deleteLoading ? "Deleting..." : "Delete Account"}
+            Delete Account
           </button>
         </div>
+
+        {deleteDialogOpen && (
+          <ConfirmDialog
+            title="Delete your account?"
+            confirmLabel="Delete account"
+            busyLabel="Deleting…"
+            tone="danger"
+            confirmText="DELETE"
+            busy={deleteLoading}
+            error={deleteError}
+            onConfirm={handleDeleteAccount}
+            onDismiss={() => {
+              setDeleteDialogOpen(false);
+              setDeleteError(null);
+            }}
+          >
+            <p>
+              This permanently deletes your profile, portfolio, holdings and saved
+              box recipes. It cannot be undone.
+            </p>
+            <p>If you want a copy of your data, use &quot;Export my data&quot; first.</p>
+          </ConfirmDialog>
+        )}
       </div>
     </div>
   );

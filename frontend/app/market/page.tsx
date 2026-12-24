@@ -43,7 +43,7 @@ export default async function MarketPage() {
         initialExchangeRate={exchangeRate.rate}
         initialVolumeMetrics={catalogVolumeMetrics}
       />
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

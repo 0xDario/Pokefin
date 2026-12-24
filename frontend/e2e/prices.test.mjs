@@ -66,7 +66,9 @@ test("the catalog is in the HTML, before any JavaScript", async () => {
   assert.ok(text.includes("Found 6 products"), "the product count");
   assert.ok(text.includes('<option value="Sword &amp; Shield"'), "the generation filter");
   for (const id of [1, 2, 3, 4, 5, 6]) assert.ok(markup.includes(`href="/product/${id}"`), `product ${id}`);
-  assert.ok(!markup.includes("Loading…"));
+  // The page itself is not waiting for anything. Pictures below the fold may.
+  const outsidePictures = markup.replace(/(animate-pulse[^>]*>)<div[^>]*>Loading…<\/div>/g, "$1");
+  assert.doesNotMatch(outsidePictures, /Loading( products)?…/);
 });
 
 test("typing filters and updates the URL without downloading the page again", async () => {
@@ -196,7 +198,7 @@ for (const view of ["grouped", "flat"]) {
     });
     await page.goto(`/prices?view=${view}`);
     const heights = () => page.locator(".pf-card-grid > *").evaluateAll((all) => all.map((e) => e.offsetHeight));
-    await visible(card(page, 1).getByRole("button", { name: "Loading chart..." }));
+    await visible(card(page, 1).getByRole("button", { name: "Loading chart…" }));
     const before = await heights();
     release();
     await lineDrawn(card(page, 1));

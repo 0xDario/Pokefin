@@ -63,7 +63,7 @@ test("if the library cannot be downloaded the page keeps working, and the next r
   await page.goto("/prices", { waitUntil: "networkidle" });
   assert.ok(refused > 0);
   await visible(page.getByText("Found 4 products", { exact: true }));
-  await page.getByRole("button", { name: "Loading chart..." }).first().waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Loading chart…" }).first().waitFor({ state: "detached" });
   assert.equal(await page.locator("polyline").count(), 0);
 
   offline = false;

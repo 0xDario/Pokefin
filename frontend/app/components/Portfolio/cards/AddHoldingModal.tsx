@@ -236,7 +236,7 @@ export default function AddHoldingModal({
             disabled={loading}
             className="px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium rounded-lg transition-colors disabled:opacity-50"
           >
-            {loading ? "Adding..." : "Add Holding"}
+            {loading ? "Adding…" : "Add Holding"}
           </button>
         </div>
       </form>

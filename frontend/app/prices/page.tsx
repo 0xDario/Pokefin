@@ -44,7 +44,7 @@ export default async function PricesPage() {
         initialVolumeMetrics={catalogVolumeMetrics}
       />
 
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

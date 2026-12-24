@@ -236,7 +236,7 @@ describe("ImportHoldingsModal", () => {
       const run = deferred();
       importMock.mockReturnValue(run.promise);
       fireEvent.click(screen.getByRole("button", { name: "Import 1 Items" }));
-      escape(screen.getByText("Importing holdings..."));
+      escape(screen.getByText("Importing holdings…"));
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(onSuccess).not.toHaveBeenCalled();
       await act(async () => run[outcome]([]));

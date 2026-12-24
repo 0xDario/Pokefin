@@ -39,7 +39,6 @@ const PriceChart = dynamic(
     ),
   }
 );
-import CardRinkPromo from "../CardRinkPromo";
 import NoResults from "../NoResults";
 import StickyHeaderTable from "../StickyHeaderTable";
 import MiniSparkline from "./MiniSparkline";
@@ -547,7 +546,7 @@ export default function MarketView({
                       {history && history.length > 1 ? (
                         <MiniSparkline history={history} />
                       ) : loadingProductIds.includes(product.id) ? (
-                        <span className="text-xs text-slate-500">Loading...</span>
+                        <span className="text-xs text-slate-500">Loading…</span>
                       ) : (
                         <span className="text-xs text-slate-500">Open chart</span>
                       )}
@@ -570,7 +569,7 @@ export default function MarketView({
                   <td colSpan={visibleColumnCount} className="px-6 py-5">
                     {loadingProductIds.includes(product.id) ? (
                       <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-500">
-                        Loading price history...
+                        Loading price history…
                       </div>
                     ) : history && history.length > 1 ? (
                       <div className="rounded-lg border border-slate-200 bg-white p-4">
@@ -588,9 +587,9 @@ export default function MarketView({
                               href={product.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-xs font-semibold text-blue-600 hover:underline"
+                              className="text-xs font-semibold text-[var(--pf-pokeblue)] hover:underline"
                             >
-                              View on TCGPlayer &gt;
+                              View on TCGplayer &gt;
                             </a>
                           )}
                         </div>
@@ -667,8 +666,6 @@ export default function MarketView({
           </div>
         )}
 
-        <CardRinkPromo variant="banner" />
-
         {/* The count and the table both read from the deferred search term, so
             they always agree; aria-busy is the only signal that a transition is
             still in flight (no visual flicker mid-transition). */}
@@ -692,7 +689,7 @@ export default function MarketView({
           </div>
         </div>
 
-        {loading && <div className="text-slate-600">Loading products...</div>}
+        {loading && <div className="text-slate-600">Loading products…</div>}
 
         {showNoResults && (
           <NoResults

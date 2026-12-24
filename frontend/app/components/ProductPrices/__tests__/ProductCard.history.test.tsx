@@ -94,7 +94,7 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
     const store = createHistoryLoadingStore();
     store.start(1);
     render(<ProductCard {...props} product={makeProduct()} historyLoadingStore={store} />);
-    const button = screen.getByRole("button", { name: "Loading chart..." });
+    const button = screen.getByRole("button", { name: "Loading chart…" });
     expect(button).toBeDisabled();
     expect(button).not.toHaveClass("invisible");
   });
@@ -139,7 +139,7 @@ it("shows a load on the affected card only", () => {
   act(() => store.start(1));
 
   const [first, second] = screen.getAllByRole("button");
-  expect(first).toHaveTextContent("Loading chart...");
+  expect(first).toHaveTextContent("Loading chart…");
   expect(second).toHaveTextContent("Show full chart");
   expect(second).toHaveClass("invisible");
 });

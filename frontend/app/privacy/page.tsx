@@ -4,19 +4,23 @@ import { formatDateOnly } from "../lib/format";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
-  description: "How Pokefin collects, uses, and protects your data.",
+  description: "How Pokéfin collects, uses, and protects your data.",
 };
 
 const LAST_UPDATED = "2026-05-27";
 
+// Where privacy requests go. The owner should replace this with a mailto:
+// link (see the WP15 owner actions); a public issue is the fallback channel.
+const PRIVACY_CONTACT_URL = "https://github.com/0xDario/Pokefin/issues/new";
+
 export default function PrivacyPage() {
   return (
-    <main className="mx-auto max-w-3xl px-6 py-12 text-sm leading-6 text-gray-800 dark:text-gray-100">
-      <h1 className="mb-2 text-3xl font-bold">Privacy Policy</h1>
-      <p className="mb-6 text-xs text-gray-500">Last updated: {formatDateOnly(LAST_UPDATED)}</p>
+    <main className="mx-auto max-w-3xl px-6 py-12 text-sm leading-6 text-slate-800">
+      <h1 className="mb-2 text-3xl font-bold text-slate-900">Privacy Policy</h1>
+      <p className="mb-6 text-xs text-slate-500">Last updated: {formatDateOnly(LAST_UPDATED)}</p>
 
       <p className="mb-4">
-        This policy describes how Pokefin handles personal data. Pokefin is
+        This policy describes how Pokéfin handles personal data. Pokéfin is
         operated as a personal project; the operator is the data controller
         for the purposes of GDPR / UK GDPR. The legal basis for processing
         is your consent and the performance of the service you signed up for.
@@ -95,7 +99,7 @@ export default function PrivacyPage() {
         <li>
           <strong>Access &amp; portability</strong> — export every record we
           hold about you as a single JSON file from your{" "}
-          <Link href="/account" prefetch={false} className="text-blue-600 underline">
+          <Link href="/account" prefetch={false} className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
             account page
           </Link>
           .
@@ -106,13 +110,16 @@ export default function PrivacyPage() {
         </li>
         <li>
           <strong>Erasure</strong> — delete your account from your{" "}
-          <Link href="/account" prefetch={false} className="text-blue-600 underline">
+          <Link href="/account" prefetch={false} className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
             account page
           </Link>
           ; this triggers a cascading delete across all per-user tables.
         </li>
         <li>
-          <strong>Restriction &amp; objection</strong> — contact the operator
+          <strong>Restriction &amp; objection</strong> —{" "}
+          <a href="#contact" className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
+            contact the operator
+          </a>{" "}
           to discuss.
         </li>
         <li>
@@ -130,10 +137,19 @@ export default function PrivacyPage() {
         request header to defeat CSRF.
       </p>
 
-      <h2 className="mt-8 mb-2 text-xl font-semibold">Contact</h2>
+      <h2 id="contact" className="mt-8 mb-2 text-xl font-semibold">Contact</h2>
       <p>
-        For privacy questions, reach the operator via the contact channel
-        listed on the Pokefin GitHub repository.
+        For privacy questions or requests,{" "}
+        <a
+          href={PRIVACY_CONTACT_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]"
+        >
+          open an issue on the Pokéfin GitHub repository
+        </a>
+        . Issues are public, so do not include personal data. The operator
+        will reply there and arrange a private channel.
       </p>
     </main>
   );

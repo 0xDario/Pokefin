@@ -8,7 +8,7 @@ interface SearchInputProps {
 export default function SearchInput({
   value,
   onChange,
-  placeholder = "Search by name, code (DRI, SV3.5) or variant...",
+  placeholder = "Search by name, code (DRI, SV3.5) or variant…",
   ariaLabel = "Search products",
 }: SearchInputProps) {
   return (

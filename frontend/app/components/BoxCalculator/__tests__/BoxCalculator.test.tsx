@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import BoxCalculator from "../BoxCalculator";
 import type { BoxRecipe } from "../types";
 
@@ -151,12 +151,12 @@ it("ignores a shared-recipe answer for a link that is no longer current (F116, c
     pending[0]({ ...SAVED, id: undefined, name: "Stale" });
   });
   // Without the cancelled flag this would read "Stale".
-  expect(screen.getByPlaceholderText("Recipe name...")).toHaveValue("My Collection Box");
+  expect(screen.getByPlaceholderText("Recipe name…")).toHaveValue("My Collection Box");
 
   await act(async () => {
     pending[1]({ ...SAVED, id: undefined, name: "Current" });
   });
-  expect(screen.getByPlaceholderText("Recipe name...")).toHaveValue("Current");
+  expect(screen.getByPlaceholderText("Recipe name…")).toHaveValue("Current");
 });
 
 it("does not overwrite a recipe the visitor started before the shared one arrived (F116)", async () => {
@@ -170,7 +170,7 @@ it("does not overwrite a recipe the visitor started before the shared one arrive
   await act(async () => {
     resolveShared({ ...SAVED, id: undefined, name: "Late" });
   });
-  expect(screen.getByPlaceholderText("Recipe name...")).toHaveValue("Saved CAD box");
+  expect(screen.getByPlaceholderText("Recipe name…")).toHaveValue("Saved CAD box");
 });
 
 it("says so when a shared link does not resolve", async () => {
@@ -214,7 +214,7 @@ describe("an answer that arrives after the form moved on", () => {
     fireEvent.click(screen.getAllByTitle("Delete recipe")[0]);
     fireEvent.click(screen.getByText("Second box"));
     await act(async () => resolve(true));
-    expect(screen.getByPlaceholderText("Recipe name...")).toHaveValue("Second box");
+    expect(screen.getByPlaceholderText("Recipe name…")).toHaveValue("Second box");
   });
 });
 
@@ -249,4 +249,70 @@ it("gives every field and icon button a name (F031)", () => {
   fireEvent.click(screen.getByRole("button", { name: "Increase Surging Sparks quantity" }));
   fireEvent.click(screen.getByRole("button", { name: "Decrease Surging Sparks quantity" }));
   expect(screen.getByText("3", { selector: "span" })).toBeInTheDocument();
+});
+
+it("shows save validation inline instead of alert()", () => {
+  const alertSpy = jest.spyOn(window, "alert").mockImplementation(() => {});
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  fireEvent.change(screen.getByPlaceholderText(/Recipe name/), { target: { value: "   " } });
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  expect(screen.getByText(/Give your recipe a name of 1 to/)).toBeInTheDocument();
+  expect(hook.saveRecipe).not.toHaveBeenCalled();
+  expect(alertSpy).not.toHaveBeenCalled();
+});
+
+it("reports a failed save on the button and inline", async () => {
+  hook.saveRecipe.mockResolvedValue(null);
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  });
+  expect(screen.getByRole("button", { name: "Save failed" })).toBeInTheDocument();
+  expect(screen.getByText("We couldn't save this recipe. Please try again.")).toBeInTheDocument();
+});
+
+it("asks in a dialog before it stops sharing", async () => {
+  const confirmSpy = jest.spyOn(window, "confirm").mockImplementation(() => true);
+  const shared = { ...SAVED, id: 4, name: "Shared box", shareCode: "d".repeat(32), isPublic: true };
+  hook.savedRecipes = [shared];
+  hook.setRecipeSharing.mockResolvedValue({ ...shared, shareCode: null, isPublic: false });
+  render(<BoxCalculator />);
+  fireEvent.click(screen.getByText(/Show saved recipes/));
+  fireEvent.click(screen.getByText("Shared box"));
+  fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
+  const dialog = screen.getByRole("dialog", { name: "Stop sharing this recipe?" });
+  expect(hook.setRecipeSharing).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop sharing" }));
+  });
+  expect(hook.setRecipeSharing).toHaveBeenCalledWith(4, false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "Make shareable" })).toBeInTheDocument();
+  expect(confirmSpy).not.toHaveBeenCalled();
+});
+
+it("keeps sharing when the stop-sharing dialog is cancelled", () => {
+  const shared = { ...SAVED, id: 4, name: "Shared box", shareCode: "d".repeat(32), isPublic: true };
+  hook.savedRecipes = [shared];
+  render(<BoxCalculator />);
+  fireEvent.click(screen.getByText(/Show saved recipes/));
+  fireEvent.click(screen.getByText("Shared box"));
+  fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
+  const dialog = screen.getByRole("dialog", { name: "Stop sharing this recipe?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(hook.setRecipeSharing).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Copy share link" })).toBeInTheDocument();
+});
+
+it("drops a save error when another recipe is opened", () => {
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  fireEvent.change(screen.getByLabelText("Recipe name"), { target: { value: " " } });
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Give your recipe a name");
+  fireEvent.click(screen.getByText("Saved CAD box"));
+  expect(screen.queryByRole("alert")).toBeNull();
 });

@@ -18,7 +18,6 @@ import ProductGrid from "./cards/ProductGrid";
 import ProductCard from "./cards/ProductCard";
 import GroupHeader from "./cards/GroupHeader";
 import ProductTypeGroupHeader from "./cards/ProductTypeGroupHeader";
-import CardRinkPromo from "../CardRinkPromo";
 import NoResults from "../NoResults";
 import LocationSearchSignal from "../LocationSearchSignal";
 import ScrollToTop from "./shared/ScrollToTop";
@@ -516,7 +515,7 @@ export default function ProductPrices({
             </div>
 
             {/* Loading State */}
-            {loading && <div className="text-slate-600">Loading products...</div>}
+            {loading && <div className="text-slate-600">Loading products…</div>}
 
             {/* Zero results (F093). Only when the catalog itself is non-empty:
                 an empty catalog is an outage, not a search with no matches. */}
@@ -534,9 +533,6 @@ export default function ProductPrices({
             )}
 
             {cardList}
-
-            {/* CardRinkTCG Promotional Banner */}
-            {!loading && <CardRinkPromo variant="banner" />}
           </div>
         )}
       </div>

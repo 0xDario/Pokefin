@@ -31,7 +31,7 @@ async function openPortfolio() {
 async function fillAddForm(page, { quantity = "2" } = {}) {
   await page.getByRole("button", { name: "Add Holding" }).first().click();
   const form = page.locator("form").filter({ hasText: "Purchase Price (USD)" });
-  await form.getByPlaceholder("Search for a product...").fill("kanga");
+  await form.getByPlaceholder("Search for a product…").fill("kanga");
   await form.getByRole("option", { name: /Destined Rivals - Premium Collection \(Kangaskhan\)/ }).click();
   // The form pre-fills the guarded market price.
   await page.waitForFunction(() => document.querySelectorAll('form input[type="number"]')[1]?.value === "60.00");
@@ -56,8 +56,10 @@ test("a holding can be added, edited and deleted", async () => {
   await visible(page.getByText("Qty: 5"));
   assert.equal(holdingsOf(user.id), "3:5");
 
-  page.once("dialog", (d) => d.accept());
   await page.getByTitle("Delete").click();
+  const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
+  await visible(dialog.getByText(/Destined Rivals .*\(Kangaskhan\) will be removed/));
+  await dialog.getByRole("button", { name: "Delete holding" }).click();
   await visible(page.getByText("No holdings yet"));
   assert.equal(holdingsOf(user.id), "");
 });
@@ -81,7 +83,7 @@ test("retrying an add whose response was lost saves it once", async () => {
 test("a Collectr CSV can be imported", async () => {
   const { page, user } = await openPortfolio();
   await page.getByRole("button", { name: "Import" }).click();
-  await page.getByPlaceholder("Paste your Collectr CSV content here...").fill(
+  await page.getByPlaceholder("Paste your Collectr CSV content here…").fill(
     [
       "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes",
       "Sealed Product,Pokemon,Destined Rivals,Destined Rivals Booster Box ,,,Normal,Ungraded,Near Mint,352.0680,10,538.64,0,false,2025-06-08,",

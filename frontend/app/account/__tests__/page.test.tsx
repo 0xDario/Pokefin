@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { USERNAME_FORMAT_MESSAGE } from "../../lib/validation";
 
 const mockPush = jest.fn();
@@ -18,6 +18,8 @@ const makeAuth = () => ({
 });
 let mockAuth = makeAuth();
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
+
+jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
 import AccountPage from "../page";
 
@@ -117,4 +119,120 @@ it("sends the current password with a new one", async () => {
     fireEvent.click(screen.getByRole("button", { name: "Update Password" }));
   });
   expect(mockAuth.updatePassword).toHaveBeenCalledWith("Correct-horse-battery-1", "Old-password-12");
+});
+
+describe("export and deletion (WP15)", () => {
+  const fetchMock = jest.fn();
+  beforeEach(() => {
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  const failure = (status: number, error: string) => ({
+    ok: false,
+    status,
+    json: async () => ({ error }),
+  });
+
+  function openDeleteDialog() {
+    render(<AccountPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete Account" }));
+    return screen.getByRole("dialog", { name: "Delete your account?" });
+  }
+
+  async function confirmDeletion() {
+    const dialog = openDeleteDialog();
+    fireEvent.change(within(dialog).getByLabelText("Type DELETE to confirm"), {
+      target: { value: "DELETE" },
+    });
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    });
+    return dialog;
+  }
+
+  async function exportData() {
+    render(<AccountPage />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Export my data" }));
+    });
+  }
+
+  it("deletes only after DELETE is typed, then signs out and leaves", async () => {
+    const confirmSpy = jest.spyOn(window, "confirm").mockImplementation(() => true);
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    const dialog = openDeleteDialog();
+    const confirm = within(dialog).getByRole("button", { name: "Delete account" });
+    expect(confirm).toBeDisabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.change(within(dialog).getByLabelText("Type DELETE to confirm"), {
+      target: { value: "DELETE" },
+    });
+    expect(confirm).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(confirm);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/account/delete", {
+      method: "DELETE",
+      headers: { "x-pokefin-request": "1" },
+    });
+    expect(mockAuth.signOut).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith("/");
+    expect(mockAuth.signOut.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPush.mock.invocationCallOrder[0]
+    );
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("keeps the dialog open with fixed text when the server fails", async () => {
+    fetchMock.mockResolvedValue(failure(500, "Failed to delete account"));
+    const dialog = await confirmDeletion();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "We couldn't delete your account. Please try again."
+    );
+    expect(dialog).toHaveAttribute("open");
+    expect(within(dialog).getByRole("button", { name: "Delete account" })).toBeEnabled();
+    expect(screen.queryByText(/Failed to delete account/)).toBeNull();
+    expect(mockAuth.signOut).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("does not show the browser's own network error", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const dialog = await confirmDeletion();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "We couldn't reach Pokéfin. Check your connection and try again."
+    );
+    expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+  });
+
+  it("says the session expired on a 401", async () => {
+    fetchMock.mockResolvedValue(failure(401, "Unauthorized"));
+    const dialog = await confirmDeletion();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Your session has expired. Please sign in again."
+    );
+  });
+
+  it("forgets a failure and the typed text when the dialog is closed", async () => {
+    fetchMock.mockResolvedValue(failure(500, "x"));
+    const dialog = await confirmDeletion();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete Account" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("Type DELETE to confirm")).toHaveValue("");
+  });
+
+  it.each([
+    [500, "Failed to export data", "We couldn't prepare your data export. Please try again."],
+    [403, "Forbidden", "This request was blocked. Refresh the page and try again."],
+  ])("maps a failed export (%i) to fixed text", async (status, body, message) => {
+    fetchMock.mockResolvedValue(failure(status, body));
+    await exportData();
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByText(body)).toBeNull();
+  });
 });

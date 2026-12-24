@@ -22,7 +22,7 @@ describe("ProductImage server markup (review F069)", () => {
     expect(img).not.toMatch(/loading="lazy"/);
     expect(img).toContain("opacity-100");
     expect(img).not.toContain("opacity-0");
-    expect(html).not.toContain("Loading...");
+    expect(html).not.toContain("Loading…");
     // Grey until its bytes arrive, so the box isn't blank on a slow connection.
     expect(img).toContain("from-slate-200");
   });
@@ -33,7 +33,7 @@ describe("ProductImage server markup (review F069)", () => {
     expect(img).toContain('loading="lazy"');
     expect(img).toContain("opacity-0");
     expect(img).not.toMatch(/fetchpriority/i);
-    expect(html).toContain("Loading...");
+    expect(html).toContain("Loading…");
     expect(html).not.toMatch(/rel="preload"/);
   });
 

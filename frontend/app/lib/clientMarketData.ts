@@ -401,7 +401,7 @@ function flushHistoryQueue(): void {
           // Only this chunk fails. A failed query caches nothing, so a retry
           // refetches. .catch (not a second .then argument) also settles the
           // waiters if the success handler above throws, so no card can be
-          // left "Loading chart..." forever; rejecting an already resolved
+          // left "Loading chart…" forever; rejecting an already resolved
           // promise is a no-op.
           for (const productId of chunk) {
             waiters.get(productId)?.reject(error);

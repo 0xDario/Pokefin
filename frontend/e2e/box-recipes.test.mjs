@@ -12,7 +12,7 @@ before(async () => {
 after(() => app?.stop());
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-const nameField = (page) => page.getByPlaceholder("Recipe name...");
+const nameField = (page) => page.getByPlaceholder("Recipe name…");
 const recipesOf = (userId) =>
   app.stack.sql(`select name || '|' || retail_price || '|' || promo_value || '|' || currency || '|' || is_public
                  from public.box_recipes where user_id = '${userId}' order by id`);
@@ -65,10 +65,11 @@ test("a shared recipe opens for a logged-out visitor until sharing stops", async
 
   const visitor = await app.newPage();
   await visitor.goto(`/box-calculator?recipe=${code}`);
-  await visitor.waitForFunction(() => document.querySelector('[placeholder="Recipe name..."]')?.value === "Shared box");
+  await visitor.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Shared box");
 
-  page.once("dialog", (d) => d.accept());
   await button(page, "Stop sharing").click();
+  const dialog = page.getByRole("dialog", { name: "Stop sharing this recipe?" });
+  await dialog.getByRole("button", { name: "Stop sharing" }).click();
   await visible(button(page, "Make shareable"));
   await visitor.reload();
   await visible(visitor.getByText("This shared recipe link is invalid or is no longer shared."));

@@ -408,7 +408,7 @@ describe("no results (F093)", () => {
   it("does not blame the filters when there is no catalog at all", async () => {
     render(<ProductPrices initialProducts={[]} initialExchangeRate={1.36} initialVolumeMetrics={VOLUME} />);
     await settle();
-    expect(screen.queryByText("Loading products...")).toBeNull();
+    expect(screen.queryByText("Loading products…")).toBeNull();
     expect(screen.queryByText(/No products match/)).toBeNull();
   });
 });

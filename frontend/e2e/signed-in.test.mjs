@@ -16,8 +16,7 @@ before(async () => {
 }, { timeout: 180_000 });
 after(() => app?.stop());
 
-// The dashboard repeats the page's heading once the holdings have loaded.
-const portfolioHeading = (page) => page.getByRole("heading", { name: "My Portfolio" }).first();
+const portfolioHeading = (page) => page.getByRole("heading", { name: "My Portfolio" });
 
 async function signedInPage() {
   const user = await app.createUser();
@@ -202,8 +201,11 @@ test("deleting the account leads to the home page", async () => {
   const { page, user } = await signedInPage();
   await page.goto("/account");
   await visible(page.getByRole("heading", { name: "Account Settings" }));
-  page.on("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete Account" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete your account?" });
+  assert.ok(await dialog.getByRole("button", { name: "Delete account" }).isDisabled());
+  await dialog.getByLabel("Type DELETE to confirm").fill("DELETE");
+  await dialog.getByRole("button", { name: "Delete account" }).click();
   await page.waitForURL("/");
   await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
   await page.waitForLoadState("networkidle");

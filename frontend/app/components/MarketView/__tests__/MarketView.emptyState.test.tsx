@@ -55,6 +55,6 @@ it("replaces the empty table with a way back to every product", async () => {
 
 it("does not blame the filters when there is no catalog at all", async () => {
   render(view([]));
-  await waitFor(() => expect(screen.queryByText("Loading products...")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Loading products…")).toBeNull());
   expect(screen.queryByText(/No products match/)).toBeNull();
 });

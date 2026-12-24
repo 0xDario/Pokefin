@@ -168,6 +168,117 @@ test("an import closed with Escape instead of Done still shows the new holdings"
   await visible(page.getByText("Holdings (1)"));
 });
 
+test("deleting a holding asks in a dialog that names it, and focus stays on the page", async () => {
+  const { page, user } = await openPortfolio({ holdings: 2 });
+  const count = () => app.stack.sql(
+    `select count(*) from public.portfolio_holdings h join public.portfolios p on p.id = h.portfolio_id where p.user_id = '${user.id}'`
+  );
+  const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  const trash = page.getByRole("button", { name: /^Delete Destined Rivals/ }).first();
+
+  await trash.press("Enter");
+  await waitForFocus(page, cancel, "Cancel");
+  await visible(dialog.getByText("Destined Rivals Booster Box will be removed from your portfolio."));
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await waitForFocus(page, trash, "the card's Delete button");
+  assert.equal(count(), "2");
+
+  // The server fails once: the dialog says so and stays usable.
+  await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+  await trash.press("Enter");
+  await dialog.getByRole("button", { name: "Delete holding" }).click();
+  await visible(dialog.getByText("We couldn't delete this holding. Please try again."));
+  assert.equal(count(), "2");
+  await dialog.getByRole("button", { name: "Delete holding" }).click();
+  await visible(page.getByText("Holdings (1)"));
+  assert.equal(count(), "1");
+  // Its Delete button is gone, so the focus moves to a control that is not.
+  await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
+});
+
+test("a deletion that is still running cannot be dismissed", async () => {
+  const { page } = await openPortfolio({ holdings: 1 });
+  let answer;
+  await page.route("**/api/portfolio/holdings/*", async (route) => {
+    await new Promise((resolve) => { answer = resolve; });
+    await route.continue();
+  });
+  await page.getByRole("button", { name: /^Delete Destined Rivals/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
+  await dialog.getByRole("button", { name: "Delete holding" }).click();
+  await visible(dialog.getByRole("button", { name: "Deleting…" }));
+  // Browsers let a second Escape close a dialog that refused the first.
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press("Escape");
+  await page.mouse.click(5, 5);
+  await visible(dialog.getByRole("button", { name: "Deleting…" }));
+  answer();
+  await visible(page.getByText("No holdings yet"));
+  assert.equal(await dialog.count(), 0);
+});
+
+test("account deletion needs the word DELETE, and letting go outside the dialog keeps it open", async () => {
+  const { page, user } = await openPortfolio();
+  await page.goto("/account");
+  const opener = page.getByRole("button", { name: "Delete Account" });
+  await opener.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Delete your account?" });
+  const word = dialog.getByLabel("Type DELETE to confirm");
+  const confirm = dialog.getByRole("button", { name: "Delete account" });
+  await waitForFocus(page, word, "the confirmation field");
+
+  await page.keyboard.type("delete");
+  assert.equal(await confirm.isDisabled(), true);
+  await word.fill("DELETE");
+  assert.equal(await confirm.isEnabled(), true);
+
+  const field = await word.boundingBox();
+  await page.mouse.move(field.x + 60, field.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(5, field.y + 12, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await word.inputValue(), "DELETE");
+
+  await page.mouse.click(5, 5);
+  await dialog.waitFor({ state: "detached" });
+  await waitForFocus(page, opener, "Delete Account");
+  await opener.press("Enter");
+  assert.equal(await word.inputValue(), "");
+  assert.equal(app.stack.sql(`select count(*) from auth.users where id = '${user.id}'`), "1");
+});
+
+test("each page shows one store block at most, below its content", async () => {
+  const page = await app.newPage({ viewport: { width: 360, height: 640 } });
+  for (const path of ["/", "/prices", "/market", "/analytics", "/box-calculator", "/product/1"]) {
+    await page.goto(path, { waitUntil: "networkidle" });
+    const promo = page.getByRole("complementary", { name: "Partner store" });
+    assert.equal(await promo.count(), 1, path);
+    // Nothing of the page's own content comes after it.
+    assert.equal(await promo.evaluate((el) => el === el.closest("main").lastElementChild), true, path);
+    assert.equal(await page.locator("main").getByRole("link", { name: /CardRink|Visit Store/ }).count(), 1, path);
+  }
+  await page.goto("/market");
+  const top = async (locator) => (await locator.boundingBox()).y;
+  assert.ok(
+    (await top(page.getByRole("table"))) < (await top(page.getByRole("complementary", { name: "Partner store" })))
+  );
+});
+
+test("a browser that blocks site data can still open the price pages", async () => {
+  const page = await app.newPage();
+  await page.addInitScript(() => {
+    for (const name of ["sessionStorage", "localStorage"]) {
+      Object.defineProperty(window, name, { get() { throw new DOMException("blocked", "SecurityError"); } });
+    }
+  });
+  for (const path of ["/prices", "/market"]) {
+    await page.goto(path, { waitUntil: "networkidle" });
+    await visible(page.getByText(/^Found \d+ products$/));
+    assert.equal(await page.getByText("Something went wrong").count(), 0, path);
+  }
+});
+
 test("on a phone the dialogs fit and every search result can be reached", async () => {
   const { page } = await openPortfolio({ holdings: 1, viewport: { width: 375, height: 500 }, isMobile: true, hasTouch: true });
   const dialog = page.getByRole("dialog");

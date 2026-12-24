@@ -312,7 +312,7 @@ export default async function ProductPage({
               rel="noopener noreferrer"
               className="mt-4 inline-flex w-fit items-center rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white px-4 py-2 text-sm font-semibold transition-colors shadow-sm"
             >
-              View on TCGPlayer →
+              View on TCGplayer →
             </a>
           )}
         </div>
@@ -448,7 +448,7 @@ export default async function ProductPage({
         </section>
       )}
 
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

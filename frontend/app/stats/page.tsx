@@ -161,8 +161,7 @@ export default async function StatsPage() {
 
       {stats.length === 0 ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Set analytics are unavailable until the latest Supabase analytics
-          function migration has been applied.
+          Set analytics are temporarily unavailable. Please check back soon.
         </div>
       ) : (
         <div className="space-y-6">
@@ -303,7 +302,7 @@ export default async function StatsPage() {
         </div>
       )}
 
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

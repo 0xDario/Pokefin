@@ -400,7 +400,7 @@ describe("HoldingsTable", () => {
 
       // Date is the default sort, should have active styling
       const dateButton = screen.getByRole("button", { name: /Date/ });
-      expect(dateButton).toHaveClass("bg-blue-100");
+      expect(dateButton).toHaveAttribute("aria-pressed", "true");
     });
 
     it("should show sort direction indicator on active button", () => {
@@ -428,7 +428,7 @@ describe("HoldingsTable", () => {
 
       // First verify Date is highlighted initially
       let dateButton = screen.getByRole("button", { name: /Date/ });
-      expect(dateButton).toHaveClass("bg-blue-100");
+      expect(dateButton).toHaveAttribute("aria-pressed", "true");
 
       // Click Name button
       const nameButton = screen.getByText("Name");
@@ -439,10 +439,10 @@ describe("HoldingsTable", () => {
       dateButton = screen.getByRole("button", { name: /Date/ });
 
       // Name button should now be highlighted
-      expect(updatedNameButton).toHaveClass("bg-blue-100");
+      expect(updatedNameButton).toHaveAttribute("aria-pressed", "true");
 
       // Date button should no longer be highlighted
-      expect(dateButton).not.toHaveClass("bg-blue-100");
+      expect(dateButton).toHaveAttribute("aria-pressed", "false");
     });
   });
 

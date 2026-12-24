@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { logCaughtError } from "../../../lib/logger";
 import { searchProducts } from "../../../lib/portfolio";
 import type { ProductSearchResult } from "../types";
 
@@ -42,10 +43,12 @@ export function useProductSearch(): UseProductSearchReturn {
         },
         (err: unknown) => {
           if (!cancelled) {
+            // Never keep err.message: it can carry PostgREST or fetch wording.
+            logCaughtError("product_search_failed", err);
             setResponse({
               query: searchQuery,
               results: [],
-              error: err instanceof Error ? err.message : "Search failed",
+              error: "Search failed. Please try again.",
             });
           }
         }

@@ -105,7 +105,7 @@ function FullChartToggle({
       ? "Hide chart"
       : "Show full chart"
     : loading
-      ? "Loading chart..."
+      ? "Loading chart…"
       : "Show full chart";
 
   return (
@@ -303,7 +303,7 @@ const ProductCard = memo(function ProductCard({
             rel="noopener noreferrer"
             className="inline-block text-sm font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)] hover:underline mt-2"
           >
-            View on TCGPlayer →
+            View on TCGplayer →
           </a>
 
           <p className="text-xs text-slate-500 mt-2">
@@ -421,7 +421,7 @@ const ProductCard = memo(function ProductCard({
             rel="noopener noreferrer"
             className="text-xs font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)] hover:underline mt-2 inline-block"
           >
-            View on TCGPlayer →
+            View on TCGplayer →
           </a>
         </div>
       </div>

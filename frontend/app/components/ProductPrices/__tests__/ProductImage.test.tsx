@@ -8,7 +8,7 @@ describe("ProductImage in the browser (review F069)", () => {
     // next/image throws in non-production builds on preload + loading="lazy",
     // so this render also proves loading is unset for the priority image.
     render(<ProductImage imageUrl={SRC} productName="Hero" priority />);
-    expect(screen.queryByText("Loading...")).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
     expect(screen.getByAltText("Hero")).toHaveClass("opacity-100");
   });
 
@@ -23,11 +23,11 @@ describe("ProductImage in the browser (review F069)", () => {
 
   it("default: hidden behind the pulse until onLoad, then visible", async () => {
     render(<ProductImage imageUrl={SRC} productName="Card" />);
-    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
     expect(screen.getByAltText("Card")).toHaveClass("opacity-0");
     fireEvent.load(screen.getByAltText("Card"));
     // next/image calls the user onLoad after a resolved promise.
-    await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
     expect(screen.getByAltText("Card")).toHaveClass("opacity-100");
   });
 

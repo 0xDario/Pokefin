@@ -78,10 +78,12 @@ export default function HoldingsTable({
 
   const SortButton = ({ field, label }: { field: HoldingSortBy; label: string }) => (
     <button
+      type="button"
       onClick={() => handleSort(field)}
+      aria-pressed={sortBy === field}
       className={`text-xs font-medium px-2 py-1 rounded ${
         sortBy === field
-          ? "bg-blue-100 text-blue-700"
+          ? "bg-blue-50 text-[var(--pf-pokeblue-strong)]"
           : "text-slate-500 hover:bg-slate-100"
       }`}
     >

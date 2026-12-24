@@ -145,7 +145,7 @@ describe("calculatePortfolioSummary with a partially priced portfolio", () => {
     expect(result.total_current_value).toBe(300);
     expect(result.unpriced_holdings_count).toBe(1);
     expect(result.holdings_count).toBe(2);
-    // Cost basis still covers everything the user paid...
+    // Cost basis still covers everything the user paid…
     expect(result.total_cost_basis).toBe(280);
     // ...but gain/loss is measured only against what could be valued, or the
     // unpriced holding's $80 would show up as an $80 loss.

@@ -120,7 +120,7 @@ export default function ImportHoldingsModal({
       if (sessionRef.current !== session) return;
 
       if (results.length === 0) {
-        setError("No valid products found in CSV. Make sure it's a Collectr export with Pokemon sealed products.");
+        setError("No valid products found in this CSV. Make sure it's a Collectr export that includes Pokémon sealed products.");
         setLoading(false);
         return;
       }
@@ -287,7 +287,7 @@ export default function ImportHoldingsModal({
         {step === "upload" && (
           <div className="space-y-6">
             <p className="text-slate-600">
-              Import your sealed Pokemon TCG collection from Collectr. Export your collection as CSV from Collectr, then upload it here.
+              Import your sealed Pokémon TCG collection from Collectr. Export your collection as CSV from Collectr, then upload it here.
             </p>
 
             <div className="text-sm text-slate-500 bg-slate-50 rounded-lg p-3">
@@ -318,13 +318,13 @@ export default function ImportHoldingsModal({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 px-4 py-8 border-2 border-dashed border-slate-300 rounded-lg hover:border-blue-500 transition-colors"
+                className="w-full flex items-center justify-center gap-2 px-4 py-8 border-2 border-dashed border-slate-300 rounded-lg hover:border-[var(--pf-pokeblue)] transition-colors"
               >
                 <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                 </svg>
                 <span className="text-slate-600">
-                  {loading ? "Processing..." : "Click to upload CSV file"}
+                  {loading ? "Processing…" : "Click to upload CSV file"}
                 </span>
               </button>
             </div>
@@ -344,7 +344,7 @@ export default function ImportHoldingsModal({
                 id={pasteId}
                 value={csvContent}
                 onChange={(e) => setCsvContent(e.target.value)}
-                placeholder="Paste your Collectr CSV content here..."
+                placeholder="Paste your Collectr CSV content here…"
                 rows={6}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 resize-none font-mono text-sm placeholder:text-slate-500"
               />
@@ -354,7 +354,7 @@ export default function ImportHoldingsModal({
                 disabled={loading || !csvContent.trim()}
                 className="mt-2 px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium rounded-lg transition-colors disabled:opacity-50"
               >
-                {loading ? "Processing..." : "Process CSV"}
+                {loading ? "Processing…" : "Process CSV"}
               </button>
             </div>
 
@@ -426,7 +426,7 @@ export default function ImportHoldingsModal({
                         onClick={() => toggleMatch(idx)}
                         className={`flex items-center gap-3 p-3 border rounded-lg cursor-pointer transition-colors ${
                           isSelected
-                            ? "border-blue-500 bg-blue-50"
+                            ? "border-[var(--pf-pokeblue)] bg-blue-50"
                             : "border-slate-200 hover:bg-slate-50"
                         }`}
                       >
@@ -454,7 +454,7 @@ export default function ImportHoldingsModal({
                                 result.matchConfidence === "exact"
                                   ? "bg-emerald-100 text-emerald-700"
                                   : result.matchConfidence === "high"
-                                  ? "bg-blue-100 text-blue-700"
+                                  ? "bg-blue-100 text-[var(--pf-pokeblue-strong)]"
                                   : "bg-yellow-100 text-yellow-700"
                               }`}
                             >
@@ -520,8 +520,8 @@ export default function ImportHoldingsModal({
         {/* Step: Importing */}
         {step === "importing" && (
           <div className="flex flex-col items-center justify-center py-12">
-            <div aria-hidden="true" className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4"></div>
-            <p className="text-slate-600">Importing holdings...</p>
+            <div aria-hidden="true" className="animate-spin rounded-full h-12 w-12 border-b-2 border-[var(--pf-pokeball)] mb-4"></div>
+            <p className="text-slate-600">Importing holdings…</p>
           </div>
         )}
 

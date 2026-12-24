@@ -7,6 +7,7 @@ import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useBoxRecipes } from "./hooks/useBoxRecipes";
 import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
+import ConfirmDialog from "../ui/ConfirmDialog";
 import type { BoosterPackData } from "./boosterPackData";
 import { PackEntry, BoxRecipe, NavResult } from "./types";
 import type { Currency } from "../ProductPrices/types";
@@ -138,6 +139,8 @@ export default function BoxCalculator({
 
   // UI state
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmStopSharing, setConfirmStopSharing] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [shareStatus, setShareStatus] = useState<ShareStatus>("idle");
   const [sharedLinkMissing, setSharedLinkMissing] = useState(false);
@@ -166,6 +169,7 @@ export default function BoxCalculator({
       setCurrentShareCode(recipe.shareCode ?? null);
       setCopyState("idle");
       setShareStatus(keepWorking);
+      setSaveError(null);
       // Retail and promo were typed in the recipe's currency. Show them in
       // it rather than reinterpreting them in the current one (review F059).
       setSelectedCurrency(recipe.currency);
@@ -247,26 +251,27 @@ export default function BoxCalculator({
 
   const handleSave = async () => {
     if (!user) return;
+    setSaveError(null);
 
     const trimmedName = recipeName.trim();
     if (trimmedName.length < 1 || trimmedName.length > RECIPE_NAME_MAX_LEN) {
       setSaveStatus("idle");
-      alert(`Recipe name must be 1-${RECIPE_NAME_MAX_LEN} characters`);
+      setSaveError(`Give your recipe a name of 1 to ${RECIPE_NAME_MAX_LEN} characters.`);
       return;
     }
     if (!isFiniteInRange(retailPrice, 0, PRICE_MAX)) {
       setSaveStatus("idle");
-      alert(`Retail price must be between 0 and ${formatInteger(PRICE_MAX)}`);
+      setSaveError(`Enter a retail price between 0 and ${formatInteger(PRICE_MAX)}.`);
       return;
     }
     if (!isFiniteInRange(promoValue, 0, PRICE_MAX)) {
       setSaveStatus("idle");
-      alert(`Promo value must be between 0 and ${formatInteger(PRICE_MAX)}`);
+      setSaveError(`Enter a promo value between 0 and ${formatInteger(PRICE_MAX)}.`);
       return;
     }
     if (packs.length === 0 || packs.length > RECIPE_PACKS_MAX) {
       setSaveStatus("idle");
-      alert(`Recipe must have 1-${RECIPE_PACKS_MAX} pack types`);
+      setSaveError(`A recipe needs 1 to ${RECIPE_PACKS_MAX} pack types.`);
       return;
     }
 
@@ -295,6 +300,7 @@ export default function BoxCalculator({
       setSaveStatus("saved");
     } else {
       setSaveStatus("error");
+      setSaveError("We couldn't save this recipe. Please try again.");
     }
 
     setTimeout(() => setSaveStatus("idle"), 2000);
@@ -321,14 +327,6 @@ export default function BoxCalculator({
 
   const handleSetSharing = async (makePublic: boolean) => {
     if (currentRecipeId === undefined) return;
-    if (
-      !makePublic &&
-      !window.confirm(
-        "Stop sharing? Anyone with the current link will no longer be able to open this recipe."
-      )
-    ) {
-      return;
-    }
     setShareStatus("working");
     const generation = formGeneration.current;
     const updated = await setRecipeSharing(currentRecipeId, makePublic);
@@ -355,6 +353,7 @@ export default function BoxCalculator({
     setCurrentShareCode(null);
     setCopyState("idle");
     setShareStatus(keepWorking);
+    setSaveError(null);
   };
 
   const handleDeleteRecipe = async (recipeId: number) => {
@@ -378,10 +377,10 @@ export default function BoxCalculator({
     return (
       <div className="max-w-4xl mx-auto space-y-6">
         <div className="bg-white rounded-xl shadow-sm p-6 animate-pulse">
-          <div className="h-6 bg-gray-200 rounded w-48 mb-4" />
-          <div className="h-10 bg-gray-200 rounded mb-3" />
-          <div className="h-10 bg-gray-200 rounded mb-3" />
-          <div className="h-10 bg-gray-200 rounded" />
+          <div className="h-6 bg-slate-200 rounded w-48 mb-4" />
+          <div className="h-10 bg-slate-200 rounded mb-3" />
+          <div className="h-10 bg-slate-200 rounded mb-3" />
+          <div className="h-10 bg-slate-200 rounded" />
         </div>
       </div>
     );
@@ -409,23 +408,23 @@ export default function BoxCalculator({
             type="text"
             value={recipeName}
             onChange={(e) => setRecipeName(e.target.value)}
-            className="flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-gray-300 focus:border-blue-500 outline-none py-1 text-gray-900 transition-colors"
+            className="flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-slate-300 focus:border-[var(--pf-pokeblue)] outline-none py-1 text-slate-900 transition-colors"
             aria-label="Recipe name"
-            placeholder="Recipe name..."
+            placeholder="Recipe name…"
           />
           <div className="flex items-center gap-2">
             {user && (
               <button
                 onClick={handleSave}
                 disabled={busy || packs.length === 0}
-                className="px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white rounded-lg transition-colors"
+                className="px-4 py-2 text-sm font-medium bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] disabled:bg-slate-400 text-white rounded-lg transition-colors"
               >
                 {saveStatus === "saving"
-                  ? "Saving..."
+                  ? "Saving…"
                   : saveStatus === "saved"
                   ? "Saved!"
                   : saveStatus === "error"
-                  ? "Error"
+                  ? "Save failed"
                   : currentRecipeId
                   ? "Update"
                   : "Save"}
@@ -436,23 +435,23 @@ export default function BoxCalculator({
                 onClick={() => handleSetSharing(true)}
                 disabled={busy}
                 title="Anyone with the link can view the last saved version of this recipe"
-                className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 rounded-lg transition-colors"
+                className="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-lg transition-colors"
               >
-                {shareStatus === "working" ? "Sharing..." : "Make shareable"}
+                {shareStatus === "working" ? "Sharing…" : "Make shareable"}
               </button>
             )}
             {user && currentShareCode && (
               <>
                 <button
                   onClick={handleCopyShareLink}
-                  className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-colors"
+                  className="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
                 >
                   {copyState === "copied" ? "Copied!" : "Copy share link"}
                 </button>
                 <button
-                  onClick={() => handleSetSharing(false)}
+                  onClick={() => setConfirmStopSharing(true)}
                   disabled={busy}
-                  className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 rounded-lg transition-colors"
+                  className="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-lg transition-colors"
                 >
                   Stop sharing
                 </button>
@@ -460,13 +459,18 @@ export default function BoxCalculator({
             )}
             <button
               onClick={handleNewRecipe}
-              className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-colors"
+              className="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
             >
               New
             </button>
           </div>
         </div>
 
+        {saveError && (
+          <p role="alert" className="text-sm text-rose-600 mb-2">
+            {saveError}
+          </p>
+        )}
         {shareStatus === "error" && (
           <p role="alert" className="text-sm text-rose-600 mb-2">
             Could not update sharing. Please try again.
@@ -474,7 +478,7 @@ export default function BoxCalculator({
         )}
         {copyState === "failed" && shareUrl && (
           <div className="mb-2">
-            <label htmlFor="box-share-url" className="block text-sm text-gray-600 mb-1">
+            <label htmlFor="box-share-url" className="block text-sm text-slate-600 mb-1">
               Copying failed. Copy the link manually:
             </label>
             <input
@@ -482,17 +486,17 @@ export default function BoxCalculator({
               readOnly
               value={shareUrl}
               onFocus={(e) => e.currentTarget.select()}
-              className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-gray-50 text-gray-900 text-sm"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 text-sm"
             />
           </div>
         )}
         {sharedLinkMissing && (
-          <p role="status" className="text-sm text-gray-600 mb-2">
+          <p role="status" className="text-sm text-slate-600 mb-2">
             This shared recipe link is invalid or is no longer shared.
           </p>
         )}
         {user && recipesLoading && (
-          <p className="text-sm text-gray-500 mb-2">Loading saved recipes...</p>
+          <p className="text-sm text-slate-500 mb-2">Loading saved recipes…</p>
         )}
         {user && recipesError && (
           <p role="alert" className="text-sm text-rose-600 mb-2">
@@ -503,7 +507,7 @@ export default function BoxCalculator({
           </p>
         )}
         {user && savedRecipes.length >= BOX_RECIPES_LIST_LIMIT && (
-          <p role="status" className="text-sm text-gray-500 mb-2">
+          <p role="status" className="text-sm text-slate-500 mb-2">
             Showing your {BOX_RECIPES_LIST_LIMIT} most recently updated recipes.
           </p>
         )}
@@ -513,7 +517,7 @@ export default function BoxCalculator({
           <div>
             <button
               onClick={() => setShowSavedRecipes(!showSavedRecipes)}
-              className="text-sm text-blue-600 hover:underline mb-2"
+              className="text-sm text-[var(--pf-pokeblue)] hover:underline mb-2"
             >
               {showSavedRecipes ? "Hide" : "Show"} saved recipes ({savedRecipes.length})
             </button>
@@ -524,16 +528,16 @@ export default function BoxCalculator({
                     key={r.id}
                     className={`flex items-center justify-between p-3 rounded-lg border transition-colors cursor-pointer ${
                       currentRecipeId === r.id
-                        ? "border-blue-400 bg-blue-50"
-                        : "border-gray-200 hover:bg-gray-50"
+                        ? "border-[var(--pf-pokeblue)] bg-blue-50"
+                        : "border-slate-200 hover:bg-slate-50"
                     }`}
                     onClick={() => loadRecipeIntoState(r)}
                   >
                     <div>
-                      <span className="text-sm font-medium text-gray-900">
+                      <span className="text-sm font-medium text-slate-900">
                         {r.name}
                       </span>
-                      <span className="text-xs text-gray-600 ml-2">
+                      <span className="text-xs text-slate-600 ml-2">
                         {r.packs.length} pack type{r.packs.length !== 1 ? "s" : ""} &middot; {formatInCurrency(r.retailPrice, r.currency)}
                         {r.shareCode ? " · Shared" : ""}
                       </span>
@@ -543,7 +547,7 @@ export default function BoxCalculator({
                         e.stopPropagation();
                         handleDeleteRecipe(r.id!);
                       }}
-                      className="text-gray-500 hover:text-red-500 p-1.5 rounded"
+                      className="text-slate-500 hover:text-[var(--pf-loss)] p-1.5 rounded"
                       title="Delete recipe"
                       aria-label={`Delete recipe ${r.name}`}
                     >
@@ -561,7 +565,7 @@ export default function BoxCalculator({
 
       {/* Add Booster Packs */}
       <div className="bg-white rounded-xl shadow-sm p-5">
-        <h2 className="text-base font-semibold text-gray-900 mb-4">
+        <h2 className="text-base font-semibold text-slate-900 mb-4">
           Booster Packs
         </h2>
 
@@ -574,9 +578,9 @@ export default function BoxCalculator({
             id={`${fieldId}-set`}
             value={selectedSetId}
             onChange={(e) => setSelectedSetId(e.target.value ? Number(e.target.value) : "")}
-            className="flex-1 px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+            className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none"
           >
-            <option value="">Select a set...</option>
+            <option value="">Select a set…</option>
             {sets.map((s) => {
               const price = getPackPrice(s.id);
               return (
@@ -589,7 +593,7 @@ export default function BoxCalculator({
           </select>
 
           <div className="flex items-center gap-2">
-            <label htmlFor={`${fieldId}-qty`} className="text-sm text-gray-600 whitespace-nowrap">Qty:</label>
+            <label htmlFor={`${fieldId}-qty`} className="text-sm text-slate-600 whitespace-nowrap">Qty:</label>
             <input
               id={`${fieldId}-qty`}
               type="number"
@@ -597,12 +601,12 @@ export default function BoxCalculator({
               max={99}
               value={packQuantity}
               onChange={(e) => setPackQuantity(Math.max(1, parseInt(e.target.value) || 1))}
-              className="w-20 px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+              className="w-20 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none"
             />
             <button
               onClick={handleAddPack}
               disabled={selectedSetId === ""}
-              className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-400 text-white rounded-lg transition-colors whitespace-nowrap"
+              className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-lg transition-colors whitespace-nowrap"
             >
               Add Packs
             </button>
@@ -611,7 +615,7 @@ export default function BoxCalculator({
 
         {/* Pack list */}
         {packs.length === 0 ? (
-          <p className="text-sm text-gray-500 italic py-4 text-center">
+          <p className="text-sm text-slate-500 italic py-4 text-center">
             Add booster packs from the dropdown above to build your recipe.
           </p>
         ) : (
@@ -626,14 +630,14 @@ export default function BoxCalculator({
               return (
                 <div
                   key={pack.id}
-                  className="flex items-center justify-between p-3 rounded-lg bg-gray-50 border border-gray-200"
+                  className="flex items-center justify-between p-3 rounded-lg bg-slate-50 border border-slate-200"
                 >
                   <div className="flex-1 min-w-0">
-                    <span className="text-sm font-medium text-gray-900">
+                    <span className="text-sm font-medium text-slate-900">
                       {pack.setName}
                     </span>
                     {packPrice ? (
-                      <span className="text-xs text-gray-500 ml-2">
+                      <span className="text-xs text-slate-500 ml-2">
                         {formatPrice(packPrice)}/pack
                       </span>
                     ) : (
@@ -646,27 +650,27 @@ export default function BoxCalculator({
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity - 1)}
                         aria-label={`Decrease ${pack.setName} quantity`}
                         disabled={pack.quantity <= 1}
-                        className="w-7 h-7 flex items-center justify-center rounded bg-gray-200 hover:bg-gray-300 disabled:opacity-40 text-sm font-bold text-gray-700 transition-colors"
+                        className="w-7 h-7 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-40 text-sm font-bold text-slate-700 transition-colors"
                       >
                         -
                       </button>
-                      <span className="w-8 text-center text-sm font-medium text-gray-900">
+                      <span className="w-8 text-center text-sm font-medium text-slate-900">
                         {pack.quantity}
                       </span>
                       <button
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity + 1)}
                         aria-label={`Increase ${pack.setName} quantity`}
-                        className="w-7 h-7 flex items-center justify-center rounded bg-gray-200 hover:bg-gray-300 text-sm font-bold text-gray-700 transition-colors"
+                        className="w-7 h-7 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 text-sm font-bold text-slate-700 transition-colors"
                       >
                         +
                       </button>
                     </div>
-                    <span className="text-sm font-semibold text-gray-900 w-20 text-right">
+                    <span className="text-sm font-semibold text-slate-900 w-20 text-right">
                       {formatPrice(totalValue)}
                     </span>
                     <button
                       onClick={() => handleRemovePack(pack.id)}
-                      className="text-gray-500 hover:text-red-500 p-1.5 rounded transition-colors"
+                      className="text-slate-500 hover:text-[var(--pf-loss)] p-1.5 rounded transition-colors"
                       title="Remove"
                       aria-label={`Remove ${pack.setName}`}
                     >
@@ -685,14 +689,14 @@ export default function BoxCalculator({
       {/* Promo Value + Retail Price */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl shadow-sm p-5">
-          <label htmlFor={`${fieldId}-promo`} className="block text-sm font-medium text-gray-700 mb-2">
+          <label htmlFor={`${fieldId}-promo`} className="block text-sm font-medium text-slate-700 mb-2">
             Promo / Extras Value ({selectedCurrency})
           </label>
-          <p id={`${fieldId}-promo-hint`} className="text-xs text-gray-500 mb-3">
+          <p id={`${fieldId}-promo-hint`} className="text-xs text-slate-500 mb-3">
             Estimated value of promos, coins, stickers, etc.
           </p>
           <div className="relative">
-            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">{currencySymbol}</span>
+            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-sm">{currencySymbol}</span>
             <input
               id={`${fieldId}-promo`}
               aria-describedby={`${fieldId}-promo-hint`}
@@ -702,20 +706,20 @@ export default function BoxCalculator({
               value={promoValue || ""}
               onChange={(e) => setPromoValue(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className="w-full pl-7 pr-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+              className="w-full pl-7 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none"
             />
           </div>
         </div>
 
         <div className="bg-white rounded-xl shadow-sm p-5">
-          <label htmlFor={`${fieldId}-retail`} className="block text-sm font-medium text-gray-700 mb-2">
+          <label htmlFor={`${fieldId}-retail`} className="block text-sm font-medium text-slate-700 mb-2">
             Retail / Sticker Price ({selectedCurrency})
           </label>
-          <p id={`${fieldId}-retail-hint`} className="text-xs text-gray-500 mb-3">
+          <p id={`${fieldId}-retail-hint`} className="text-xs text-slate-500 mb-3">
             The price you&apos;d pay for this collection box.
           </p>
           <div className="relative">
-            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">{currencySymbol}</span>
+            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-sm">{currencySymbol}</span>
             <input
               id={`${fieldId}-retail`}
               aria-describedby={`${fieldId}-retail-hint`}
@@ -725,7 +729,7 @@ export default function BoxCalculator({
               value={retailPrice || ""}
               onChange={(e) => setRetailPrice(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className="w-full pl-7 pr-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+              className="w-full pl-7 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none"
             />
           </div>
         </div>
@@ -796,102 +800,102 @@ export default function BoxCalculator({
           <div className="p-5">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
               <div>
-                <span className="block text-xs text-gray-500 uppercase tracking-wide mb-1">
+                <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Pack Value
                 </span>
-                <span className="text-lg font-bold text-gray-900">
+                <span className="text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.totalPackValue)}
                 </span>
               </div>
               <div>
-                <span className="block text-xs text-gray-500 uppercase tracking-wide mb-1">
+                <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Promo Value
                 </span>
-                <span className="text-lg font-bold text-gray-900">
+                <span className="text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.promoValue)}
                 </span>
               </div>
               <div>
-                <span className="block text-xs text-gray-500 uppercase tracking-wide mb-1">
+                <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   NAV
                 </span>
-                <span className="text-lg font-bold text-blue-600">
+                <span className="text-lg font-bold text-[var(--pf-pokeblue)]">
                   {fmtPrice(navResult.nav)}
                 </span>
               </div>
               <div>
-                <span className="block text-xs text-gray-500 uppercase tracking-wide mb-1">
+                <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Retail Price
                 </span>
-                <span className="text-lg font-bold text-gray-900">
+                <span className="text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.retailPrice)}
                 </span>
               </div>
             </div>
 
             {/* Pack breakdown table */}
-            <h3 className="text-sm font-semibold text-gray-700 mb-3">
+            <h3 className="text-sm font-semibold text-slate-700 mb-3">
               Pack-by-Pack Breakdown
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs text-gray-500 uppercase tracking-wide">
+                  <tr className="text-left text-xs text-slate-500 uppercase tracking-wide">
                     <th className="pb-2 pr-4">Set</th>
                     <th className="pb-2 pr-4 text-right">Per Pack</th>
                     <th className="pb-2 pr-4 text-right">Qty</th>
                     <th className="pb-2 text-right">Value</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-100">
+                <tbody className="divide-y divide-slate-100">
                   {navResult.packBreakdown.map((row, i) => (
                     <tr key={i}>
-                      <td className="py-2 pr-4 font-medium text-gray-900">
+                      <td className="py-2 pr-4 font-medium text-slate-900">
                         {row.setName}
                       </td>
-                      <td className="py-2 pr-4 text-right text-gray-600">
+                      <td className="py-2 pr-4 text-right text-slate-600">
                         {row.perPackPrice > 0 ? fmtPrice(row.perPackPrice) : "—"}
                       </td>
-                      <td className="py-2 pr-4 text-right text-gray-600">
+                      <td className="py-2 pr-4 text-right text-slate-600">
                         {row.quantity}
                       </td>
-                      <td className="py-2 text-right font-semibold text-gray-900">
+                      <td className="py-2 text-right font-semibold text-slate-900">
                         {fmtPrice(row.totalValue)}
                       </td>
                     </tr>
                   ))}
                   {navResult.promoValue > 0 && (
                     <tr>
-                      <td className="py-2 pr-4 font-medium text-gray-900">
+                      <td className="py-2 pr-4 font-medium text-slate-900">
                         Promos / Extras
                       </td>
-                      <td className="py-2 pr-4 text-right text-gray-600">—</td>
-                      <td className="py-2 pr-4 text-right text-gray-600">—</td>
-                      <td className="py-2 text-right font-semibold text-gray-900">
+                      <td className="py-2 pr-4 text-right text-slate-600">—</td>
+                      <td className="py-2 pr-4 text-right text-slate-600">—</td>
+                      <td className="py-2 text-right font-semibold text-slate-900">
                         {fmtPrice(navResult.promoValue)}
                       </td>
                     </tr>
                   )}
                 </tbody>
                 <tfoot>
-                  <tr className="border-t-2 border-gray-200">
-                    <td className="pt-3 pr-4 font-semibold text-gray-900" colSpan={3}>
+                  <tr className="border-t-2 border-slate-200">
+                    <td className="pt-3 pr-4 font-semibold text-slate-900" colSpan={3}>
                       Total NAV
                     </td>
-                    <td className="pt-3 text-right font-bold text-blue-600 text-base">
+                    <td className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-base">
                       {fmtPrice(navResult.nav)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="pt-1 pr-4 font-semibold text-gray-900" colSpan={3}>
+                    <td className="pt-1 pr-4 font-semibold text-slate-900" colSpan={3}>
                       Retail Price
                     </td>
-                    <td className="pt-1 text-right font-bold text-gray-900 text-base">
+                    <td className="pt-1 text-right font-bold text-slate-900 text-base">
                       {fmtPrice(navResult.retailPrice)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="pt-1 pr-4 font-semibold text-gray-900" colSpan={3}>
+                    <td className="pt-1 pr-4 font-semibold text-slate-900" colSpan={3}>
                       {navResult.premiumDiscount > 0 ? "Premium" : "Discount"}
                     </td>
                     <td
@@ -915,21 +919,36 @@ export default function BoxCalculator({
 
       {/* How it works */}
       {packs.length === 0 && (
-        <div className="bg-gray-50 rounded-xl p-5 border border-gray-200">
-          <h3 className="text-sm font-semibold text-gray-700 mb-3">
+        <div className="bg-slate-50 rounded-xl p-5 border border-slate-200">
+          <h3 className="text-sm font-semibold text-slate-700 mb-3">
             How it works
           </h3>
-          <ol className="text-sm text-gray-600 space-y-2 list-decimal list-inside">
+          <ol className="text-sm text-slate-600 space-y-2 list-decimal list-inside">
             <li>Add the booster packs included in the collection box (pick a set, enter quantity)</li>
             <li>Enter the estimated promo/extras value (coins, promo cards, etc.)</li>
             <li>Enter the retail price of the box</li>
             <li>
-              The calculator uses today&apos;s live booster pack market prices per set,
+              The calculator uses the latest daily booster pack market prices per set,
               then sums everything to compute the NAV
             </li>
             <li>Save and share your recipes to revisit them later</li>
           </ol>
         </div>
+      )}
+
+      {confirmStopSharing && (
+        <ConfirmDialog
+          title="Stop sharing this recipe?"
+          confirmLabel="Stop sharing"
+          tone="danger"
+          onConfirm={() => {
+            setConfirmStopSharing(false);
+            void handleSetSharing(false);
+          }}
+          onDismiss={() => setConfirmStopSharing(false)}
+        >
+          <p>Anyone with the current link will no longer be able to open this recipe.</p>
+        </ConfirmDialog>
       )}
     </div>
   );

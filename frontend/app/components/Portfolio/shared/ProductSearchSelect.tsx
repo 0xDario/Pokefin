@@ -36,7 +36,7 @@ function getProductDisplayName(product: ProductSearchResult) {
 export default function ProductSearchSelect({
   onSelect,
   selectedProduct,
-  placeholder = "Search for a product...",
+  placeholder = "Search for a product…",
   inputId,
   labelId,
   inputRef,
@@ -144,7 +144,7 @@ export default function ProductSearchSelect({
     !isOpen || searchQuery.length < 2
       ? ""
       : loading
-        ? "Searching..."
+        ? "Searching…"
         : displayProducts.length === 0
           ? "No products found"
           : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. Use the up and down arrow keys to choose one.`;
@@ -207,7 +207,7 @@ export default function ProductSearchSelect({
             <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-72 overflow-y-auto">
               {loading ? (
                 <div className="p-4 text-center text-slate-500">
-                  <div aria-hidden="true" className="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full mx-auto"></div>
+                  <div aria-hidden="true" className="animate-spin h-5 w-5 border-2 border-[var(--pf-pokeball)] border-t-transparent rounded-full mx-auto"></div>
                 </div>
               ) : displayProducts.length === 0 ? (
                 <div className="p-4 text-center text-slate-500">

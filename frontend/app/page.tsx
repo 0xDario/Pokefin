@@ -322,7 +322,7 @@ export default async function Home() {
         </div>
       </section>
 
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }
