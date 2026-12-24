@@ -47,7 +47,8 @@ for (const visitor of VISITORS) {
     await visible(page.getByText("Release: May 30, 2025").first());
     await visible(page.getByText("Updated: Sep 25, 2026, 12:12 AM EDT").first());
     const refreshed = page.locator("time");
-    assert.equal(await refreshed.innerText(), "Sep 25, 12:12 AM EDT");
+    assert.equal(await refreshed.innerText(), "Sep 25");
+    await visible(page.getByText("12:12 AM EDT", { exact: true }));
     assert.equal(await refreshed.getAttribute("datetime"), "2026-09-25T04:12:00.123Z");
     await visible(page.getByText("$1,649.99").first());
     assert.deepEqual(hydrationErrors(), []);
@@ -71,7 +72,52 @@ test("the catalog groups thousands and explains a withheld price", async () => {
   await page.goto("/prices");
   // 1649.99 x 1.38; the catalog opens in CAD.
   await visible(page.getByText("C$2,276.99").first());
-  await visible(page.getByText("No current price, last recorded Jan 2, 2026"));
+  // 04:00 UTC on January 2 is 11 PM on January 1 in Toronto.
+  await visible(page.getByText("No current price, last recorded Jan 1, 2026"));
+});
+
+test("catalog cards keep their text inside at every width", async () => {
+  const page = await app.newPage();
+  for (const width of [320, 390, 640, 768, 1024, 1280, 1440, 1536, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/prices");
+    await visible(page.getByText("C$2,276.99").first());
+    const { page: overflow, cards } = await page.evaluate(() => {
+      const root = document.documentElement;
+      const cards = [];
+      for (const link of document.querySelectorAll('main a[href^="/product/"]:has(h3)')) {
+        const card = link.closest("div.ring-1");
+        const right = card.getBoundingClientRect().right;
+        for (const el of card.querySelectorAll("p, span, h3")) {
+          const past = el.getBoundingClientRect().right - right;
+          if (past > 0.5) cards.push(`${el.textContent} by ${Math.round(past)}px`);
+        }
+      }
+      return { page: root.scrollWidth - root.clientWidth, cards };
+    });
+    assert.deepEqual({ width, overflow, cards }, { width, overflow: 0, cards: [] });
+  }
+});
+
+test("the portfolio chart shows whole labels for a six-figure CAD value", async () => {
+  const user = await app.createUser();
+  app.stack.sql(
+    `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
+     select id, 1, 88, 500, current_date - 30 from public.portfolios where user_id = '${user.id}'`
+  );
+  const page = await app.newPage();
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await page.goto("/portfolio");
+  await page.getByRole("button", { name: /CAD/ }).first().click();
+  const labels = page.locator("svg text").filter({ hasText: /^C\$\d{3}\.\dk$/ });
+  await visible(labels.first());
+  const cutOff = await labels.evaluateAll((els) =>
+    els
+      .filter((el) => el.getBoundingClientRect().left < el.closest("svg").getBoundingClientRect().left)
+      .map((el) => el.textContent)
+  );
+  assert.deepEqual(cutOff, []);
 });
 
 test("the comparison table labels CAD and USD amounts", async () => {

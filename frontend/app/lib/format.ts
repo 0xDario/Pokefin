@@ -9,8 +9,9 @@
  *
  * - Date-only values (YYYY-MM-DD keys such as sets.release_date) are formatted
  *   by string split and a fixed month table. No Date, no Intl, no zone.
- * - Instants (recorded_at, last_updated) are shown in DISPLAY_TIME_ZONE with
- *   its abbreviation, assembled from formatToParts so ICU punctuation changes
+ * - Instants (recorded_at, last_updated) are shown in DISPLAY_TIME_ZONE, the
+ *   day as well as the time (formatRecordedDate, not formatDateOnly), with its
+ *   abbreviation next to a time, assembled from formatToParts so ICU punctuation changes
  *   between Node and browser versions cannot leak into the text.
  * - Money uses the site's symbols ($ for USD, C$ for CAD) and en-US digit
  *   grouping.
@@ -135,6 +136,29 @@ export interface FormatTimestampOptions {
   fallback?: string;
 }
 
+/** An instant's wall-clock pieces in DISPLAY_TIME_ZONE, or null if unparseable. */
+function displayParts(
+  value: string | Date | null | undefined
+): { monthDay: string; year: string; time: string } | null {
+  if (value === null || value === undefined || value === "") return null;
+  const date = typeof value === "string" ? parseRecordedAt(value) : value;
+  if (Number.isNaN(date.getTime())) return null;
+
+  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  for (const part of TIMESTAMP_PARTS.formatToParts(date)) {
+    parts[part.type] = part.value;
+  }
+  // % 24 guards engines that report midnight as "24" despite h23.
+  const hour24 = Number(parts.hour) % 24;
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  const period = hour24 < 12 ? "AM" : "PM";
+  return {
+    monthDay: `${MONTHS_SHORT[Number(parts.month) - 1]} ${Number(parts.day)}`,
+    year: String(parts.year),
+    time: `${hour12}:${parts.minute} ${period} ${parts.timeZoneName}`,
+  };
+}
+
 /**
  * An instant in DISPLAY_TIME_ZONE with its abbreviation:
  * "Sep 25, 2026, 12:12 AM EDT". Strings go through parseRecordedAt.
@@ -143,23 +167,36 @@ export function formatTimestamp(
   value: string | Date | null | undefined,
   { withYear = true, fallback = "Unknown" }: FormatTimestampOptions = {}
 ): string {
-  if (value === null || value === undefined || value === "") return fallback;
-  const date = typeof value === "string" ? parseRecordedAt(value) : value;
-  if (Number.isNaN(date.getTime())) return fallback;
+  const parts = displayParts(value);
+  if (!parts) return fallback;
+  const date = withYear ? `${parts.monthDay}, ${parts.year}` : parts.monthDay;
+  return `${date}, ${parts.time}`;
+}
 
-  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
-  for (const part of TIMESTAMP_PARTS.formatToParts(date)) {
-    parts[part.type] = part.value;
+/**
+ * The day part of formatTimestamp: "2026-05-08T00:25:54" -> "May 7, 2026".
+ * For an instant shown without its time. formatDateOnly would print its UTC
+ * day, which is a day ahead of formatTimestamp every evening in Toronto.
+ * A value that is only a date has no time to convert and prints as written.
+ */
+export function formatRecordedDate(
+  value: string | Date | null | undefined,
+  { withYear = true, fallback = "Unknown" }: FormatTimestampOptions = {}
+): string {
+  if (typeof value === "string" && DATE_ONLY_RE.test(value.trim())) {
+    return withYear ? formatDateOnly(value, fallback) : formatMonthDay(value, fallback);
   }
-  const month = Number(parts.month);
-  const day = Number(parts.day);
-  // % 24 guards engines that report midnight as "24" despite h23.
-  const hour24 = Number(parts.hour) % 24;
-  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  const period = hour24 < 12 ? "AM" : "PM";
-  const monthDay = `${MONTHS_SHORT[month - 1]} ${day}`;
-  const datePart = withYear ? `${monthDay}, ${parts.year}` : monthDay;
-  return `${datePart}, ${hour12}:${parts.minute} ${period} ${parts.timeZoneName}`;
+  const parts = displayParts(value);
+  if (!parts) return fallback;
+  return withYear ? `${parts.monthDay}, ${parts.year}` : parts.monthDay;
+}
+
+/** The time part of formatTimestamp: "12:12 AM EDT". */
+export function formatRecordedTime(
+  value: string | Date | null | undefined,
+  fallback = ""
+): string {
+  return displayParts(value)?.time ?? fallback;
 }
 
 const MONEY_FORMATTERS = {

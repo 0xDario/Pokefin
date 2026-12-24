@@ -203,7 +203,9 @@ async function fetchProductsFallback(): Promise<Product[]> {
     return {
       ...product,
       usd_price: guarded.usdPrice,
-      price_recorded_at: guarded.priceRecordedAt,
+      // This read only covers the tolerance window, so a product missing from
+      // it has an unknown last price date (undefined), not "never" (null).
+      price_recorded_at: guarded.priceRecordedAt ?? undefined,
     };
   });
 }

@@ -10,7 +10,7 @@ import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
-import { formatDateOnly, formatTimestamp } from "../../../lib/format";
+import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 
 interface ProductCardProps {
@@ -55,14 +55,18 @@ function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
 }
 
 // A withheld price renders as a bare "--", which reads as a rendering fault.
-// Say why and when it was last priced, as /product/[id] does.
+// Say why and when it was last priced, as /product/[id] does. An undefined date
+// means the lookup could not tell, so the note then claims nothing about it.
 function StalePriceNote({ product }: { product: Product }) {
   if (hasCurrentPrice(product)) return null;
+  const recordedAt = product.price_recorded_at;
   return (
     <p className="mt-1 text-[11px] text-slate-500">
-      {product.price_recorded_at
-        ? `No current price, last recorded ${formatDateOnly(product.price_recorded_at)}`
-        : "No current price yet"}
+      {recordedAt
+        ? `No current price, last recorded ${formatRecordedDate(recordedAt)}`
+        : recordedAt === null
+        ? "No current price yet"
+        : "No current price"}
     </p>
   );
 }
@@ -258,9 +262,12 @@ const ProductCard = memo(function ProductCard({
           />
         </Link>
 
-        <div className="flex-1 p-3 md:p-4">
-          <div className="flex flex-col sm:flex-row sm:justify-between gap-2">
-            <div className="flex-1">
+        {/* The price goes beside the name only when this column has room for
+            both. That depends on the column, not the screen: three cards at
+            1440px are each narrower than one card at 700px. */}
+        <div className="@container min-w-0 flex-1 p-3 md:p-4">
+          <div className="flex flex-col @sm:flex-row @sm:justify-between gap-2">
+            <div className="min-w-0 flex-1">
               {showSetAsPrimary ? (
                 <>
                   <Link
@@ -292,8 +299,8 @@ const ProductCard = memo(function ProductCard({
               )}
             </div>
 
-            <div className="text-left sm:text-right sm:ml-2">
-              <div className="flex items-center gap-3 sm:justify-end">
+            <div className="text-left @sm:text-right @sm:ml-2">
+              <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
                 <MiniSparkline
                   history={history}
                   currency={selectedCurrency}
@@ -318,7 +325,7 @@ const ProductCard = memo(function ProductCard({
               />
 
               {unitsSold30d !== null && (
-                <div className="mt-1 flex sm:justify-end">
+                <div className="mt-1 flex @sm:justify-end">
                   <VolumeChip unitsSold30d={unitsSold30d} />
                 </div>
               )}

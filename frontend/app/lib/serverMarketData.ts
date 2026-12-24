@@ -168,6 +168,42 @@ async function fetchNewestPricedAt(
 }
 
 /**
+ * product_id -> when the product was last priced, however long ago (null for
+ * a product with no price row at all). For products with no row inside the
+ * staleness tolerance: the paged history cannot date them, because the page
+ * cap cuts off its newest rows and the last one left is months too old.
+ *
+ * One request that reads one row per product. On an error it returns an empty
+ * map: a missing product means "unknown", which is not the same as "never".
+ */
+async function fetchLastPricedAt(
+  supabase: MarketDataSupabaseClient,
+  productIds: number[]
+): Promise<Map<number, string | null>> {
+  if (productIds.length === 0) return new Map();
+  const { data, error } = await supabase
+    .from("products")
+    .select("id, product_price_history ( recorded_at )")
+    .in("id", productIds)
+    .order("recorded_at", {
+      referencedTable: "product_price_history",
+      ascending: false,
+    })
+    .limit(1, { referencedTable: "product_price_history" });
+
+  if (error) {
+    logSupabaseError("server_last_priced_at_failed", error);
+    return new Map();
+  }
+  return new Map(
+    (data || []).map((row) => [
+      row.id as number,
+      (row.product_price_history[0]?.recorded_at as string | undefined) ?? null,
+    ])
+  );
+}
+
+/**
  * fetchNewestPricedAt for callers outside this module (the portfolio route
  * handlers), scoped to a few product ids. Reference data, so it uses the same
  * anonymous client as the rest of this file. Fails closed: on any error it
@@ -684,8 +720,7 @@ async function fetchProductDetail(
   // History is fetched 367 days back, so a product last priced before that
   // window has an empty history and is correctly treated as unpriced.
   const newestRecordedAt = getLatestPriceRecordedAt(history);
-  const priceRecordedAt =
-    newestRecordedAt ?? summary.price_recorded_at ?? null;
+  const priceRecordedAt = newestRecordedAt ?? summary.price_recorded_at;
 
   // Deliberately NOT compared against the newest history row's VALUE here,
   // though the SQL and the fallbacks both do that. The two numbers come from
@@ -806,6 +841,10 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
   ]);
 
   const historyByProduct = groupHistoryRowsByProduct(allRows);
+  const lastPricedAt = await fetchLastPricedAt(
+    supabase,
+    productIds.filter((id) => !newestPricedAt.has(id))
+  );
 
   return products.map((product) => {
     // The products table has no freshness column, so this path derives it from
@@ -814,8 +853,9 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
     // short of today, so every product would look months stale and the whole
     // catalog would render "--".
     const guarded = guardedPrice(product.usd_price, newestPricedAt.get(product.id));
+    // Undefined when the lookup failed: the date is unknown, not absent.
     const priceRecordedAt =
-      guarded.priceRecordedAt ?? getLatestPriceRecordedAt(historyByProduct[product.id]);
+      guarded.priceRecordedAt ?? lastPricedAt.get(product.id);
     const history = historyByProduct[product.id];
     return {
       ...product,

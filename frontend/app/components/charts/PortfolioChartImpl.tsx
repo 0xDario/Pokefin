@@ -211,7 +211,7 @@ export default function PortfolioChartImpl({
             tickFormatter={(value) =>
               `${currencySymbol}${value >= 1000 ? `${(value / 1000).toFixed(1)}k` : value.toFixed(0)}`
             }
-            width={55}
+            width={68}
           />
 
           <Tooltip
