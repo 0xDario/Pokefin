@@ -48,6 +48,12 @@ function getAccentClass(oneMonthReturn: number | null | undefined): string {
   return "border-l-4 border-l-transparent";
 }
 
+// The picture fills its corner of the card, and the card cuts off whatever is
+// drawn outside it, like the browser's own focus ring. An outline inside the
+// link would be hidden under the picture, so the ring is a frame on top of it.
+const PICTURE_FOCUS_RING =
+  "relative focus-visible:outline-hidden focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:border-2 focus-visible:after:border-[var(--pf-pokeblue)]";
+
 // Quiet slate chip showing trailing 30-day sales volume. Hidden entirely
 // when volume metrics for the product are missing or null.
 function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
@@ -200,7 +206,7 @@ const ProductCard = memo(function ProductCard({
         ref={cardRef}
         className={`pf-card-flat bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
       >
-        <Link href={`/product/${product.id}`} className="block">
+        <Link href={`/product/${product.id}`} className={`block ${PICTURE_FOCUS_RING}`}>
           <ProductImage
             imageUrl={product.image_url}
             productName={`${setName} ${productType}`}
@@ -234,7 +240,7 @@ const ProductCard = memo(function ProductCard({
             </p>
           </div>
 
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between gap-2 mb-1">
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               {formatPrice(product.usd_price)}
             </p>
@@ -300,7 +306,7 @@ const ProductCard = memo(function ProductCard({
       className={`pf-card-grouped ${showSetAsPrimary ? "pf-card-by-type" : ""} bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
     >
       <div className="flex flex-col sm:flex-row">
-        <Link href={`/product/${product.id}`} className="block flex-shrink-0">
+        <Link href={`/product/${product.id}`} className={`block flex-shrink-0 ${PICTURE_FOCUS_RING}`}>
           <ProductImage
             imageUrl={product.image_url}
             productName={`${setName} ${productType}`}
