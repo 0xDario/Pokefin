@@ -421,6 +421,8 @@ export async function startStack({
       /** Run SQL as the database owner; returns unaligned text. */
       sql: psql,
       databaseUrl: url("postgres"),
+      /** Run one file of migrations/ again. */
+      runMigration: (file) => psqlFile(path.join(repoDir, "migrations", file)),
       /** The newest email sent to this address, once it has arrived. */
       async mailTo(address) {
         const find = () => mailbox.messages.findLast((m) => m.to.includes(address.toLowerCase()));
