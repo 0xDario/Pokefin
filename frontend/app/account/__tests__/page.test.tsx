@@ -239,22 +239,35 @@ describe("export and deletion (WP15)", () => {
   });
 
   const lost = () => Promise.reject(new TypeError("Failed to fetch"));
-  const deleted = { ok: true, status: 200, json: async () => ({ success: true }) };
+  const answers = (body: object) => ({ ok: true, status: 200, json: async () => body });
+  const sent = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${url}`);
 
-  it("asks the server again when only the answer was lost", async () => {
-    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(deleted);
+  it("asks whether the account is gone when only the answer was lost", async () => {
+    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(answers({ deleted: true }));
     await confirmDeletion();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/account/delete", expect.objectContaining({ method: "DELETE" }));
     expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual(["DELETE /api/account/delete", "GET /api/account/deletion"]);
   });
 
-  it("finds out later when the connection stayed away", async () => {
-    fetchMock.mockImplementationOnce(lost).mockImplementationOnce(lost);
+  // Another tab can sign in to another account at that very moment.
+  it("never repeats a deletion by itself, and asks about the same account", async () => {
+    fetchMock.mockImplementationOnce(() => {
+      mockAuth.accountHeaders = () => ({ "x-pokefin-account": "u2" });
+      return lost();
+    });
+    fetchMock.mockResolvedValueOnce(answers({ deleted: null }));
     const dialog = await confirmDeletion();
+    expect(sent()).toEqual(["DELETE /api/account/delete", "GET /api/account/deletion"]);
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ "x-pokefin-account": "u1" });
     expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't reach Pokéfin");
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
-    fetchMock.mockResolvedValueOnce(deleted);
+  });
+
+  it("finds out on the second try when the connection stayed away", async () => {
+    fetchMock.mockImplementationOnce(lost).mockImplementationOnce(lost);
+    const dialog = await confirmDeletion();
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(answers({ success: true }));
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
     });
@@ -264,8 +277,12 @@ describe("export and deletion (WP15)", () => {
   // The session can end before the deletion runs. Saying "deleted" then would
   // leave someone's data in place while they believe that it is gone.
   it("never says the account is gone just because the session is", async () => {
-    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(failure(401, "Unauthorized"));
+    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(answers({ deleted: null }));
     const dialog = await confirmDeletion();
+    fetchMock.mockResolvedValueOnce(failure(401, "Unauthorized"));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    });
     expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't confirm that your account was deleted");
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
   });

@@ -26,6 +26,16 @@ const DELETE_FAILED_MESSAGE = "We couldn't delete your account. Please try again
 const DELETE_UNCONFIRMED_MESSAGE =
   "We couldn't confirm that your account was deleted. Try to sign in: if your account still exists, delete it again.";
 
+/** After a deletion without an answer. Only asks, and only believes proof. */
+async function isDeleted(headers: Record<string, string>): Promise<boolean> {
+  try {
+    const res = await fetch("/api/account/deletion", { headers, cache: "no-store" });
+    return res.ok && (await res.json()).deleted === true;
+  } catch {
+    return false;
+  }
+}
+
 export default function AccountPage() {
   const { user, loading, sessionStatus, refreshSession } = useAuth();
   useSessionGate("/account");
@@ -201,32 +211,27 @@ function AccountSettings({ user }: { user: User }) {
     }
   };
 
-  const requestDeletion = () =>
-    fetch("/api/account/delete", {
-      method: "DELETE",
-      headers: { "x-pokefin-request": "1", ...accountHeaders() },
-    });
-
   const handleDeleteAccount = async () => {
     setDeleteLoading(true);
     setDeleteError(null);
+    // The account this dialog was opened for, whatever another tab does now.
+    const headers = { "x-pokefin-request": "1", ...accountHeaders() };
     let response: Response;
     try {
-      response = await requestDeletion().catch((err) => {
-        logCaughtError("account_delete_failed", err);
-        deleteAnswerLost.current = true;
-        // Ask again rather than guess. The route answers success if the account
-        // is already gone, and deletes it if the first request never arrived.
-        return requestDeletion();
-      });
+      response = await fetch("/api/account/delete", { method: "DELETE", headers });
     } catch (err) {
       logCaughtError("account_delete_failed", err);
+      if (await isDeleted(headers)) {
+        accountDeleted();
+        return;
+      }
+      deleteAnswerLost.current = true;
       setDeleteError(NETWORK_ERROR_MESSAGE);
       setDeleteLoading(false);
       return;
     }
     if (!response.ok) {
-      // No session proves nothing: it may have expired before the deletion.
+      // No session proves nothing: it may have ended before the deletion ran.
       const unconfirmed = response.status === 401 && deleteAnswerLost.current;
       setDeleteError(
         unconfirmed ? DELETE_UNCONFIRMED_MESSAGE : refusalMessage(response.status, DELETE_FAILED_MESSAGE)

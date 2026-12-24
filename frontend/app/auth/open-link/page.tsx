@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { EMAIL_LINK_COOKIE } from "../../lib/authCookies";
-import { decodeEmailLink } from "../../lib/authLinks";
+import { emailLinkCookie } from "../../lib/authCookies";
+import { decodeEmailLink, isEmailLinkId } from "../../lib/authLinks";
 import { NO_INDEX } from "../../lib/site";
 import { FormCard, FormError, ResultCard, actionClass, linkClass } from "../authUi";
 import OpenLinkForm from "./OpenLinkForm";
@@ -30,10 +30,13 @@ const WORDS = {
 export default async function OpenLinkPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string | string[] }>;
+  searchParams: Promise<{ link?: string | string[]; error?: string | string[] }>;
 }) {
-  const link = decodeEmailLink((await cookies()).get(EMAIL_LINK_COOKIE)?.value);
-  if (!link) {
+  const { link: id, error } = await searchParams;
+  const link = isEmailLinkId(id)
+    ? decodeEmailLink((await cookies()).get(emailLinkCookie(id))?.value)
+    : null;
+  if (!isEmailLinkId(id) || !link) {
     return (
       <ResultCard icon="problem" title="Open the link again">
         <p>
@@ -51,7 +54,7 @@ export default async function OpenLinkPage({
     );
   }
   const { title, intro, button } = WORDS[link.type];
-  const unavailable = (await searchParams).error === "unavailable";
+  const unavailable = error === "unavailable";
   return (
     <FormCard title={title} intro={intro}>
       <FormError
@@ -61,7 +64,7 @@ export default async function OpenLinkPage({
             : null
         }
       />
-      <OpenLinkForm label={button} />
+      <OpenLinkForm linkId={id} label={button} />
     </FormCard>
   );
 }

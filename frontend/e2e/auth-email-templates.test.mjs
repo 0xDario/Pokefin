@@ -50,7 +50,7 @@ test("a confirmation link opened on another device signs in there", async () => 
 
   const phone = await app.newPage();
   await phone.goto(mail.links[0]);
-  assert.equal(new URL(phone.url()).search, "", "the token must not stay in the address bar");
+  assert.match(new URL(phone.url()).search, /^\?link=[0-9a-f]{16}$/, "the token must not stay in the address bar");
   await phone.getByRole("button", { name: "Confirm email" }).click();
   await phone.waitForURL("/");
   await visible(inHeader(phone, /whitney/));
@@ -82,6 +82,20 @@ test("a reset link opened on another device changes the password", async () => {
   await phone.goto(link);
   await phone.getByRole("button", { name: "Choose a new password" }).click();
   await visible(phone.getByRole("heading", { name: "Link invalid or expired" }));
+});
+
+test("links opened in two tabs each open their own account", async () => {
+  const [falkner, bugsy] = [await app.createUser("falkner"), await app.createUser("bugsy")];
+  const links = [await requestReset(falkner.email), await requestReset(bugsy.email)];
+  const first = await app.newPage();
+  await first.goto(links[0]);
+  const second = await first.context().newPage();
+  await second.goto(links[1]);
+  for (const [tab, email] of [[first, falkner.email], [second, bugsy.email]]) {
+    await tab.getByRole("button", { name: "Choose a new password" }).click();
+    await visible(tab.getByRole("heading", { name: "Set new password" }));
+    await visible(tab.getByText(email));
+  }
 });
 
 test("a link pressed during an outage still works afterwards", async () => {

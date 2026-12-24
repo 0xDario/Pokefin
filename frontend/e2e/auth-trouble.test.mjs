@@ -167,7 +167,10 @@ for (const headers of ["with its headers", "without its headers"]) {
     const cookies = await page.context().cookies();
     await page.route("**/api/account/delete", async (route) => {
       await route.fetch();
-      if (headers.startsWith("without")) await page.context().addCookies(cookies);
+      if (headers.startsWith("without")) {
+        await page.context().clearCookies();
+        await page.context().addCookies(cookies);
+      }
       await route.abort();
     });
     await page.getByRole("button", { name: "Delete Account" }).click();
@@ -180,6 +183,25 @@ for (const headers of ["with its headers", "without its headers"]) {
     assert.deepEqual(await sessionCookies(page), []);
   });
 }
+
+test("an account that still exists is never reported as deleted", async () => {
+  const { page, user } = await signedInPage("/account");
+  // The session ends, and then the deletion does not reach us.
+  await page.route("**/api/account/delete", async (route) => {
+    await page.context().clearCookies();
+    await route.abort();
+  });
+  await page.getByRole("button", { name: "Delete Account" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Type DELETE to confirm").fill("DELETE");
+  const press = () => dialog.getByRole("button", { name: "Delete account" }).click();
+  await press();
+  await visible(dialog.getByText("We couldn't reach Pokéfin."));
+  await page.unroute("**/api/account/delete");
+  await press();
+  await visible(dialog.getByText("We couldn't confirm that your account was deleted."));
+  assert.equal(app.stack.sql(`select count(*) from auth.users where id = '${user.id}'`), "1");
+});
 
 test("a tab never acts on an account that another tab signed in to", async () => {
   const { page: first, user } = await signedInPage("/account");

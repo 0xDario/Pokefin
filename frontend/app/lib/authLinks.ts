@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   isAuthApiError,
   isAuthPKCECodeVerifierMissingError,
@@ -13,6 +14,19 @@ export const RESET_PASSWORD_PATH = "/auth/reset-password";
 export const EMAIL_LINK_PATH = "/auth/open-link";
 
 export type EmailLinkType = "email" | "recovery";
+
+const LINK_ID_RE = /^[0-9a-f]{16}$/;
+
+/** Tells links apart without revealing the token. */
+export const emailLinkId = (tokenHash: string) =>
+  createHash("sha256").update(tokenHash).digest("hex").slice(0, 16);
+
+export const isEmailLinkId = (value: unknown): value is string =>
+  typeof value === "string" && LINK_ID_RE.test(value);
+
+/** The page with the button for one opened link. */
+export const openLinkPath = (linkId: string, error?: "unavailable") =>
+  `${EMAIL_LINK_PATH}?link=${linkId}${error ? `&error=${error}` : ""}`;
 
 export function linkFailure(error: unknown): LinkFailure {
   if (isAuthPKCECodeVerifierMissingError(error)) return "other_browser";
@@ -34,7 +48,7 @@ export function failedLinkPath(type: EmailLinkType | null, failure: LinkFailure)
   return `/auth/login?error=${LINK_FAILURE_CODE[failure]}`;
 }
 
-/** The value of EMAIL_LINK_COOKIE, or null when the link is not one of ours. */
+/** The value of a link's cookie, or null when the link is not one of ours. */
 export function encodeEmailLink(type: string | null, tokenHash: string | null): string | null {
   // "signup" is Supabase's older name for the confirmation link.
   const kind = type === "recovery" ? "recovery" : type === "email" || type === "signup" ? "email" : null;

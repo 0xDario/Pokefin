@@ -4,9 +4,24 @@ import { hardenCookieOptions } from "./cookieOptions";
 export const RECOVERY_COOKIE = "pf-recovery";
 export const RECOVERY_MAX_AGE_SECONDS = 60 * 60;
 
-/** Holds the unused token of an email link between opening it and pressing the button. */
-export const EMAIL_LINK_COOKIE = "pf-email-link";
+/**
+ * Holds the unused token of an email link between opening it and pressing the
+ * button. One cookie for each link (see emailLinkId), so that links opened in
+ * two tabs never stand in for each other.
+ */
+const EMAIL_LINK_PREFIX = "pf-email-link-";
+export const emailLinkCookie = (linkId: string) => `${EMAIL_LINK_PREFIX}${linkId}`;
+export const isEmailLinkCookie = (name: string) => name.startsWith(EMAIL_LINK_PREFIX);
+/** More opened links than this are forgotten, so that they cannot pile up. */
+export const EMAIL_LINK_LIMIT = 5;
 export const EMAIL_LINK_MAX_AGE_SECONDS = 60 * 60;
+
+/**
+ * A receipt: the id of the account this browser just deleted. The page may
+ * never hear the answer, and without a session nothing else can prove it.
+ */
+export const DELETED_COOKIE = "pf-deleted";
+export const DELETED_MAX_AGE_SECONDS = 10 * 60;
 
 // The session itself, in one cookie or in numbered chunks. Not the
 // "-code-verifier" cookies: email links that are still unopened need those.

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { expireSessionCookies } from "../../../lib/authCookies";
+import { ACCOUNT_HEADER } from "../../../lib/accountHeader";
+import { DELETED_COOKIE, DELETED_MAX_AGE_SECONDS, expireSessionCookies } from "../../../lib/authCookies";
+import { hardenCookieOptions } from "../../../lib/cookieOptions";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
 import { requireRouteUser } from "../../../lib/routeAuth";
@@ -20,7 +22,9 @@ export async function DELETE(request: NextRequest) {
   const supabase = await createRouteSupabaseClient();
   const auth = await requireRouteUser(supabase, request);
   // The first answer got lost on the way and the visitor tried again.
-  if (auth.accountGone) {
+  const receipt = before.find(({ name }) => name === DELETED_COOKIE)?.value;
+  const hasReceipt = Boolean(receipt) && receipt === request.headers.get(ACCOUNT_HEADER);
+  if (auth.accountGone || (hasReceipt && auth.response?.status === 401)) {
     expireSessionCookies(cookieStore, before);
     return NextResponse.json({ success: true });
   }
@@ -37,5 +41,9 @@ export async function DELETE(request: NextRequest) {
 
   // Every session of the account went with it, so there is nothing to revoke.
   expireSessionCookies(cookieStore, before);
+  cookieStore.set(DELETED_COOKIE, auth.user.id, {
+    ...hardenCookieOptions({ path: "/api/account" }),
+    maxAge: DELETED_MAX_AGE_SECONDS,
+  });
   return NextResponse.json({ success: true });
 }

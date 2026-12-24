@@ -4,16 +4,17 @@
  * the auth gate, the RPC call and the generic 500.
  */
 import { NextRequest } from "next/server";
-import { AuthApiError } from "@supabase/supabase-js";
+import { AuthApiError, AuthSessionMissingError } from "@supabase/supabase-js";
 
 const mockGetUser = jest.fn();
 const mockRpc = jest.fn();
 const mockLogSupabaseError = jest.fn();
 
 const mockSetCookie = jest.fn();
+const mockCookies = ["sb-x-auth-token.0", "sb-x-auth-token-code-verifier", "other"].map((name) => ({ name, value: "v" }));
 jest.mock("next/headers", () => ({
   cookies: async () => ({
-    getAll: () => ["sb-x-auth-token.0", "sb-x-auth-token-code-verifier", "other"].map((name) => ({ name, value: "v" })),
+    getAll: () => mockCookies,
     set: (...a: unknown[]) => mockSetCookie(...a),
   }),
 }));
@@ -113,5 +114,26 @@ it("deletes the account and ends the session in this browser", async () => {
   expect(mockRpc).toHaveBeenCalledWith("delete_my_account");
   expect(mockSetCookie.mock.calls).toEqual([
     ["sb-x-auth-token.0", "", expect.objectContaining({ maxAge: 0, path: "/", httpOnly: true })],
+    ["pf-deleted", USER_ID, expect.objectContaining({ maxAge: 600, path: "/api/account", httpOnly: true })],
   ]);
+});
+
+it("leaves no receipt when nothing was deleted", async () => {
+  mockRpc.mockResolvedValue({ data: null, error: { code: "x", message: "x" } });
+  expect((await DELETE(makeRequest())).status).toBe(500);
+  expect(mockSetCookie).not.toHaveBeenCalled();
+});
+
+// The first answer ended the session on its way, but the page never heard it.
+it("answers a second try with success only with the receipt of this account", async () => {
+  mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthSessionMissingError() });
+  const again = async (receipt: string) => {
+    mockCookies.push({ name: "pf-deleted", value: receipt });
+    const res = await DELETE(makeRequest({ "x-pokefin-account": USER_ID }));
+    mockCookies.pop();
+    return res.status;
+  };
+  expect(await again(USER_ID)).toBe(200);
+  expect(await again("33333333-3333-3333-3333-333333333333")).toBe(401);
+  expect(mockRpc).not.toHaveBeenCalled();
 });
