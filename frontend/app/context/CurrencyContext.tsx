@@ -51,6 +51,12 @@ export const CURRENCY_STORAGE_KEY = "pokefin.currency";
 /** How long to wait before asking for the rate again after a failure. */
 export const RATE_RETRY_MS = 60_000;
 
+/**
+ * How long a tab uses one rate before it looks for a newer one. The layout, and
+ * this provider with it, stays mounted while the visitor moves between pages.
+ */
+export const RATE_REFRESH_MS = 6 * 60 * 60 * 1000;
+
 export type CurrencyContextValue = {
   /** The currency prices are shown in. "USD" while there is no exchange rate. */
   currency: Currency;
@@ -160,30 +166,36 @@ export function CurrencyProvider({
   const [browserRate, setBrowserRate] = useState<ExchangeRateSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, tryAgain] = useReducer((count: number) => count + 1, 0);
-  const snapshot = initialRate ?? browserRate;
+  const snapshot =
+    initialRate && browserRate
+      ? browserRate.date > initialRate.date
+        ? browserRate
+        : initialRate
+      : (initialRate ?? browserRate);
   const missing = snapshot === null;
 
   useEffect(() => {
-    if (!missing) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Loaded on demand: it needs supabase-js, which stays out of every page's
-    // first download (review F011).
-    import("../lib/exchangeRate")
-      .then(({ fetchLatestExchangeRateClient }) => fetchLatestExchangeRateClient())
-      .catch((error: unknown) => {
-        logCaughtError("exchange_rate_load_failed", error);
-        return null;
-      })
-      .then((rate) => {
-        if (cancelled) return;
-        if (rate) {
-          setBrowserRate(rate);
-        } else {
-          setFailed(true);
-          timer = setTimeout(tryAgain, RATE_RETRY_MS);
-        }
-      });
+    const load = () => {
+      // Loaded on demand: it needs supabase-js, which stays out of every page's
+      // first download (review F011).
+      void import("../lib/exchangeRate")
+        .then(({ fetchLatestExchangeRateClient }) => fetchLatestExchangeRateClient())
+        .catch((error: unknown) => {
+          logCaughtError("exchange_rate_load_failed", error);
+          return null;
+        })
+        .then((rate) => {
+          if (cancelled) return;
+          // A failed refresh keeps the rate the tab has.
+          if (rate) setBrowserRate(rate);
+          else setFailed(true);
+          timer = setTimeout(load, missing && !rate ? RATE_RETRY_MS : RATE_REFRESH_MS);
+        });
+    };
+    if (missing) load();
+    else timer = setTimeout(load, RATE_REFRESH_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);

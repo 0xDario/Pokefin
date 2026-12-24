@@ -6,6 +6,7 @@ import CurrencySelector from "../../components/ProductPrices/controls/CurrencySe
 import {
   CURRENCY_STORAGE_KEY,
   CurrencyProvider,
+  RATE_REFRESH_MS,
   RATE_RETRY_MS,
   resetCurrencyPreferenceForTests,
 } from "../CurrencyContext";
@@ -117,6 +118,24 @@ it("hydrates the shared CAD page for a USD visitor without an error, then switch
   errors.mockRestore();
   await act(async () => root.unmount());
   container.remove();
+});
+
+it("looks for a newer rate in a tab that stays open, and keeps the old one if that fails", async () => {
+  jest.useFakeTimers();
+  try {
+    render(page());
+    await act(async () => jest.advanceTimersByTime(RATE_REFRESH_MS));
+    expect(mockFetchRate).toHaveBeenCalledTimes(1);
+    expect(price()).toBe("C$140.00");
+    expect(screen.queryByText(NOTICE)).toBeNull();
+
+    mockFetchRate.mockResolvedValue({ rate: 1.5, date: "2026-09-26T16:00:00" });
+    await act(async () => jest.advanceTimersByTime(RATE_REFRESH_MS));
+    expect(price()).toBe("C$150.00");
+    expect(screen.getByText("(Sep 26, 2026)")).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 describe("when the server had no rate", () => {
