@@ -1,22 +1,66 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient, type User } from "@supabase/supabase-js";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
-import { authMessage, mapAuthError } from "../../../lib/authErrors";
-import { passwordProblem } from "../../../lib/validation";
+import {
+  authMessage,
+  mapAuthError,
+  passwordRefusal,
+  type MappedAuthError,
+} from "../../../lib/authErrors";
+import { RECOVERY_COOKIE, RECOVERY_MAX_AGE_SECONDS } from "../../../lib/authCookies";
+import { createAuthFetch } from "../../../lib/authFetch";
+import { startedWithEmailLink } from "../../../lib/authSession";
+import { hardenCookieOptions } from "../../../lib/cookieOptions";
+import { requireRouteUser } from "../../../lib/routeAuth";
+import { supabaseAnonKey, supabaseUrl } from "../../../lib/supabaseEnv";
+
+const send = ({ status, body }: MappedAuthError) => NextResponse.json(body, { status });
 
 /**
- * Server-side password update. Requires an active session cookie.
- * Supabase will rotate the refresh token on success and the new
- * HttpOnly cookie lands via the hardened setAll path.
+ * Checks the current password by signing in with it, in a client that never
+ * touches this browser's cookies. The auth service itself ignores a wrong
+ * current password unless "Require current password" is switched on in the
+ * Supabase dashboard (F078), so anyone at an unlocked browser could take over
+ * the account.
+ */
+async function currentPasswordRefusal(
+  user: User,
+  password: string,
+  captchaToken: string
+): Promise<MappedAuthError | null> {
+  const probe = createClient(supabaseUrl(), supabaseAnonKey(), {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: createAuthFetch().authFetch },
+  });
+  const { error } = await probe.auth.signInWithPassword({
+    email: user.email ?? "",
+    password,
+    options: { captchaToken },
+  });
+  if (error) {
+    logSupabaseError("current_password_check_failed", error);
+    return mapAuthError(error, "update_password");
+  }
+  // End the session the check created, and only that one.
+  await probe.auth.signOut({ scope: "local" });
+  return null;
+}
+
+/**
+ * Server-side password update. Requires an active session cookie, and either
+ * the current password (/account) or a session that a password reset link has
+ * just opened (/auth/reset-password). Supabase rotates the refresh token on
+ * success and the new HttpOnly cookie lands via the hardened setAll path.
  */
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
   if (csrf) return csrf;
-  const tooLarge = rejectIfBodyTooLarge(req, 2048);
+  const tooLarge = rejectIfBodyTooLarge(req, 4096);
   if (tooLarge) return tooLarge;
 
-  let body: { password?: unknown; currentPassword?: unknown } | null;
+  let body: { password?: unknown; currentPassword?: unknown; captchaToken?: unknown } | null;
   try {
     body = await req.json();
   } catch {
@@ -32,25 +76,28 @@ export async function POST(req: NextRequest) {
   if (!password) {
     return NextResponse.json({ error: "Password is required" }, { status: 400 });
   }
-  if (passwordProblem(password)) {
-    const m = authMessage("weakPassword", 400);
-    return NextResponse.json(m.body, { status: m.status });
-  }
-  // F078: /account sends the current password; the recovery flow
-  // (/auth/reset-password) does not. GoTrue verifies it when "require
-  // current password" is enabled and skips the check for recovery
-  // sessions itself, so the route only forwards it.
-  const currentPassword =
-    typeof body.currentPassword === "string" ? body.currentPassword : "";
+  const refusal = passwordRefusal(password);
+  if (refusal) return send(refusal);
+  const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : "";
+  const captchaToken = typeof body.captchaToken === "string" ? body.captchaToken : "";
 
   const supabase = await createRouteSupabaseClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-  if (userError || !user) {
-    const m = authMessage("sessionExpired", 401);
-    return NextResponse.json(m.body, { status: m.status });
+  const auth = await requireRouteUser(supabase, req);
+  if (auth.response) {
+    return auth.response.status === 401 ? send(authMessage("sessionExpired", 401)) : auth.response;
+  }
+  const { user } = auth;
+
+  let fromResetLink = false;
+  if (req.cookies.get(RECOVERY_COOKIE)?.value === user.id) {
+    const { data } = await supabase.auth.getSession();
+    fromResetLink = startedWithEmailLink(data.session?.access_token, RECOVERY_MAX_AGE_SECONDS);
+  }
+  if (!fromResetLink) {
+    if (!currentPassword) return send(authMessage("currentPasswordRequired", 400));
+    if (!captchaToken) return send(authMessage("captchaRequired", 400));
+    const wrong = await currentPasswordRefusal(user, currentPassword, captchaToken);
+    if (wrong) return send(wrong);
   }
 
   const { error } = await supabase.auth.updateUser(
@@ -58,9 +105,11 @@ export async function POST(req: NextRequest) {
   );
   if (error) {
     logSupabaseError("update_password_failed", error);
-    const mapped = mapAuthError(error, "update_password");
-    return NextResponse.json(mapped.body, { status: mapped.status });
+    return send(mapAuthError(error, "update_password"));
   }
 
-  return NextResponse.json({ ok: true });
+  const res = NextResponse.json({ ok: true });
+  // A reset link changes the password once.
+  if (fromResetLink) res.cookies.set(RECOVERY_COOKIE, "", { ...hardenCookieOptions(), maxAge: 0 });
+  return res;
 }

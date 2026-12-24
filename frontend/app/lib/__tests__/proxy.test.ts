@@ -4,12 +4,15 @@
  * Rate limiting is covered by proxy.rateLimit.test.ts (WP02).
  */
 import { NextRequest } from "next/server";
+import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { _resetRateLimitStoreForTests } from "../rateLimit";
 
 type CookieToSet = { name: string; value: string; options?: Record<string, unknown> };
 
 let mockUser: { id: string } | null = null;
 let mockRotated: CookieToSet[] = [];
+let mockError: unknown = null;
+jest.mock("server-only", () => ({}));
 
 jest.mock("@supabase/ssr", () => ({
   createServerClient: (
@@ -21,7 +24,7 @@ jest.mock("@supabase/ssr", () => ({
       getUser: async () => {
         // Simulates @supabase/ssr rotating the refresh token mid-request.
         if (mockRotated.length > 0) options.cookies.setAll(mockRotated);
-        return { data: { user: mockUser }, error: null };
+        return { data: { user: mockUser }, error: mockError };
       },
     },
   }),
@@ -43,6 +46,7 @@ beforeEach(() => {
   _resetRateLimitStoreForTests();
   mockUser = null;
   mockRotated = [];
+  mockError = null;
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://stub.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_KEY = "stub-key";
 });
@@ -71,6 +75,26 @@ describe("route protection", () => {
     mockUser = { id: "u1" };
     const res = await proxy(req("/portfolio"));
     expect(passedThrough(res)).toBe(true);
+  });
+
+  it("keeps the query of the page in next=, and out of the login address", async () => {
+    const res = await proxy(req("/portfolio?add=42"));
+    expect(res.headers.get("location")).toBe("https://pokefin.ca/auth/login?next=%2Fportfolio%3Fadd%3D42");
+  });
+
+  it.each([
+    ["a 503", new AuthRetryableFetchError("x", 503)],
+    ["a dropped connection", new AuthRetryableFetchError("x", 0)],
+    ["a 429", new AuthApiError("x", 429, "over_request_rate_limit")],
+  ])("does not send anyone to the login form because of %s", async (_name, error) => {
+    mockError = error;
+    expect(passedThrough(await proxy(req("/portfolio")))).toBe(true);
+    expect(passedThrough(await proxy(req("/account")))).toBe(true);
+  });
+
+  it("redirects when the auth service rejects the session", async () => {
+    mockError = new AuthApiError("x", 403, "bad_jwt");
+    expect((await proxy(req("/portfolio"))).status).toBe(307);
   });
 
   it("does not protect unrelated paths", async () => {
@@ -107,5 +131,12 @@ describe("session cookies (audit session-cookie F-1, F-5)", () => {
     const res = await proxy(req("/portfolio"));
     expect(passedThrough(res)).toBe(true);
     expect(res.cookies.get("sb-stub-auth-token")).toMatchObject({ value: "rotated", httpOnly: true });
+  });
+
+  it("hands the renewed session to the page, so that it is not renewed twice", async () => {
+    mockUser = { id: "u1" };
+    mockRotated = [rotated];
+    const res = await proxy(req("/portfolio"));
+    expect(res.headers.get("x-middleware-request-cookie")).toContain("sb-stub-auth-token=rotated");
   });
 });

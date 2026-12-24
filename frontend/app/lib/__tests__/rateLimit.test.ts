@@ -53,6 +53,7 @@ describe("classifyRoute", () => {
       "/api/auth/sign-up",
       "/api/auth/update-password",
       "/api/auth/forgot-password",
+      "/api/auth/resend-confirmation",
     ]) {
       expect(classifyRoute(p)).toBe("sensitive");
     }
@@ -64,12 +65,15 @@ describe("classifyRoute", () => {
     expect(classifyRoute("/api/account/delete")).toBe("sensitive");
     expect(classifyRoute("/api/account/export")).toBe("sensitive");
   });
-  it("keeps /api/auth/me and /api/auth/sign-out general", () => {
+  it("keeps /api/auth/me general", () => {
     expect(classifyRoute("/api/auth/me")).toBe("general");
-    expect(classifyRoute("/api/auth/sign-out")).toBe("general");
   });
-  it("classifies /auth/callback as general", () => {
+  it("never refuses a sign-out", () => {
+    expect(classifyRoute("/api/auth/sign-out")).toBeNull();
+  });
+  it("classifies the email links as general", () => {
     expect(classifyRoute("/auth/callback")).toBe("general");
+    expect(classifyRoute("/auth/confirm")).toBe("general");
   });
   it("does not limit the static auth pages", () => {
     for (const p of ["/auth/login", "/auth/signup", "/auth/forgot-password", "/auth/reset-password"]) {

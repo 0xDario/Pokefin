@@ -43,7 +43,7 @@ test("the username can be changed on the account page", async () => {
   await page.waitForFunction((v) => document.querySelector("#username")?.value === v, user.username);
   await field.fill(`${user.username}_new`);
   await page.getByRole("button", { name: "Update Username" }).click();
-  await visible(page.getByText("Username updated successfully!"));
+  await visible(page.getByText("Username updated."));
   assert.equal(app.stack.sql(`select username from public.profiles where id = '${user.id}'`), `${user.username}_new`);
 });
 
@@ -197,7 +197,7 @@ for (const [path, heading] of [["/portfolio", "My Portfolio"], ["/account", "Acc
   });
 }
 
-test("deleting the account leads to the home page", async () => {
+test("deleting the account leads to the home page, which says so, and leaves no email address behind", async () => {
   const { page, user } = await signedInPage();
   await page.goto("/account");
   await visible(page.getByRole("heading", { name: "Account Settings" }));
@@ -210,7 +210,9 @@ test("deleting the account leads to the home page", async () => {
   await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
   await page.waitForLoadState("networkidle");
   assert.equal(new URL(page.url()).pathname, "/");
+  await visible(page.getByRole("status").getByText("Your account and everything saved in it have been deleted."));
   assert.equal(app.stack.sql(`select count(*) from auth.users where id = '${user.id}'`), "0");
+  assert.equal(app.stack.sql(`select count(*) from auth.audit_log_entries where payload::text like '%${user.email}%'`), "0");
 });
 
 // Runs last: covers everything the tests above did.

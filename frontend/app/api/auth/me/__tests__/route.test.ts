@@ -18,6 +18,11 @@ jest.mock("../../../../lib/routeSupabase", () => ({
   }),
 }));
 
+const mockSetCookie = jest.fn();
+jest.mock("next/headers", () => ({
+  cookies: async () => ({ getAll: () => [{ name: "sb-x-auth-token" }], set: (...a: unknown[]) => mockSetCookie(...a) }),
+}));
+
 import { GET } from "../route";
 
 const USER = { id: "u1", email: "ash@example.com" };
@@ -96,4 +101,15 @@ it("returns profile null (no flag) when the row does not exist", async () => {
   mockGetUser.mockResolvedValue({ data: { user: USER }, error: null });
   mockMaybeSingle.mockResolvedValue({ data: null, error: null });
   expect(await (await GET()).json()).toEqual({ user: USER, profile: null });
+});
+
+it("says so when the account was deleted, and forgets its session", async () => {
+  mockGetUser.mockResolvedValue({
+    data: { user: null },
+    error: new AuthApiError("x", 403, "user_not_found"),
+  });
+  const res = await GET();
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ user: null, profile: null, accountGone: true });
+  expect(mockSetCookie).toHaveBeenCalledWith("sb-x-auth-token", "", expect.objectContaining({ maxAge: 0 }));
 });

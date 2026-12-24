@@ -9,6 +9,7 @@ import {
   maxPurchaseDateKey,
   NOTES_MAX_LEN,
   PASSWORD_MIN_LENGTH,
+  PASSWORD_TOO_LONG_MESSAGE,
   PASSWORD_TOO_SHORT_MESSAGE,
   PASSWORD_WEAK_MESSAGE,
   passwordProblem,
@@ -121,6 +122,12 @@ describe("passwordProblem", () => {
     ["an accented letter is not a symbol", "Abcdefghij1é"],
   ])("rejects a long password with %s", (_name, pw) => {
     expect(passwordProblem(pw)).toBe(PASSWORD_WEAK_MESSAGE);
+  });
+  it("counts the maximum in bytes, as the auth service does", () => {
+    expect(passwordProblem(`Ab1!${"x".repeat(68)}`)).toBeNull(); // 72
+    expect(passwordProblem(`Ab1!${"x".repeat(69)}`)).toBe(PASSWORD_TOO_LONG_MESSAGE);
+    expect(passwordProblem(`Ab1!${"é".repeat(34)}`)).toBeNull(); // 72 in 38 characters
+    expect(passwordProblem(`Ab1!${"é".repeat(35)}`)).toBe(PASSWORD_TOO_LONG_MESSAGE);
   });
   it("accepts every symbol Supabase accepts", () => {
     for (const c of "!@#$%^&*()_+-=[]{};':\"\\|<>?,./`~") {

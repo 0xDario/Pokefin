@@ -4,6 +4,7 @@ const mockReplace = jest.fn();
 const mockPush = jest.fn();
 const mockSignIn = jest.fn();
 let mockSearch = "";
+let mockStatus = "anonymous";
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace, push: mockPush, refresh: jest.fn() }),
@@ -20,7 +21,7 @@ jest.mock("next/link", () => ({
 }));
 
 jest.mock("../../../context/AuthContext", () => ({
-  useAuth: () => ({ signIn: mockSignIn }),
+  useAuth: () => ({ signIn: mockSignIn, sessionStatus: mockStatus }),
 }));
 
 // Issues a token on mount so the submit button enables. A plain function
@@ -51,6 +52,7 @@ async function signInWith(search: string) {
 }
 
 beforeEach(() => {
+  mockStatus = "anonymous";
   mockReplace.mockReset();
   mockPush.mockReset();
   mockSignIn.mockReset().mockResolvedValue({ error: null });
@@ -77,10 +79,30 @@ it("stays on the form when signing in fails", async () => {
   expect(mockReplace).not.toHaveBeenCalled();
 });
 
-it("says so when an email link did not work", () => {
-  mockSearch = "?error=auth_link";
+it.each([
+  ["?error=auth_link", "That link is invalid or has expired"],
+  ["?error=other_browser", "opened in a different browser"],
+  ["?error=unavailable", "couldn't sign you in from that link"],
+  ["?notice=confirmed", "Your email address is confirmed. Sign in below."],
+])("says what became of an email link (%s)", (search, text) => {
+  mockSearch = search;
+  mockStatus = "authenticated";
   render(<LoginForm />);
-  expect(screen.getByRole("status")).toHaveTextContent("That link is invalid or has expired");
+  expect(screen.getByRole("status")).toHaveTextContent(text);
+  expect(mockReplace).not.toHaveBeenCalled();
+});
+
+it("sends a visitor who is already signed in on", () => {
+  mockSearch = "?next=%2Faccount";
+  mockStatus = "authenticated";
+  render(<LoginForm />);
+  expect(mockReplace).toHaveBeenCalledWith("/account");
+});
+
+it("offers a new link when the address was never confirmed", async () => {
+  mockSignIn.mockResolvedValue({ error: { message: "Please confirm", code: "emailNotConfirmed" } });
+  await signInWith("");
+  expect(await screen.findByRole("button", { name: "Send me a new confirmation link" })).toBeVisible();
 });
 
 it("shows no notice otherwise", () => {

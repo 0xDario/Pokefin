@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
+import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
 
 const mockAuth = {
@@ -8,7 +9,15 @@ const mockAuth = {
   getUser: jest.fn(),
   updateUser: jest.fn(),
   resetPasswordForEmail: jest.fn(),
+  resend: jest.fn(),
+  getSession: jest.fn(),
 };
+// The throwaway client update-password checks the current password with.
+const mockProbe = { signInWithPassword: jest.fn(), signOut: jest.fn() };
+jest.mock("@supabase/supabase-js", () => ({
+  ...jest.requireActual("@supabase/supabase-js"),
+  createClient: () => ({ auth: mockProbe }),
+}));
 jest.mock("../../../lib/routeSupabase", () => ({
   createRouteSupabaseClient: async () => ({ auth: mockAuth }),
 }));
@@ -18,6 +27,7 @@ import { POST as signIn } from "../sign-in/route";
 import { POST as signUp } from "../sign-up/route";
 import { POST as updatePassword } from "../update-password/route";
 import { POST as forgotPassword } from "../forgot-password/route";
+import { POST as resend } from "../resend-confirmation/route";
 
 function post(path: string, body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest(`https://pokefin.ca${path}`, {
@@ -71,6 +81,7 @@ describe("a JSON body of null", () => {
     ["sign-up", signUp],
     ["update-password", updatePassword],
     ["forgot-password", forgotPassword],
+    ["resend-confirmation", resend],
   ])("%s answers 400, not 500", async (name, handler) => {
     const res = await handler(post(`/api/auth/${name}`, null));
     expect(res.status).toBe(400);
@@ -125,8 +136,19 @@ describe("sign-up", () => {
     mockAuth.signUp.mockResolvedValue({ data: { user: null, session: null }, error: null });
     expect((await signUp(post("/api/auth/sign-up", valid))).status).toBe(200);
     const { options } = mockAuth.signUp.mock.calls[0][0];
-    expect(options.emailRedirectTo).toBe("https://pokefin.ca/auth/callback");
+    expect(options.emailRedirectTo).toBe("https://pokefin.ca/auth/callback?next=%2F");
     expect(options.data.username).toBe("ash_ketchum");
+  });
+
+  // For an address that already has an account the auth service makes a user up.
+  it("does not pass on the returned user", async () => {
+    mockAuth.signUp.mockResolvedValue({ data: { user: { id: "x", identities: [] }, session: null }, error: null });
+    expect(await (await signUp(post("/api/auth/sign-up", valid))).json()).toEqual({ ok: true });
+  });
+
+  it("says that a password is too long", async () => {
+    const res = await signUp(post("/api/auth/sign-up", { ...valid, password: `Ab1!${"x".repeat(80)}` }));
+    await expectMessage(res, 400, "passwordTooLong");
   });
 
   it("explains a taken username without leaking the database error", async () => {
@@ -139,7 +161,7 @@ describe("sign-up", () => {
 });
 
 describe("update-password", () => {
-  const signedIn = { data: { user: { id: "u1" } }, error: null };
+  const signedIn = { data: { user: { id: "u1", email: "ash@example.com" } }, error: null };
   const call = (body: unknown) => updatePassword(post("/api/auth/update-password", body));
 
   it("rejects a weak password before touching the session", async () => {
@@ -153,25 +175,98 @@ describe("update-password", () => {
     expect(mockAuth.updateUser).not.toHaveBeenCalled();
   });
 
-  it("forwards the current password only when present", async () => {
+  it.each([
+    [new AuthRetryableFetchError("x", 503)],
+    [new AuthApiError("x", 429, "over_request_rate_limit")],
+  ])("does not call an outage an expired session", async (error) => {
+    mockAuth.getUser.mockResolvedValue({ data: { user: null }, error });
+    expect((await call({ password: GOOD_PASSWORD })).status).toBe(503);
+  });
+
+  it("refuses when the page shows another account", async () => {
     mockAuth.getUser.mockResolvedValue(signedIn);
-    mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: null });
-    await call({ password: GOOD_PASSWORD });
-    expect(mockAuth.updateUser).toHaveBeenLastCalledWith({ password: GOOD_PASSWORD });
-    await call({ password: GOOD_PASSWORD, currentPassword: "old-password-1" });
-    expect(mockAuth.updateUser).toHaveBeenLastCalledWith({
-      password: GOOD_PASSWORD,
-      current_password: "old-password-1",
+    const res = await updatePassword(
+      post("/api/auth/update-password", { password: GOOD_PASSWORD }, { "x-pokefin-account": "u2" })
+    );
+    await expectMessage(res, 409, "accountChanged");
+    expect(mockAuth.updateUser).not.toHaveBeenCalled();
+  });
+
+  describe("with the current password", () => {
+    const body = { password: GOOD_PASSWORD, currentPassword: "old-password-1", captchaToken: "t" };
+    beforeEach(() => {
+      mockAuth.getUser.mockResolvedValue(signedIn);
+      mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: null });
+      mockProbe.signInWithPassword.mockResolvedValue({ data: {}, error: null });
+      mockProbe.signOut.mockResolvedValue({ error: null });
+    });
+
+    it("checks it before changing anything", async () => {
+      expect((await call(body)).status).toBe(200);
+      expect(mockProbe.signInWithPassword).toHaveBeenCalledWith({
+        email: "ash@example.com",
+        password: "old-password-1",
+        options: { captchaToken: "t" },
+      });
+      expect(mockProbe.signOut).toHaveBeenCalledWith({ scope: "local" });
+      expect(mockAuth.updateUser).toHaveBeenLastCalledWith({
+        password: GOOD_PASSWORD,
+        current_password: "old-password-1",
+      });
+    });
+
+    it("changes nothing when it is wrong", async () => {
+      mockProbe.signInWithPassword.mockResolvedValue({ error: { code: "invalid_credentials", status: 400 } });
+      await expectMessage(await call(body), 400, "currentPasswordIncorrect");
+      expect(mockAuth.updateUser).not.toHaveBeenCalled();
+    });
+
+    it("asks for it, and for the captcha", async () => {
+      await expectMessage(await call({ password: GOOD_PASSWORD }), 400, "currentPasswordRequired");
+      await expectMessage(await call({ ...body, captchaToken: undefined }), 400, "captchaRequired");
+      expect(mockAuth.updateUser).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["current_password_invalid", "currentPasswordIncorrect"],
+      ["current_password_mismatch", "currentPasswordIncorrect"],
+      ["reauthentication_needed", "reauthenticationNeeded"],
+    ] as const)("maps %s to a 400", async (code, key) => {
+      mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: { code, status: 400 } });
+      await expectMessage(await call(body), 400, key);
     });
   });
 
-  it.each([
-    ["current_password_mismatch", "currentPasswordIncorrect"],
-    ["reauthentication_needed", "reauthenticationNeeded"],
-  ] as const)("maps %s to a 400", async (code, key) => {
-    mockAuth.getUser.mockResolvedValue(signedIn);
-    mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: { code, status: 400 } });
-    await expectMessage(await call({ password: GOOD_PASSWORD, currentPassword: "x" }), 400, key);
+  describe("after a reset link", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const session = (method: string, timestamp = now) => {
+      const claims = Buffer.from(JSON.stringify({ amr: [{ method, timestamp }] })).toString("base64url");
+      return { data: { session: { access_token: `x.${claims}.x` } }, error: null };
+    };
+    const fromLink = (userId = "u1") =>
+      updatePassword(post("/api/auth/update-password", { password: GOOD_PASSWORD }, { cookie: `pf-recovery=${userId}` }));
+    beforeEach(() => {
+      mockAuth.getUser.mockResolvedValue(signedIn);
+      mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: null });
+    });
+
+    it.each(["recovery", "otp"])("needs no current password, once (%s)", async (method) => {
+      mockAuth.getSession.mockResolvedValue(session(method));
+      const res = await fromLink();
+      expect(res.status).toBe(200);
+      expect(mockAuth.updateUser).toHaveBeenLastCalledWith({ password: GOOD_PASSWORD });
+      expect(res.headers.get("set-cookie")).toMatch(/pf-recovery=;.*Max-Age=0/);
+    });
+
+    it.each([
+      ["a session that began with a password", () => session("password"), "u1"],
+      ["a link opened hours ago", () => session("recovery", now - 7200), "u1"],
+      ["a link for another account", () => session("recovery"), "u2"],
+    ])("does not let %s skip it", async (_name, answer, userId) => {
+      mockAuth.getSession.mockResolvedValue(answer());
+      await expectMessage(await fromLink(userId), 400, "currentPasswordRequired");
+      expect(mockAuth.updateUser).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -198,11 +293,44 @@ describe("forgot-password", () => {
     });
   });
 
-  it("maps the email rate limit", async () => {
+  // Only an address with an account can hit that limit.
+  it("does not give an account away by the email rate limit", async () => {
     mockAuth.resetPasswordForEmail.mockResolvedValue({
       data: {},
       error: { code: "over_email_send_rate_limit", status: 429 },
     });
-    await expectMessage(await call({ email: "a@b.co", captchaToken: "t" }), 429, "emailRateLimited");
+    const res = await call({ email: "a@b.co", captchaToken: "t" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+});
+
+describe("resend-confirmation", () => {
+  const call = (body: unknown) => resend(post("/api/auth/resend-confirmation", body));
+
+  it("requires an email address and a captcha token", async () => {
+    await expectMessage(await call({ email: "nope", captchaToken: "t" }), 400, "invalidEmail");
+    await expectMessage(await call({ email: "a@b.co" }), 400, "captchaRequired");
+    expect(mockAuth.resend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sent", null],
+    ["asked for too soon", { code: "over_email_send_rate_limit", status: 429 }],
+  ])("answers the same when it was %s", async (_name, error) => {
+    mockAuth.resend.mockResolvedValue({ data: {}, error });
+    const res = await call({ email: "a@b.co", captchaToken: "t" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(mockAuth.resend).toHaveBeenCalledWith({
+      type: "signup",
+      email: "a@b.co",
+      options: { captchaToken: "t", emailRedirectTo: "https://pokefin.ca/auth/callback?next=%2F" },
+    });
+  });
+
+  it("passes on a refused captcha", async () => {
+    mockAuth.resend.mockResolvedValue({ data: {}, error: { code: "captcha_failed", status: 400 } });
+    await expectMessage(await call({ email: "a@b.co", captchaToken: "t" }), 400, "captchaFailed");
   });
 });
