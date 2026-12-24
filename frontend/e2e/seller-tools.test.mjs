@@ -136,7 +136,8 @@ test("the shop's file and costs are gone after signing out", async () => {
   await page.waitForURL("**/market");
   await page.getByRole("button", { name: new RegExp(user.username) }).click();
   await page.getByRole("button", { name: "Sign Out" }).click();
-  await visible(page.getByRole("link", { name: "Sign In" }).first());
+  // Signing out leads to the home page. A click before that would be overruled.
+  await page.waitForURL("/");
   await page.getByRole("link", { name: "Seller Tools" }).first().click();
   await visible(page.getByText("Choose products_export.csv"));
   assert.equal(await page.getByText("MY-1").count(), 0);
