@@ -126,6 +126,11 @@ jobs:
   secret-scan:
     name: Secret scan (trufflehog)
     runs-on: ubuntu-latest
+    env:
+      # Scanner image version, used by both steps below. Dependabot does NOT
+      # bump this: keep it equal to the version comment on the trufflehog
+      # action pin (no leading "v") whenever the SHA pin changes.
+      TRUFFLEHOG_VERSION: "3.100.1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -138,14 +143,33 @@ jobs:
       - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
           # The action runs `docker run ghcr.io/trufflesecurity/trufflehog:<version>`
-          # and defaults to `latest`. Pin the scanner image too. Dependabot does
-          # NOT bump this input: keep it equal to the version comment above
-          # (no leading "v") whenever the SHA pin changes.
-          version: "3.100.1"
+          # and defaults to `latest`. Pin the scanner image too.
+          version: ${{ env.TRUFFLEHOG_VERSION }}
           path: ./
-          # On pull_request, diff the PR branch against the base. On push,
-          # leave base/head unset so the action auto-detects from the push
-          # event (otherwise master == HEAD and the action errors out).
-          base: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || '' }}
-          head: ${{ github.event_name == 'pull_request' && 'HEAD' || '' }}
-          extra_args: --only-verified
+          # Leave base/head unset: the action then takes exact commit SHAs from
+          # the pull_request or push event. Do not pass branch names. The
+          # checkout has no local `master`, so `base: master` failed to resolve
+          # and every PR scan covered nothing while still passing.
+          #
+          # --fail-on-scan-errors: without it, scan errors are only logged.
+          extra_args: --only-verified --fail-on-scan-errors
+      # A passing scan that read nothing looks the same as a clean one. Every
+      # commit yields at least one chunk (even delete-only or binary commits),
+      # so 0 chunks means the commit range is wrong.
+      - name: Check the PR scan covered something
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          log=$(docker run --rm -v .:/tmp -w /tmp \
+            "ghcr.io/trufflesecurity/trufflehog:${TRUFFLEHOG_VERSION}" \
+            git file:///tmp/ --since-commit "$BASE_SHA" --branch "$HEAD_SHA" \
+            --no-verification --no-update --results=verified 2>&1) || true
+          chunks=$(grep -oE '"chunks": [0-9]+' <<<"$log" | grep -oE '[0-9]+' | tail -1 || true)
+          if [ "${chunks:-0}" -eq 0 ]; then
+            echo "::error::trufflehog scanned 0 chunks for ${BASE_SHA}..${HEAD_SHA}"
+            grep -E 'encountered errors|finished scanning' <<<"$log" || true
+            exit 1
+          fi
+          echo "trufflehog scanned ${chunks} chunks"
