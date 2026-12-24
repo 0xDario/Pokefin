@@ -12,6 +12,9 @@ UPDATE public.products SET sku = 'BOX-1' WHERE id = 1;
 -- As costly as the most expensive product on the real site.
 UPDATE public.products SET usd_price = 11850 WHERE id = 3;
 UPDATE public.product_price_history SET usd_price = 11850 WHERE product_id = 3;
+-- A pack from an old set, so that 99 of them cost five digits.
+UPDATE public.products SET usd_price = 125 WHERE id = 4;
+UPDATE public.product_price_history SET usd_price = 125 WHERE product_id = 4;
 `;
 const PAGES = ["/", "/prices", "/market", "/analytics", "/product/1", "/box-calculator", "/compare"];
 
@@ -148,9 +151,9 @@ const cutOff = (page) =>
     return found;
   });
 
-// Until the web font has loaded, a visitor sees Arial scaled to its size, which
-// is about 2% wider. Which font that is depends on the machine (a CI runner has
-// no Arial), so the second round spaces the letters of the web font instead.
+// Text is not equally wide everywhere: the fallback font, shown until the web
+// font has loaded, is about 2% wider, and so is text on some systems. The second
+// round spaces the letters, so that it does not depend on this machine's fonts.
 const FONTS = ["web font", "2% wider"];
 
 async function newPageIn(font, options) {
@@ -231,13 +234,13 @@ for (const font of FONTS) {
     await page.getByLabel("Booster pack set").selectOption({ index: 1 });
     await page.getByLabel("Qty:").fill("99");
     await page.getByRole("button", { name: "Add Packs" }).click();
-    // 99 packs at 10, so every length of discount and premium up to five digits.
+    // 99 packs at 125: the discount goes from five digits to none, then it is a premium.
     for (const currency of ["USD", "CAD"]) {
       await choose(page, new RegExp(currency));
-      for (const retail of ["1.00", "477.67", "989.00", "1500.00", "9999.99", "12345.67"]) {
+      for (const retail of ["1.00", "10999.99", "12345.67", "12375.00", "29999.99"]) {
         await page.getByLabel(/^Retail/).fill(retail);
         const where = `retail ${retail} in ${currency}`;
-        for (const width of [320, 340, 360, 390]) {
+        for (const width of [320, 340, 360, 375, 390]) {
           await fits(page, [width], where);
           // A table that scrolls sideways hides the last digits.
           const hidden = await page

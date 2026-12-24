@@ -637,7 +637,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                       <span className="text-xs text-rose-700 ml-2">No price data</span>
                     )}
                   </div>
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2 sm:gap-3">
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity - 1)}
@@ -658,12 +658,12 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                         +
                       </button>
                     </div>
-                    <span className="text-sm font-semibold text-slate-900 min-w-20 text-right">
+                    <span className="shrink-0 text-sm font-semibold text-slate-900 min-w-20 text-right">
                       {formatPrice(totalValue)}
                     </span>
                     <button
                       onClick={() => handleRemovePack(pack.id)}
-                      className="text-slate-500 hover:text-[var(--pf-loss)] p-1.5 rounded transition-colors"
+                      className="text-slate-500 hover:text-[var(--pf-loss)] -mr-1.5 sm:mr-0 p-1.5 rounded transition-colors"
                       title="Remove"
                       aria-label={`Remove ${pack.setName}`}
                     >
@@ -745,7 +745,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         <div className="bg-white rounded-xl shadow-sm overflow-hidden">
           {/* Signal Banner */}
           <div
-            className={`px-5 py-4 ${
+            className={`px-4 min-[375px]:px-5 py-4 ${
               navResult.signal === "buy"
                 ? "bg-emerald-50 border-b-2 border-emerald-400"
                 : navResult.signal === "hold"
@@ -790,13 +790,13 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
           </div>
 
           {/* Breakdown */}
-          <div className="p-5">
+          <div className="p-4 min-[375px]:p-5">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-2 gap-y-4 sm:gap-4 mb-6">
               <div>
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Pack Value
                 </span>
-                <span className="text-lg font-bold text-slate-900">
+                <span className="text-base min-[375px]:text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.totalPackValue)}
                 </span>
               </div>
@@ -804,7 +804,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Promo Value
                 </span>
-                <span className="text-lg font-bold text-slate-900">
+                <span className="text-base min-[375px]:text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.promoValue)}
                 </span>
               </div>
@@ -812,7 +812,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   NAV
                 </span>
-                <span className="text-lg font-bold text-[var(--pf-pokeblue)]">
+                <span className="text-base min-[375px]:text-lg font-bold text-[var(--pf-pokeblue)]">
                   {fmtPrice(navResult.nav)}
                 </span>
               </div>
@@ -820,7 +820,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Retail Price
                 </span>
-                <span className="text-lg font-bold text-slate-900">
+                <span className="text-base min-[375px]:text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.retailPrice)}
                 </span>
               </div>
@@ -831,7 +831,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
               Pack-by-Pack Breakdown
             </h3>
             <div className="overflow-x-auto">
-              <table className="w-full text-xs min-[360px]:text-sm">
+              <table className="w-full text-xs min-[375px]:text-sm">
                 <thead>
                   <tr className="text-left text-xs text-slate-500 uppercase tracking-wide">
                     <th className="pb-2 pr-1.5 sm:pr-4">Set</th>
@@ -877,7 +877,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                     <td className="pt-3 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                       Total NAV
                     </td>
-                    <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[360px]:text-base">
+                    <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[375px]:text-base">
                       {fmtPrice(navResult.nav)}
                     </td>
                   </tr>
@@ -885,7 +885,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                     <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                       Retail Price
                     </td>
-                    <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[360px]:text-base">
+                    <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[375px]:text-base">
                       {fmtPrice(navResult.retailPrice)}
                     </td>
                   </tr>
@@ -895,7 +895,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                     </td>
                     <td
                       colSpan={2}
-                      className={`pt-1 text-right font-bold text-sm min-[360px]:text-base ${
+                      className={`pt-1 text-right font-bold text-sm min-[375px]:text-base ${
                         navResult.premiumDiscount > 0
                           ? "text-[var(--pf-loss-text)]"
                           : "text-[var(--pf-gain-text)]"
