@@ -5,7 +5,7 @@
  * at another page does not lose it. In memory on purpose: the file holds the
  * shop's costs, and browser storage would keep those on a shared computer.
  */
-import { useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { SortState } from "../components/SortableTable/SortableTable";
 import type { CompareTabId } from "./CompareTabs";
 import type {
@@ -22,8 +22,6 @@ export type SellerSession = {
   picks: Picks;
   /** What the last "Say yes to all" chose, so that one click can take it back. */
   acceptedTogether: Readonly<Record<string, number>> | null;
-  /** The account that was signed in while the file was here, or null for none. */
-  owner: string | null;
   search: string;
   /** Percent. The last valid number typed. */
   thresholdPct: number;
@@ -41,7 +39,6 @@ const INITIAL: SellerSession = {
   upload: null,
   picks: {},
   acceptedTogether: null,
-  owner: null,
   search: "",
   thresholdPct: 5,
   usdColumnOn: false,
@@ -100,7 +97,7 @@ export function setSort<K extends keyof SellerSession["sorts"]>(
 /** Forget the file and everything that belongs to it. */
 export function clearUpload(): void {
   updateSellerSession({
-    upload: null, picks: {}, acceptedTogether: null, owner: null, search: "", tab: "comparison",
+    upload: null, picks: {}, acceptedTogether: null, search: "", tab: "comparison",
   });
 }
 
@@ -109,23 +106,11 @@ export function resetSellerSessionForTests(): void {
   updateSellerSession(INITIAL);
 }
 
-/**
- * The session, for the account that is signed in (null: nobody, undefined: not
- * known yet). A file that was here while someone was signed in is forgotten
- * once they are not: the next person at a shop's computer must not see its costs.
- * A visitor without an account keeps the file, also when they then sign in.
- */
-export function useSellerSession(userId: string | null | undefined): SellerSession {
-  const current = useSyncExternalStore(
+/** The session. UploadPrivacy forgets the file when the account changes. */
+export function useSellerSession(): SellerSession {
+  return useSyncExternalStore(
     subscribe,
     () => session,
     () => INITIAL
   );
-  const { upload, owner } = current;
-  const isForeign = upload !== null && owner !== null && userId !== undefined && userId !== owner;
-  useEffect(() => {
-    if (isForeign) clearUpload();
-    else if (upload && userId && owner === null) updateSellerSession({ owner: userId });
-  }, [isForeign, upload, userId, owner]);
-  return isForeign ? { ...current, upload: null, picks: {}, acceptedTogether: null, search: "" } : current;
 }

@@ -91,6 +91,12 @@ export function calculateMargin(price: number | null, cost: number | null): numb
 
 const skuKey = (sku: string) => sku.trim().toLowerCase();
 
+/** The title without the SKU, which also stands in for a missing title. */
+function withoutCode(title: string, code: string): string {
+  const literal = code.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return title.replace(new RegExp(`(?<![\\w-])${literal}(?![\\w-])`, "gi"), " ");
+}
+
 /**
  * Matches each uploaded row to a product, by SKU first and then by title.
  * Slower than the arithmetic (it reads every title), so it is a separate step
@@ -109,7 +115,8 @@ export function createRowMatcher(
 
   const matchAutomatically = (row: ShopifyRow): RowMatch => {
     const bySkuCode = row.sku ? bySku.get(skuKey(row.sku)) : undefined;
-    const title = matchTitle(row.title);
+    // The LOT of our own SKU "SM-LOT-BB" is a set, not a lot.
+    const title = matchTitle(bySkuCode ? withoutCode(row.title, row.sku) : row.title);
     const others = title.candidates;
     if (bySkuCode) {
       const conflict = skuConflict(bySkuCode, title);

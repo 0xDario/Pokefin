@@ -3,10 +3,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { startApp, visible } from "./app.mjs";
+import { PASSWORD, startApp, visible } from "./app.mjs";
 
 const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
-UPDATE public.products SET sku = 'PF-' || id;
+-- As generate_skus.py writes them: LOT and KOR are not words of a title.
+UPDATE public.products SET sku = CASE id WHEN 1 THEN 'SM-LOT-BB' WHEN 2 THEN 'SV-SVI-ETB-KOR' ELSE 'PF-' || id END;
 INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant, sku) VALUES (1, 3, 90, 'https://example.com/5', 'Cynthia', 'PF-5');
 INSERT INTO public.product_price_history (product_id, usd_price, recorded_at) VALUES (5, 90, now() AT TIME ZONE 'utc');
 `;
@@ -141,6 +142,49 @@ test("the shop's file and costs are gone after signing out", async () => {
   await page.getByRole("link", { name: "Seller Tools" }).first().click();
   await visible(page.getByText("Choose products_export.csv"));
   assert.equal(await page.getByText("MY-1").count(), 0);
+});
+
+test("a file uploaded before signing in is gone after signing out on another page", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  await page.goto("/compare");
+  await upload(page, "costs.csv", SHOP);
+  await visible(page.getByText("costs.csv", { exact: true }));
+  await page.getByRole("link", { name: "Sign In" }).first().click();
+  await page.waitForURL("**/auth/login**");
+  // Not page.signIn(): it loads the page again, which empties the tab's memory.
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL((url) => !url.pathname.startsWith("/auth"));
+  await page.getByRole("link", { name: "Seller Tools" }).first().click();
+  await visible(page.getByText("costs.csv", { exact: true }));
+  await page.getByRole("link", { name: "Market View" }).first().click();
+  await page.waitForURL("**/market");
+  await page.getByRole("button", { name: new RegExp(user.username) }).click();
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  await page.waitForURL("/");
+  await page.getByRole("link", { name: "Seller Tools" }).first().click();
+  await visible(page.getByText("Choose products_export.csv"));
+  assert.equal(await page.getByText("MY-1").count(), 0);
+});
+
+// The shop copied our SKU of the box onto every option of the listing.
+test("our SKU on a loose pack or two boxes is a question, not a comparison", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  await upload(page, "options.csv", Buffer.from(
+    [
+      "Handle,Title,Option1 Value,Variant SKU,Variant Price",
+      "dri,Destined Rivals Booster Box,Box,SM-LOT-BB,745",
+      "dri,,Single Pack,SM-LOT-BB,9.99",
+      "dri,,2 Boxes,SM-LOT-BB,980",
+    ].join("\n")
+  ));
+  await visible(page.getByText("We read 3 product rows: 1 compared, 2 need your check."));
+  await page.getByRole("tab", { name: "Not compared (2)" }).click();
+  await visible(page.getByText('but the title also says "2 Boxes".'));
+  assert.equal(await page.getByRole("button", { name: /^Say yes to/ }).count(), 0);
 });
 
 test("the SKU list opens in a spreadsheet and matches on its own", async () => {

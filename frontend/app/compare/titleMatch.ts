@@ -23,7 +23,26 @@ export type TitleMatch = {
   /** The title may mean more or less than one unit, so the seller has to look at this row itself. */
   careful: boolean;
   /** What the title says, used to check a match made by SKU. */
-  title: { warning: string | null; typeName: string | null; setName: string | null };
+  title: {
+    warning: string | null;
+    typeName: string | null;
+    setName: string | null;
+    /** Words such as the "pack" of "Booster Box (Single Pack)". */
+    loose: LooseWord[];
+    /** Numbers that may count units: "2 boxes", "set of 2". */
+    counts: UnitCount[];
+  };
+};
+
+/** `text` is what to show the visitor. */
+type LooseWord = { word: string; text: string; count: string | null; joined: boolean };
+type UnitCount = {
+  count: string;
+  text: string;
+  /** "6 boxes" or "x 6". False for "(6)", which can also be the packs in the box. */
+  ofUnits: boolean;
+  /** Behind the era's name it is the set's number: "Scarlet & Violet 8". */
+  afterEra: boolean;
 };
 
 const MAX_CANDIDATES = 8;
@@ -70,7 +89,12 @@ const LANGUAGES = new Set(
   ).split(" ")
 );
 
-const SEVERAL = new Set("case cases lot lots bulk wholesale dozen half pair display".split(" "));
+const SEVERAL = new Set("case cases carton cartons lot lots bulk wholesale dozen half pair display".split(" "));
+const NUMBER_WORDS = new Map(
+  Object.entries({ two: "2", three: "3", four: "4", five: "5", six: "6", eight: "8", ten: "10", twelve: "12" })
+);
+// "2 units". A product type behind the number says the same.
+const UNIT_WORDS = new Set("x unit units piece pieces pc pcs item items copy copies count tin tins collection".split(" "));
 
 // What can stand between two products: "Booster Box + ETB", "ETB / Pokemon Center
 // ETB". Not "with": "ETB with 9 booster packs" is one ETB.
@@ -83,16 +107,25 @@ const ADDS = /[+&]|and|plus/i;
 // a loose word only when its own name ends in it: "Booster Box (sealed box)".
 const LOOSE_TYPES = new Set("box pack bundle booster blister".split(" "));
 
-const PLURALS: Record<string, string> = {
+// How a title says that an ETB is Pokemon Center's when the words stand apart.
+const CENTER_PHRASES = [
+  ["pokemon", "center", "exclusive"],
+  ["pokemon", "center"],
+  ["pc", "exclusive"],
+  ["pc"],
+];
+
+// A Map: in a plain object the word "constructor" would find a function.
+const PLURALS = new Map(Object.entries({
   boxes: "box", packs: "pack", boosters: "booster", bundles: "bundle", collections: "collection",
   displays: "display", blisters: "blister", etbs: "etb", upcs: "upc", centre: "center", cards: "card", ct: "pack",
-};
+}));
 
 /** "36ct" and "36 packs" both become "36 pack". */
 const simplify = (words: string[]) =>
   words
     .flatMap((word) => word.replace(/^(\d+)(ct|pk|packs?)$/, "$1 pack").split(" "))
-    .map((word) => PLURALS[word] ?? word)
+    .map((word) => PLURALS.get(word) ?? word)
     .filter((word) => word !== "and");
 const phraseOf = (text: string) => simplify(toWords(text));
 const article = (noun: string) => (/^[aeiou]/i.test(noun) ? "an" : "a");
@@ -118,7 +151,7 @@ function findAll(words: string[], phrase: string[]): Span[] {
 type Joint = { at: number; adds: boolean; comma: boolean };
 
 /** The words of a title, and where a sign or word may join two products. */
-function readTitle(title: string): { words: string[]; joints: Joint[]; optionStart: number } {
+function readTitle(title: string): { words: string[]; joints: Joint[]; optionStart: number; option: string } {
   const words: string[] = [];
   const joints: Joint[] = [];
   const read = (text: string) => {
@@ -137,7 +170,7 @@ function readTitle(title: string): { words: string[]; joints: Joint[]; optionSta
   read(title.slice(0, option?.index));
   const optionStart = words.length;
   if (option) read(option[0]);
-  return { words, joints, optionStart };
+  return { words, joints, optionStart, option: option?.[0].trim().slice(1, -1).trim() ?? "" };
 }
 
 type SetEntry = {
@@ -159,9 +192,12 @@ type TypeReading = { name: string | null; named: string[]; spans: Span[] };
 
 const isEtb = (typeName: string) => typeName === "etb" || typeName === "pokemon_center_etb";
 
-/** The number in front of the word at `end`: "36", "36x" or "36 x". */
-function countBefore(words: string[], end: number): (Span & { count: string }) | null {
+const isIn = (spans: Span[], index: number) => spans.some(({ start, end }) => index >= start && index < end);
+
+/** The number in front of the word at `end`: "36", "36x" or "36 x". Not a set's name: "151 Booster Pack". */
+function countBefore(words: string[], end: number, sets: Span[]): (Span & { count: string }) | null {
   const at = words[end - 1] === "x" ? end - 2 : end - 1;
+  if (isIn(sets, at)) return null;
   const count = /^(\d+)x?$/.exec(words[at] ?? "")?.[1];
   return count === undefined ? null : { start: at, end, count };
 }
@@ -226,6 +262,7 @@ export function createTitleMatcher(
   }
   // The longest first: a "premium collection" can be an "ultra premium collection".
   const phrases = [...typePhrases.values()].sort((a, b) => b.words.length - a.words.length);
+  const wholePhrases = new Set([...phrases.map((phrase) => phrase.words), ...CENTER_PHRASES].map((words) => words.join(" ")));
   const generations = [...new Set([...sets.values()].map((set) => set.generation))];
   const typeLabel = (name: string) =>
     products.find((p) => p.product_types?.name === name)?.product_types?.label ?? name;
@@ -272,8 +309,8 @@ export function createTitleMatcher(
     // "Booster Bundle / Box" and "Booster Bundle (Box)" are not a "booster bundle box".
     const isSplit = ({ start, end }: Span) =>
       breaks.some((at) => {
-        const before = words.slice(start, at).join(" ");
-        return at > start && at < end && phrases.some((phrase) => phrase.words.join(" ") === before);
+        // "ETB Pokemon Center + ETB": readCenter() finds out whose words they are.
+        return at > start && at < end && wholePhrases.has(words.slice(start, at).join(" "));
       });
     const taken = new Array<boolean>(words.length).fill(false);
     const mentions: Mention[] = [];
@@ -287,40 +324,79 @@ export function createTitleMatcher(
     return mentions.sort((a, b) => a.start - b.start);
   }
 
-  function findType(words: string[], joints: Joint[], optionStart: number): TypeReading {
+  /**
+   * Decides which ETBs the words "Pokemon Center" belong to when they stand apart
+   * from them, and changes their type in `mentions`. Words that name a product of
+   * their own, as in "ETB / Pokemon Center", are added as a mention. Returns false
+   * when the title can be read both ways.
+   */
+  function readCenter(words: string[], mentions: Mention[], centers: Span[], joints: Joint[], optionStart: number): boolean {
+    const isOption = ({ start }: Span) => start >= optionStart;
+    const between = (a: Span, b: Span) =>
+      joints.filter(({ at }) => (a.start < b.start ? at >= a.end && at <= b.start : at >= b.end && at <= a.start));
+    const etbs = mentions.filter(({ typeName }) => isEtb(typeName));
+    const own = (center: Span) => mentions.push({ ...center, typeName: "pokemon_center_etb" });
+    let clear = true;
+    for (const center of centers) {
+      const besides = etbs.filter((etb) => isOption(etb) === isOption(center));
+      const together = besides.filter((etb) => between(etb, center).length === 0);
+      // "ETB, Pokemon Center": the comma usually starts a description.
+      const described = besides.filter((etb) => between(etb, center).every(({ comma }) => comma));
+      if (together.length > 0) {
+        for (const etb of together) etb.typeName = "pokemon_center_etb";
+      } else if (described.length > 0) {
+        (described.filter((etb) => etb.end <= center.start).at(-1) ?? described[0]).typeName = "pokemon_center_etb";
+        // With the option "ETB" it can also be a list of two products.
+        if (!isOption(center) && etbs.some((etb) => isOption(etb) && etb.typeName === "etb")) clear = false;
+      } else if (besides.length > 0) {
+        own(center);
+      } else if (isOption(center)) {
+        if (etbs.some(({ typeName }) => typeName === "pokemon_center_etb")) own(center);
+        // "ETB / ETB (Pokemon Center)" are two products.
+        else if (etbs.some((etb, i) => i > 0 && between(etbs[i - 1], etb).length > 0)) clear = false;
+        else for (const etb of etbs) etb.typeName = "pokemon_center_etb";
+      } else if (mentions.some((mention) => !isOption(mention))) {
+        own(center);
+      } else {
+        // "Pokemon Center (Elite Trainer Box)".
+        for (const etb of etbs) etb.typeName = "pokemon_center_etb";
+      }
+    }
+    mentions.sort((a, b) => a.start - b.start);
+    // "ETB - Pokemon Center ETB (ETB)": one product with two names, or a list.
+    const listed = new Set(etbs.filter((etb) => !isOption(etb)).map(({ typeName }) => typeName));
+    const isList = listed.size > 1 && etbs.every((etb, i) => i === 0 || isOption(etb) || between(etbs[i - 1], etb).length === 0);
+    return clear && !(isList && etbs.some((etb) => isOption(etb) && etb.typeName === "etb"));
+  }
+
+  function findType(words: string[], joints: Joint[], optionStart: number, sets: Span[]): TypeReading {
     const all = findMentions(words, [optionStart, ...joints.map(({ at }) => at)]);
     // "ETB with 9 booster packs": the packs are what is in the box.
     const isContents = (mention: Mention) =>
       mention.typeName === "booster_pack" &&
-      countBefore(words, mention.start) !== null &&
+      countBefore(words, mention.start, sets) !== null &&
       all.some(({ typeName }) => typeName !== "booster_pack");
     const mentions = all.filter((mention) => !isContents(mention));
-    const between = (a: Span, b: Span) => joints.filter(({ at }) => at >= a.end && at <= b.start);
-
-    // "Elite Trainer Box (Pokemon Center)": the words stand apart.
-    const center = [...findAll(words, ["pokemon", "center"]), ...findAll(words, ["pc"])].find(
-      (span) => !all.some((mention) => mention.start <= span.start && mention.end >= span.end)
-    );
     const spans: Span[] = [...mentions];
-    const etbs = mentions.filter(({ typeName }) => typeName === "etb");
-    let several = false;
-    if (center && etbs.length > 0) {
-      spans.push(center);
-      const before = etbs.filter((etb) => etb.end <= center.start).at(-1);
-      // "ETB / ETB Pokemon Center" and "ETB / Pokemon Center" are two products.
-      const apart =
-        etbs.some((etb, i) => i > 0 && between(etbs[i - 1], etb).length > 0) ||
-        (before !== undefined && between(before, center).some(({ at, comma }) => at === center.start && !comma));
-      if (apart) {
-        several = true;
-        mentions.push({ ...center, typeName: "pokemon_center_etb" });
-      } else {
-        for (const etb of etbs) etb.typeName = "pokemon_center_etb";
+
+    let clear = true;
+    if (mentions.some(({ typeName }) => isEtb(typeName))) {
+      const centers: Span[] = [];
+      for (const phrase of CENTER_PHRASES) {
+        // In "ETB (2 pc)" it means pieces.
+        const isNew = (span: Span) =>
+          ![...all, ...centers].some((other) => other.start < span.end && other.end > span.start) &&
+          countBefore(words, span.start, sets) === null;
+        centers.push(...findAll(words, phrase).filter(isNew));
       }
+      spans.push(...centers);
+      clear = readCenter(words, mentions, centers.sort((a, b) => a.start - b.start), joints, optionStart);
     }
+
+    let several = false;
     for (let i = 1; i < mentions.length; i += 1) {
       const [a, b] = [mentions[i - 1], mentions[i]];
-      const joined = between(a, b);
+      const joined = joints.filter(({ at }) => at >= a.end && at <= b.start);
       if (a.typeName === b.typeName) several ||= joined.some(({ adds }) => adds);
       // "Pokemon Center ETB - Destined Rivals Elite Trainer Box" is one product.
       else several ||= !(isEtb(a.typeName) && isEtb(b.typeName)) || joined.length > 0;
@@ -328,6 +404,7 @@ export function createTitleMatcher(
 
     const typesOf = (list: Mention[]) => [...new Set(list.map(({ typeName }) => typeName))];
     const named = typesOf(mentions);
+    if (!clear) return { name: null, named: [...new Set([...named, "etb", "pokemon_center_etb"])], spans };
     if (named.length === 0) return { name: null, named, spans };
     if (!several) return { name: named.includes("pokemon_center_etb") ? "pokemon_center_etb" : named[0], named, spans };
     // "Booster Box / Booster Bundle (Booster Box)" is the variant "Booster Box".
@@ -337,15 +414,65 @@ export function createTitleMatcher(
     return { name: decided ? chosen[0] : null, named, spans };
   }
 
+  /** What may say that this is not one unit of the product: "Single Pack", "2 Boxes". */
+  function findOddUnits(
+    { words, joints, optionStart, option }: ReturnType<typeof readTitle>,
+    typeSpans: Span[],
+    sets: Span[],
+    isFree: (index: number) => boolean
+  ): { loose: LooseWord[]; counts: UnitCount[] } {
+    const loose: LooseWord[] = [];
+    const counts: UnitCount[] = [];
+    const breaks = [0, optionStart, ...joints.map(({ at }) => at), words.length];
+    words.forEach((word, i) => {
+      if (!isFree(i)) return;
+      // Only words of the same part belong together.
+      const before = breaks.includes(i) ? undefined : words[i - 1];
+      const after = breaks.includes(i + 1) ? undefined : words[i + 1];
+      const textOf = (from: number, to: number) => (i >= optionStart ? option : words.slice(from, to).join(" "));
+      if (LOOSE_TYPES.has(word)) {
+        // "10 cards per pack" and "3-Pack Blister Pack".
+        if (["per", "each", "every"].includes(before ?? "") || (word === "pack" && before === "blister")) return;
+        loose.push({
+          word,
+          text: textOf(before !== undefined && isFree(i - 1) ? i - 1 : i, i + 1),
+          count: countBefore(words, i, sets)?.count ?? null,
+          joined: i !== optionStart && joints.some(({ at }) => at === i),
+        });
+        return;
+      }
+      const count = NUMBER_WORDS.get(word) ?? word;
+      if (!/^\d{1,3}$/.test(count) || Number(count) < 2 || after === "card") return;
+      const startsType = after !== undefined && typeSpans.some(({ start }) => start === i + 1);
+      const isSetOf = before === "of" && !["pack", "box"].includes(words[i - 2]);
+      const ofUnits =
+        startsType || UNIT_WORDS.has(after ?? "") || (LOOSE_TYPES.has(after ?? "") && after !== "pack") ||
+        ["x", "qty", "quantity"].includes(before ?? "") || isSetOf;
+      const alone =
+        (before === undefined && after === undefined) || before === "of" || after === "pack" ||
+        typeSpans.some(({ end }) => end === i && before !== undefined);
+      if (!ofUnits && !alone) return;
+      const from = before === "of" ? Math.max(0, i - 2) : before !== undefined && isFree(i - 1) ? i - 1 : i;
+      counts.push({
+        count,
+        text: textOf(from, after === undefined ? i + 1 : i + 2),
+        ofUnits,
+        afterEra: generations.some((name) => findAll(words, phraseOf(name)).some(({ end }) => end === i)),
+      });
+    });
+    return { loose, counts };
+  }
+
   return function matchTitle(title: string): TitleMatch {
-    const { words, joints: signs, optionStart } = readTitle(title);
+    const read = readTitle(title);
+    const { words, joints: signs, optionStart } = read;
     const used = new Array<boolean>(words.length).fill(false);
     const mark = (span: Span) => used.fill(true, span.start, span.end);
 
     const { found, spans, era } = findSets(words, optionStart);
     // The "&" of "Scarlet & Violet" joins no products.
     const joints = signs.filter(({ at }) => !spans.some(({ start, end }) => at > start && at < end));
-    const { name: typeName, named, spans: typeSpans } = findType(words, joints, optionStart);
+    const { name: typeName, named, spans: typeSpans } = findType(words, joints, optionStart, spans);
     typeSpans.forEach(mark);
     const combined = typeName === null && named.length > 0;
 
@@ -353,7 +480,7 @@ export function createTitleMatcher(
     let packs: string | null = null;
     const counts = PACK_COUNTS[typeName ?? ""];
     words.forEach((word, i) => {
-      const at = word !== "pack" || used[i] ? null : countBefore(words, words[i - 1] === "booster" ? i - 1 : i);
+      const at = word !== "pack" || used[i] ? null : countBefore(words, words[i - 1] === "booster" ? i - 1 : i, spans);
       if (!at || used[at.start]) return;
       const spelledOut = words[i - 1] === "booster";
       const contents = spelledOut || CONTENTS_WORDS.has(words[at.start - 1]);
@@ -361,6 +488,14 @@ export function createTitleMatcher(
       if (expected || (!counts && spelledOut)) {
         mark({ start: CONTENTS_WORDS.has(words[at.start - 1]) ? at.start - 1 : at.start, end: i + 1 });
       } else if (counts && Number(at.count) > 1) packs = `${at.count} pack`;
+    });
+
+    // "ETB with 8 boosters" says the same as "8 booster packs".
+    words.forEach((word, i) => {
+      const at = word === "booster" && !used[i] && words[i + 1] !== "pack" ? countBefore(words, i, spans) : null;
+      if (at && counts?.includes(at.count)) {
+        mark({ start: CONTENTS_WORDS.has(words[at.start - 1]) ? at.start - 1 : at.start, end: i + 1 });
+      }
     });
 
     // Lost Thunder's code is LOT. In capitals beside the set's name or in
@@ -394,6 +529,12 @@ export function createTitleMatcher(
       typeName,
       // An era's name alone may only be the era: "Sword & Shield Evolving Skys ETB".
       setName: found.length === 1 && !found[0].first ? found[0].name : null,
+      ...findOddUnits(
+        { ...read, joints },
+        typeSpans,
+        spans,
+        (i) => !used[i] && i !== codeAt && !isIn(spans, i)
+      ),
     };
 
     const severalReason = packs
@@ -441,7 +582,7 @@ export function createTitleMatcher(
       words.filter(
         (word, i) =>
           // "Surprise Box" is the type and the name at once.
-          (!used[i] || (typeName === "miscellaneous" && typeSpans.some(({ start, end }) => i >= start && i < end))) &&
+          (!used[i] || (typeName === "miscellaneous" && isIn(typeSpans, i))) &&
           !NOISE.has(word) && !SEVERAL.has(word) && !isYear(word) && !(several && /\d/.test(word))
       );
     const withSetName = telling();
@@ -452,15 +593,40 @@ export function createTitleMatcher(
     const withoutSet = (pool: MarketProduct[]): TitleMatch | null => {
       const results = rankBySearch(pool, query.join(" "));
       if (results.length === 0) return null;
-      return results.length === 1
-        ? answer("The title does not name the set exactly.", results[0], results)
-        : answer("The title fits several products.", null, results);
+      if (results.length > 1) return answer("The title fits several products.", null, results);
+      // One word of a longer name can be part of another set's: "Dragon ETB" is not
+      // surely Dragon Majesty.
+      const names = [phraseOf(results[0].sets?.name ?? ""), vocabularies.get(results[0].id)!.variant]
+        .map((name) => name.filter((word) => !NOISE.has(word)).length)
+        .filter((length) => length > 0);
+      return answer("The title does not name the set exactly.", results[0], results, query.length < Math.min(...names));
     };
     if (found.length === 0 && era === null) {
       return (query.length > 0 ? withoutSet(ofType) : null) ?? nothing("We could not find a set we track in the title.");
     }
 
+    const isUnits = (word: string) => /\d/.test(word) || NUMBER_WORDS.has(word) || LOOSE_TYPES.has(word);
+    const quote = (list: string[]) => [...new Set(list)].slice(0, 4).join(" ");
     const candidates = found.flatMap((set) => set.products).filter((p) => p.product_types?.name === typeName);
+    // "Eevee Evolutions Premium Collection Vaporeon" is not of the set Evolutions.
+    const nameInVariant = ofType.filter((product) => {
+      const { variant } = vocabularies.get(product.id)!;
+      return (
+        !found.some((set) => set.name === product.sets?.name) &&
+        found.some((set) => variant.length > set.words.length && findPhrase(variant, set.words)) &&
+        variant.every((word) => words.includes(word))
+      );
+    });
+    if (nameInVariant.length === 1) {
+      const { variant, known } = vocabularies.get(nameInVariant[0].id)!;
+      const extra = withSetName.filter((word) => !known.has(word) && !variant.includes(word));
+      return answer(
+        extra.length > 0 ? `The title also says "${quote(extra)}".` : "The title does not name the set exactly.",
+        nameInVariant[0],
+        [...nameInVariant, ...candidates],
+        extra.some(isUnits)
+      );
+    }
     const ofEra = era === null ? [] : ofType.filter((p) => p.sets?.generations?.name === era);
     if (candidates.length === 0) {
       const name = found.map((set) => set.name).join(" or ") || era;
@@ -541,15 +707,42 @@ export function createTitleMatcher(
     const best = Math.min(...checked.map((c) => c.extra.length + c.missing.length));
     const closest = checked.filter((c) => c.extra.length + c.missing.length === best);
     const others = [...new Set([...elsewhere, ...closest.map((c) => c.product), ...candidates])];
-    const unexplained = [...new Set(closest[0].extra)].slice(0, 4).join(" ");
+    // "XY Flashfire Booster Box" is not the box of the first XY set.
+    const mayBeSet = era !== null;
     return answer(
-      `The title also says "${unexplained}".`,
+      `The title also says "${quote(closest[0].extra)}".${mayBeSet ? " If that is the name of a set, this is another product." : ""}`,
       elsewhere.length === 1 ? elsewhere[0] : closest.length === 1 ? closest[0].product : null,
       others,
       // "ETB (2)" may be two of them, "Booster Bundle / Box" another product.
-      closest[0].extra.some((word) => /\d/.test(word) || LOOSE_TYPES.has(word))
+      mayBeSet || closest[0].extra.some(isUnits)
     );
   };
+}
+
+/** What the title says that one unit of the product does not explain, or null. */
+function oddUnits(product: MarketProduct, { typeName, loose, counts }: TitleMatch["title"]): string | null {
+  const label = phraseOf(product.product_types?.label ?? "");
+  const variant = phraseOf(product.variant ?? "");
+  const type = product.product_types?.name ?? "";
+  const packs = PACK_COUNTS[type] ?? [];
+  const isPart = (word: string) => label.includes(word) || variant.includes(word);
+  const oddWord = loose.find(({ word, count, joined }) => {
+    if (joined && typeName !== null) return true;
+    if (variant.includes(word) || label.at(-1) === word) return false;
+    // "Booster Box (36 packs)".
+    if (word === "pack" && count !== null && packs.includes(count)) return false;
+    // A booster is a booster pack, and nobody sells a box of collections.
+    if (word === "booster") return label.at(-1) !== "pack";
+    if (word === "box" && !label.some((part) => LOOSE_TYPES.has(part))) return false;
+    return typeName !== null || !label.includes(word);
+  });
+  if (oddWord) return oddWord.text;
+  const setNumber = /\d+$/.exec(product.sets?.era_number ?? "")?.[0];
+  const oddCount = counts.find(
+    ({ count, ofUnits, afterEra }) =>
+      !isPart(count) && !(afterEra && count === setNumber) && (ofUnits || !packs.includes(count))
+  );
+  return oddCount?.text ?? null;
 }
 
 /**
@@ -565,8 +758,11 @@ export function skuConflict(product: MarketProduct, match: TitleMatch): string |
   }
   const typeDiffers =
     typeName !== null && typeName !== "miscellaneous" && typeName !== product.product_types?.name;
-  const setDiffers = setName !== null && setName !== product.sets?.name;
-  return typeDiffers || setDiffers
-    ? `The SKU is ours for ${name}, but the title reads like another product.`
-    : null;
+  const setDiffers =
+    setName !== null && setName !== product.sets?.name &&
+    // The set "Evolutions" in the title of the "Eevee Evolutions" collection.
+    findPhrase(phraseOf(product.variant ?? ""), phraseOf(setName)) === null;
+  if (typeDiffers || setDiffers) return `The SKU is ours for ${name}, but the title reads like another product.`;
+  const odd = oddUnits(product, match.title);
+  return odd === null ? null : `The SKU is ours for ${name}, but the title also says "${odd}".`;
 }

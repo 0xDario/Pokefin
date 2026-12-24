@@ -116,6 +116,60 @@ describe("matching", () => {
     ]);
   });
 
+  /** What happens to each option of a listing that carries one of our SKUs on every option. */
+  const statusOfOptions = (sku: string, title: string, options: string[]) => {
+    const lines = options.map((option) => `"${title}","${option}",${sku},99`);
+    const { rows } = parseShopifyCsv(["Title,Option1 Value,Variant SKU,Variant Price", ...lines].join("\n"));
+    return compare(rows, CATALOGUE).map((row, i) => [options[i], row.status, row.careful]);
+  };
+
+  it.each([
+    ["PF-3", "Destined Rivals Booster Box"],
+    ["PF-1", "Destined Rivals ETB"],
+    ["PF-3", "Destined Rivals"],
+  ])("asks when %s of %p sits on an option that is not one unit", (sku, title) => {
+    const options = [
+      "Pack", "Single Pack", "1 Pack", "Loose Pack", "Booster", "Bundle", "Case", "3 Packs", "2", "6", "x 2", "x2",
+      "Qty 2", "Set of 2", "2 Units", "2 Boxes", "6 Boxes", "Two Boxes", "Box of 6", "English, 2",
+    ];
+    expect(statusOfOptions(sku, title, options)).toEqual(options.map((option) => [option, "check", true]));
+  });
+
+  it.each([
+    ["PF-3", "Destined Rivals Booster Box", ["", "Box", "Sealed Box", "36", "36 Packs", "Box of 36", "36 packs, 10 cards per pack", "1", "2025", "Single"]],
+    ["PF-3", "Destined Rivals", ["Box", "Booster Box", "36 Packs"]],
+    ["PF-3", "Scarlet & Violet 10 Destined Rivals Booster Box", ["", "English"]],
+    ["PF-3", "Destined Rivals Booster Box 25th Anniversary", [""]],
+    ["PF-1", "Destined Rivals Elite Trainer Box", ["Box", "9 Packs", "9 Booster Packs, 65 Card Sleeves"]],
+    ["PF-2", "Destined Rivals Booster Bundle", ["6 Packs", "6", "Bundle"]],
+    ["PF-4", "Destined Rivals Booster Pack", ["Pack", "Booster", "Single Pack", "10 cards"]],
+    ["PF-11", "Prismatic Evolutions Binder Collection Box", [""]],
+    ["PF-6", "Destined Rivals 3-Pack Blister Pack", [""]],
+    ["PF-30", "Eevee Evolutions Premium Collection", [""]],
+  ])("trusts %s on %p with a harmless option", (sku, title, options) => {
+    expect(statusOfOptions(sku, title, options)).toEqual(options.map((option) => [option, "compared", false]));
+  });
+
+  it("quotes the option that does not fit the sku", () => {
+    const { rows } = parseShopifyCsv("Title,Option1 Value,Variant SKU,Variant Price\nDestined Rivals Booster Box,2 Boxes,PF-3,980");
+    expect(compare(rows, CATALOGUE)[0].reason).toBe(
+      'The SKU is ours for Destined Rivals Booster Box, but the title also says "2 Boxes".'
+    );
+  });
+
+  it("does not read our own sku as a title", () => {
+    const codes = ["SM-LOT-BB", "SV-SVI-ETB-KOR", "SV-DRI-BOX-2", "240137"];
+    const products = codes.map((sku, i) => ({ ...CATALOGUE[i], sku }));
+    const { rows } = parseShopifyCsv(["Variant SKU,Variant Price", ...codes.map((sku) => `${sku},10`)].join("\n"));
+    expect(compare(rows, products).map(({ sku, status }) => [sku, status])).toEqual(
+      codes.map((sku) => [sku, "compared"])
+    );
+    // The option beside it is still read, and so is a title that holds the code.
+    const withOption = parseShopifyCsv("Option1 Value,Variant SKU,Variant Price\nCase,SM-LOT-BB,10\nBox,sm-lot-bb,10");
+    expect(compare(withOption.rows, products).map(({ status }) => status)).toEqual(["check", "compared"]);
+    expect(compare([shopify("SM-LOT-BB", 10, 5, "SM-LOT-BB Destined Rivals ETB")], products)[0].status).toBe("compared");
+  });
+
   it("follows the seller's pick, and leaves a row out on request", () => {
     const row = shopify("X", 700, 500, "Paradox Rift ETB");
     expect(match(row).status).toBe("check");

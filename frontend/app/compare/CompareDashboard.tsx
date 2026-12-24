@@ -3,7 +3,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
-import { useAuth } from "../context/AuthContext";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { formatInteger } from "../lib/format";
@@ -115,10 +114,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   // The store's prices are CAD, so without a rate that is what they stay in.
   const displayCurrency = exchangeRate === null ? "CAD" : currency;
   const market = useMarketProducts(initialMarketProducts);
-  const { user, sessionStatus } = useAuth();
-  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, sorts } = useSellerSession(
-    sessionStatus === "unknown" ? undefined : (user?.id ?? null)
-  );
+  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, sorts } = useSellerSession();
   const [choosing, setChoosing] = useState<number | null>(null);
   const [shownRows, setShownRows] = useState(PAGE_ROWS);
   const tablesRef = useRef<HTMLElement>(null);

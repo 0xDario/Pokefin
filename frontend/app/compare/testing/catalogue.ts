@@ -101,4 +101,5 @@ export const CATALOGUE: MarketProduct[] = [
   marketProduct(39, "LOT", "etb"),
   marketProduct(40, "CEC", "premium_collection", 250, "TAG TEAM Generations"),
   marketProduct(41, "GEN", "etb"),
+  marketProduct(42, "EVO", "premium_collection", 3125, "Premium Trainer's XY"),
 ];

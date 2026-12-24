@@ -1,6 +1,7 @@
 import { TextDecoder } from "node:util";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import CompareDashboard from "../CompareDashboard";
+import UploadPrivacy from "../UploadPrivacy";
 import { resetSellerSessionForTests } from "../sellerSession";
 import { fetchMarketProductsClient } from "../../lib/clientMarketData";
 import { currencyWrapper } from "../../lib/testing/currency";
@@ -53,8 +54,16 @@ async function choose(text: string, name = "products_export.csv") {
   });
 }
 
+/** The page inside the part of the root layout that belongs to it. */
+const Site = ({ page = "compare" }: { page?: string }) => (
+  <>
+    <UploadPrivacy />
+    {page === "compare" && <CompareDashboard initialMarketProducts={MARKET} />}
+  </>
+);
+
 async function upload(csv: string, wrapper = currencyWrapper("CAD", 1.5)) {
-  const view = render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper });
+  const view = render(<Site />, { wrapper });
   await choose(csv);
   return view;
 }
@@ -323,22 +332,23 @@ describe("the uploaded file", () => {
       expect(screen.getByText("SKU-A")).toBeInTheDocument();
       // A check that got no answer says nothing about the account.
       mockAuth = { user: null, sessionStatus: "unknown" };
-      view.rerender(<CompareDashboard initialMarketProducts={MARKET} />);
+      view.rerender(<Site />);
       expect(screen.getByText("SKU-A")).toBeInTheDocument();
       // Signed out on another page.
-      view.unmount();
+      view.rerender(<Site page="home" />);
       mockAuth = { user: next, sessionStatus: next ? "authenticated" : "anonymous" };
-      const later = render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper: currencyWrapper("CAD", 1.5) });
+      view.rerender(<Site page="home" />);
+      view.rerender(<Site />);
       expect(screen.queryByText("SKU-A")).toBeNull();
       expect(screen.queryByText("products_export.csv")).toBeNull();
-      later.unmount();
+      view.unmount();
     }
   });
 
   it("stays for a visitor without an account, also when they sign in", async () => {
     const view = await upload(CSV);
     mockAuth = { user: { id: "seller" }, sessionStatus: "authenticated" };
-    view.rerender(<CompareDashboard initialMarketProducts={MARKET} />);
+    view.rerender(<Site />);
     expect(screen.getByText("SKU-A")).toBeInTheDocument();
   });
 

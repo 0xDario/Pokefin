@@ -9,7 +9,6 @@ import { resetSellerSessionForTests } from "../sellerSession";
 jest.mock("../../lib/clientMarketData", () => ({ fetchMarketProductsClient: jest.fn() }));
 jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
 jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
-jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: null, sessionStatus: "anonymous" }) }));
 
 const productsMock = fetchMarketProductsClient as jest.Mock;
 const PRODUCTS = [marketProduct(1, "DRI", "booster_box")];
