@@ -35,6 +35,13 @@ const DOWNLOADS = {
 // run in numeric order.
 const FIRST_MIGRATIONS = ["create_box_recipes.sql", "20260506_market_performance_functions.sql"];
 
+// Production's planner settings (pg_settings, 2026-12-24). With Postgres'
+// defaults the market queries pick another plan and take 20 times longer.
+const PRODUCTION_SETTINGS = [
+  "jit=off", "random_page_cost=1.1", "work_mem=2184kB", "shared_buffers=224MB", "effective_cache_size=384MB",
+  "max_parallel_workers_per_gather=1",
+];
+
 const JWT_SECRET = "e2e-only-secret-e2e-only-secret-e2e-only";
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
 function signJwt(claims) {
@@ -213,7 +220,7 @@ function startGateway(routes, anonKey, listenPort) {
   });
 }
 
-export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VERBOSE) } = {}) {
+export async function startStack({ siteUrl, port, verbose = Boolean(process.env.E2E_VERBOSE) } = {}) {
   const cleanups = [];
   const stop = async () => {
     for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -254,10 +261,10 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
     };
 
     const [pgPort, authPort, restPort, restAdminPort, mailPort, gatewayPort] = await Promise.all(Array.from({ length: 6 }, freePort));
-    const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
+    const gatewayUrl = `http://127.0.0.1:${port ?? gatewayPort}`;
     const data = path.join(work, "data");
     execFileSync(path.join(bin, "initdb"), ["-D", data, "-U", "postgres", "-A", "trust", "--no-sync"], { stdio: "pipe", cwd: work, ...asUser });
-    start("postgres", path.join(bin, "postgres"), ["-D", data, "-p", String(pgPort), "-c", "listen_addresses=127.0.0.1", "-k", work, "-c", "fsync=off", "-c", "wal_level=logical"], asUser);
+    start("postgres", path.join(bin, "postgres"), ["-D", data, "-p", String(pgPort), "-c", "listen_addresses=127.0.0.1", "-k", work, "-c", "fsync=off", "-c", "wal_level=logical", ...PRODUCTION_SETTINGS.flatMap((v) => ["-c", v])], asUser);
     const url = (user) => `postgres://${user}@127.0.0.1:${pgPort}/postgres?sslmode=disable`;
     await waitFor("postgres", () => execFileSync(path.join(bin, "pg_isready"), ["-h", "127.0.0.1", "-p", String(pgPort)], { stdio: "pipe" }));
 
@@ -361,7 +368,7 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
     }
 
     const anonKey = signJwt({ role: "anon" });
-    const gateway = await startGateway({ "/auth/v1": authPort, "/rest/v1": restPort }, anonKey, gatewayPort);
+    const gateway = await startGateway({ "/auth/v1": authPort, "/rest/v1": restPort }, anonKey, port ?? gatewayPort);
     cleanups.push(() => new Promise((r) => { gateway.server.closeAllConnections(); gateway.server.close(r); }));
 
     return {
