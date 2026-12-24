@@ -139,6 +139,25 @@ const SUPPORTED_PRODUCT_TYPES: SupportedProductType[] = [
 ];
 
 /**
+ * The records of a CSV, header included. RFC 4180 (lib/csv.ts): quoted commas,
+ * "" escapes and a newline inside a quoted Notes field stay in one record
+ * (F003). Blank lines are dropped, as the old line split did.
+ */
+function parseRecords(csvContent: string): string[][] {
+  return parseCsv(csvContent).filter((fields) =>
+    fields.some((field) => field.trim() !== "")
+  );
+}
+
+/**
+ * Data rows in a CSV, for checking a file against CSV_MAX_ROWS before the
+ * import. Not the number of lines: a multi-line note is part of one row.
+ */
+export function countCsvRows(csvContent: string): number {
+  return Math.max(0, parseRecords(csvContent).length - 1);
+}
+
+/**
  * Parse a Collectr CSV file content into structured rows.
  *
  * Numeric coercion uses safeFloat/safeInt which reject Infinity, NaN,
@@ -149,12 +168,7 @@ const SUPPORTED_PRODUCT_TYPES: SupportedProductType[] = [
  * bypass it.
  */
 export function parseCollectrCSV(csvContent: string): CollectrCSVRow[] {
-  // RFC 4180 records (lib/csv.ts): quoted commas, "" escapes and a newline
-  // inside a quoted Notes field stay in one record (F003). Blank lines are
-  // dropped, as the old line split did.
-  const records = parseCsv(csvContent).filter((fields) =>
-    fields.some((field) => field.trim() !== "")
-  );
+  const records = parseRecords(csvContent);
   if (records.length < 2) return [];
 
   // Skip the header row. The cap is applied after parsing, so a record with
