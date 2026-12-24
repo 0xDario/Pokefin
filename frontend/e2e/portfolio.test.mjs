@@ -127,12 +127,96 @@ test("changing the chart range does not reload the portfolio", async () => {
   assert.equal(loads, 0);
 });
 
+test("the chart asks for one computed series per range, not the price rows", async () => {
+  const { page, user } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText("Holdings (1)"));
+  // Bought before the first recorded price (40 days ago), so the oldest days
+  // of a long range have a holding but no price.
+  app.stack.sql(
+    `update public.portfolio_holdings h set purchase_date = (now() at time zone 'utc')::date - 300
+       from public.portfolios p where p.id = h.portfolio_id and p.user_id = '${user.id}'`
+  );
+  const before = app.stack.requests.length;
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/portfolio/history" && r.url().endsWith("days=365")),
+    page.getByRole("button", { name: "1Y", exact: true }).click(),
+  ]);
+  assert.equal(response.status(), 200);
+  const { points } = await response.json();
+  assert.equal(points.length, 366);
+  assert.equal(points.at(-1).date, new Date().toISOString().slice(0, 10));
+  // Two at 60 USD, every day the price is known.
+  assert.deepEqual({ ...points.at(-1), date: "" }, { date: "", value: 120, priced_products: 1, held_products: 1 });
+  assert.equal(points.at(-41).value, 120);
+  // Held but not priced is "unknown", not zero.
+  assert.deepEqual({ ...points.at(-42), date: "" }, { date: "", value: null, priced_products: 0, held_products: 1 });
+
+  await page.waitForLoadState("networkidle");
+  const priceReads = app.stack.requests
+    .slice(before)
+    .filter((r) => r.fromBrowser && r.path === "/rest/v1/product_price_history");
+  assert.deepEqual(priceReads, []);
+});
+
+test("a chart range that fails to load says so and can be retried", async () => {
+  const { page } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText("Holdings (1)"));
+  const chart = page.locator("svg.recharts-surface").first();
+  await visible(chart);
+
+  const history = (url) => url.pathname === "/api/portfolio/history";
+  await page.route(history, (route) => route.fulfill({ status: 500, json: { error: "x" } }));
+  await page.getByRole("button", { name: "1Y", exact: true }).click();
+  await visible(page.getByText("Could not load the chart. Please try again."));
+  assert.equal(await page.getByText("No historical data available yet").count(), 0);
+
+  // The range that did load is still one click away.
+  await page.getByRole("button", { name: "1M", exact: true }).click();
+  await visible(chart);
+  await page.getByRole("button", { name: "1Y", exact: true }).click();
+  await visible(page.getByText("Could not load the chart. Please try again."));
+
+  await page.unroute(history);
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await visible(chart);
+  assert.equal(await page.getByText("Could not load the chart").count(), 0);
+});
+
+test("a chart range asked for after the session ended leads back to sign-in", async () => {
+  const { page } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText("Holdings (1)"));
+  await page.context().clearCookies();
+  await page.getByRole("button", { name: "3M", exact: true }).click();
+  const message = page.getByText("Your session has expired. Please sign in again.");
+  await visible(message);
+  await message.locator("..").getByRole("link", { name: "Sign In" }).click();
+  await visible(page.getByRole("heading", { name: "Welcome back" }));
+});
+
+test("the chart series belongs to the signed-in user", async () => {
+  const owner = await openPortfolio();
+  await (await fillAddForm(owner.page)).save();
+  await visible(owner.page.getByText("Holdings (1)"));
+  const { page } = await openPortfolio();
+  const res = await page.request.get("/api/portfolio/history?days=30", { headers: { "x-pokefin-request": "1" } });
+  assert.equal(res.status(), 200);
+  assert.deepEqual(await res.json(), { points: [] });
+});
+
 test("an anonymous visitor is sent to the login page", async () => {
   const page = await app.newPage();
   await page.goto("/portfolio");
   assert.equal(new URL(page.url()).pathname, "/auth/login");
   const res = await page.request.get("/api/portfolio", { headers: { "x-pokefin-request": "1" } });
   assert.equal(res.status(), 401);
+  const history = await page.request.get("/api/portfolio/history?days=30", { headers: { "x-pokefin-request": "1" } });
+  assert.equal(history.status(), 401);
 });
 
 // Runs last: covers everything the tests above did.

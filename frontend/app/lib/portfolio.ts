@@ -1,6 +1,7 @@
 /**
  * Reference-data reads for the portfolio UI: product search, the catalog the
- * Collectr import matcher uses, and the portfolio value history. Everything
+ * Collectr import matcher uses, and the in-browser fallback for the portfolio
+ * value history (the primary path is GET /api/portfolio/history). Everything
  * here reads tables and RPCs the anonymous role may read (products, sets,
  * product_types, product_price_history, get_market_product_summaries), which
  * is why it can use the browser client in ./supabase.
@@ -25,6 +26,7 @@ import {
   type NewestPricedAt,
   type ProductWithPrice,
 } from "./priceFreshness";
+import { fetchPortfolioHistory, PortfolioApiError } from "./portfolioApi";
 import { logCaughtError, logSupabaseError } from "./logger";
 import type {
   HoldingWithProduct,
@@ -249,9 +251,16 @@ export function calculateHoldingPerformance(holding: HoldingWithProduct): Holdin
 }
 
 /**
- * Get portfolio value history for charting
+ * Fallback only: the portfolio value history computed in the browser from
+ * every daily price row of every held product (paged through
+ * fetchPortfolioPriceHistory on the anonymous client). getPortfolioHistory
+ * uses it only when GET /api/portfolio/history answers 501, i.e. when
+ * migration 0029 (get_portfolio_history) is not deployed. Delete it, and
+ * fetchPortfolioPriceHistory with PRICE_HISTORY_PAGE_SIZE /
+ * PRICE_HISTORY_MAX_PAGES, once 0029 is confirmed applied in production
+ * (tracked in audits/HARDENING_FOLLOWUPS.md section 7).
  */
-export async function getPortfolioHistory(
+export async function getPortfolioHistoryInBrowser(
   portfolioId: number,
   days: number,
   holdings: HoldingWithProduct[],
@@ -304,7 +313,8 @@ export async function getPortfolioHistory(
   if (aborted) return [];
   if (error || !priceHistory) {
     logSupabaseError("price_history_fetch_failed", error);
-    return [];
+    // Not []: that reads as "no data yet", and this is a failed read.
+    throw new Error("Failed to load price history");
   }
 
   const priceHistoryByProduct = new Map<
@@ -408,6 +418,39 @@ export async function getPortfolioHistory(
   }
 
   return history;
+}
+
+/**
+ * Portfolio value history for the chart: one point per UTC day from
+ * today - days through today.
+ *
+ * Computed in the database by get_portfolio_history (migration 0029, F145)
+ * and fetched through GET /api/portfolio/history, which uses the session
+ * cookie so RLS on portfolio_holdings applies. One request of ~days+1 rows
+ * replaces paging every daily price row of every held product.
+ *
+ * `holdings` is only used to skip the request for an empty portfolio (the
+ * server reads the holdings itself), and to feed the fallback. `portfolioId`
+ * is kept for the same reason; the route looks the portfolio up from the
+ * session. Rejects on a route or network error; the hook logs it and the chart
+ * card says it could not load.
+ */
+export async function getPortfolioHistory(
+  portfolioId: number,
+  days: number,
+  holdings: HoldingWithProduct[],
+  signal?: AbortSignal
+): Promise<PortfolioHistoryPoint[]> {
+  if (holdings.length === 0) return [];
+  try {
+    return await fetchPortfolioHistory(days, signal);
+  } catch (error) {
+    // 501: migration 0029 is not applied yet. Compute in the browser as before.
+    if (error instanceof PortfolioApiError && error.status === 501) {
+      return getPortfolioHistoryInBrowser(portfolioId, days, holdings, signal);
+    }
+    throw error;
+  }
 }
 
 // ============================================

@@ -132,6 +132,9 @@ export interface AllocationItem {
 }
 
 // Chart timeframe options
+/** "session-expired" is a 401: only signing in again helps, a retry does not. */
+export type PortfolioHistoryError = "failed" | "session-expired";
+
 export type PortfolioTimeframe = "7D" | "1M" | "3M" | "6M" | "1Y" | "ALL";
 
 // Sort options for holdings

@@ -28,6 +28,8 @@ export default function PortfolioDashboard({
     history,
     loading,
     historyLoading,
+    historyError,
+    retryHistory,
     error,
     timeframe,
     setTimeframe,
@@ -167,6 +169,8 @@ export default function PortfolioDashboard({
         currency={currency}
         exchangeRate={exchangeRate}
         loading={historyLoading}
+        error={historyError}
+        onRetry={retryHistory}
       />
 
       {/* Holdings Table */}

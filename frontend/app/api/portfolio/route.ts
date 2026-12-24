@@ -12,7 +12,7 @@ const LOAD_FAILED = "Failed to load portfolio";
  * price-freshness verdict applied, in one response. Replaces three dependent
  * browser round trips that ran as anon and were rejected by RLS (F001, F144).
  * History is not included: it depends on the timeframe and is loaded by the
- * hook separately (WP10 moves it to an RPC).
+ * hook separately, from GET /api/portfolio/history.
  */
 export async function GET(req: NextRequest) {
   const forbidden = rejectIfNotAppRequest(req);

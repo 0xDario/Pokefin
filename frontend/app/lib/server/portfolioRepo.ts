@@ -16,6 +16,7 @@ import type {
   HoldingWithProduct,
   NewHoldingInput,
   Portfolio,
+  PortfolioHistoryPoint,
   UpdateHolding,
 } from "../../components/Portfolio/types";
 
@@ -334,4 +335,65 @@ export async function insertImportedHoldings(
     }
   }
   return outcomes;
+}
+
+/** One row of public.get_portfolio_history (migration 0029). */
+type PortfolioHistoryRow = {
+  point_date: string;
+  value: number | null;
+  priced_products: number;
+  held_products: number;
+};
+
+export type PortfolioHistoryResult =
+  | { status: "ok"; points: PortfolioHistoryPoint[] }
+  | { status: "rpc_missing" }
+  | { status: "error" };
+
+/**
+ * PostgREST answers PGRST202 when the function is not in its schema cache
+ * (migration 0029 not applied yet); Postgres itself says 42883. Either way
+ * the browser falls back to computing the chart itself.
+ */
+const RPC_MISSING_CODES = new Set(["PGRST202", "42883"]);
+
+/**
+ * The caller's portfolio value history, one point per UTC day from
+ * today - days through today (days + 1 points), computed in the database by
+ * get_portfolio_history (F145). SECURITY INVOKER: the cookie-backed client
+ * carries the user's JWT, so RLS on portfolio_holdings still applies, and the
+ * portfolio id is looked up here rather than taken from the request.
+ * Throws only when the portfolio lookup itself fails.
+ */
+export async function loadPortfolioHistory(
+  supabase: RouteSupabase,
+  userId: string,
+  days: number
+): Promise<PortfolioHistoryResult> {
+  const portfolioId = await findPortfolioId(supabase, userId);
+  if (portfolioId === null) return { status: "ok", points: [] };
+
+  const { data, error } = await supabase.rpc("get_portfolio_history", {
+    p_portfolio_id: portfolioId,
+    p_days: days,
+  });
+  if (error) {
+    if (error.code && RPC_MISSING_CODES.has(error.code)) {
+      logSupabaseError("portfolio_history_rpc_missing", error);
+      return { status: "rpc_missing" };
+    }
+    logSupabaseError("portfolio_history_rpc_failed", error);
+    return { status: "error" };
+  }
+
+  const rows = (Array.isArray(data) ? data : []) as PortfolioHistoryRow[];
+  return {
+    status: "ok",
+    points: rows.map((row) => ({
+      date: row.point_date,
+      value: row.value === null ? null : Number(row.value),
+      priced_products: row.priced_products,
+      held_products: row.held_products,
+    })),
+  };
 }

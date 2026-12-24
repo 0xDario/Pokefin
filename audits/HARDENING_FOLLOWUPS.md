@@ -154,11 +154,70 @@ All probes should return the expected 401/403/429/redirect results.
   and the username write in PATCH /api/profile, both on the cookie-backed
   route client. Portfolio reads and writes now go through /api/portfolio,
   /api/portfolio/holdings, /api/portfolio/holdings/[id] and
-  /api/portfolio/import (WP05); history still reads product_price_history on
-  the anonymous client until WP10. Box recipes go through /api/box-recipes
+  /api/portfolio/import (WP05). Portfolio history now comes from GET
+  /api/portfolio/history (RPC get_portfolio_history, migration 0029, WP10);
+  the anonymous-client computation remains only as the fallback for a
+  database without 0029. Box recipes go through /api/box-recipes
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migrations 0027, 0028 and 0029: pending apply** (WP10, review findings
+  F148, F142, F145). 0027 re-defines `get_market_product_volume_metrics`
+  (`day_freshness` and `latest_listings` become one index probe per product;
+  output proved identical). 0028 makes `get_market_product_metrics`,
+  `get_market_product_summaries` and `get_set_analytics` cheap, adds the helper
+  `get_market_product_returns` and the index
+  `product_price_history_product_recorded_price_idx`. **The metrics function it
+  replaces is not the one in 20260506:** production runs a rewrite applied on
+  2026-05-08 and never committed, now saved in
+  `audits/remediation/sql/WP10-live-metrics-20260508.sql`. Compared with that
+  live body on production-size data (328 products, 169k prices, production's
+  planner settings), median per call: summaries 220 to
+  9 ms (290k to 8k buffers), set analytics 249 to 61 ms (291k to 11k), metrics
+  192 to 60 ms (123k to 10k), volume 52 to 27 ms. Slowest of 16 parallel anon
+  calls: summaries 1.45 to 0.12 s, set analytics 1.35 to 0.42 s. 0028 also adds the return-anchor
+  age rule: a 7D or 1M return is NULL when its lookback price is more than 7
+  days older than the target date, a 3M, 6M or 1Y return when it is more than
+  14 days older (tolerances named in the 0028 header; WP25 and
+  /methodology#returns use the same rule). Nothing else changes. Before and
+  after applying, run `audits/remediation/sql/WP10-live-vs-new-readonly.sql`:
+  every `*_missing`, `*_unexplained` and `*_differing` column must be 0, or
+  stop. The live max drawdown and 1Y trend cover current_date - 366, one day
+  more than 20260506 said, and 0028 keeps that. After applying, run
+  `VACUUM (ANALYZE) public.product_price_history;` once, on its own, so the new
+  index can answer without visiting the table. 0029 adds
+  `get_portfolio_history(bigint, integer)`, SECURITY INVOKER, not executable
+  by anon. Owner: replace "pending apply" with "applied (YYYY-MM-DD, via
+  Supabase MCP)" and paste the read-only check's result row. Once 0029 is
+  confirmed applied and the chart works, delete `getPortfolioHistoryInBrowser`,
+  `fetchPortfolioPriceHistory`, the paging constants and the 501 fallback
+  branch in `frontend/app/lib/portfolio.ts`.
+- **Open (review F080, clustered into F142): market RPCs still compute on
+  read and stay executable by anon.** 0028 bounds each call's cost, which
+  removes the amplification that grew with history, but nothing limits how
+  often anyone with the public key calls them. Not scheduled in the
+  remediation plan. The durable fix, in this order: (1) `main.py` (as
+  service_role) writes a per-product metrics table at the end of each run;
+  (2) `get_market_product_summaries` and `get_set_analytics` read that table,
+  or become SECURITY DEFINER with a pinned search_path; (3) only then REVOKE
+  EXECUTE on `get_market_product_metrics` and `get_market_product_returns` FROM
+  PUBLIC, anon, authenticated.
+  Revoking it earlier makes every anon call to `get_market_product_summaries`
+  fail with a permission error (the server and the browser both call it as
+  anon). Never revoke `get_market_product_summaries` or `get_set_analytics`
+  from anon while the site calls them with the publishable key. Revisit if
+  the Postgres logs show statement timeouts on these functions after 0028.
+- **Open (WP18): the return-anchor age rule in the browser and fallback
+  paths.** `MarketView.tsx` now shows a return the server withheld as "--"
+  even after the row's chart loads its history. It still computes returns with
+  `getReturnPercent` when the server sent no returns object at all, and
+  `fetchProductsWithFallbackReturns` and `fetchSetAnalyticsFallback`
+  (`serverMarketData.ts`) do the same when the RPCs fail. None of these three
+  has the tolerance, so they can still show a long-span return. WP18's
+  shared `getReturnPercent`
+  (`app/lib/marketMath.ts`) must return null unless the anchor's UTC date is on
+  or after (target date - tolerance): 7 days for 7D and 1M, 14 days for 3M, 6M
+  and 1Y, none for 1D, the same values as the 0028 header.
 - **Migration 0026_box_recipes_sharing_and_currency: applied to production
   2026-12-24** (WP06), ahead of the code that needs it. It shares its number with 0026_sets_era_number.sql, which is
   already applied; the two are independent. Input for WP21's baseline: the
