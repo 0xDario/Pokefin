@@ -37,17 +37,17 @@ afterEach(() => jest.restoreAllMocks());
 it("makes one query for two calls inside the time limit", async () => {
   const { fetchLatestExchangeRateClient: rate } = await load();
   answer(row(1.41));
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
+  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
   expect(fromMock).toHaveBeenCalledTimes(1);
 });
 
 it("asks again after the time limit", async () => {
   const { fetchLatestExchangeRateClient: rate, EXCHANGE_RATE_TTL_MS } = await load();
-  answer(row(1.41), row(1.42, "2026-09-25T04:00:00"));
+  answer(row(1.41), row(1.42, "2026-09-28T00:00:00"));
   await rate();
   now += EXCHANGE_RATE_TTL_MS;
-  expect(await rate()).toEqual({ rate: 1.42, date: "2026-09-25T04:00:00" });
+  expect(await rate()).toEqual({ rate: 1.42, date: "2026-09-28" });
 });
 
 it.each([
@@ -67,7 +67,7 @@ it("keeps an expired real rate, with its date, when a refresh fails", async () =
   answer(row(1.41), DOWN);
   await rate();
   now += EXCHANGE_RATE_TTL_MS;
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
 });
 
 it("shares one query between concurrent calls, and remembers its answer", async () => {

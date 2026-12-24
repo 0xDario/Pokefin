@@ -9,6 +9,9 @@ import { BASE_URL, startApp, visible } from "./app.mjs";
 
 const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
 UPDATE public.products SET sku = 'BOX-1' WHERE id = 1;
+-- As costly as the most expensive product on the real site.
+UPDATE public.products SET usd_price = 11850 WHERE id = 3;
+UPDATE public.product_price_history SET usd_price = 11850 WHERE product_id = 3;
 `;
 const PAGES = ["/", "/prices", "/market", "/analytics", "/product/1", "/box-calculator", "/compare"];
 
@@ -35,6 +38,19 @@ test("a new visitor sees the same product in CAD on every page, always labelled"
     const shown = await amounts(page);
     assert.ok(shown.length > 0, path);
     assert.deepEqual(shown.filter((a) => !a.startsWith("C$")), [], path);
+  }
+});
+
+test("the rate is shown with the day the bank published it", async () => {
+  const [year, month, day] = app.stack
+    .sql("select to_char(max(recorded_at), 'YYYY FMMon FMDD') from public.exchange_rates")
+    .trim()
+    .split(" ");
+  const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+  for (const path of PAGES) {
+    await page.goto(path);
+    await visible(page.getByText("1 USD = 1.3800 CAD").first());
+    await visible(page.getByText(`(${month} ${day}, ${year})`).first());
   }
 });
 
@@ -88,6 +104,68 @@ test("the portfolio opens in the same currency", async () => {
   await page.reload();
   await visible(page.getByText("US$1,080.00").first());
   assert.deepEqual((await amounts(page)).filter((a) => !a.startsWith("US$")), []);
+});
+
+/** Amounts and percentages that are wider than the box they are in. */
+const cutOff = (page) =>
+  page.evaluate(() => {
+    const found = [];
+    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let text; (text = texts.nextNode()); ) {
+      if (!/\$\d|\d%/.test(text.data) || text.parentElement.closest("svg")) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const { right, width } = range.getBoundingClientRect();
+      if (width === 0) continue;
+      let box = text.parentElement;
+      while (getComputedStyle(box).display === "inline") box = box.parentElement;
+      for (; box !== document.body; box = box.parentElement) {
+        const style = getComputedStyle(box);
+        if (/auto|scroll/.test(style.overflowX) && box.scrollWidth > box.clientWidth) break;
+        const over = right - (box.getBoundingClientRect().right - parseFloat(style.paddingRight));
+        if (over > 1) {
+          found.push(`${text.data} by ${Math.round(over)} px`);
+          break;
+        }
+      }
+    }
+    return found;
+  });
+
+test("large amounts fit on narrow phones, in both currencies", async () => {
+  const user = await app.createUser();
+  app.stack.sql(
+    `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
+     select id, 3, 3, 4000, current_date - 30 from public.portfolios where user_id = '${user.id}'`
+  );
+  const page = await app.newPage({ viewport: { width: 320, height: 640 } });
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  for (const [currency, single, total] of [
+    ["CAD", "C$16,353.00", "C$49,059.00"],
+    ["USD", "US$11,850.00", "US$35,550.00"],
+  ]) {
+    for (const [path, amount] of [["/", single], ["/portfolio", total]]) {
+      await page.goto(path);
+      await choose(page, new RegExp(currency));
+      await visible(page.getByText(amount).first());
+      for (const width of [320, 360, 390, 1024]) {
+        await page.setViewportSize({ width, height: 640 });
+        assert.deepEqual(await cutOff(page), [], `${path} at ${width} px in ${currency}`);
+      }
+    }
+  }
+});
+
+test("the box calculator gives back the typed price after a look in USD", async () => {
+  const page = await app.newPage();
+  await page.goto("/box-calculator");
+  const retail = page.getByLabel(/^Retail/);
+  await retail.fill("149.99");
+  await choose(page, /USD/);
+  assert.equal(await retail.inputValue(), "108.69");
+  await choose(page, /CAD/);
+  assert.equal(await retail.inputValue(), "149.99");
 });
 
 for (const [device, viewport] of Object.entries({

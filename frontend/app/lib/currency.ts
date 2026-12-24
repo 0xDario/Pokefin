@@ -6,7 +6,12 @@
  * its date, or null. Components do not call these helpers, they use
  * useCurrency() or <Price> (see context/CurrencyContext.tsx).
  */
-import { formatMoney, type CurrencyCode, type FormatMoneyOptions } from "./format";
+import {
+  formatMoney,
+  recordedAtDateKey,
+  type CurrencyCode,
+  type FormatMoneyOptions,
+} from "./format";
 
 export type Currency = CurrencyCode;
 
@@ -19,7 +24,7 @@ export const CURRENCIES: readonly Currency[] = ["USD", "CAD"];
 export type ExchangeRateSnapshot = {
   /** CAD for one USD. */
   rate: number;
-  /** recorded_at of the rate. */
+  /** The day the Bank of Canada published it, YYYY-MM-DD. Not an instant. */
   date: string;
 };
 
@@ -27,16 +32,22 @@ export function isCurrency(value: unknown): value is Currency {
   return value === "USD" || value === "CAD";
 }
 
-/** A row of exchange_rates as a snapshot. Throws when it holds no usable rate. */
+/**
+ * A row of exchange_rates as a snapshot. Throws when it holds no usable rate.
+ *
+ * recorded_at is the bank's calendar date stored as midnight. Only its date
+ * part is kept: read as an instant it is the evening before in Toronto.
+ */
 export function toExchangeRateSnapshot(
   row: { usd_to_cad?: unknown; recorded_at?: unknown } | null | undefined
 ): ExchangeRateSnapshot {
   const rate = row?.usd_to_cad;
-  const date = row?.recorded_at;
+  const recordedAt = row?.recorded_at;
+  const date = typeof recordedAt === "string" ? recordedAtDateKey(recordedAt) : null;
   if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
     throw new Error("exchange_rates returned no usable usd_to_cad");
   }
-  if (typeof date !== "string" || date === "") {
+  if (date === null) {
     throw new Error("exchange_rates returned a rate without a date");
   }
   return { rate, date };
@@ -51,6 +62,21 @@ export function convertUsd(
   if (usd === null || usd === undefined || !Number.isFinite(usd)) return null;
   if (currency === "USD") return usd;
   return rate === null ? null : usd * rate;
+}
+
+/**
+ * An amount a person typed in `from`, in `to`, rounded to cents. Always convert
+ * from the typed amount: converting a converted one loses a cent (39.99 -> 40).
+ */
+export function convertAmount(
+  amount: number,
+  from: Currency,
+  to: Currency,
+  rate: number | null
+): number | null {
+  if (from === to || amount === 0) return amount;
+  if (rate === null) return null;
+  return Math.round((to === "CAD" ? amount * rate : amount / rate) * 100) / 100;
 }
 
 /** A USD amount converted and printed in `currency`: "C$244.51", "US$170.07" or "--". */

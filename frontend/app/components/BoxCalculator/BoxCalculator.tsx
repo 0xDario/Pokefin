@@ -12,7 +12,7 @@ import { useFocusAfterBusy } from "../ui/useFocusAfterBusy";
 import type { BoosterPackData } from "./boosterPackData";
 import { PackEntry, BoxRecipe } from "./types";
 import { calculateNav } from "./nav";
-import { convertUsd, formatUsd, type Currency } from "../../lib/currency";
+import { convertAmount, convertUsd, formatUsd, type Currency } from "../../lib/currency";
 import { CURRENCY_SYMBOL, formatInteger, formatMoney } from "../../lib/format";
 import { logCaughtError } from "../../lib/logger";
 import { BOX_RECIPES_LIST_LIMIT } from "../../lib/boxRecipes";
@@ -35,6 +35,11 @@ const keepWorking = (status: ShareStatus): ShareStatus =>
 function formatInCurrency(value: number, currency: Currency): string {
   return formatMoney(value, currency);
 }
+
+/** An amount as the visitor typed it, or as the recipe was saved. */
+type TypedAmount = { amount: number; currency: Currency };
+
+const NO_AMOUNT: TypedAmount = { amount: 0, currency: "CAD" };
 
 type BoxCalculatorProps = {
   /** Built on the server by box-calculator/page.tsx. Absent: fetched in the browser. */
@@ -66,13 +71,19 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   // Recipe state
   const [recipeName, setRecipeName] = useState("My Collection Box");
   const [packs, setPacks] = useState<PackEntry[]>([]);
-  const [promoValue, setPromoValue] = useState(0);
-  const [retailPrice, setRetailPrice] = useState(0);
-  // The currency the two amounts above were typed or saved in. They keep it
-  // whatever the site currency becomes. null, until there are amounts: the
-  // page follows the site currency.
+  // Kept as typed. A switch only changes what is shown, so switching back
+  // gives the typed amount again and not one that was rounded twice.
+  const [typedPromo, setTypedPromo] = useState(NO_AMOUNT);
+  const [typedRetail, setTypedRetail] = useState(NO_AMOUNT);
+  // The currency the two amounts are shown in, whatever the site currency
+  // becomes. null, until there are amounts: the page follows the site currency.
   const [amountsCurrency, setAmountsCurrency] = useState<Currency | null>(null);
   const selectedCurrency = amountsCurrency ?? displayCurrency;
+  // Never null here: handleCurrencyChange does not switch without a rate.
+  const shown = ({ amount, currency }: TypedAmount) =>
+    convertAmount(amount, currency, selectedCurrency, exchangeRate) ?? 0;
+  const promoValue = shown(typedPromo);
+  const retailPrice = shown(typedRetail);
   const convertPrice = useCallback(
     (usd: number) => convertUsd(usd, selectedCurrency, exchangeRate),
     [selectedCurrency, exchangeRate]
@@ -113,8 +124,8 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       formGeneration.current += 1;
       setRecipeName(recipe.name);
       setPacks(recipe.packs);
-      setPromoValue(recipe.promoValue);
-      setRetailPrice(recipe.retailPrice);
+      setTypedPromo({ amount: recipe.promoValue, currency: recipe.currency });
+      setTypedRetail({ amount: recipe.retailPrice, currency: recipe.currency });
       setCurrentRecipeId(recipe.id);
       setCurrentShareCode(recipe.shareCode ?? null);
       setCopyState("idle");
@@ -156,26 +167,22 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   }, [sharedCode, setsReady, loadSharedRecipe, loadRecipeIntoState]);
 
   const handleRetailPriceChange = (value: number) => {
-    setRetailPrice(value);
+    setTypedRetail({ amount: value, currency: selectedCurrency });
     setAmountsCurrency(selectedCurrency);
   };
 
   const handlePromoValueChange = (value: number) => {
-    setPromoValue(value);
+    setTypedPromo({ amount: value, currency: selectedCurrency });
     setAmountsCurrency(selectedCurrency);
   };
 
-  // Typed amounts are converted, not relabelled: 50 US$ is not 50 C$.
+  // Typed amounts are shown converted, not relabelled: 50 US$ is not 50 C$.
   // Without a rate they stay as they are, which is said below the switch.
   const handleCurrencyChange = (next: Currency) => {
     setCurrency(next);
-    if (retailPrice === 0 && promoValue === 0) {
+    if (typedRetail.amount === 0 && typedPromo.amount === 0) {
       setAmountsCurrency(null);
     } else if (next !== selectedCurrency && exchangeRate !== null) {
-      const factor = next === "CAD" ? exchangeRate : 1 / exchangeRate;
-      const convert = (amount: number) => Math.round(amount * factor * 100) / 100;
-      setRetailPrice(convert(retailPrice));
-      setPromoValue(convert(promoValue));
       setAmountsCurrency(next);
     }
   };
@@ -325,8 +332,8 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     formGeneration.current += 1;
     setRecipeName("My Collection Box");
     setPacks([]);
-    setPromoValue(0);
-    setRetailPrice(0);
+    setTypedPromo(NO_AMOUNT);
+    setTypedRetail(NO_AMOUNT);
     setAmountsCurrency(null);
     setCurrentRecipeId(undefined);
     setCurrentShareCode(null);
@@ -651,7 +658,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                         +
                       </button>
                     </div>
-                    <span className="text-sm font-semibold text-slate-900 w-20 text-right">
+                    <span className="text-sm font-semibold text-slate-900 min-w-20 text-right">
                       {formatPrice(totalValue)}
                     </span>
                     <button
@@ -784,7 +791,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
 
           {/* Breakdown */}
           <div className="p-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-2 gap-y-4 sm:gap-4 mb-6">
               <div>
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Pack Value
