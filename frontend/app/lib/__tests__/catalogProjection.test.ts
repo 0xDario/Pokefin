@@ -1,4 +1,4 @@
-import { toCatalogProduct, toCatalogProducts, toVolumeSummaries } from "../catalogProjection";
+import { toCatalogProduct, toCatalogProducts, toVolumeSummaries, withHistoryMetrics } from "../catalogProjection";
 import type { Product, ProductVolumeMetrics } from "../../components/ProductPrices/types";
 
 const FULL: Product = {
@@ -89,4 +89,16 @@ it("keeps the two volume fields of every row", () => {
     1: { units_sold_30d: 6, units_sold_prior_30d: 6 },
     2: { units_sold_30d: null, units_sold_prior_30d: null },
   });
+});
+
+it("adds the history figures as displayed, and leaves a product without them alone", () => {
+  const other = { ...FULL, id: 2 };
+  const [first, second] = withHistoryMetrics([FULL, other], {
+    1: { cagr: -21.4811, maxDrawdown: 4.8649, volatility30d: null },
+  });
+  expect(first).toEqual({
+    ...FULL,
+    historyMetrics: { cagr: -21.48, maxDrawdown: 4.86, volatility30d: null },
+  });
+  expect(second).toBe(other);
 });

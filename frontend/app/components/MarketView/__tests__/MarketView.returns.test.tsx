@@ -33,6 +33,7 @@ function product(returns: Product["returns"]): Product {
 
 // No price recorded between 131 and 5 days ago.
 beforeEach(() => {
+  jest.clearAllMocks();
   (fetchProductHistoryClient as jest.Mock).mockResolvedValue([
     { usd_price: 100, recorded_at: daysAgo(131) },
     { usd_price: 105, recorded_at: daysAgo(5) },
@@ -60,4 +61,27 @@ it("keeps a return the server withheld withheld when the chart is opened", async
 it("still computes returns from the history when the server sent none", async () => {
   const { after } = await cellsAfterOpeningChart(null);
   expect(after).toContain("+10.00%");
+});
+
+it.each([
+  ["CAGR", ["High", "Low", "None"], ["Low", "High", "None"]],
+  ["Max DD", ["Low", "High", "None"], ["High", "Low", "None"]],
+  ["Vol 30D (ann.)", ["Low", "High", "None"], ["High", "Low", "None"]],
+])("sorts the whole table by %s without opening a chart", (header, first, second) => {
+  const figures = { High: 30, Low: 10, None: null };
+  const products = Object.entries(figures).map(([variant, value], i) => ({
+    ...product(null),
+    id: i + 1,
+    variant,
+    historyMetrics: { cagr: value, maxDrawdown: value, volatility30d: value },
+  }));
+  render(<MarketView initialProducts={products} initialExchangeRate={1} initialVolumeMetrics={{}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show all columns" }));
+  const order = () => screen.getAllByText(/^(High|Low|None)$/).map((badge) => badge.textContent);
+  const sort = () => fireEvent.click(screen.getByRole("button", { name: (name) => name.startsWith(header) }));
+  sort();
+  expect(order()).toEqual(first);
+  sort();
+  expect(order()).toEqual(second);
+  expect(fetchProductHistoryClient).not.toHaveBeenCalled();
 });

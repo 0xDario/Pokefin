@@ -8,12 +8,13 @@ import {
   processCollectrImport,
   importHoldings,
   calculateImportSummary,
+  countCsvRows,
   CSV_MAX_BYTES,
   CSV_MAX_ROWS,
   COLLECTR_SEALED_PORTFOLIO,
 } from "../../../lib/import";
 import type { ImportMatchResult } from "../types";
-import { formatMoney } from "../../../lib/format";
+import { formatInteger, formatMoney } from "../../../lib/format";
 import { logCaughtError } from "../../../lib/logger";
 
 const CSV_ACCEPTED_MIME = new Set([
@@ -105,17 +106,20 @@ export default function ImportHoldingsModal({
       );
       return;
     }
-    const lineCount = csvContent.split("\n").length;
-    if (lineCount > CSV_MAX_ROWS + 1) {
-      setError(
-        `Too many rows (${lineCount - 1}). Maximum is ${CSV_MAX_ROWS} rows.`
-      );
-      return;
-    }
     await processCSV(csvContent);
   };
 
   const processCSV = async (content: string) => {
+    // Checked for an uploaded file too: parsing keeps the first CSV_MAX_ROWS
+    // rows, so the rest would be left out without a word.
+    const rowCount = countCsvRows(content);
+    if (rowCount > CSV_MAX_ROWS) {
+      setError(
+        `Too many rows (${formatInteger(rowCount)}). Maximum is ${formatInteger(CSV_MAX_ROWS)} rows.`
+      );
+      return;
+    }
+
     const session = sessionRef.current;
     setLoading(true);
     setError(null);

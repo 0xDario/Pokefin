@@ -16,7 +16,7 @@ const STAT_TOOLTIPS = {
   median365: "Median 365-day return across products.",
   consistency90: "Percent of products with positive 90-day return.",
   consistency365: "Percent of products with positive 365-day return.",
-  volatility90: "Std dev of daily percent changes over last 90 days.",
+  volatility90: "Standard deviation of daily percent changes over the last 90 days (daily, not annualised). Market View and product pages show an annualised 30-day figure, about 19 times larger for the same price swings.",
   maxDrawdown365: "Worst peak-to-trough drop over the last 365 days.",
   trend90: "Normalized linear-regression trend over 90-day prices.",
   trend365: "Normalized linear-regression trend over 365-day prices.",
@@ -64,7 +64,7 @@ const METRIC_DEFINITIONS: ReadonlyArray<{ label: string; key: keyof typeof STAT_
   { label: "Med 1Y", key: "median365" },
   { label: "Consistency 90D", key: "consistency90" },
   { label: "Consistency 1Y", key: "consistency365" },
-  { label: "Volatility 90D", key: "volatility90" },
+  { label: "Volatility 90D (daily)", key: "volatility90" },
   { label: "Max Drawdown 1Y", key: "maxDrawdown365" },
   { label: "Trend 90D", key: "trend90" },
   { label: "Trend 1Y", key: "trend365" },
@@ -89,11 +89,6 @@ function MetricDefinitions() {
       </dl>
     </details>
   );
-}
-
-function formatScore(value: number | null) {
-  if (value === null || Number.isNaN(value)) return "--";
-  return value.toFixed(2);
 }
 
 function ReturnCell({
@@ -198,7 +193,7 @@ export default async function StatsPage() {
                       <StatHeader label="Consistency 90D" tooltip={STAT_TOOLTIPS.consistency90} />
                     </th>
                     <th className="px-3 py-2.5 text-right font-semibold">
-                      <StatHeader label="Volatility 90D" tooltip={STAT_TOOLTIPS.volatility90} />
+                      <StatHeader label="Volatility 90D (daily)" tooltip={STAT_TOOLTIPS.volatility90} />
                     </th>
                     <th className="px-3 py-2.5 text-right font-semibold">
                       <StatHeader label="Invest Score" tooltip={STAT_TOOLTIPS.investScore} />
@@ -255,7 +250,7 @@ export default async function StatsPage() {
                     <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Med 1Y" tooltip={STAT_TOOLTIPS.median365} /></th>
                     <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Consistency 90D" tooltip={STAT_TOOLTIPS.consistency90} /></th>
                     <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Consistency 1Y" tooltip={STAT_TOOLTIPS.consistency365} /></th>
-                    <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Volatility 90D" tooltip={STAT_TOOLTIPS.volatility90} /></th>
+                    <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Volatility 90D (daily)" tooltip={STAT_TOOLTIPS.volatility90} /></th>
                     <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Max Drawdown 1Y" tooltip={STAT_TOOLTIPS.maxDrawdown365} /></th>
                     <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Trend 90D" tooltip={STAT_TOOLTIPS.trend90} /></th>
                     <th className="px-3 py-2.5 text-right font-semibold"><StatHeader label="Trend 1Y" tooltip={STAT_TOOLTIPS.trend365} /></th>

@@ -2,6 +2,34 @@ import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
 import { PAGE_EXPIRE_SECONDS } from "./app/lib/cachePeriod";
 
+// Sentry, derived from the DSN and only when one is configured (review F128).
+// NEXT_PUBLIC_* values are inlined at build time and these headers are fixed
+// when the config is loaded, so adding a DSN in Vercel needs a redeploy either
+// way. A DSN looks like https://<key>@o<org>.ingest.<region>.sentry.io/<project>.
+function parseSentryDsn(
+  dsn: string | undefined
+): { origin: string; key: string; projectId: string } | null {
+  if (!dsn) return null;
+  try {
+    const url = new URL(dsn);
+    if (url.protocol !== "https:") return null;
+    const projectId = url.pathname.split("/").filter(Boolean).pop() ?? "";
+    if (!url.username || !/^\d+$/.test(projectId)) return null;
+    return { origin: url.origin, key: url.username, projectId };
+  } catch {
+    return null;
+  }
+}
+
+const sentryDsn = parseSentryDsn(process.env.NEXT_PUBLIC_SENTRY_DSN);
+// Browser events are POSTed to the DSN's ingest host: allow exactly that origin.
+const sentryOrigin = sentryDsn?.origin ?? null;
+// CSP violation reports go to the project's security endpoint. Report
+// submissions are not governed by connect-src.
+const cspReportUrl = sentryDsn
+  ? `${sentryDsn.origin}/api/${sentryDsn.projectId}/security/?sentry_key=${sentryDsn.key}`
+  : null;
+
 const csp = [
   "default-src 'self'",
   // Two dev-only allowances, both absent from the shipped CSP:
@@ -13,6 +41,21 @@ const csp = [
   //    Allowing the third-party origin in production would widen the CSP for
   //    no benefit. (It would be needed if a `dsn` or `scriptSrc` prop were
   //    ever passed to SpeedInsights — layout.tsx passes neither.)
+  // 'unsafe-inline' in script-src is an accepted trade-off (review F128).
+  // Every public page is static or ISR, and Next inlines its flight data as
+  // per-page <script>self.__next_f.push(...)</script> tags, so:
+  //  - a nonce needs a fresh value per response, which would force every page
+  //    to render dynamically (no ISR, no CDN cache);
+  //  - hashes cannot be listed ahead of time for per-page flight scripts;
+  //  - adding ANY nonce or hash makes CSP3 browsers ignore 'unsafe-inline',
+  //    which would block those flight scripts and break hydration. Do not add
+  //    hashes "incrementally".
+  // The app's own inline scripts are fixed strings (/prices) and escaped JSON-LD
+  // (/product/[id]); no other raw HTML is rendered. If the public pages ever render dynamically, move the CSP
+  // into proxy.ts with the Next 16 nonce pattern instead: a per-request nonce
+  // passed as the x-nonce request header, 'nonce-<value>' 'strict-dynamic'
+  // here, and the proxy matcher widened to
+  // /((?!_next/static|_next/image|favicon.ico).*).
   `script-src 'self' 'unsafe-inline'${
     process.env.NODE_ENV === "development"
       ? " 'unsafe-eval' https://va.vercel-scripts.com"
@@ -23,17 +66,25 @@ const csp = [
   "font-src 'self' data:",
   // Analytics and Speed Insights beacon to same-origin /_vercel/* paths, so
   // 'self' already covers the POSTs.
-  "connect-src 'self' https://*.supabase.co https://challenges.cloudflare.com",
+  `connect-src 'self' https://*.supabase.co https://challenges.cloudflare.com${
+    sentryOrigin ? ` ${sentryOrigin}` : ""
+  }`,
   "frame-src https://challenges.cloudflare.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
   "object-src 'none'",
   "upgrade-insecure-requests",
+  // Legacy report-uri for browsers without the Reporting API, report-to for
+  // the rest (its endpoint is named in the Reporting-Endpoints header below).
+  ...(cspReportUrl ? [`report-uri ${cspReportUrl}`, "report-to csp-endpoint"] : []),
 ].join("; ");
 
 const securityHeaders = [
   { key: "Content-Security-Policy", value: csp },
+  ...(cspReportUrl
+    ? [{ key: "Reporting-Endpoints", value: `csp-endpoint="${cspReportUrl}"` }]
+    : []),
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

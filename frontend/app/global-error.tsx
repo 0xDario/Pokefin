@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import * as Sentry from "@sentry/nextjs";
 
 export default function GlobalError({
   error,
@@ -11,7 +10,13 @@ export default function GlobalError({
   reset: () => void;
 }) {
   useEffect(() => {
-    Sentry.captureException(error);
+    // No-op until NEXT_PUBLIC_SENTRY_DSN is set (see instrumentation-client.ts).
+    // Loaded on demand: this file ships with every page, so a static import
+    // would put the SDK in every page's first scripts.
+    if (!process.env.NEXT_PUBLIC_SENTRY_DSN) return;
+    void import("@sentry/nextjs")
+      .then((Sentry) => Sentry.captureException(error))
+      .catch(() => undefined);
   }, [error]);
 
   // Replaces the root layout: globals.css may not be loaded, so inline styles

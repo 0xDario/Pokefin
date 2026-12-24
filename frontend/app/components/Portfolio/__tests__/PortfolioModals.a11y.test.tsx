@@ -25,12 +25,10 @@ jest.mock("../hooks", () => {
 });
 jest.mock("../../../lib/portfolioApi", () => ({ addHolding: jest.fn(), updateHolding: jest.fn() }));
 jest.mock("../../../lib/import", () => ({
+  ...jest.requireActual("../../../lib/import"),
   processCollectrImport: jest.fn(),
   importHoldings: jest.fn(),
   calculateImportSummary: jest.fn(() => ({ total: 0, matched: 0, unmatched: 0, imported: 0, skipped: 0, errors: 0 })),
-  CSV_MAX_BYTES: 2 * 1024 * 1024,
-  CSV_MAX_ROWS: 10_000,
-  COLLECTR_SEALED_PORTFOLIO: "Sealed Product",
 }));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
@@ -213,6 +211,36 @@ describe("ImportHoldingsModal", () => {
       fireEvent.click(screen.getByRole("button", { name: "Process CSV" }));
     });
     expect(screen.getByRole("alert")).toHaveTextContent('Collectr portfolio named "Sealed Product"');
+  });
+
+  const lines = (count: number, line: string) => Array(count).fill(line).join("\n");
+
+  it("counts a note with many line breaks as one row", async () => {
+    renderImport();
+    processMock.mockResolvedValue([MATCH]);
+    const csv = `header,notes\nBox,"${lines(10_440, "a line")}"`;
+    fireEvent.change(textarea(), { target: { value: csv } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Process CSV" }));
+    });
+    expect(screen.getByText("Matched Products (1)")).toBeInTheDocument();
+  });
+
+  it.each(["pasted", "uploaded"])("refuses a %s CSV with too many rows", async (how) => {
+    renderImport();
+    const csv = `header,notes\n${lines(10_001, "Box,")}`;
+    await act(async () => {
+      if (how === "pasted") {
+        fireEvent.change(textarea(), { target: { value: csv } });
+        fireEvent.click(screen.getByRole("button", { name: "Process CSV" }));
+      } else {
+        const file = new File([csv], "export.csv", { type: "text/csv" });
+        file.text = async () => csv; // jsdom has no Blob.text
+        fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+      }
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Too many rows (10,001). Maximum is 10,000 rows.");
+    expect(processMock).not.toHaveBeenCalled();
   });
 
   it("does not blame the file when the product list cannot be loaded", async () => {

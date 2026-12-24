@@ -8,10 +8,11 @@ import ExpansionTypeBadge from "../../components/ProductPrices/shared/ExpansionT
 import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge";
 import VariantBadge from "../../components/ProductPrices/shared/VariantBadge";
 import {
-  getCagrPercent,
-  getMaxDrawdownPercent,
-  getVolatilityPercent,
-} from "../../components/MarketView/returns";
+  daysSinceUtcMs,
+  getHistoryMetrics,
+  perDay,
+  releaseDateUtcMs,
+} from "../../lib/marketMath";
 import {
   getDaysOfSupply,
   isListingsSnapshotFresh,
@@ -21,7 +22,6 @@ import {
   getVolumeTrendPercent,
   PULSE_SIGNAL_META,
   PulseTone,
-  utcMidnightMs,
 } from "../../lib/marketPulse";
 import {
   getCachedMarketProductSummaries,
@@ -62,16 +62,6 @@ export const revalidate = 86400;
 export async function generateStaticParams(): Promise<Array<{ id: string }>> {
   const products = await getCachedMarketProductSummaries().catch(() => []);
   return products.slice(0, 1).map(({ id }) => ({ id: String(id) }));
-}
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function getReleaseMs(releaseDate?: string | null): number | null {
-  if (!releaseDate) return null;
-  const dateKey = releaseDate.split("T")[0].split(" ")[0];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return Date.UTC(year, month - 1, day);
 }
 
 function ReturnValue({
@@ -165,12 +155,9 @@ export default async function ProductPage({
   const generation = product.sets?.generations?.name ?? "Unknown Generation";
   const label = getProductLabel(product);
 
-  const releaseMs = getReleaseMs(product.sets?.release_date);
-  const todayUtcMs = utcMidnightMs();
-  const daysSinceRelease =
-    releaseMs === null
-      ? null
-      : Math.max(0, Math.floor((todayUtcMs - releaseMs) / DAY_MS));
+  const daysSinceRelease = daysSinceUtcMs(
+    releaseDateUtcMs(product.sets?.release_date)
+  );
   // usd_price is already null when the newest recorded price is past the
   // staleness tolerance (see loadProductDetail), so this derives nothing
   // from a price the page itself refuses to show.
@@ -178,20 +165,19 @@ export default async function ProductPage({
   // this only has to decide whether a per-day figure is meaningful.
   const pricePerDay = derivedFromPrice(product, () => {
     const price = product.usd_price as number;
-    return price > 0 && daysSinceRelease && daysSinceRelease > 0
-      ? price / daysSinceRelease
-      : null;
+    return perDay(price > 0 ? price : null, daysSinceRelease);
   });
 
-  const identity = (usd: number) => usd;
   // Gated like the seven return tiles beside it. CAGR's end point is the
   // newest history row — the exact value the hero above renders as "--" — so
   // computing it here would put the withheld price back on screen as a rate.
   // Max drawdown and volatility are not gated: those describe the recorded
   // series instead of measuring from it to today, the same split 0023 uses.
-  const cagr = derivedFromPrice(product, () => getCagrPercent(history, identity));
-  const maxDrawdown = getMaxDrawdownPercent(history, identity);
-  const volatility = getVolatilityPercent(history, identity, 30);
+  const metrics = getHistoryMetrics(history);
+  const cagr = derivedFromPrice(product, () => metrics.cagr);
+  const maxDrawdown = metrics.maxDrawdown;
+  // Annualised, like /market; the tile and the note under the grid say so.
+  const volatility = metrics.volatility30d;
 
   // Market Pulse: sales volume vs price over the trailing 30 days.
   const unitsSold7d = getUnitsSoldWindow(salesHistory, 7);
@@ -345,10 +331,15 @@ export default async function ProductPage({
               value={maxDrawdown === null ? null : maxDrawdown * -1}
             />
           </MetricTile>
-          <MetricTile label="Volatility 30D">
+          <MetricTile label="Volatility 30D (annualised)">
             <ReturnValue value={volatility} signed={false} />
           </MetricTile>
         </div>
+        <p className="mt-3 text-xs text-slate-500">
+          Volatility is annualised: the standard deviation of daily price
+          changes over the last 30 priced days, times the square root of 365.
+          Volatility on the Set Analytics page is the daily figure.
+        </p>
       </section>
 
       {/* Market Pulse */}

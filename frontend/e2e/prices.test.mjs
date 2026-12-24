@@ -187,6 +187,31 @@ test("price lines load in one request, and only an opened chart loads the chart 
   assert.equal(seen.library, 1);
 });
 
+for (const width of [320, 390, 1440]) {
+  test(`a chart with partial data shows its warning and every figure (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 900 } });
+    await page.goto("/prices", { waitUntil: "networkidle" });
+    // 40 days of prices in the 3M range.
+    await card(page, 5).scrollIntoViewIfNeeded();
+    await card(page, 5).getByRole("button", { name: "Show full chart" }).click();
+    const labels = [/^Only \d+d of data$/, /^ROI:/, /^CAGR:/, /^Max DD:/];
+    const boxes = [];
+    for (const label of labels) {
+      const text = card(page, 5).getByText(label);
+      await visible(text);
+      boxes.push({ label: String(label), ...(await text.boundingBox()) });
+    }
+    const covered = boxes.flatMap((a, i) =>
+      boxes
+        .slice(i + 1)
+        .filter((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height)
+        .map((b) => `${a.label} over ${b.label}`)
+    );
+    assert.deepEqual(covered, []);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+  });
+}
+
 for (const view of ["grouped", "flat"]) {
   test(`${view} cards keep their height when their history arrives`, async () => {
     const page = await app.newPage();

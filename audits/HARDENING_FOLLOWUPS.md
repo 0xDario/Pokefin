@@ -273,8 +273,18 @@ All probes should return the expected 401/403/429/redirect results.
   the same day (22,986 rows).
 - **Optional**: create a Sentry project, add `NEXT_PUBLIC_SENTRY_DSN`
   to Vercel (and `SENTRY_AUTH_TOKEN` + `SENTRY_ORG` + `SENTRY_PROJECT`
-  if you want source-map upload). Sentry wiring is no-op until DSN is
-  set.
+  if you want source-map upload), then redeploy. Since WP17 the DSN
+  switches on server, edge and browser reporting (instrumentation.ts,
+  instrumentation-client.ts), the logger's error helpers report to Sentry,
+  and next.config.ts adds the DSN's ingest origin to CSP `connect-src`
+  and sends CSP violation reports to the project's security endpoint.
+  app/lib/sentryScrub.ts decides what every runtime may send: no cookies,
+  request bodies, query strings, local variables or database values, and only
+  three request headers. Sentry SDK 11 collects all of those by default, so
+  use its `sentryPrivacyOptions` in any new `Sentry.init`, and keep Sentry's
+  server-side Data Scrubbing on as well. All of it is inert until the DSN
+  is set, and a DSN added later only takes effect after a redeploy (it is
+  read at build time).
 - **Scraper key migration completed** (2026-05-27):
   - JWT signing key migrated symmetric HS256 → asymmetric ECC P-256
     (HS256 retained as standby for the rollback window).

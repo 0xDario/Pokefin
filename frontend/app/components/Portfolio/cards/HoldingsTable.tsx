@@ -5,6 +5,45 @@ import { calculateHoldingPerformance } from "../../../lib/portfolio";
 import HoldingCard from "./HoldingCard";
 import type { HoldingWithProduct, HoldingSortBy, HoldingSortDirection } from "../types";
 
+interface SortButtonProps {
+  field: HoldingSortBy;
+  label: string;
+  active: boolean;
+  direction: HoldingSortDirection;
+  onSort: (field: HoldingSortBy) => void;
+}
+
+// Module scope on purpose: a component declared inside HoldingsTable was a new
+// type on every render, so React remounted all five buttons on each sort click
+// and keyboard focus fell back to <body> (review F056).
+function SortButton({ field, label, active, direction, onSort }: SortButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSort(field)}
+      aria-pressed={active}
+      className={`text-xs font-medium px-2 py-1 rounded ${
+        active
+          ? "bg-blue-50 text-[var(--pf-pokeblue-strong)]"
+          : "text-slate-500 hover:bg-slate-100"
+      }`}
+    >
+      {label}
+      {active && (
+        <span className="ml-1">{direction === "asc" ? "↑" : "↓"}</span>
+      )}
+    </button>
+  );
+}
+
+const SORT_FIELDS: ReadonlyArray<{ field: HoldingSortBy; label: string }> = [
+  { field: "purchase_date", label: "Date" },
+  { field: "name", label: "Name" },
+  { field: "value", label: "Value" },
+  { field: "gain_loss", label: "G/L" },
+  { field: "gain_loss_percent", label: "G/L %" },
+];
+
 interface HoldingsTableProps {
   holdings: HoldingWithProduct[];
   currency?: "USD" | "CAD";
@@ -76,26 +115,6 @@ export default function HoldingsTable({
     }
   };
 
-  const SortButton = ({ field, label }: { field: HoldingSortBy; label: string }) => (
-    <button
-      type="button"
-      onClick={() => handleSort(field)}
-      aria-pressed={sortBy === field}
-      className={`text-xs font-medium px-2 py-1 rounded ${
-        sortBy === field
-          ? "bg-blue-50 text-[var(--pf-pokeblue-strong)]"
-          : "text-slate-500 hover:bg-slate-100"
-      }`}
-    >
-      {label}
-      {sortBy === field && (
-        <span className="ml-1">
-          {sortDirection === "asc" ? "↑" : "↓"}
-        </span>
-      )}
-    </button>
-  );
-
   if (holdings.length === 0) {
     return (
       <div className="bg-white rounded-lg shadow-lg p-8 text-center">
@@ -131,11 +150,16 @@ export default function HoldingsTable({
             Holdings ({holdings.length})
           </h2>
           <div className="flex flex-wrap gap-1">
-            <SortButton field="purchase_date" label="Date" />
-            <SortButton field="name" label="Name" />
-            <SortButton field="value" label="Value" />
-            <SortButton field="gain_loss" label="G/L" />
-            <SortButton field="gain_loss_percent" label="G/L %" />
+            {SORT_FIELDS.map(({ field, label }) => (
+              <SortButton
+                key={field}
+                field={field}
+                label={label}
+                active={sortBy === field}
+                direction={sortDirection}
+                onSort={handleSort}
+              />
+            ))}
           </div>
         </div>
       </div>

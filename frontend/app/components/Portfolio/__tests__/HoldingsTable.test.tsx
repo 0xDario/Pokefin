@@ -8,7 +8,7 @@
  */
 
 import React from "react";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import HoldingsTable from "../cards/HoldingsTable";
 import type { HoldingWithProduct } from "../types";
 
@@ -389,6 +389,19 @@ describe("HoldingsTable", () => {
   });
 
   describe("Sort button styling", () => {
+    it("keeps the same button and keyboard focus after sorting (review F056)", () => {
+      render(
+        <HoldingsTable holdings={testHoldings} onEdit={mockOnEdit} onDelete={mockOnDelete} />
+      );
+      const valueButton = screen.getByRole("button", { name: /Value/ });
+      valueButton.focus();
+      fireEvent.click(valueButton);
+      expect(screen.getByRole("button", { name: /Value/ })).toBe(valueButton);
+      expect(document.activeElement).toBe(valueButton);
+      fireEvent.click(valueButton); // second activation flips the direction
+      expect(document.activeElement).toBe(valueButton);
+    });
+
     it("should highlight active sort button", () => {
       render(
         <HoldingsTable

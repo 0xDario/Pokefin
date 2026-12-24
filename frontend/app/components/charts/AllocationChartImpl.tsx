@@ -5,6 +5,7 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { formatMoney } from "../../lib/format";
 import { calculateHoldingPerformance } from "../../lib/portfolio";
 import type { HoldingWithProduct, AllocationItem } from "../Portfolio/types";
+import type { ChartTooltipProps } from "./tooltipProps";
 
 export interface AllocationChartImplProps {
   holdings: HoldingWithProduct[];
@@ -25,6 +26,24 @@ const COLORS = [
   "#84cc16", // lime
   "#6366f1", // indigo
 ];
+
+// Module scope so Recharts gets the same component type on every render
+// (review F056). Recharts clones this element and injects active/payload.
+export function AllocationTooltip({
+  active,
+  payload,
+  currency,
+}: ChartTooltipProps & { currency: "USD" | "CAD" }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const data = payload[0].payload as AllocationItem;
+  return (
+    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl">
+      <p className="font-semibold mb-1">{data.name}</p>
+      <p className="text-sm">{formatMoney(data.value, currency)}</p>
+      <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>
+    </div>
+  );
+}
 
 /**
  * Recharts implementation of AllocationChart. Only reachable through the
@@ -79,22 +98,6 @@ export default function AllocationChartImpl({
     return { allocationData: items, unpricedCount: unpriced };
   }, [holdings, groupBy, currency, exchangeRate]);
 
-  const CustomTooltip = ({ active, payload }: any) => {
-    if (active && payload && payload.length) {
-      const data = payload[0].payload as AllocationItem;
-      return (
-        <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl">
-          <p className="font-semibold mb-1">{data.name}</p>
-          <p className="text-sm">
-            {formatMoney(data.value, currency)}
-          </p>
-          <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>
-        </div>
-      );
-    }
-    return null;
-  };
-
   // Only an allocation with nothing in it is worth suppressing. An unpriced
   // holding is excluded from the slices and reported underneath — hiding the
   // whole breakdown would throw away every holding that is priced.
@@ -138,7 +141,7 @@ export default function AllocationChartImpl({
                   <Cell key={`cell-${index}`} fill={entry.color} />
                 ))}
               </Pie>
-              <Tooltip content={<CustomTooltip />} />
+              <Tooltip content={<AllocationTooltip currency={currency} />} />
             </PieChart>
           </ResponsiveContainer>
         </div>

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { hardenCookieOptions } from "../../../lib/cookieOptions";
+import { logSupabaseError } from "../../../lib/logger";
 
 const ALLOWED_ORIGINS = new Set([
   process.env.NEXT_PUBLIC_SITE_URL ?? "",
@@ -67,7 +68,7 @@ export async function DELETE(request: NextRequest) {
   // portfolio_lots/box_recipes. No service-role key required.
   const { error: rpcError } = await supabase.rpc("delete_my_account");
   if (rpcError) {
-    console.error("delete_my_account_failed", { code: rpcError.code });
+    logSupabaseError("delete_my_account_failed", rpcError);
     return NextResponse.json(
       { error: "Failed to delete account" },
       { status: 500 }

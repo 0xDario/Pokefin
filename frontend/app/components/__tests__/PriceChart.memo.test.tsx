@@ -1,0 +1,143 @@
+/**
+ * PriceChart after WP18 (F073, F005): the currency toggle must not re-parse
+ * the history, the investor chips must not change with the currency (they are
+ * percentages of the charted series), and a CSS height class must replace the
+ * JS height so phones do not render twice.
+ */
+type AxisProps = { ticks: number[]; tickFormatter: (tick: number) => string; width: number };
+
+jest.mock("recharts", () => {
+  const Empty = () => null;
+  const Container = ({ children }: { children?: React.ReactNode }) => (
+    <div data-testid="responsive-container">{children}</div>
+  );
+  return {
+    ResponsiveContainer: Container,
+    ComposedChart: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    Area: Empty,
+    Bar: Empty,
+    Line: Empty,
+    XAxis: Empty,
+    YAxis: ({ ticks, tickFormatter, width }: AxisProps) => (
+      <ol data-testid="price-axis" data-width={width}>
+        {ticks.map((tick) => (
+          <li key={tick}>{tickFormatter(tick)}</li>
+        ))}
+      </ol>
+    ),
+    Tooltip: Empty,
+    CartesianGrid: Empty,
+    ReferenceLine: Empty,
+  };
+});
+
+jest.mock("../../lib/format", () => {
+  const actual = jest.requireActual("../../lib/format");
+  return { ...actual, parseRecordedAt: jest.fn(actual.parseRecordedAt) };
+});
+
+import React from "react";
+import { render, screen } from "@testing-library/react";
+import PriceChart from "../PriceChart";
+import { parseRecordedAt } from "../../lib/format";
+
+function isoDaysAgo(days: number): string {
+  const now = new Date();
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days));
+  return `${d.toISOString().split("T")[0]}T09:00:00`;
+}
+
+// 1M window, no downsampling: 100 for ~10 days, 120 for ~8, then 90.
+// ROI 100 -> 90 = -10%, max drawdown 120 -> 90 = 25%, in any zone.
+const DATA = [
+  { usd_price: 100, recorded_at: isoDaysAgo(20) },
+  { usd_price: 120, recorded_at: isoDaysAgo(10) },
+  { usd_price: 90, recorded_at: isoDaysAgo(2) },
+];
+
+describe("PriceChart memoisation and chips", () => {
+  beforeEach(() => {
+    (parseRecordedAt as jest.Mock).mockClear();
+  });
+
+  it("shows range ROI and drawdown of the charted series", () => {
+    render(<PriceChart data={DATA} range="1M" />);
+    expect(screen.getByText("ROI: -10.00%")).toBeInTheDocument();
+    expect(screen.getByText("Max DD: -25.00%")).toBeInTheDocument();
+  });
+
+  it("does not re-parse the history or change the chips on a currency toggle", () => {
+    const { rerender } = render(<PriceChart data={DATA} range="1M" currency="USD" />);
+    const parsesAfterMount = (parseRecordedAt as jest.Mock).mock.calls.length;
+    expect(parsesAfterMount).toBeGreaterThan(0);
+
+    rerender(<PriceChart data={DATA} range="1M" currency="CAD" exchangeRate={1.5} />);
+
+    expect((parseRecordedAt as jest.Mock).mock.calls.length).toBe(parsesAfterMount);
+    expect(screen.getByText("ROI: -10.00%")).toBeInTheDocument();
+    expect(screen.getByText("Max DD: -25.00%")).toBeInTheDocument();
+  });
+
+  it("uses the height class instead of an inline height when given", () => {
+    render(
+      <PriceChart
+        data={[{ usd_price: 449.95, recorded_at: isoDaysAgo(95) }]}
+        range="7D"
+        heightClassName="h-[150px] md:h-[200px]"
+      />
+    );
+    const box = screen.getByText("No prices recorded in this period");
+    expect(box).toHaveClass("h-[150px]");
+    expect(box.style.height).toBe("");
+  });
+
+  it("sizes only the plot wrapper, so the chip row does not eat the plot height", () => {
+    render(<PriceChart data={DATA} range="1M" heightClassName="h-[150px] md:h-[200px]" />);
+    const wrapper = screen.getByTestId("responsive-container").parentElement!;
+    expect(wrapper).toHaveClass("h-[150px]");
+    expect(wrapper.style.height).toBe("");
+    expect(wrapper).not.toContainElement(screen.getByText("ROI: -10.00%"));
+  });
+});
+
+describe("PriceChart price axis", () => {
+  const axis = () => screen.getByTestId("price-axis");
+  const labels = () => Array.from(axis().children, (tick) => tick.textContent);
+  function renderPrices(prices: number[], props: { currency?: "USD" | "CAD"; exchangeRate?: number } = {}) {
+    const data = prices.map((usd_price, i) => ({ usd_price, recorded_at: isoDaysAgo(prices.length - 1 - i) }));
+    return render(<PriceChart data={data} range="7D" {...props} />);
+  }
+
+  it.each([
+    ["a pack that barely moves", [5.9, 5.95, 5.93]],
+    ["a one-cent move", [8.17, 8.17, 8.18]],
+    ["a flat price", [8.17, 8.17, 8.17]],
+    ["a cheap product", [0.05, 0.06, 0.05]],
+    ["a narrow range on a dearer product", [33.1, 34.2, 33.6]],
+    ["a narrow range above a thousand", [1234.5, 1236.1, 1235]],
+    ["a wide range", [449.95, 520, 610]],
+  ])("labels no two ticks alike for %s", (_name, prices) => {
+    for (const props of [{}, { currency: "CAD", exchangeRate: 1.38 }] as const) {
+      const { unmount } = renderPrices(prices, props);
+      expect(labels()).toHaveLength(5);
+      expect(new Set(labels()).size).toBe(5);
+      unmount();
+    }
+  });
+
+  it("shows cents only when whole dollars would repeat", () => {
+    const { unmount } = renderPrices([449.95, 520, 610]);
+    expect(labels().every((label) => /^\$\d+$/.test(label!))).toBe(true);
+    expect(axis()).toHaveAttribute("data-width", "56");
+    unmount();
+    renderPrices([5.9, 5.95, 5.93]);
+    expect(labels().every((label) => /^\$\d+\.\d\d$/.test(label!))).toBe(true);
+    expect(axis()).toHaveAttribute("data-width", "56");
+  });
+
+  it("makes room for a long label", () => {
+    renderPrices([1234.5, 1236.1, 1235], { currency: "CAD", exchangeRate: 1.38 });
+    expect(labels()[0]).toMatch(/^C\$1,\d{3}\.\d\d$/);
+    expect(Number(axis().dataset.width)).toBeGreaterThan(64);
+  });
+});

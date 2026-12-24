@@ -264,8 +264,6 @@ const ProductCard = memo(function ProductCard({
 
           <ReturnMetrics
             chartTimeframe={chartTimeframe}
-            selectedCurrency={selectedCurrency}
-            exchangeRate={exchangeRate}
             returnMetrics={product.returns}
             history={history}
             usdPrice={product.usd_price}
@@ -379,8 +377,6 @@ const ProductCard = memo(function ProductCard({
 
               <ReturnMetrics
                 chartTimeframe={chartTimeframe}
-                selectedCurrency={selectedCurrency}
-                exchangeRate={exchangeRate}
                 returnMetrics={product.returns}
                 history={history}
                 usdPrice={product.usd_price}

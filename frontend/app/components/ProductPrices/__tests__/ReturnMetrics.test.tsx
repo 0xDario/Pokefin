@@ -10,8 +10,6 @@ function renderAt(now: string, rows: Array<[string, number]>) {
   render(
     <ReturnMetrics
       chartTimeframe="7D"
-      selectedCurrency="USD"
-      exchangeRate={1.36}
       returnMetrics={null}
       usdPrice={132}
       history={rows.map(([recorded_at, usd_price]) => ({ recorded_at, usd_price }))}
