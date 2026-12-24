@@ -16,6 +16,9 @@ before(async () => {
 }, { timeout: 180_000 });
 after(() => app?.stop());
 
+// The dashboard repeats the page's heading once the holdings have loaded.
+const portfolioHeading = (page) => page.getByRole("heading", { name: "My Portfolio" }).first();
+
 async function signedInPage() {
   const user = await app.createUser();
   const page = await app.newPage();
@@ -101,14 +104,14 @@ for (const [from, start, landsOn, menuItem, opened] of [
     // Back to the page the visitor asked for, and not through the login form.
     await page.waitForURL((url) => url.pathname === landsOn);
     if (landsOn !== "/") {
-      await visible(page.getByRole("heading", { level: 1 }));
+      await visible(page.getByRole("heading", { level: 1 }).first());
       await page.getByRole("banner").getByRole("link", { name: "Pokéfin" }).click();
       await page.waitForURL("/");
     }
     await page.getByRole("button", { name: user.username, exact: false }).click();
     await page.getByRole("link", { name: menuItem }).click();
     await page.waitForURL(`**${opened}`);
-    await visible(page.getByRole("heading", { level: 1 }));
+    await visible(page.getByRole("heading", { level: 1 }).first());
   });
 }
 
@@ -122,7 +125,7 @@ test("Back after signing in does not lead to the login form", async () => {
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign In" }).click();
   await page.waitForURL("/portfolio");
-  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+  await visible(portfolioHeading(page));
   await page.goBack();
   await page.waitForURL("/privacy");
 });
@@ -151,7 +154,7 @@ test("a session that ends while the portfolio is open leads back there after sig
   const { page, user } = await signedInPage();
   await page.clock.install();
   await page.goto("/portfolio");
-  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+  await visible(portfolioHeading(page));
   await page.context().clearCookies();
   // The app checks the session again when the visitor returns to the tab after a while.
   await page.clock.fastForward("01:00");
@@ -161,7 +164,7 @@ test("a session that ends while the portfolio is open leads back there after sig
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign In" }).click();
   await page.waitForURL("/portfolio");
-  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+  await visible(portfolioHeading(page));
 });
 
 test("signing out ends the session on the server", async () => {
@@ -178,7 +181,7 @@ for (const [path, heading] of [["/portfolio", "My Portfolio"], ["/account", "Acc
   test(`signing out on ${path} leads to the home page, and Back from there to the login form`, async () => {
     const { page, user } = await signedInPage();
     await page.goto(path);
-    await visible(page.getByRole("heading", { name: heading }));
+    await visible(page.getByRole("heading", { name: heading }).first());
     const visited = [];
     page.on("framenavigated", (frame) => visited.push(new URL(frame.url()).pathname));
     await page.getByRole("button", { name: user.username, exact: false }).click();
