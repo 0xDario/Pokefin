@@ -148,81 +148,97 @@ const cutOff = (page) =>
     return found;
   });
 
+/** The fallback font, shown until the web font has loaded, is wider. */
+const FONTS = ["web font", "fallback font"];
+
+async function newPageIn(font, options) {
+  const page = await app.newPage(options);
+  if (font === "fallback font") await page.route(/\.woff2/, (route) => route.abort());
+  return page;
+}
+
 /** Fails when an amount does not fit at one of these widths. */
 async function fits(page, widths, where) {
+  await page.evaluate(() => document.fonts.ready);
   for (const width of widths) {
     await page.setViewportSize({ width, height: 640 });
     assert.deepEqual(await cutOff(page), [], `${where} at ${width} px`);
   }
 }
 
-test("large amounts fit on narrow phones, in both currencies", async () => {
-  const user = await app.createUser();
-  app.stack.sql(
-    `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
-     select id, 3, 3, 12500.5, current_date - 30 from public.portfolios where user_id = '${user.id}'`
-  );
-  const page = await app.newPage({ viewport: { width: 320, height: 640 } });
-  await page.signIn(user.email);
-  await page.waitForURL("/");
-  for (const [currency, single, total] of [
-    ["CAD", "C$16,353.00", "C$49,059.00"],
-    ["USD", "US$11,850.00", "US$35,550.00"],
-  ]) {
-    for (const [path, amount] of [["/", single], ["/portfolio", total]]) {
-      await page.goto(path);
-      await choose(page, new RegExp(currency));
-      await visible(page.getByText(amount).first());
-      await fits(page, [320, 360, 390, 1024], `${path} in ${currency}`);
-    }
-  }
-
-  await page.getByRole("button", { name: /^Edit/ }).first().click();
-  const price = page.getByLabel(/^Purchase Price/);
-  assert.equal(await price.inputValue(), "12500.50");
-  await fits(page, [320, 340, 360, 390, 640], "the edit dialog");
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Add Holding" }).first().click();
-  await price.fill("99999.99");
-  await fits(page, [320, 340, 360, 390, 640], "the add dialog");
-});
-
-test("large amounts fit on the product cards at every screen width", async () => {
-  const page = await app.newPage();
-  for (const [currency, amount] of [["CAD", "C$16,353.00"], ["USD", "US$11,850.00"]]) {
-    for (const view of ["grouped", "type_grouped", "flat"]) {
-      await page.setViewportSize({ width: 1024, height: 768 });
-      await page.goto(`/prices?view=${view}`);
-      await choose(page, new RegExp(currency));
-      await visible(page.getByText(amount).first());
-      await fits(page, [320, 390, 640, 768, 1024, 1056, 1280], `${view} in ${currency}`);
-    }
-  }
-});
-
-test("the box calculator's results fit on narrow phones", async () => {
-  const page = await app.newPage({ viewport: { width: 320, height: 640 } });
-  await page.goto("/box-calculator");
-  await page.getByLabel("Booster pack set").selectOption({ index: 1 });
-  await page.getByLabel("Qty:").fill("99");
-  await page.getByRole("button", { name: "Add Packs" }).click();
-  // 99 packs at 10, so every length of discount and premium up to five digits.
-  for (const currency of ["USD", "CAD"]) {
-    await choose(page, new RegExp(currency));
-    for (const retail of ["1.00", "477.67", "989.00", "1500.00", "9999.99", "12345.67"]) {
-      await page.getByLabel(/^Retail/).fill(retail);
-      const where = `retail ${retail} in ${currency}`;
-      for (const width of [320, 340, 360, 390]) {
-        await fits(page, [width], where);
-        // A table that scrolls sideways hides the last digits.
-        const hidden = await page
-          .getByRole("table")
-          .evaluate((table) => table.parentElement.scrollWidth - table.parentElement.clientWidth);
-        assert.equal(hidden, 0, `${where} at ${width} px`);
+for (const font of FONTS) {
+  test(`large amounts fit on narrow phones, in both currencies (${font})`, async () => {
+    const user = await app.createUser();
+    app.stack.sql(
+      `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
+       select id, 3, 3, 12500.5, current_date - 30 from public.portfolios where user_id = '${user.id}'`
+    );
+    const page = await newPageIn(font, { viewport: { width: 320, height: 640 } });
+    await page.signIn(user.email);
+    await page.waitForURL("/");
+    for (const [currency, single, total] of [
+      ["CAD", "C$16,353.00", "C$49,059.00"],
+      ["USD", "US$11,850.00", "US$35,550.00"],
+    ]) {
+      for (const [path, amount] of [["/", single], ["/portfolio", total]]) {
+        await page.goto(path);
+        await choose(page, new RegExp(currency));
+        await visible(page.getByText(amount).first());
+        await fits(page, [320, 360, 390, 1024], `${path} in ${currency}`);
       }
     }
-  }
-});
+
+    await page.getByRole("button", { name: /^Edit/ }).first().click();
+    const price = page.getByLabel(/^Purchase Price/);
+    assert.equal(await price.inputValue(), "12500.50");
+    await fits(page, [320, 340, 360, 390, 640], "the edit dialog");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Add Holding" }).first().click();
+    await price.fill("99999.99");
+    await fits(page, [320, 340, 360, 390, 640], "the add dialog");
+  });
+}
+
+for (const font of FONTS) {
+  test(`large amounts fit on the product cards at every screen width (${font})`, async () => {
+    const page = await newPageIn(font);
+    for (const [currency, amount] of [["CAD", "C$16,353.00"], ["USD", "US$11,850.00"]]) {
+      for (const view of ["grouped", "type_grouped", "flat"]) {
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.goto(`/prices?view=${view}`);
+        await choose(page, new RegExp(currency));
+        await visible(page.getByText(amount).first());
+        await fits(page, [320, 390, 640, 768, 1024, 1056, 1280], `${view} in ${currency}`);
+      }
+    }
+  });
+}
+
+for (const font of FONTS) {
+  test(`the box calculator's results fit on narrow phones (${font})`, async () => {
+    const page = await newPageIn(font, { viewport: { width: 320, height: 640 } });
+    await page.goto("/box-calculator");
+    await page.getByLabel("Booster pack set").selectOption({ index: 1 });
+    await page.getByLabel("Qty:").fill("99");
+    await page.getByRole("button", { name: "Add Packs" }).click();
+    // 99 packs at 10, so every length of discount and premium up to five digits.
+    for (const currency of ["USD", "CAD"]) {
+      await choose(page, new RegExp(currency));
+      for (const retail of ["1.00", "477.67", "989.00", "1500.00", "9999.99", "12345.67"]) {
+        await page.getByLabel(/^Retail/).fill(retail);
+        const where = `retail ${retail} in ${currency}`;
+        for (const width of [320, 340, 360, 390]) {
+          await fits(page, [width], where);
+          // A table that scrolls sideways hides the last digits.
+          const hidden = await page
+            .getByRole("table")
+            .evaluate((table) => table.parentElement.scrollWidth - table.parentElement.clientWidth);
+          assert.equal(hidden, 0, `${where} at ${width} px`);
+        }
+      }
+    }
+  });
+}
 
 test("the box calculator gives back the typed price after a look in USD", async () => {
   const page = await app.newPage();
