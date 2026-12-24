@@ -9,6 +9,7 @@ import {
   isValidQuantity,
 } from "./validation";
 import { formatInteger } from "./format";
+import { PORTFOLIO_FULL_MESSAGE, ROW_LIMIT_CODE } from "./rowLimits";
 import type { NewHoldingInput, UpdateHolding } from "../components/Portfolio/types";
 
 /**
@@ -127,6 +128,9 @@ export function describeWriteError(code: string | null | undefined): {
 } {
   if (code === "23503") {
     return { httpStatus: 400, message: "That product no longer exists." };
+  }
+  if (code === ROW_LIMIT_CODE) {
+    return { httpStatus: 400, message: PORTFOLIO_FULL_MESSAGE };
   }
   if (code === "23514" || code === "22007" || code === "22008" || code === "22P02" || code === "22003") {
     return {
