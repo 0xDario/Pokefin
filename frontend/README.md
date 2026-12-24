@@ -111,6 +111,12 @@ Every date, timestamp and amount a visitor sees goes through
 visitor's browser, so a bare `toLocaleString()` can print two different strings
 and break hydration; ESLint rejects it.
 
+Prices are stored in USD. To show one, use `useCurrency().formatPrice(usd)` or,
+in a server component, `<Price usd={...} />`. Both follow the visitor's
+currency, one remembered choice for the whole site, and always print `C$` or
+`US$`. The rules, and what happens without an exchange rate, are in the comment
+at the top of `app/context/CurrencyContext.tsx`.
+
 Jest runs in `America/Toronto` unless `TZ` is set. To check another zone:
 `TZ=Asia/Tokyo pnpm exec jest app/lib/__tests__/format.test.ts`.
 

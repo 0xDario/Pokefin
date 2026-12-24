@@ -1,4 +1,5 @@
-import { formatDateOnly, formatMoney, type CurrencyCode } from "../lib/format";
+import type { Currency } from "../lib/currency";
+import { formatDateOnly, formatMoney } from "../lib/format";
 import type { SortValue } from "../lib/sorting";
 import type { SortableColumn } from "../components/SortableTable/SortableTable";
 import { getPriceStatus, type ComparisonRow, type PriceStatus } from "./compareMath";
@@ -6,15 +7,20 @@ import { getPriceStatus, type ComparisonRow, type PriceStatus } from "./compareM
 // Page convention: missing values render as an em dash character.
 const MISSING = "\u2014";
 
-// Shopify prices, costs and every derived figure here are CAD; only
-// marketPriceUsd is USD and passes "USD" explicitly.
-export function formatCurrency(value: number | null, currency: CurrencyCode = "CAD"): string {
-  return formatMoney(value, currency, { missing: MISSING });
+/** Prints a CAD amount in the visitor's currency. */
+export type FormatCad = (cad: number | null, signed?: boolean) => string;
+
+// Shopify prices, costs and every derived figure of a row are CAD; only
+// marketPriceUsd is USD. Without a rate CAD amounts stay in CAD.
+export function createFormatCad(currency: Currency, exchangeRate: number | null): FormatCad {
+  return (cad, signed = false) =>
+    currency === "USD" && exchangeRate !== null
+      ? formatMoney(cad === null ? null : cad / exchangeRate, "USD", { signed, missing: MISSING })
+      : formatMoney(cad, "CAD", { signed, missing: MISSING });
 }
 
-export function formatSignedCurrency(value: number | null): string {
-  return formatMoney(value, "CAD", { signed: true, missing: MISSING });
-}
+const formatMarketUsd = (row: ComparisonRow) =>
+  formatMoney(row.marketPriceUsd, "USD", { missing: MISSING });
 
 export function formatPercent(value: number | null): string {
   if (value === null || Number.isNaN(value)) return MISSING;
@@ -116,7 +122,7 @@ function moneyColumn<K extends AnySortKey>(
   };
 }
 
-// Room for a sign, "C$" and five digits in bold.
+// Room for a sign, "US$" and five digits in bold.
 const SIGNED_WIDTH = "w-32";
 
 const RIGHT = "px-3 py-3 text-right text-slate-900";
@@ -126,29 +132,29 @@ const RIGHT_STRONG = "px-3 py-3 text-right font-semibold text-slate-900";
 // The title column takes what the others leave. The minWidthClassName values in
 // CompareDashboard.tsx are the sum of these widths plus 10rem for the title.
 export function buildCompareColumns({
+  formatCad,
   showUsd,
   thresholdPct,
 }: {
+  formatCad: FormatCad;
   showUsd: boolean;
   thresholdPct: number;
 }): Column<CompareSortKey>[] {
   const columns: Column<CompareSortKey>[] = [
     skuColumn(),
     titleColumn(),
-    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCurrency(row.shopifyPrice)),
-    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCurrency(row.shopifyCost)),
+    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
+    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
   ];
   if (showUsd) {
     columns.push(
-      moneyColumn("marketPriceUsd", "Market USD", RIGHT_MUTED, (row) =>
-        formatCurrency(row.marketPriceUsd, "USD")
-      )
+      moneyColumn("marketPriceUsd", "Market USD", RIGHT_MUTED, formatMarketUsd)
     );
   }
   columns.push(
-    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => formatCurrency(row.marketPriceCad)),
+    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => formatCad(row.marketPriceCad)),
     moneyColumn("difference", "Diff", RIGHT_STRONG, (row) =>
-      formatSignedCurrency(row.difference),
+      formatCad(row.difference, true),
       SIGNED_WIDTH
     ),
     {
@@ -178,29 +184,37 @@ export function buildCompareColumns({
   return columns;
 }
 
-export const SHOPIFY_MARGIN_COLUMNS: readonly Column<ShopifyMarginSortKey>[] = [
-  skuColumn(),
-  titleColumn(),
-  moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCurrency(row.shopifyPrice)),
-  moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCurrency(row.shopifyCost)),
-  moneyColumn("shopifyProfit", "Profit", RIGHT_STRONG, (row) =>
-    formatSignedCurrency(row.shopifyProfit),
-    SIGNED_WIDTH
-  ),
-  {
-    id: "shopifyMargin",
-    label: "Margin",
-    sortKey: "shopifyMargin",
-    align: "right",
-    widthClassName: "w-20",
-    cellClassName: RIGHT_MUTED,
-    cell: (row) => formatPercent(row.shopifyMargin),
-  },
-];
+export function buildShopifyMarginColumns({
+  formatCad,
+}: {
+  formatCad: FormatCad;
+}): Column<ShopifyMarginSortKey>[] {
+  return [
+    skuColumn(),
+    titleColumn(),
+    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
+    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
+    moneyColumn("shopifyProfit", "Profit", RIGHT_STRONG, (row) =>
+      formatCad(row.shopifyProfit, true),
+      SIGNED_WIDTH
+    ),
+    {
+      id: "shopifyMargin",
+      label: "Margin",
+      sortKey: "shopifyMargin",
+      align: "right",
+      widthClassName: "w-20",
+      cellClassName: RIGHT_MUTED,
+      cell: (row) => formatPercent(row.shopifyMargin),
+    },
+  ];
+}
 
 export function buildMarketMarginColumns({
+  formatCad,
   showUsd,
 }: {
+  formatCad: FormatCad;
   showUsd: boolean;
 }): Column<MarketMarginSortKey>[] {
   const columns: Column<MarketMarginSortKey>[] = [
@@ -217,20 +231,18 @@ export function buildMarketMarginColumns({
   ];
   if (showUsd) {
     columns.push(
-      moneyColumn("marketPriceUsd", "Market USD", RIGHT_MUTED, (row) =>
-        formatCurrency(row.marketPriceUsd, "USD")
-      )
+      moneyColumn("marketPriceUsd", "Market USD", RIGHT_MUTED, formatMarketUsd)
     );
   }
   columns.push(
-    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => formatCurrency(row.marketPriceCad)),
-    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCurrency(row.shopifyCost)),
+    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => formatCad(row.marketPriceCad)),
+    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
     moneyColumn("marketProfit", "Profit", RIGHT_STRONG, (row) =>
-      formatSignedCurrency(row.marketProfit),
+      formatCad(row.marketProfit, true),
       SIGNED_WIDTH
     ),
     moneyColumn("marketProfitPerDay", "Profit / Day", RIGHT_MUTED, (row) =>
-      formatSignedCurrency(row.marketProfitPerDay),
+      formatCad(row.marketProfitPerDay, true),
       SIGNED_WIDTH
     ),
     {

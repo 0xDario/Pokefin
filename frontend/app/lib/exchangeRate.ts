@@ -1,22 +1,29 @@
 "use client";
 
-import { DEFAULT_EXCHANGE_RATE, ExchangeRateSnapshot } from "./marketData";
+import {
+  isExchangeRateStale,
+  toExchangeRateSnapshot,
+  type ExchangeRateSnapshot,
+} from "./currency";
 import { getSupabase } from "./supabaseLoader";
 import { logCaughtError } from "./logger";
 
 /**
  * How long a fetched rate may be reused. Same clock as CLIENT_CACHE_TTL_MS in
- * clientMarketData.ts (review F150). Callers fetch once per mount, so a
- * long-lived tab picks up a newer rate on its next mount or client
- * navigation, not while a page stays open.
+ * clientMarketData.ts (review F150). Only asked for by CurrencyProvider, and
+ * only when the server had no rate.
  */
 export const EXCHANGE_RATE_TTL_MS = 60 * 60 * 1000;
 
 let exchangeRateCache: ExchangeRateSnapshot | null = null;
 let exchangeRateCachedAt = 0;
-let exchangeRatePromise: Promise<ExchangeRateSnapshot> | null = null;
+let exchangeRatePromise: Promise<ExchangeRateSnapshot | null> | null = null;
+// Reported at most once per tab; the server reports the same condition once
+// per cache fill (serverMarketData.ts, exchange_rate_stale).
+let staleRateReported = false;
 
-export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnapshot> {
+/** The newest stored rate, or null when it could not be read. Never rejects. */
+export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnapshot | null> {
   if (
     exchangeRateCache &&
     Date.now() - exchangeRateCachedAt < EXCHANGE_RATE_TTL_MS
@@ -28,7 +35,7 @@ export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnaps
     return exchangeRatePromise;
   }
 
-  const request = (async (): Promise<ExchangeRateSnapshot> => {
+  const request = (async (): Promise<ExchangeRateSnapshot | null> => {
     try {
       const supabase = await getSupabase();
       const { data, error } = await supabase
@@ -41,25 +48,22 @@ export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnaps
       if (error || !data) {
         throw error ?? new Error("No exchange rate data found.");
       }
-      const rate = data.usd_to_cad;
-      if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
-        throw new Error("exchange_rates returned no usable usd_to_cad");
+      const snapshot = toExchangeRateSnapshot(data);
+      if (!staleRateReported && isExchangeRateStale(snapshot.date)) {
+        staleRateReported = true;
+        logCaughtError(
+          "client_exchange_rate_stale",
+          new Error(`Newest exchange_rates row is ${snapshot.date}`)
+        );
       }
-
-      const snapshot: ExchangeRateSnapshot = {
-        rate,
-        date: data.recorded_at ?? null,
-      };
       exchangeRateCache = snapshot;
       exchangeRateCachedAt = Date.now();
       return snapshot;
     } catch (error) {
       logCaughtError("client_exchange_rate_failed", error);
-      // Never cached: one transient failure must not pin the hard-coded rate
-      // into the tab. An expired real rate beats the constant, so prefer it.
-      // No negative cache either: the next mount retries, which costs one
-      // single-row query.
-      return exchangeRateCache ?? { rate: DEFAULT_EXCHANGE_RATE, date: null };
+      // Not cached, so the next call retries. An expired real rate is still a
+      // real rate with its date; without one the answer is "unknown".
+      return exchangeRateCache;
     }
   })();
 

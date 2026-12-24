@@ -38,10 +38,6 @@ jest.mock("../../../lib/clientMarketData", () => ({
   fetchVolumeMetrics: jest.fn().mockResolvedValue({}),
 }));
 
-jest.mock("../../../lib/exchangeRate", () => ({
-  fetchLatestExchangeRateClient: jest.fn().mockResolvedValue({ rate: 1.36, date: null }),
-}));
-
 import ProductPrices from "../index";
 import {
   reportRouterSearch,
@@ -89,7 +85,6 @@ function Page() {
   return (
     <ProductPrices
       initialProducts={PRODUCTS}
-      initialExchangeRate={1.36}
       initialVolumeMetrics={VOLUME}
     />
   );
@@ -193,32 +188,52 @@ describe("hydration", () => {
 
   it("keeps what was entered before hydration, on top of the URL", async () => {
     // %20, not +: the App Router and URLSearchParams both write "+".
-    const cleanup = await hydrate("/prices?utm_source=a%20b&currency=USD&q=alpha", () => {
+    const cleanup = await hydrate("/prices?utm_source=a%20b&chart=1Y&q=alpha", () => {
       setValue(searchBox() as HTMLInputElement, "beta");
       setValue(generationSelect(), "Gen Two");
     });
     expect((searchBox() as HTMLInputElement).value).toBe("beta");
     expect(generationSelect().value).toBe("Gen Two");
     expect(cardNames()).toEqual(["Beta Set"]);
-    expect(window.location.search).toBe("?utm_source=a+b&gen=Gen+Two&q=beta&currency=USD");
+    expect(window.location.search).toBe("?utm_source=a+b&gen=Gen+Two&q=beta&chart=1Y");
     cleanup();
   });
 
   it("follows the buttons clicked before hydration, the last one of each group", async () => {
-    const cleanup = await hydrate("/prices?currency=USD", (container) => {
+    const cleanup = await hydrate("/prices?gen=Gen+Two", (container) => {
       // innerHTML does not run scripts; a browser does.
       const script = container.querySelector("script") as HTMLScriptElement;
       new Function("document", script.textContent ?? "")({ currentScript: script });
       // Nothing reacts, so the visitor taps again. That must not undo the first tap.
-      for (const name of ["Filters", "Filters", "Price", "Price", "Flat", "By Type"]) {
+      for (const name of [/^Filters/, /^Filters/, "Price", "Price", "Flat", "By Type"]) {
         fireEvent.click(screen.getByRole("button", { name }));
       }
       fireEvent.click(screen.getByRole("radio", { name: "1Y" }));
     });
-    expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /^Filters/ })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "Price ↓" })).toHaveAttribute("aria-pressed", "true");
-    expect(window.location.search).toBe("?sort=price&view=type_grouped&chart=1Y&currency=USD");
+    expect(window.location.search).toBe("?gen=Gen+Two&sort=price&view=type_grouped&chart=1Y");
     cleanup();
+  });
+});
+
+describe("the display currency", () => {
+  it("is the site's preference: an old ?currency= link sets it once and leaves the URL", async () => {
+    const cleanup = await hydrate("/prices?utm_source=news&currency=USD&q=beta");
+    expect(window.localStorage.getItem("pokefin.currency")).toBe("USD");
+    expect(window.location.search).toBe("?utm_source=news&q=beta");
+    expect(cardNames()).toEqual(["Beta Set"]);
+    cleanup();
+  });
+
+  it("is not written to the URL", () => {
+    render(<Page />);
+    fireEvent.click(screen.getByRole("button", { name: /CAD/ }));
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(window.localStorage.getItem("pokefin.currency")).toBe("CAD");
+    expect(window.location.search).toBe("");
   });
 });
 
@@ -385,7 +400,7 @@ describe("no results (F093)", () => {
   const settle = () => act(async () => { jest.advanceTimersByTime(300); });
 
   it("says that nothing matched, and brings everything back on request", async () => {
-    window.history.replaceState(null, "", "/prices?utm_source=news&currency=USD");
+    window.history.replaceState(null, "", "/prices?utm_source=news&chart=1Y");
     resetLocationSearchForTests();
     render(<Page />);
     fireEvent.change(generationSelect(), { target: { value: "Gen Two" } });
@@ -393,7 +408,7 @@ describe("no results (F093)", () => {
     await settle();
     expect(cardNames()).toEqual([]);
     expect(screen.getByText("No products match “zzzz”")).toBeInTheDocument();
-    expect(window.location.search).toBe("?utm_source=news&gen=Gen+Two&q=zzzz&currency=USD");
+    expect(window.location.search).toBe("?utm_source=news&gen=Gen+Two&q=zzzz&chart=1Y");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await settle();
@@ -401,12 +416,12 @@ describe("no results (F093)", () => {
     expect(searchBox()).toHaveValue("");
     expect(generationSelect()).toHaveValue("all");
     expect(screen.queryByText(/No products match/)).toBeNull();
-    // Only the filters go; the currency is not one.
-    expect(window.location.search).toBe("?utm_source=news&currency=USD");
+    // Only the filters go; the chart range is not one.
+    expect(window.location.search).toBe("?utm_source=news&chart=1Y");
   });
 
   it("does not blame the filters when there is no catalog at all", async () => {
-    render(<ProductPrices initialProducts={[]} initialExchangeRate={1.36} initialVolumeMetrics={VOLUME} />);
+    render(<ProductPrices initialProducts={[]} initialVolumeMetrics={VOLUME} />);
     await settle();
     expect(screen.queryByText("Loading products…")).toBeNull();
     expect(screen.queryByText(/No products match/)).toBeNull();

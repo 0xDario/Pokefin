@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import { useCurrency } from "../../context/CurrencyContext";
 import { formatMoney } from "../../lib/format";
 import { calculateHoldingPerformance } from "../../lib/portfolio";
 import type { HoldingWithProduct, AllocationItem } from "../Portfolio/types";
@@ -10,8 +11,6 @@ import type { ChartTooltipProps } from "./tooltipProps";
 export interface AllocationChartImplProps {
   holdings: HoldingWithProduct[];
   groupBy?: "set" | "product_type";
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
 }
 
 const COLORS = [
@@ -53,9 +52,8 @@ export function AllocationTooltip({
 export default function AllocationChartImpl({
   holdings,
   groupBy = "set",
-  currency = "USD",
-  exchangeRate = 1.36,
 }: AllocationChartImplProps) {
+  const { currency, convertPrice } = useCurrency();
   // One pass over the holdings produces both the slices and the count of what
   // had to be left out: two memos calling calculateHoldingPerformance over the
   // same list did the arithmetic twice and let the two answers drift.
@@ -65,11 +63,11 @@ export default function AllocationChartImpl({
 
     for (const holding of holdings) {
       const perf = calculateHoldingPerformance(holding);
-      if (perf.current_value === null) {
+      const value = convertPrice(perf.current_value);
+      if (value === null) {
         unpriced += 1;
         continue;
       }
-      const value = currency === "CAD" ? perf.current_value * exchangeRate : perf.current_value;
 
       let groupName: string;
       if (groupBy === "set") {
@@ -96,7 +94,7 @@ export default function AllocationChartImpl({
       .sort((a, b) => b.value - a.value);
 
     return { allocationData: items, unpricedCount: unpriced };
-  }, [holdings, groupBy, currency, exchangeRate]);
+  }, [holdings, groupBy, convertPrice]);
 
   // Only an allocation with nothing in it is worth suppressing. An unpriced
   // holding is excluded from the slices and reported underneath — hiding the

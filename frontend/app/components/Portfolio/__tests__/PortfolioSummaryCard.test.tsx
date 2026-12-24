@@ -12,6 +12,7 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 import PortfolioSummaryCard from "../shared/PortfolioSummaryCard";
 import type { PortfolioSummary } from "../types";
+import { currencyWrapper } from "../../../lib/testing/currency";
 
 // Helper to create mock summary data
 function createMockSummary(overrides: Partial<PortfolioSummary> = {}): PortfolioSummary {
@@ -78,7 +79,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("$1,500.50")).toBeInTheDocument();
+      expect(screen.getByText("US$1,500.50")).toBeInTheDocument();
     });
 
     it("should display cost basis in USD", () => {
@@ -88,7 +89,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("$999.99")).toBeInTheDocument();
+      expect(screen.getByText("US$999.99")).toBeInTheDocument();
     });
 
     it("should format large values with commas", () => {
@@ -98,7 +99,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("$1,234,567.89")).toBeInTheDocument();
+      expect(screen.getByText("US$1,234,567.89")).toBeInTheDocument();
     });
   });
 
@@ -107,9 +108,8 @@ describe("PortfolioSummaryCard", () => {
       render(
         <PortfolioSummaryCard
           summary={createMockSummary({ total_current_value: 100 })}
-          currency="CAD"
-          exchangeRate={1.36}
-        />
+        />,
+        { wrapper: currencyWrapper("CAD") }
       );
 
       // 100 * 1.36 = 136
@@ -120,9 +120,8 @@ describe("PortfolioSummaryCard", () => {
       render(
         <PortfolioSummaryCard
           summary={createMockSummary({ total_cost_basis: 1000 })}
-          currency="CAD"
-          exchangeRate={1.5}
-        />
+        />,
+        { wrapper: currencyWrapper("CAD", 1.5) }
       );
 
       // 1000 * 1.5 = 1500
@@ -141,7 +140,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("+$500.00")).toBeInTheDocument();
+      expect(screen.getByText("+US$500.00")).toBeInTheDocument();
     });
 
     it("should display positive ROI with + prefix", () => {
@@ -162,7 +161,7 @@ describe("PortfolioSummaryCard", () => {
       );
 
       // Find the gain/loss value element - it should have green text class
-      const gainLossValue = screen.getByText("+$100.00");
+      const gainLossValue = screen.getByText("+US$100.00");
       expect(gainLossValue).toHaveClass("text-[var(--pf-gain-text)]");
     });
   });
@@ -179,7 +178,7 @@ describe("PortfolioSummaryCard", () => {
       );
 
       // Negative values print the sign before the symbol.
-      expect(screen.getByText("-$300.00")).toBeInTheDocument();
+      expect(screen.getByText("-US$300.00")).toBeInTheDocument();
     });
 
     it("should display negative ROI", () => {
@@ -206,7 +205,7 @@ describe("PortfolioSummaryCard", () => {
       );
 
       // Find the gain/loss value element - it should have red text class
-      const lossValue = screen.getByText("-$100.00");
+      const lossValue = screen.getByText("-US$100.00");
       expect(lossValue).toHaveClass("text-[var(--pf-loss-text)]");
     });
   });
@@ -222,7 +221,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("+$0.00")).toBeInTheDocument();
+      expect(screen.getByText("+US$0.00")).toBeInTheDocument();
       expect(screen.getByText("+0.00%")).toBeInTheDocument();
     });
 
@@ -233,7 +232,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      const zeroGain = screen.getByText("+$0.00");
+      const zeroGain = screen.getByText("+US$0.00");
       expect(zeroGain).toHaveClass("text-[var(--pf-gain-text)]");
     });
   });
@@ -251,7 +250,7 @@ describe("PortfolioSummaryCard", () => {
       );
 
       expect(screen.getAllByText("--")).toHaveLength(3);
-      expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
+      expect(screen.queryByText("US$0.00")).not.toBeInTheDocument();
       expect(screen.queryByText("-100.00%")).not.toBeInTheDocument();
     });
 
@@ -280,7 +279,7 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("$0.01")).toBeInTheDocument();
+      expect(screen.getByText("US$0.01")).toBeInTheDocument();
     });
 
     it("should handle very large percentage gains", () => {

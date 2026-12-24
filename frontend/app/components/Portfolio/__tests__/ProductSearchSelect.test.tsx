@@ -70,7 +70,7 @@ describe("ProductSearchSelect price", () => {
 
   it("groups thousands", () => {
     renderSelected(1649.99);
-    expect(screen.getByText("Current: $1,649.99")).toBeInTheDocument();
+    expect(screen.getByText("Current: US$1,649.99")).toBeInTheDocument();
   });
 
   it("does not put a dollar sign in front of a missing price", () => {

@@ -1,4 +1,5 @@
 import {
+  legacyCurrencyParam,
   PRICES_URL_DEFAULTS,
   parsePricesQuery,
   serializePricesState,
@@ -19,10 +20,9 @@ describe("parsePricesQuery", () => {
       dir: "asc",
       view: "flat",
       chart: "1Y",
-      currency: "USD",
     };
     const query =
-      "gen=Scarlet+%26+Violet&type=Booster+Box&q=151&sort=price&dir=asc&view=flat&chart=1Y&currency=USD";
+      "gen=Scarlet+%26+Violet&type=Booster+Box&q=151&sort=price&dir=asc&view=flat&chart=1Y";
     expect(parsePricesQuery(`?${query}`)).toEqual(expected);
     expect(parsePricesQuery(query)).toEqual(expected);
   });
@@ -35,7 +35,7 @@ describe("parsePricesQuery", () => {
 
   it("falls back to defaults for unknown enum values and empty strings", () => {
     expect(
-      parsePricesQuery("?sort=bogus&dir=up&view=table&chart=5Y&currency=EUR&q=&gen=")
+      parsePricesQuery("?sort=bogus&dir=up&view=table&chart=5Y&q=&gen=")
     ).toEqual(PRICES_URL_DEFAULTS);
   });
 
@@ -50,14 +50,23 @@ describe("serializePricesState", () => {
   });
 
   it("uses a fixed key order regardless of the input URL's order", () => {
-    const a = parsePricesQuery("?q=x&gen=XY&currency=USD");
-    const b = parsePricesQuery("?currency=USD&gen=XY&q=x");
-    expect(serializePricesState(a)).toBe("gen=XY&q=x&currency=USD");
+    const a = parsePricesQuery("?q=x&gen=XY&view=flat");
+    const b = parsePricesQuery("?view=flat&gen=XY&q=x");
+    expect(serializePricesState(a)).toBe("gen=XY&q=x&view=flat");
     expect(serializePricesState(b)).toBe(serializePricesState(a));
   });
 
   it("round-trips through parse", () => {
     const state = { ...PRICES_URL_DEFAULTS, gen: "Sun & Moon", q: "elite trainer", view: "type_grouped" as const };
     expect(parsePricesQuery(serializePricesState(state))).toEqual(state);
+  });
+});
+
+describe("legacyCurrencyParam", () => {
+  it("reads the currency of an old link, and nothing else", () => {
+    expect(legacyCurrencyParam("?q=x&currency=USD")).toBe("USD");
+    expect(legacyCurrencyParam("?currency=CAD")).toBe("CAD");
+    expect(legacyCurrencyParam("?currency=EUR")).toBeNull();
+    expect(legacyCurrencyParam("?q=x")).toBeNull();
   });
 });

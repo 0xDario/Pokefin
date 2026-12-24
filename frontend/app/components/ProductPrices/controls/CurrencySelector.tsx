@@ -1,38 +1,56 @@
+"use client";
+
 import { useId } from "react";
-import { Currency } from "../types";
+import { useCurrency } from "../../../context/CurrencyContext";
+import { CURRENCIES, type Currency } from "../../../lib/currency";
+import { formatRecordedDate } from "../../../lib/format";
 
 interface CurrencySelectorProps {
-  selectedCurrency: Currency;
-  exchangeRate: number;
-  exchangeRateLoading: boolean;
-  onChange: (currency: Currency) => void;
+  /** Only for a page with amounts in its own currency (the box calculator). */
+  value?: Currency;
+  /** Replaces the default, which remembers the choice for the whole site. */
+  onChange?: (currency: Currency) => void;
 }
 
-export default function CurrencySelector({
-  selectedCurrency,
-  exchangeRate,
-  exchangeRateLoading,
-  onChange,
-}: CurrencySelectorProps) {
-  const labelId = useId();
+/** Why a visitor who wants CAD gets US dollars: no exchange rate. Nothing otherwise. */
+export function CurrencyNotice({ className = "" }: { className?: string }) {
+  const { exchangeRateStatus, preferredCurrency } = useCurrency();
+  if (exchangeRateStatus !== "unavailable" || preferredCurrency === "USD") return null;
   return (
-    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2 w-full sm:w-auto">
+    <p role="status" className={`text-xs font-medium text-amber-800 ${className}`}>
+      We could not get the exchange rate, so prices are in US dollars for now.
+    </p>
+  );
+}
+
+/**
+ * The USD/CAD switch, with the rate in use and its date. The choice applies to
+ * the whole site; see context/CurrencyContext.tsx.
+ */
+export default function CurrencySelector({ value, onChange }: CurrencySelectorProps) {
+  const labelId = useId();
+  const { currency, setCurrency, exchangeRate, exchangeRateDate, exchangeRateStatus } =
+    useCurrency();
+  const selected = value ?? currency;
+
+  return (
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2 w-full sm:w-auto">
       <span id={labelId} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
         Currency
       </span>
-      <div className="inline-flex w-full sm:w-auto items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <div
           role="group"
           aria-labelledby={labelId}
           className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
         >
-          {(["USD", "CAD"] as const).map((currency) => {
-            const active = selectedCurrency === currency;
+          {CURRENCIES.map((option) => {
+            const active = selected === option;
             return (
               <button
-                key={currency}
+                key={option}
                 type="button"
-                onClick={() => onChange(currency)}
+                onClick={() => (onChange ?? setCurrency)(option)}
                 aria-pressed={active}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
                   active
@@ -40,14 +58,21 @@ export default function CurrencySelector({
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
-                {currency === "USD" ? "🇺🇸 USD" : "🇨🇦 CAD"}
+                {option === "USD" ? "🇺🇸 USD" : "🇨🇦 CAD"}
               </button>
             );
           })}
         </div>
-        <span className="text-[11px] font-medium text-slate-500 tabular-nums whitespace-nowrap">
-          {exchangeRateLoading ? "rate…" : `1 USD = ${exchangeRate.toFixed(4)} CAD`}
-        </span>
+        {exchangeRate !== null && (
+          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+            <span className="whitespace-nowrap">1 USD = {exchangeRate.toFixed(4)} CAD</span>{" "}
+            <span className="whitespace-nowrap">({formatRecordedDate(exchangeRateDate)})</span>
+          </span>
+        )}
+        {exchangeRateStatus === "loading" && (
+          <span className="text-[11px] font-medium text-slate-500">Loading the exchange rate…</span>
+        )}
+        {selected === currency && <CurrencyNotice />}
       </div>
     </div>
   );

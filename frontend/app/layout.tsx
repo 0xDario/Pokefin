@@ -2,8 +2,10 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "./context/AuthContext";
+import { CurrencyProvider } from "./context/CurrencyContext";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
+import { getCachedExchangeRate } from "./lib/serverMarketData";
 import { OG_LOCALE, PUBLIC_ORIGIN, SITE_NAME } from "./lib/site";
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next"
@@ -62,20 +64,26 @@ export const viewport: Viewport = {
   themeColor: "#ffffff",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // One cached read shared by every page. Never throws; null means no real
+  // rate could be read, and CurrencyProvider then asks in the browser.
+  const exchangeRate = await getCachedExchangeRate();
+
   return (
     <html lang="en">
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
         <AuthProvider>
-          <Header />
-          {children}
-          <Footer />
+          <CurrencyProvider initialRate={exchangeRate}>
+            <Header />
+            {children}
+            <Footer />
+          </CurrencyProvider>
         </AuthProvider>
         <Analytics />
         <SpeedInsights />

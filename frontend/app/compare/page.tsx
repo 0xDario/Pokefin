@@ -1,10 +1,7 @@
 import type { Metadata } from "next";
 import CompareDashboard from "./CompareDashboard";
 import { buildMarketProductMap } from "./marketProducts";
-import {
-  getCachedExchangeRate,
-  getCachedMarketProductSummaries,
-} from "../lib/serverMarketData";
+import { getCachedMarketProductSummaries } from "../lib/serverMarketData";
 import { logCaughtError } from "../lib/logger";
 
 export const metadata: Metadata = {
@@ -20,15 +17,12 @@ export const metadata: Metadata = {
  * scraper hook.
  */
 export default async function ComparePage() {
-  const [products, exchangeRate] = await Promise.all([
-    // Caught so a failed read degrades to the browser fetch instead of failing
-    // the build or the regeneration.
-    getCachedMarketProductSummaries().catch((error: unknown) => {
-      logCaughtError("compare_initial_products_failed", error);
-      return null;
-    }),
-    getCachedExchangeRate(),
-  ]);
+  // Caught so a failed read degrades to the browser fetch instead of failing
+  // the build or the regeneration.
+  const products = await getCachedMarketProductSummaries().catch((error: unknown) => {
+    logCaughtError("compare_initial_products_failed", error);
+    return null;
+  });
 
   return (
     <CompareDashboard
@@ -37,8 +31,6 @@ export default async function ComparePage() {
       initialMarketProducts={
         products && products.length > 0 ? buildMarketProductMap(products) : undefined
       }
-      // date === null is the hard-coded fallback; let the browser try instead.
-      initialExchangeRate={exchangeRate.date !== null ? exchangeRate : undefined}
     />
   );
 }

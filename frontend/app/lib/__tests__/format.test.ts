@@ -166,26 +166,26 @@ describe("formatTimestamp", () => {
 
 describe("formatMoney", () => {
   it.each<[number, "USD" | "CAD", string]>([
-    [1649.99, "USD", "$1,649.99"],
+    [1649.99, "USD", "US$1,649.99"],
     [1649.99, "CAD", "C$1,649.99"],
-    [1234567.891, "USD", "$1,234,567.89"],
-    [0, "USD", "$0.00"],
-    [0.005, "USD", "$0.01"],
-    [-100, "USD", "-$100.00"],
+    [1234567.891, "USD", "US$1,234,567.89"],
+    [0, "USD", "US$0.00"],
+    [0.005, "USD", "US$0.01"],
+    [-100, "USD", "-US$100.00"],
     [-5, "CAD", "-C$5.00"],
-    [-0.001, "USD", "$0.00"],
+    [-0.001, "USD", "US$0.00"],
   ])("%p %s -> %s", (value, currency, expected) => {
     expect(formatMoney(value, currency)).toBe(expected);
   });
 
   it("signed prefixes + on zero and gains", () => {
-    expect(formatMoney(100, "USD", { signed: true })).toBe("+$100.00");
-    expect(formatMoney(0, "USD", { signed: true })).toBe("+$0.00");
+    expect(formatMoney(100, "USD", { signed: true })).toBe("+US$100.00");
+    expect(formatMoney(0, "USD", { signed: true })).toBe("+US$0.00");
     expect(formatMoney(-5, "CAD", { signed: true })).toBe("-C$5.00");
   });
 
   it("supports whole-number axis ticks", () => {
-    expect(formatMoney(1649.6, "USD", { decimals: 0 })).toBe("$1,650");
+    expect(formatMoney(1649.6, "USD", { decimals: 0 })).toBe("US$1,650");
   });
 
   it.each([null, undefined, Number.NaN, Number.POSITIVE_INFINITY])(
@@ -197,7 +197,7 @@ describe("formatMoney", () => {
   );
 
   it("uses the site symbols", () => {
-    expect(CURRENCY_SYMBOL).toEqual({ USD: "$", CAD: "C$" });
+    expect(CURRENCY_SYMBOL).toEqual({ USD: "US$", CAD: "C$" });
   });
 });
 

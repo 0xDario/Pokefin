@@ -41,11 +41,6 @@ export type MarketSummaryRow = {
   set_era_number?: string | null;
 };
 
-export type ExchangeRateSnapshot = {
-  rate: number;
-  date: string | null;
-};
-
 export type SetAnalyticsRow = {
   key: string;
   name: string;
@@ -71,8 +66,6 @@ export type SetAnalyticsRow = {
   investScore: number | null;
   rank: number | null;
 };
-
-export const DEFAULT_EXCHANGE_RATE = 1.36;
 
 const TIMEFRAME_TO_DAYS: Record<ChartTimeframe, number> = {
   "7D": 7,

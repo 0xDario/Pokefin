@@ -3,15 +3,15 @@ import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
 import IntentLink from "./components/IntentLink";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
+import CurrencySelector from "./components/ProductPrices/controls/CurrencySelector";
+import Price from "./components/Price";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
-  getCachedExchangeRate,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "./lib/serverMarketData";
 import {
   formatInteger,
-  formatMoney,
   formatRecordedDate,
   formatRecordedTime,
   parseRecordedAt,
@@ -64,7 +64,7 @@ function MoverCard({ product }: { product: Product }) {
       <div className="text-[11px] text-slate-500 truncate">{setName}</div>
       <div className="mt-1.5 flex items-center justify-between">
         <span className="text-sm font-bold text-slate-900 tabular-nums">
-          {formatMoney(product.usd_price, "USD")}
+          <Price usd={product.usd_price} />
         </span>
         <span
           className={`text-xs font-bold tabular-nums ${
@@ -91,7 +91,7 @@ function StatCard({
   dateTime,
 }: {
   label: string;
-  value: string;
+  value: React.ReactNode;
   sub?: string;
   /** ISO instant behind `value`, for a machine-readable <time>. */
   dateTime?: string;
@@ -110,9 +110,8 @@ function StatCard({
 }
 
 export default async function Home() {
-  const [products, exchangeRate, volumeMetrics] = await Promise.all([
+  const [products, volumeMetrics] = await Promise.all([
     getCachedMarketProductSummaries(),
-    getCachedExchangeRate(),
     getCachedVolumeMetrics(),
   ]);
 
@@ -239,6 +238,11 @@ export default async function Home() {
               Market View
             </Link>
           </div>
+
+          {/* Applies to every price below, and to the rest of the site. */}
+          <div className="mt-5">
+            <CurrencySelector />
+          </div>
         </div>
       </section>
 
@@ -278,7 +282,6 @@ export default async function Home() {
           </h2>
           <RecentlyReleased
             initialProducts={recentProducts}
-            initialExchangeRate={exchangeRate.rate}
             initialVolumeMetrics={recentVolumeMetrics}
           />
         </section>
@@ -304,7 +307,7 @@ export default async function Home() {
           />
           <StatCard
             label="Most Expensive"
-            value={formatMoney(mostExpensive?.usd_price, "USD")}
+            value={<Price usd={mostExpensive?.usd_price} />}
             sub={
               mostExpensive
                 ? `${mostExpensive.sets?.name ?? ""} ${getProductLabel(

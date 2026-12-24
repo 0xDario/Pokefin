@@ -21,7 +21,7 @@ Components use a consistent folder pattern with collocated hooks, types, and tes
 ```
 components/ProductPrices/
 ├── index.tsx          # Main entry point
-├── hooks/             # Data fetching (useProductData, useCurrencyConversion)
+├── hooks/             # Data fetching (useProductData, useVolumeMetrics)
 ├── controls/          # UI controls (ControlBar, SortControls)
 ├── cards/             # Display components (ProductCard, ProductGrid)
 ├── shared/            # Reusable components (ScrollToTop, ProductImage)
@@ -81,7 +81,7 @@ python main.py                    # Run scraper manually
 
 2. **Supabase Queries**: Transform array results to single objects when joining (see `useProductData.ts` lines 40-60 for pattern).
 
-3. **Currency Handling**: Always store prices in USD. Use `useCurrencyConversion` hook for CAD display. Exchange rate from `exchange_rates` table with fallback (1.36).
+3. **Currency Handling**: Always store prices in USD. Show them with `useCurrency().formatPrice` or `<Price usd={...} />`; the rules are in the comment at the top of `app/context/CurrencyContext.tsx`. The exchange rate comes from the `exchange_rates` table; there is no fallback rate.
 
 4. **Auth Context**: Wrap authenticated pages with `AuthProvider`. Access user via `useAuth()` hook from `context/AuthContext.tsx`.
 

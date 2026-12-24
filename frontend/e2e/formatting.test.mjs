@@ -53,7 +53,7 @@ for (const visitor of VISITORS) {
     assert.equal(await refreshed.innerText(), "Sep 25");
     await visible(page.getByText("12:12 AM EDT", { exact: true }));
     assert.equal(await refreshed.getAttribute("datetime"), "2026-09-25T04:12:00.123Z");
-    await visible(page.getByText("$1,649.99").first());
+    await visible(page.getByText("C$2,276.99").first());
     assert.deepEqual(hydrationErrors(), []);
   });
 }
@@ -135,7 +135,7 @@ test("the comparison table labels CAD and USD amounts", async () => {
   const row = page.getByRole("row").filter({ hasText: "BOX-1" }).first();
   await visible(row.getByText("C$2,300.00"));
   await visible(row.getByText("C$2,276.99"));
-  await visible(row.getByText("$1,649.99", { exact: true }));
+  await visible(row.getByText("US$1,649.99", { exact: true }));
   await visible(row.getByText("+C$23.01"));
 });
 

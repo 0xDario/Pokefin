@@ -3,16 +3,16 @@
 import { useState, useEffect, useMemo, useCallback, useId, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
+import { useCurrency } from "../../context/CurrencyContext";
 import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useBoxRecipes } from "./hooks/useBoxRecipes";
-import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import { useFocusAfterBusy } from "../ui/useFocusAfterBusy";
 import type { BoosterPackData } from "./boosterPackData";
 import { PackEntry, BoxRecipe } from "./types";
 import { calculateNav } from "./nav";
-import type { Currency } from "../ProductPrices/types";
+import { convertUsd, formatUsd, type Currency } from "../../lib/currency";
 import { CURRENCY_SYMBOL, formatInteger, formatMoney } from "../../lib/format";
 import { logCaughtError } from "../../lib/logger";
 import { BOX_RECIPES_LIST_LIMIT } from "../../lib/boxRecipes";
@@ -39,25 +39,13 @@ function formatInCurrency(value: number, currency: Currency): string {
 type BoxCalculatorProps = {
   /** Built on the server by box-calculator/page.tsx. Absent: fetched in the browser. */
   initialPackData?: BoosterPackData;
-  /** Server-cached USD to CAD rate. Absent when the server only had the fallback. */
-  initialExchangeRate?: number;
 };
 
-export default function BoxCalculator({
-  initialPackData,
-  initialExchangeRate,
-}: BoxCalculatorProps = {}) {
+export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = {}) {
   const { user } = useAuth();
   const searchParams = useSearchParams();
   const { sets, loading: pricesLoading, getPackPrice } = useBoosterPackPrices(initialPackData);
-  const {
-    selectedCurrency,
-    exchangeRate,
-    exchangeRateLoading,
-    setSelectedCurrency,
-    convertPrice,
-    formatPrice,
-  } = useCurrencyConversion(initialExchangeRate);
+  const { currency: displayCurrency, setCurrency, exchangeRate } = useCurrency();
 
   const setNameMap = useMemo(
     () => new Map(sets.map((s) => [s.id, s.name])),
@@ -80,6 +68,16 @@ export default function BoxCalculator({
   const [packs, setPacks] = useState<PackEntry[]>([]);
   const [promoValue, setPromoValue] = useState(0);
   const [retailPrice, setRetailPrice] = useState(0);
+  // The currency the two amounts above were typed or saved in. They keep it
+  // whatever the site currency becomes. null, until there are amounts: the
+  // page follows the site currency.
+  const [amountsCurrency, setAmountsCurrency] = useState<Currency | null>(null);
+  const selectedCurrency = amountsCurrency ?? displayCurrency;
+  const convertPrice = useCallback(
+    (usd: number) => convertUsd(usd, selectedCurrency, exchangeRate),
+    [selectedCurrency, exchangeRate]
+  );
+  const formatPrice = (usd: number | null) => formatUsd(usd, selectedCurrency, exchangeRate);
   const [currentRecipeId, setCurrentRecipeId] = useState<number | undefined>();
   const [currentShareCode, setCurrentShareCode] = useState<string | null>(null);
 
@@ -124,9 +122,9 @@ export default function BoxCalculator({
       setSaveError(null);
       // Retail and promo were typed in the recipe's currency. Show them in
       // it rather than reinterpreting them in the current one (review F059).
-      setSelectedCurrency(recipe.currency);
+      setAmountsCurrency(recipe.currency);
     },
-    [setSelectedCurrency]
+    []
   );
 
   // Latest pack count, readable from the async shared-recipe callback.
@@ -156,6 +154,31 @@ export default function BoxCalculator({
       cancelled = true;
     };
   }, [sharedCode, setsReady, loadSharedRecipe, loadRecipeIntoState]);
+
+  const handleRetailPriceChange = (value: number) => {
+    setRetailPrice(value);
+    setAmountsCurrency(selectedCurrency);
+  };
+
+  const handlePromoValueChange = (value: number) => {
+    setPromoValue(value);
+    setAmountsCurrency(selectedCurrency);
+  };
+
+  // Typed amounts are converted, not relabelled: 50 US$ is not 50 C$.
+  // Without a rate they stay as they are, which is said below the switch.
+  const handleCurrencyChange = (next: Currency) => {
+    setCurrency(next);
+    if (retailPrice === 0 && promoValue === 0) {
+      setAmountsCurrency(null);
+    } else if (next !== selectedCurrency && exchangeRate !== null) {
+      const factor = next === "CAD" ? exchangeRate : 1 / exchangeRate;
+      const convert = (amount: number) => Math.round(amount * factor * 100) / 100;
+      setRetailPrice(convert(retailPrice));
+      setPromoValue(convert(promoValue));
+      setAmountsCurrency(next);
+    }
+  };
 
   const handleAddPack = useCallback(() => {
     if (selectedSetId === "" || packQuantity < 1) return;
@@ -304,6 +327,7 @@ export default function BoxCalculator({
     setPacks([]);
     setPromoValue(0);
     setRetailPrice(0);
+    setAmountsCurrency(null);
     setCurrentRecipeId(undefined);
     setCurrentShareCode(null);
     setCopyState("idle");
@@ -349,12 +373,15 @@ export default function BoxCalculator({
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Currency Selector */}
-      <CurrencySelector
-        selectedCurrency={selectedCurrency}
-        exchangeRate={exchangeRate}
-        exchangeRateLoading={exchangeRateLoading}
-        onChange={setSelectedCurrency}
-      />
+      <div>
+        <CurrencySelector value={selectedCurrency} onChange={handleCurrencyChange} />
+        {selectedCurrency === "CAD" && exchangeRate === null && (
+          <p role="status" className="mt-2 text-xs font-medium text-amber-800">
+            We could not get the exchange rate. The amounts below are in CAD, so pack prices and
+            the result will show when the rate is back.
+          </p>
+        )}
+      </div>
 
       {/* Recipe Name + Actions */}
       <div className="bg-white rounded-xl shadow-sm p-5">
@@ -663,9 +690,9 @@ export default function BoxCalculator({
               min={0}
               step={0.01}
               value={promoValue || ""}
-              onChange={(e) => setPromoValue(Math.max(0, parseFloat(e.target.value) || 0))}
+              onChange={(e) => handlePromoValueChange(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className={`w-full ${currencySymbol.length > 1 ? "pl-9" : "pl-7"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
+              className={`w-full ${currencySymbol.length > 2 ? "pl-12" : "pl-9"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
             />
           </div>
         </div>
@@ -686,9 +713,9 @@ export default function BoxCalculator({
               min={0}
               step={0.01}
               value={retailPrice || ""}
-              onChange={(e) => setRetailPrice(Math.max(0, parseFloat(e.target.value) || 0))}
+              onChange={(e) => handleRetailPriceChange(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className={`w-full ${currencySymbol.length > 1 ? "pl-9" : "pl-7"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
+              className={`w-full ${currencySymbol.length > 2 ? "pl-12" : "pl-9"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
             />
           </div>
         </div>
@@ -701,7 +728,7 @@ export default function BoxCalculator({
           </span>{" "}
           — no current price for{" "}
           {unpricedPacks.map((pack) => pack.setName).join(", ")}. Valuing{" "}
-          {unpricedPacks.length === 1 ? "it" : "them"} at $0 would understate
+          {unpricedPacks.length === 1 ? "it" : "them"} at zero would understate
           the box.
         </div>
       )}

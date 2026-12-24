@@ -6,8 +6,8 @@ import ProductTypeFilter from "./ProductTypeFilter";
 import AgeFilter from "./AgeFilter";
 import SearchInput from "./SearchInput";
 import ChartTimeframeButtons from "./ChartTimeframeButtons";
-import CurrencySelector from "./CurrencySelector";
-import { ChartTimeframe, Currency } from "../types";
+import CurrencySelector, { CurrencyNotice } from "./CurrencySelector";
+import { ChartTimeframe } from "../types";
 
 interface AgeFilterOption {
   label: string;
@@ -28,10 +28,6 @@ interface ControlBarProps {
   onAgeFilterChange?: (ageFilter: string) => void;
   chartTimeframe: ChartTimeframe;
   onChartTimeframeChange: (timeframe: ChartTimeframe) => void;
-  selectedCurrency: Currency;
-  exchangeRate: number;
-  exchangeRateLoading: boolean;
-  onCurrencyChange: (currency: Currency) => void;
   showChartTimeframe?: boolean;
   showProductTypeFilter?: boolean;
 }
@@ -84,10 +80,6 @@ export default function ControlBar({
   onAgeFilterChange,
   chartTimeframe,
   onChartTimeframeChange,
-  selectedCurrency,
-  exchangeRate,
-  exchangeRateLoading,
-  onCurrencyChange,
   showChartTimeframe = true,
   showProductTypeFilter = true,
 }: ControlBarProps) {
@@ -129,6 +121,10 @@ export default function ControlBar({
           }`}
         />
       </button>
+
+      {/* On a phone the switch, and the reason prices are not in CAD, are
+          inside the closed panel. */}
+      {!drawerOpen && <CurrencyNotice className="mt-2 md:hidden" />}
 
       {/* Filter panel: collapsible on mobile, always open on md+.
           Animates grid-template-rows 0fr -> 1fr instead of max-height, so
@@ -183,12 +179,7 @@ export default function ControlBar({
               )}
 
               <div className="md:ml-auto">
-                <CurrencySelector
-                  selectedCurrency={selectedCurrency}
-                  exchangeRate={exchangeRate}
-                  exchangeRateLoading={exchangeRateLoading}
-                  onChange={onCurrencyChange}
-                />
+                <CurrencySelector />
               </div>
             </div>
 

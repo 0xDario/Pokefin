@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import BoxCalculator from "../BoxCalculator";
 import type { BoxRecipe } from "../types";
+import { currencyWrapper } from "../../../lib/testing/currency";
 
 let mockSearch = new URLSearchParams();
 jest.mock("next/navigation", () => ({
@@ -11,12 +12,11 @@ jest.mock("../../../context/AuthContext", () => ({
   useAuth: () => ({ user: { id: "u1" }, sessionStatus: "authenticated" }),
 }));
 
-jest.mock("../../../lib/exchangeRate", () => ({
-  fetchLatestExchangeRateClient: jest.fn().mockResolvedValue({ rate: 1.36, recordedAt: null }),
-}));
-
 const SETS = [{ id: 7, name: "Surging Sparks", code: "SSP", releaseDate: "2024-11-08" }];
 const getPackPrice = () => 5;
+jest.mock("../../../lib/exchangeRate", () => ({
+  fetchLatestExchangeRateClient: jest.fn(() => Promise.resolve(null)),
+}));
 jest.mock("../hooks/useBoosterBoxPrices", () => ({
   useBoosterPackPrices: () => ({ sets: SETS, loading: false, getPackPrice }),
 }));
@@ -79,6 +79,52 @@ it("switches the display currency to the loaded recipe's currency (F059)", () =>
   render(<BoxCalculator />);
   openSavedAndLoad();
   expect(screen.getByText("Retail / Sticker Price (USD)")).toBeInTheDocument();
+});
+
+const retail = () => screen.getByLabelText(/^Retail/) as HTMLInputElement;
+const promo = () => screen.getByLabelText(/^Promo/) as HTMLInputElement;
+const choose = (name: RegExp) =>
+  fireEvent.click(
+    within(screen.getByRole("group", { name: "Currency" })).getByRole("button", { name })
+  );
+
+it("converts the typed amounts when the currency changes, and keeps the verdict", () => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+  openSavedAndLoad();
+  fireEvent.change(promo(), { target: { value: "15" } });
+  const verdict = () => screen.getByText(/^(Good Deal|Fair Price|Overpriced)$/).textContent;
+  const before = verdict();
+  choose(/USD/);
+  expect(retail()).toHaveValue(100);
+  expect(promo()).toHaveValue(10);
+  expect(screen.getByText("Retail / Sticker Price (USD)")).toBeInTheDocument();
+  expect(verdict()).toBe(before);
+  choose(/CAD/);
+  expect(retail()).toHaveValue(150);
+  expect(promo()).toHaveValue(15);
+});
+
+it("follows the site currency, but not under amounts that are already typed", () => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("USD", 1.5) });
+  expect(screen.getByText("Retail / Sticker Price (USD)")).toBeInTheDocument();
+  openSavedAndLoad();
+  expect(retail()).toHaveValue(150);
+  expect(screen.getByText("Retail / Sticker Price (CAD)")).toBeInTheDocument();
+  // Loading a recipe does not change the visitor's preference.
+  expect(window.localStorage.getItem("pokefin.currency")).toBe("USD");
+  fireEvent.click(screen.getByRole("button", { name: "New" }));
+  expect(screen.getByText("Retail / Sticker Price (USD)")).toBeInTheDocument();
+});
+
+it("values nothing in CAD without an exchange rate, and never relabels the amounts", async () => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", null) });
+  await act(async () => {});
+  openSavedAndLoad();
+  expect(screen.getByRole("status")).toHaveTextContent(/amounts below are in CAD/);
+  expect(screen.getByText("--/pack")).toBeInTheDocument();
+  choose(/USD/);
+  expect(retail()).toHaveValue(150);
+  expect(screen.getByText("Retail / Sticker Price (CAD)")).toBeInTheDocument();
 });
 
 it("saves with the display currency and without isPublic (F055, F059)", async () => {

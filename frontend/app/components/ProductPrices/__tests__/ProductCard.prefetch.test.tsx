@@ -1,7 +1,6 @@
 import { fireEvent, render } from "@testing-library/react";
 import ProductCard from "../cards/ProductCard";
 import { resetIntentPrefetchForTests } from "../../IntentLink";
-import { formatMoney } from "../../../lib/format";
 import type { Product } from "../types";
 
 const mockPrefetch = jest.fn();
@@ -43,9 +42,6 @@ function makeProduct(overrides: Partial<Product> = {}): Product {
 
 const baseProps = {
   chartTimeframe: "3M" as const,
-  selectedCurrency: "USD" as const,
-  exchangeRate: 1.36,
-  formatPrice: (price: number | null | undefined) => formatMoney(price, "USD"),
   onLoadChart: jest.fn(),
 };
 

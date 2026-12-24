@@ -23,7 +23,7 @@ after(() => app?.stop());
 test("cards still show prices, and the true day a stale product was last priced", async () => {
   const page = await app.newPage();
   await page.goto("/");
-  await visible(page.getByText("$540.00").first());
+  await visible(page.getByText("C$745.20").first());
   await visible(page.getByText("No current price, last recorded Jun 9, 2025"));
   await visible(page.getByText("No current price yet"));
 });

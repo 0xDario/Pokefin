@@ -2,6 +2,7 @@
 
 import { type CSSProperties, memo, useEffect, useRef, useState } from "react";
 import IntentLink from "../../IntentLink";
+import Price from "../../Price";
 import ProductImage from "../shared/ProductImage";
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
@@ -9,7 +10,7 @@ import VariantBadge from "../shared/VariantBadge";
 import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
-import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
+import { Product, PriceHistoryEntry, ChartTimeframe, ViewMode } from "../types";
 import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
 import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
@@ -32,9 +33,6 @@ interface ProductCardProps {
    * stays a pure function of its props. null means "no data" (chip hidden).
    */
   unitsSold30d?: number | null;
-  selectedCurrency: Currency;
-  exchangeRate: number;
-  formatPrice: (price: number | null | undefined) => string;
   onLoadChart: (productId: number, timeframe: ChartTimeframe) => void;
   /** Heights from an earlier visit to the page, for the time this card is off screen. */
   cardHeights?: CardHeights;
@@ -130,9 +128,6 @@ const ProductCard = memo(function ProductCard({
   history,
   historyLoadingStore,
   unitsSold30d = null,
-  selectedCurrency,
-  exchangeRate,
-  formatPrice,
   onLoadChart,
   cardHeights,
 }: ProductCardProps) {
@@ -256,7 +251,7 @@ const ProductCard = memo(function ProductCard({
 
           <div className="flex items-center justify-between gap-2 mb-1">
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
-              {formatPrice(product.usd_price)}
+              <Price usd={product.usd_price} />
             </p>
             <MiniSparkline history={history} days={365} />
           </div>
@@ -288,8 +283,6 @@ const ProductCard = memo(function ProductCard({
               <LazyPriceChart
                 data={history}
                 range={chartTimeframe}
-                currency={selectedCurrency}
-                exchangeRate={exchangeRate}
                 releaseDate={product.sets?.release_date}
               />
             )}
@@ -370,7 +363,7 @@ const ProductCard = memo(function ProductCard({
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
                 <MiniSparkline history={history} days={365} />
                 <p className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
-                  {formatPrice(product.usd_price)}
+                  <Price usd={product.usd_price} />
                 </p>
               </div>
               <StalePriceNote product={product} />
@@ -404,8 +397,6 @@ const ProductCard = memo(function ProductCard({
               <LazyPriceChart
                 data={history}
                 range={chartTimeframe}
-                currency={selectedCurrency}
-                exchangeRate={exchangeRate}
                 releaseDate={product.sets?.release_date}
               />
             )}

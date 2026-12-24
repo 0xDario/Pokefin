@@ -48,7 +48,7 @@ export function buildMarketRow(
   product: Product,
   history: PriceHistoryEntry[] | undefined,
   volume: VolumeMetricsSummary | undefined,
-  convertPrice: (usdPrice: number) => number,
+  convertPrice: (usdPrice: number) => number | null,
   todayUtcMs: number
 ): MarketRow {
   // `??` cannot tell "withheld" from "not supplied", so recomputing from
@@ -121,7 +121,7 @@ export function buildMarketRows(
   products: readonly Product[],
   priceHistory: Readonly<Record<number, PriceHistoryEntry[]>>,
   volumeMetrics: Readonly<Record<number, VolumeMetricsSummary>>,
-  convertPrice: (usdPrice: number) => number,
+  convertPrice: (usdPrice: number) => number | null,
   todayUtcMs: number
 ): MarketRow[] {
   return products.map((product) =>

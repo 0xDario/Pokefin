@@ -1,21 +1,17 @@
 "use client";
 
-import { formatMoney } from "../../../lib/format";
+import { useCurrency } from "../../../context/CurrencyContext";
 import { calculateHoldingPerformance } from "../../../lib/portfolio";
 import type { HoldingWithProduct } from "../types";
 
 interface HoldingCardProps {
   holding: HoldingWithProduct;
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
   onEdit: (holding: HoldingWithProduct) => void;
   onDelete: (holdingId: number) => void;
 }
 
 export default function HoldingCard({
   holding,
-  currency = "USD",
-  exchangeRate = 1.36,
   onEdit,
   onDelete,
 }: HoldingCardProps) {
@@ -23,12 +19,7 @@ export default function HoldingCard({
   const isPositive =
     performance.gain_loss !== null && performance.gain_loss >= 0;
 
-  const formatCurrency = (value: number | null, signed = false) =>
-    formatMoney(
-      value === null ? null : currency === "CAD" ? value * exchangeRate : value,
-      currency,
-      { signed }
-    );
+  const { formatPrice } = useCurrency();
 
   const formatPercent = (value: number | null) => {
     if (value === null) return "--";
@@ -73,7 +64,7 @@ export default function HoldingCard({
               Qty: <span className="font-medium text-slate-900">{holding.quantity}</span>
             </span>
             <span className="text-slate-600">
-              Avg: <span className="font-medium text-slate-900">{formatCurrency(holding.purchase_price_usd)}</span>
+              Avg: <span className="font-medium text-slate-900">{formatPrice(holding.purchase_price_usd)}</span>
             </span>
           </div>
         </div>
@@ -113,7 +104,7 @@ export default function HoldingCard({
           <div>
             <p className="text-xs text-slate-500">Market Value</p>
             <p className="font-semibold text-slate-900">
-              {formatCurrency(performance.current_value)}
+              {formatPrice(performance.current_value)}
             </p>
           </div>
           <div className="text-right">
@@ -125,7 +116,7 @@ export default function HoldingCard({
                   ? "text-[var(--pf-gain-text)]"
                   : "text-[var(--pf-loss-text)]"
             }`}>
-              {formatCurrency(performance.gain_loss, true)}
+              {formatPrice(performance.gain_loss, { signed: true })}
               <span className="text-xs ml-1">
                 {performance.gain_loss_percent === null
                   ? ""

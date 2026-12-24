@@ -13,10 +13,6 @@ function renderBar() {
       onSearchChange={noop}
       chartTimeframe="3M"
       onChartTimeframeChange={noop}
-      selectedCurrency="USD"
-      exchangeRate={1.36}
-      exchangeRateLoading={false}
-      onCurrencyChange={noop}
     />
   );
   const trigger = screen.getByRole("button", { name: /Filters/ });

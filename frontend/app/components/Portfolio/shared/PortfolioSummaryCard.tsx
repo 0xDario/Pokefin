@@ -1,25 +1,14 @@
 "use client";
 
-import { formatMoney } from "../../../lib/format";
+import { useCurrency } from "../../../context/CurrencyContext";
 import type { PortfolioSummary } from "../types";
 
 interface PortfolioSummaryCardProps {
   summary: PortfolioSummary;
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
 }
 
-export default function PortfolioSummaryCard({
-  summary,
-  currency = "USD",
-  exchangeRate = 1.36,
-}: PortfolioSummaryCardProps) {
-  const formatCurrency = (value: number | null, signed = false) =>
-    formatMoney(
-      value === null ? null : currency === "CAD" ? value * exchangeRate : value,
-      currency,
-      { signed }
-    );
+export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardProps) {
+  const { formatPrice } = useCurrency();
 
   const formatPercent = (value: number | null) => {
     if (value === null) return "--";
@@ -43,7 +32,7 @@ export default function PortfolioSummaryCard({
             Total Value
           </p>
           <p className="text-xl font-bold text-slate-900">
-            {formatCurrency(summary.total_current_value)}
+            {formatPrice(summary.total_current_value)}
           </p>
           {/* The valuation covers only part of the portfolio, so it says so
               rather than passing a partial sum off as the total. */}
@@ -65,7 +54,7 @@ export default function PortfolioSummaryCard({
               made the four tiles impossible to reconcile — value minus a
               larger basis does not equal the G/L shown next to it. */}
           <p className="text-xl font-bold text-slate-900">
-            {formatCurrency(
+            {formatPrice(
               summary.unpriced_holdings_count > 0
                 ? summary.priced_cost_basis
                 : summary.total_cost_basis
@@ -73,7 +62,7 @@ export default function PortfolioSummaryCard({
           </p>
           {summary.unpriced_holdings_count > 0 && (
             <p className="mt-1 text-xs text-slate-500">
-              of {formatCurrency(summary.total_cost_basis)} total
+              of {formatPrice(summary.total_cost_basis)} total
             </p>
           )}
         </div>
@@ -92,7 +81,7 @@ export default function PortfolioSummaryCard({
                   : "text-[var(--pf-loss-text)]"
             }`}
           >
-            {formatCurrency(summary.total_gain_loss, true)}
+            {formatPrice(summary.total_gain_loss, { signed: true })}
           </p>
         </div>
 

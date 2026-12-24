@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import ResponsivePriceChart from "./ResponsivePriceChart";
-import { ChartTimeframe, Currency, PriceHistoryEntry } from "../types";
+import { ChartTimeframe, PriceHistoryEntry } from "../types";
 
 // Defers mounting the chart until it scrolls near the viewport. Because
 // ResponsivePriceChart pulls PriceChart in through next/dynamic, this now
@@ -12,8 +12,6 @@ import { ChartTimeframe, Currency, PriceHistoryEntry } from "../types";
 interface LazyPriceChartProps {
   data: PriceHistoryEntry[];
   range: ChartTimeframe;
-  currency: Currency;
-  exchangeRate: number;
   releaseDate?: string;
   className?: string;
 }
@@ -21,8 +19,6 @@ interface LazyPriceChartProps {
 export default function LazyPriceChart({
   data,
   range,
-  currency,
-  exchangeRate,
   releaseDate,
   className = "",
 }: LazyPriceChartProps) {
@@ -59,8 +55,6 @@ export default function LazyPriceChart({
         <ResponsivePriceChart
           data={data}
           range={range}
-          currency={currency}
-          exchangeRate={exchangeRate}
           releaseDate={releaseDate}
         />
       ) : (

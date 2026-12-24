@@ -77,8 +77,6 @@ export default function ProductDetailChart({
         <PriceChart
           data={history}
           range={timeframe}
-          currency="USD"
-          exchangeRate={1}
           height={CHART_HEIGHT}
           releaseDate={releaseDate}
           salesHistory={salesHistory}

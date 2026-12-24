@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import CardRinkPromo from "../../components/CardRinkPromo";
 import IntentLink from "../../components/IntentLink";
+import Price from "../../components/Price";
+import CurrencySelector from "../../components/ProductPrices/controls/CurrencySelector";
 import ProductImage from "../../components/ProductPrices/shared/ProductImage";
 import ExpansionTypeBadge from "../../components/ProductPrices/shared/ExpansionTypeBadge";
 import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge";
@@ -28,7 +30,7 @@ import {
   getCachedProductDetail,
 } from "../../lib/serverMarketData";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly, formatInteger, formatMoney, formatRecordedDate } from "../../lib/format";
+import { formatDateOnly, formatInteger, formatRecordedDate } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
 import {
   buildProductJsonLd,
@@ -254,9 +256,8 @@ export default async function ProductPage({
 
           <div className="mt-4">
             <span className="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900 tabular-nums">
-              {formatMoney(product.usd_price, "USD")}
+              <Price usd={product.usd_price} />
             </span>
-            <span className="ml-1.5 text-sm font-semibold text-slate-600">USD</span>
           </div>
           {/* A withheld price leaves a bare "--", which reads as a rendering
               fault. Say why, and when the product was last priced — the same
@@ -273,6 +274,10 @@ export default async function ProductPage({
             </p>
           )}
 
+          <div className="mt-3">
+            <CurrencySelector />
+          </div>
+
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2">
             <MetricTile label="Release Date">
               <span className="font-semibold text-slate-900">
@@ -286,7 +291,7 @@ export default async function ProductPage({
             </MetricTile>
             <MetricTile label="Price / Day">
               <span className="font-semibold text-slate-900 tabular-nums">
-                {formatMoney(pricePerDay, "USD")}
+                <Price usd={pricePerDay} />
               </span>
             </MetricTile>
           </div>
@@ -391,7 +396,7 @@ export default async function ProductPage({
           <p className="mt-3 text-xs text-slate-500">
             Cheapest TCGplayer listing once shipping is counted:{" "}
             <span className="font-semibold text-slate-700 tabular-nums">
-              {formatMoney(listingsOffer.lowPrice, "USD")}
+              <Price usd={listingsOffer.lowPrice} showUsd />
             </span>{" "}
             plus any shipping, across {formatInteger(listingsOffer.offerCount)}{" "}
             {listingsOffer.offerCount === 1 ? "listing" : "listings"}.
@@ -431,7 +436,7 @@ export default async function ProductPage({
                   {getProductLabel(sib)}
                 </div>
                 <div className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
-                  {formatMoney(sib.usd_price, "USD")}
+                  <Price usd={sib.usd_price} />
                 </div>
               </IntentLink>
             ))}

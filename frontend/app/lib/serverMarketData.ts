@@ -10,8 +10,6 @@ import {
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
 import {
-  DEFAULT_EXCHANGE_RATE,
-  ExchangeRateSnapshot,
   groupHistoryRowsByProduct,
   mapMarketSummaryRowToProduct,
   mapProductsQueryResultToProducts,
@@ -24,6 +22,12 @@ import {
 } from "./marketPulse";
 import { MARKET_CACHE_SECONDS } from "./cachePeriod";
 import { CACHE_TAGS } from "./cacheTags";
+import {
+  EXCHANGE_RATE_MAX_AGE_BUSINESS_DAYS,
+  isExchangeRateStale,
+  toExchangeRateSnapshot,
+  type ExchangeRateSnapshot,
+} from "./currency";
 import {
   DAY_MS,
   SET_FALLBACK_LONG_WINDOW_DAYS,
@@ -695,15 +699,17 @@ async function fetchLatestExchangeRate(): Promise<ExchangeRateSnapshot> {
       .single();
 
     if (error) throw error;
-    const rate = data?.usd_to_cad;
-    if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
-      throw new Error("exchange_rates returned no usable usd_to_cad");
+    const snapshot = toExchangeRateSnapshot(data);
+    if (isExchangeRateStale(snapshot.date)) {
+      // Reported, not refused: the site shows the date beside the rate.
+      logCaughtError(
+        "exchange_rate_stale",
+        new Error(
+          `Newest exchange_rates row is ${snapshot.date}, more than ${EXCHANGE_RATE_MAX_AGE_BUSINESS_DAYS} business days old`
+        )
+      );
     }
-
-    return {
-      rate,
-      date: data.recorded_at ?? null,
-    };
+    return snapshot;
   });
 }
 
@@ -947,15 +953,15 @@ const getCachedExchangeRateSnapshot = unstable_cache(
 );
 
 /**
- * Latest USD to CAD rate. On a failed read with nothing cached returns the
- * hard-coded fallback with `date: null`, uncached. Callers treat
- * `date === null` as "this is the fallback, not a real rate".
+ * Latest USD to CAD rate, read once in the root layout. On a failed read the
+ * last cached rate (with its date), or null when nothing is cached. Never an
+ * invented rate. Pages take the rate from useCurrency(), not from here.
  */
-export async function getCachedExchangeRate(): Promise<ExchangeRateSnapshot> {
+export async function getCachedExchangeRate(): Promise<ExchangeRateSnapshot | null> {
   try {
     return await readForPage(getCachedExchangeRateSnapshot);
   } catch {
-    return { rate: DEFAULT_EXCHANGE_RATE, date: null };
+    return null;
   }
 }
 

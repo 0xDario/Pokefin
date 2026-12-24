@@ -37,9 +37,11 @@ jest.mock("../../lib/format", () => {
 });
 
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import PriceChart from "../PriceChart";
+import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import { parseRecordedAt } from "../../lib/format";
+import { currencyWrapper } from "../../lib/testing/currency";
 
 function isoDaysAgo(days: number): string {
   const now = new Date();
@@ -67,11 +69,20 @@ describe("PriceChart memoisation and chips", () => {
   });
 
   it("does not re-parse the history or change the chips on a currency toggle", () => {
-    const { rerender } = render(<PriceChart data={DATA} range="1M" currency="USD" />);
+    render(
+      <>
+        <PriceChart data={DATA} range="1M" />
+        <CurrencySelector />
+      </>,
+      { wrapper: currencyWrapper("USD", 1.5) }
+    );
     const parsesAfterMount = (parseRecordedAt as jest.Mock).mock.calls.length;
     expect(parsesAfterMount).toBeGreaterThan(0);
 
-    rerender(<PriceChart data={DATA} range="1M" currency="CAD" exchangeRate={1.5} />);
+    const tick = () => screen.getByTestId("price-axis").firstChild!.textContent;
+    expect(tick()).toMatch(/^US\$/);
+    fireEvent.click(screen.getByRole("button", { name: /CAD/ }));
+    expect(tick()).toMatch(/^C\$/);
 
     expect((parseRecordedAt as jest.Mock).mock.calls.length).toBe(parsesAfterMount);
     expect(screen.getByText("ROI: -10.00%")).toBeInTheDocument();
@@ -103,9 +114,9 @@ describe("PriceChart memoisation and chips", () => {
 describe("PriceChart price axis", () => {
   const axis = () => screen.getByTestId("price-axis");
   const labels = () => Array.from(axis().children, (tick) => tick.textContent);
-  function renderPrices(prices: number[], props: { currency?: "USD" | "CAD"; exchangeRate?: number } = {}) {
+  function renderPrices(prices: number[], currency: "USD" | "CAD" = "USD") {
     const data = prices.map((usd_price, i) => ({ usd_price, recorded_at: isoDaysAgo(prices.length - 1 - i) }));
-    return render(<PriceChart data={data} range="7D" {...props} />);
+    return render(<PriceChart data={data} range="7D" />, { wrapper: currencyWrapper(currency, 1.38) });
   }
 
   it.each([
@@ -117,8 +128,8 @@ describe("PriceChart price axis", () => {
     ["a narrow range above a thousand", [1234.5, 1236.1, 1235]],
     ["a wide range", [449.95, 520, 610]],
   ])("labels no two ticks alike for %s", (_name, prices) => {
-    for (const props of [{}, { currency: "CAD", exchangeRate: 1.38 }] as const) {
-      const { unmount } = renderPrices(prices, props);
+    for (const currency of ["USD", "CAD"] as const) {
+      const { unmount } = renderPrices(prices, currency);
       expect(labels()).toHaveLength(5);
       expect(new Set(labels()).size).toBe(5);
       unmount();
@@ -127,16 +138,16 @@ describe("PriceChart price axis", () => {
 
   it("shows cents only when whole dollars would repeat", () => {
     const { unmount } = renderPrices([449.95, 520, 610]);
-    expect(labels().every((label) => /^\$\d+$/.test(label!))).toBe(true);
+    expect(labels().every((label) => /^US\$\d+$/.test(label!))).toBe(true);
     expect(axis()).toHaveAttribute("data-width", "56");
     unmount();
     renderPrices([5.9, 5.95, 5.93]);
-    expect(labels().every((label) => /^\$\d+\.\d\d$/.test(label!))).toBe(true);
+    expect(labels().every((label) => /^US\$\d+\.\d\d$/.test(label!))).toBe(true);
     expect(axis()).toHaveAttribute("data-width", "56");
   });
 
   it("makes room for a long label", () => {
-    renderPrices([1234.5, 1236.1, 1235], { currency: "CAD", exchangeRate: 1.38 });
+    renderPrices([1234.5, 1236.1, 1235], "CAD");
     expect(labels()[0]).toMatch(/^C\$1,\d{3}\.\d\d$/);
     expect(Number(axis().dataset.width)).toBeGreaterThan(64);
   });

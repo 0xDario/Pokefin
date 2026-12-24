@@ -174,7 +174,7 @@ export default function AddHoldingModal({
               Purchase Price (USD)
             </label>
             <div className="relative">
-              <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">$</span>
+              <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">US$</span>
               <input
                 id={priceId}
                 type="number"
@@ -182,7 +182,7 @@ export default function AddHoldingModal({
                 min="0"
                 value={purchasePrice}
                 onChange={(e) => setPurchasePrice(e.target.value)}
-                className="w-full pl-7 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
+                className="w-full pl-12 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
               />
             </div>
           </div>

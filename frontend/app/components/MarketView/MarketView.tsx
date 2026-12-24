@@ -11,7 +11,7 @@ import {
 } from "react";
 import ControlBar from "../ProductPrices/controls/ControlBar";
 import { useProductData } from "../ProductPrices/hooks/useProductData";
-import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
+import { useCurrency } from "../../context/CurrencyContext";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import { utcMidnightMs } from "../../lib/marketPulse";
 import { formatDateOnly, formatMoney } from "../../lib/format";
@@ -90,7 +90,6 @@ type AgeFilterValue = (typeof AGE_FILTER_OPTIONS)[number]["value"];
 
 interface MarketViewProps {
   initialProducts?: Product[];
-  initialExchangeRate?: number;
   /** Server-rendered volume metrics (see getCachedVolumeMetrics). */
   initialVolumeMetrics?: Record<number, VolumeMetricsSummary> | null;
 }
@@ -178,7 +177,6 @@ function renderSetCell(product: Product) {
 
 export default function MarketView({
   initialProducts = EMPTY_PRODUCTS,
-  initialExchangeRate,
   initialVolumeMetrics,
 }: MarketViewProps) {
   const [chartTimeframe, setChartTimeframe] =
@@ -191,14 +189,7 @@ export default function MarketView({
     ensureHistoryLoaded,
   } = useProductData({ initialProducts });
   const loadingProductIds = useLoadingProductIds(historyLoadingStore);
-  const {
-    selectedCurrency,
-    exchangeRate,
-    exchangeRateLoading,
-    setSelectedCurrency,
-    convertPrice,
-    formatPrice,
-  } = useCurrencyConversion(initialExchangeRate);
+  const { currency, convertPrice, formatPrice } = useCurrency();
   // Session-cached, referentially stable Record keyed by product_id.
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
 
@@ -402,7 +393,11 @@ export default function MarketView({
                 </td>
                 <td className="px-3 py-4">{renderSetCell(product)}</td>
                 <td className="px-3 py-4 text-right font-semibold text-slate-900">
-                  {formatPrice(product.usd_price)}
+                  {/* Wide enough for "US$1,234.56": the column keeps its width
+                      when the shared CAD page switches to USD. */}
+                  <span className="inline-block min-w-[5.5rem]">
+                    {formatPrice(product.usd_price)}
+                  </span>
                 </td>
                 {showAllColumns && (
                   <td className="px-3 py-4 text-right text-slate-600 whitespace-nowrap">
@@ -416,7 +411,7 @@ export default function MarketView({
                 )}
                 {showAllColumns && (
                   <td className="px-3 py-4 text-right text-slate-600">
-                    {formatMoney(pricePerDay, selectedCurrency)}
+                    {formatMoney(pricePerDay, currency)}
                   </td>
                 )}
                 {showAllColumns && (
@@ -515,8 +510,6 @@ export default function MarketView({
                           <PriceChart
                             data={history}
                             range={chartTimeframe}
-                            currency={selectedCurrency}
-                            exchangeRate={exchangeRate}
                             height={220}
                             releaseDate={product.sets?.release_date}
                           />
@@ -541,8 +534,7 @@ export default function MarketView({
       showAllColumns,
       visibleColumnCount,
       loadingProductIds,
-      selectedCurrency,
-      exchangeRate,
+      currency,
       chartTimeframe,
       formatPrice,
       toggleExpanded,
@@ -569,10 +561,6 @@ export default function MarketView({
           onAgeFilterChange={(value) => setAgeFilter(value as AgeFilterValue)}
           chartTimeframe={chartTimeframe}
           onChartTimeframeChange={setChartTimeframe}
-          selectedCurrency={selectedCurrency}
-          exchangeRate={exchangeRate}
-          exchangeRateLoading={exchangeRateLoading}
-          onCurrencyChange={setSelectedCurrency}
           showChartTimeframe={false}
           showProductTypeFilter={false}
         />
