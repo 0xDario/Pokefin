@@ -106,7 +106,7 @@ export default function NavResults({
           Pack-by-Pack Breakdown
         </h3>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs min-[360px]:text-sm">
+          <table className="w-full text-xs min-[375px]:text-sm">
             <thead>
               <tr className="text-left text-xs text-slate-500 uppercase tracking-wide">
                 <th className="pb-2 pr-1.5 sm:pr-4">Set</th>
@@ -152,7 +152,7 @@ export default function NavResults({
                 <td className="pt-3 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   Total NAV
                 </td>
-                <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[360px]:text-base">
+                <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[375px]:text-base">
                   {fmtPrice(navResult.nav)}
                 </td>
               </tr>
@@ -160,7 +160,7 @@ export default function NavResults({
                 <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   Retail Price
                 </td>
-                <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[360px]:text-base">
+                <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[375px]:text-base">
                   {fmtPrice(navResult.retailPrice)}
                 </td>
               </tr>
@@ -170,7 +170,7 @@ export default function NavResults({
                 </td>
                 <td
                   colSpan={2}
-                  className={`pt-1 text-right font-bold text-sm min-[360px]:text-base ${
+                  className={`pt-1 text-right font-bold text-sm min-[375px]:text-base ${
                     premiumDiscount > 0
                       ? "text-[var(--pf-loss-text)]"
                       : premiumDiscount < 0

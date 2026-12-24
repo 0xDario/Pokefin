@@ -226,7 +226,7 @@ export default function PackEditor({
                       +
                     </button>
                   </div>
-                  <span className="text-sm font-semibold text-slate-900 ml-auto text-right sm:min-w-20">
+                  <span className="shrink-0 text-sm font-semibold text-slate-900 ml-auto text-right sm:min-w-20">
                     {/* "--", not 0: the row already says that there is no price. */}
                     {packPrice === null ? "--" : priceText(packPrice * pack.quantity)}
                   </span>

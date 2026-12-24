@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import CompareDashboard from "./CompareDashboard";
-import { buildMarketProductMap } from "./marketProducts";
+import { toMarketProducts } from "./marketProducts";
 import { getCachedMarketProductSummaries } from "../lib/serverMarketData";
 import { logCaughtError } from "../lib/logger";
 
@@ -29,7 +29,7 @@ export default async function ComparePage() {
       // No catalog at all (failed read, or the empty WP00 stub): let the
       // browser try. A real catalog always has rows.
       initialMarketProducts={
-        products && products.length > 0 ? buildMarketProductMap(products) : undefined
+        products && products.length > 0 ? toMarketProducts(products) : undefined
       }
     />
   );
