@@ -15,7 +15,9 @@ import argparse
 import csv
 import re
 import logging
+import unicodedata
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 # === Logging Setup ===
 logging.basicConfig(
@@ -25,89 +27,180 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# === Product Type Keywords ===
-PRODUCT_TYPE_PATTERNS = [
-    ("Elite Trainer Box", ["elite trainer box", "etb"]),
-    ("Booster Box", ["booster box"]),
-    ("Booster Bundle", ["booster bundle"]),
-    ("Booster Pack", ["booster pack", "3 booster pack", "3-pack blister"]),
-    ("Ultra Premium Collection", ["ultra premium collection", "upc"]),
-    ("Premium Collection", ["premium collection"]),
-    ("Pokemon Center Exclusive Elite Trainer Box", ["pokemon center", "pokémon center"]),
-    ("Build & Battle Box", ["build & battle", "build and battle"]),
-    ("Collection", ["collection", "box"]),
-    ("Tin", ["tin"]),
-    ("Blister", ["blister"]),
+# === Reading a title as words ===
+# Shorthand, plurals and set numbers in listing titles, written out the way the
+# catalogue does. Applied in this order to lower-case text without punctuation.
+SPELLED_OUT = [
+    (r"\betbs?\b", "elite trainer box"),
+    (r"\bupcs?\b", "ultra premium collection"),
+    (r"\b(pokemon|poke) ?cent(er|re)\b", "pokemon center"),
+    (r"\bsv ?151\b", "151"),  # here the number is the set's name
+    # Set numbers: "SV10", "SV8a", "SV 3.5", "Scarlet & Violet 8 - Surging Sparks".
+    # Kept as one word, "setno10", because judge() needs it for the base sets.
+    # A loose number is a quantity when boxes or packs follow: "SV 2 Booster Boxes".
+    (r"\b(sv|swsh|sm|xy|me)(\d{1,3}(?:pt5|[a-z])?)\b", r"\1 setno\2"),
+    (r"\b(sv|swsh|sm|xy|me) (\d{1,3}(?:pt5)?)\b(?! x\b)(?!.*\b(?:boxes|bundles|collections|booster packs)\b)",
+     r"\1 setno\2"),
+    (r"\b(scarlet (?:and )?violet|sword (?:and )?shield|sun (?:and )?moon|mega evolutions?) (\d{1,2}(?:pt5)?)\b"
+     r"(?! (?:x|booster|elite|pokemon|ex|box|pack|bundle)\b)(?!.*\b(?:boxes|bundles|collections|booster packs)\b)",
+     r"\1 setno\2"),
+    (r"\b(sv|s v|swsh|sm|me)\b", " "),
+    (r"\bboxes\b", "box"),
+    # "36 packs" can be what a box holds, "10 pack" is ten of them. The extra
+    # word keeps the two apart once the plural is gone.
+    (r"\b(\d+) ?(booster )?packs\b", r"\1 \2pack inside"),
+    (r"\b(pack|bundle|collection|blister|tin)s\b", r"\1"),
+    (r"\b(collection|bundle) box\b", r"\1"),
+    (r"\b(x ?1|1 ?x|1 ?pcs?)\b", " "),  # one of them
+    (r"\bcase fresh\b", " "),
 ]
 
+# Words that say nothing about which product a listing is.
+NOISE_WORDS = {
+    "a", "and", "base", "brand", "card", "cards", "center", "edition", "english",
+    "exclusive", "expansion", "factory", "game", "in", "inside", "miscellaneous", "new", "of", "official",
+    "pokemon", "sealed", "series", "set", "tcg", "the", "trading", "with",
+}
 
-def normalize_text(text: str) -> str:
-    """Normalize text for matching."""
-    return re.sub(r'[^a-z0-9\s]', '', text.lower()).strip()
+# Sales talk a listing title may add. Any other word that the SKU does not
+# explain ("case", "lot", "x2", "empty", "acrylic", "plus", a second product)
+# makes it a different product. A new harmless word costs one unmatched
+# listing, which the summary names; a harmful one would cost a wrong price.
+SELLING_WORDS = {
+    "1", "25th", "anniversary", "at", "authentic", "available", "best", "bilingual", "buy", "by", "canada",
+    "canadian", "collectible", "collectibles", "collectable", "collectables", "condition", "fast", "for",
+    "free", "from", "genuine", "gift", "great", "guaranteed", "hand", "hot", "instock", "international",
+    "local", "mint", "nintendo", "now", "on", "one", "oop", "order", "original", "our", "out", "pickup",
+    "pokemontcg", "pre", "preorder", "price", "print", "ptcg", "quantity", "qty", "ready", "regular",
+    "release", "released", "retail", "retired", "sale", "sell", "seller", "shipped", "shipping", "ship",
+    "ships", "shop", "shrink", "shrinkwrapped", "single", "standard", "stock", "store", "to", "today",
+    "tracked", "tracking", "unopened", "us", "usa", "version", "wrap", "wrapped", "your",
+}
 
+LANGUAGE_WORDS = {
+    "english": "English", "en": "English", "eng": "English",
+    "japanese": "Japanese", "japan": "Japanese", "jp": "Japanese", "jpn": "Japanese", "jap": "Japanese",
+    "japonais": "Japanese",
+    "korean": "Korean", "korea": "Korean", "kr": "Korean", "kor": "Korean", "coreen": "Korean",
+    "chinese": "Chinese", "china": "Chinese", "cn": "Chinese", "chn": "Chinese", "chinois": "Chinese",
+    "french": "French", "francais": "French", "francaise": "French", "fr": "French",
+    "german": "German", "deutsch": "German", "allemand": "German",
+    "italian": "Italian", "italiano": "Italian",
+    "spanish": "Spanish", "espanol": "Spanish",
+    "portuguese": "Portuguese", "portugues": "Portuguese",
+    "dutch": "Dutch", "polish": "Polish", "russian": "Russian",
+    "thai": "Thai", "indonesian": "Indonesian",
+}
 
-def extract_set_name(title: str, tags: str) -> str | None:
-    """Extract set name from Shopify title or tags."""
-    # Common patterns in titles like "Scarlet & Violet - Destined Rivals Booster Box"
-    # or "Japanese - Scarlet & Violet – Black Bolt Booster Box"
+# How many packs one of these holds. "36 packs" after "Booster Box" describes
+# the box; any other number is a different quantity, like the 18 of a half box.
+PACKS_INSIDE = {
+    ("booster", "box"): {36},
+    ("elite", "trainer", "box"): {8, 9, 10, 11},
+    ("booster", "bundle"): {6},
+}
+ASIAN_BOX_PACKS = {10, 20, 24, 30}
+ASIAN_LANGUAGES = {"Japanese", "Korean", "Chinese", "Thai", "Indonesian"}
 
-    # Remove common prefixes
-    title_clean = re.sub(r'^(Japanese|Korean|Chinese)\s*[-–—]\s*', '', title, flags=re.IGNORECASE)
-
-    # Try to extract set name (usually before product type)
-    for product_type, _ in PRODUCT_TYPE_PATTERNS:
-        pattern = rf'(.+?)\s*[-–—]?\s*{re.escape(product_type)}'
-        match = re.search(pattern, title_clean, re.IGNORECASE)
-        if match:
-            return match.group(1).strip()
-
-    # Try from tags
-    if tags:
-        tag_list = [t.strip() for t in tags.split(',')]
-        # Look for set-like tags (not generic ones)
-        skip_tags = {'sealed product', 'pokémon', 'pokemon', 'booster box', 'etb',
-                     'booster pack', 'booster bundle', 'pokémon japan', 'pokemon japan'}
-        for tag in tag_list:
-            if tag.lower() not in skip_tags and len(tag) > 3:
-                return tag
-
-    return None
-
-
-def detect_product_type(title: str, tags: str) -> str | None:
-    """Detect product type from title or tags."""
-    combined = f"{title} {tags}".lower()
-
-    # Check for Pokemon Center first (variant)
-    is_pokemon_center = 'pokemon center' in combined or 'pokémon center' in combined
-
-    for product_type, keywords in PRODUCT_TYPE_PATTERNS:
-        for keyword in keywords:
-            if keyword in combined:
-                if is_pokemon_center and 'elite trainer box' in product_type.lower():
-                    return "Pokemon Center Exclusive Elite Trainer Box"
-                return product_type
-
-    return None
-
-
-def detect_variant(title: str, tags: str) -> str | None:
-    """Detect variant from title or tags."""
-    combined = f"{title} {tags}".lower()
-
-    if 'japanese' in combined or 'japan' in combined:
-        return "Japanese"
-    if 'pokemon center' in combined or 'pokémon center' in combined:
-        return "Pokemon Center"
-    if 'korean' in combined or 'korea' in combined:
-        return "Korean"
-
-    return None
+# Below this a listing is not given the SKU. An unmatched listing keeps the
+# SKU it has; a wrong SKU gets compared with another product's price.
+MIN_MATCH_SCORE = 75
+# The set and type fit, but the SKU is for a variant the listing never names:
+# "Mega Evolution Booster Box" against the Enhanced Booster Box. Reported only.
+UNNAMED_VARIANT_SCORE = 60
 
 
-def similarity_score(s1: str, s2: str) -> float:
-    """Calculate similarity between two strings."""
-    return SequenceMatcher(None, normalize_text(s1), normalize_text(s2)).ratio()
+@lru_cache(maxsize=None)
+def words_of(text: str | None) -> list[str]:
+    """The words of a title, set, type or variant, in one spelling."""
+    text = unicodedata.normalize("NFKD", (text or "").lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"['\u2019]", "", text)
+    text = re.sub(r"(\d)\.5\b", r"\1pt5", text)
+    text = text.replace("+", " plus ").replace("\u00d7", "x")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    for pattern, replacement in SPELLED_OUT:
+        text = re.sub(pattern, replacement, text)
+    return text.split()
+
+
+def language_of(words) -> str | None:
+    """The card language these words name, or None. "French/English" is French."""
+    named = [LANGUAGE_WORDS[word] for word in words if word in LANGUAGE_WORDS]
+    return next((language for language in named if language != "English"), named[0] if named else None)
+
+
+def names_pokemon_center(words: list[str]) -> bool:
+    """Whether these words say Pokemon Center, also as "PC" on an Elite Trainer Box."""
+    if any(pair == ("pokemon", "center") for pair in zip(words, words[1:])):
+        return True
+    return {"elite", "trainer"} <= set(words) and not {"pc", "pkc"}.isdisjoint(words)
+
+
+@lru_cache(maxsize=None)
+def is_same_word(a: str, b: str) -> bool:
+    """Whether two words are equal, or one is a longer word with a typo."""
+    return a == b or (len(a) >= 5 and len(b) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.85)
+
+
+def has_word(word: str, words) -> bool:
+    return word in words or any(is_same_word(word, other) for other in words)
+
+
+def is_plain_word(word: str) -> bool:
+    return (word in NOISE_WORDS or word in LANGUAGE_WORDS
+            or re.fullmatch(r"(19|20)\d\d|setno\w+", word) is not None)
+
+
+def meaningful(words) -> list[str]:
+    return [word for word in words if not is_plain_word(word)]
+
+
+def without_contents(title: list[str], type_words: list[str], language: str) -> list[str]:
+    """
+    The title without what one such product holds, like "36 packs" or "10 cards
+    per pack". "10 count", "10ct" and "2 pack" stay: that is how a case or a lot
+    is written. Only on a booster box can the number tell, as no lot is that big.
+    """
+    is_box = type_words == ["booster", "box"]
+    is_pack = "pack" in type_words
+    packs = PACKS_INSIDE.get(tuple(type_words), set())
+    if is_box and language in ASIAN_LANGUAGES:
+        packs = ASIAN_BOX_PACKS
+    elif is_pack:  # a "3-Pack Blister" holds 3 packs, a single pack none
+        packs = {int(word) for word in type_words if word.isdigit()}
+
+    def drop_packs(found):
+        number, booster = int(found[1]), found[2]
+        # A type that is not listed can hold any number, if they are booster packs.
+        fits = number in packs or (not packs and not is_pack and booster and number <= 24)
+        return " " if fits else found[0]
+
+    def drop_count(found):
+        return " " if is_box and int(found[1]) in packs and int(found[1]) >= 30 else found[0]
+
+    def drop_cards(found):
+        return " " if not is_pack or int(found[1]) <= 11 else found[0]
+
+    text = " ".join(title)
+    text = re.sub(r"\b(\d+) ?cards?( (per|in each|each) (booster )?pack)?\b", drop_cards, text)
+    text = re.sub(r"\b(\d+) (booster )?pack inside\b(?: (?:per|in each|each) (?:box|bundle)\b)?", drop_packs, text)
+    text = re.sub(r"\b(\d+) ?(?:(?:booster )?pack|ct|count)\b(?! inside\b)", drop_count, text)
+    if is_box:
+        text = re.sub(r"\bbox of (\d+)\b", lambda found: "box" if int(found[1]) in packs else found[0], text)
+        text = re.sub(r"\bdisplay\b", " ", text)  # another word for a booster box, but ten bundles
+    return text.split()
+
+
+def unnamed_set_numbers(listing: list[str], set_words: list[str], generation: str) -> list[str]:
+    """
+    Set numbers that point to another set. "Scarlet & Violet SV08 Booster Box" is
+    a Surging Sparks box: the base set has its generation's name, so the words
+    alone would fit it. Next to any other set's name the number adds nothing.
+    """
+    if not all(has_word(word, words_of(generation)) for word in set_words):
+        return []
+    return [word for word in listing if word.startswith("setno") and not re.fullmatch(r"setno0*1", word)]
 
 
 def load_sku_mapping(filepath: str) -> list[dict]:
@@ -131,66 +224,144 @@ def load_sku_mapping(filepath: str) -> list[dict]:
 
 def load_shopify_export(filepath: str) -> tuple[list[str], list[list[str]]]:
     """Load Shopify export CSV."""
-    with open(filepath, 'r', encoding='utf-8') as f:
+    with open(filepath, 'r', encoding='utf-8-sig') as f:
         reader = csv.reader(f)
         header = next(reader)
         rows = list(reader)
     return header, rows
 
 
-def find_best_match(shopify_product: dict, sku_mapping: list[dict]) -> dict | None:
-    """Find the best matching SKU for a Shopify product."""
-    title = shopify_product['title']
-    tags = shopify_product['tags']
-    handle = shopify_product['handle']
+def judge(shopify_product: dict, sku_entry: dict) -> tuple[float, list[str]] | None:
+    """
+    How a listing compares with one SKU: (score up to 100, title words the SKU
+    does not explain), or None when it is plainly another product.
 
-    # Extract info from Shopify product
-    detected_set = extract_set_name(title, tags)
-    detected_type = detect_product_type(title, tags)
-    detected_variant = detect_variant(title, tags)
+    The listing must be in the SKU's language, agree on "Pokemon Center", name
+    the SKU's set, and have every word of the product type in its title: a
+    Booster Box and an Elite Trainer Box of one set are never close.
+    """
+    title = words_of(shopify_product["title"])
+    tags = words_of(shopify_product["tags"])
+    listing = title + tags
+    set_words = words_of(sku_entry["set_name"])
+    type_words = words_of(sku_entry["product_type"])
+    variant_words = words_of(sku_entry["variant"])
 
-    best_match = None
-    best_score = 0
+    language = language_of(title) or language_of(tags) or "English"
+    if language != (language_of(variant_words) or "English"):
+        return None
+    # The catalogue has "Pokemon Center" in the product type; a mapping can
+    # also carry it as the variant.
+    is_center = names_pokemon_center(type_words) or names_pokemon_center(variant_words)
+    if names_pokemon_center(listing) != is_center:
+        return None
 
+    set_words = meaningful(set_words) or set_words
+    type_words = meaningful(type_words)
+    if not type_words:  # "Miscellaneous": only the variant, "Surprise Box", names the product
+        type_words, variant_words = meaningful(variant_words), []
+    # A typo is fine in "Destined Rivals", but "Evolution" is not the set "Evolutions".
+    is_named = has_word if len(set_words) > 1 else lambda word, words: word in words
+    if not set_words or not all(is_named(w, listing) for w in set_words):
+        return None
+    if not type_words or not all(w in title for w in type_words):
+        return None
+
+    known = set_words + type_words + words_of(sku_entry["generation"]) + words_of(sku_entry["set_code"])
+    if is_center:
+        known += ["pc", "pkc"]
+    variant_words = [w for w in dict.fromkeys(meaningful(variant_words)) if w not in known]
+    rest = without_contents(title, type_words, language)
+    unknown = [w for w in rest
+               if not is_plain_word(w) and w not in SELLING_WORDS and not has_word(w, known + variant_words)]
+    # "3-Pack Blister - 3 Pack": the second 3 is not the type's.
+    unknown += [w for w in dict.fromkeys(type_words) if w.isdigit() and rest.count(w) > type_words.count(w)]
+    unknown += unnamed_set_numbers(listing, set_words, sku_entry["generation"])
+
+    if not variant_words:
+        return 100.0, unknown
+    # The title leaves nothing open here, so the handle may name the variant.
+    # Next to an unknown word it may not: a copied listing keeps the old handle.
+    source = listing if unknown else listing + words_of(shopify_product["handle"])
+    named = sum(has_word(w, source) for w in variant_words)
+    if not named:
+        return UNNAMED_VARIANT_SCORE, unknown
+    return 100.0 - 20 * (1 - named / len(variant_words)), unknown
+
+
+def names_two_products(title: str, sku_mapping: list[dict]) -> bool:
+    """
+    Whether a title offers a choice, like "ETB / Pokemon Center ETB". One SKU
+    cannot be right for both. The words alone do not show it: every word of the
+    first is also a word of the second.
+    """
+    parts = [part for part in re.split(r"[/|,;&+]|\b(?:and|or)\b", title, flags=re.IGNORECASE)
+             if not re.match(r"\s*\d+ ", part)]  # "36 booster packs" is what a box holds
+    if len(parts) < 2:
+        return False
+    types = {entry["product_type"]: words_of(entry["product_type"]) for entry in sku_mapping}
+    named = set()
+    for words in map(words_of, parts):
+        fitting = [name for name, type_words in types.items()
+                   if (needed := meaningful(type_words)) and all(word in words for word in needed)
+                   and names_pokemon_center(type_words) == names_pokemon_center(words)]
+        if fitting:  # "Sleeved Booster Pack" is not also a "Booster Pack"
+            named.add(max(fitting, key=lambda name: len(meaningful(types[name]))))
+    return len(named) > 1
+
+
+def best_matches(shopify_product: dict, sku_mapping: list[dict]) -> list[dict]:
+    """
+    The best fitting SKUs: one, none, or several that fit equally well. A fit
+    below MIN_MATCH_SCORE is only a hint for the summary.
+    """
+    if names_two_products(shopify_product["title"], sku_mapping):
+        return []
+    best, best_score = [], 0
     for sku_entry in sku_mapping:
-        score = 0
-
-        # Match by set name
-        if detected_set and sku_entry['set_name']:
-            set_sim = similarity_score(detected_set, sku_entry['set_name'])
-            score += set_sim * 50  # Weight: 50%
-
-        # Match by product type
-        if detected_type and sku_entry['product_type']:
-            type_sim = similarity_score(detected_type, sku_entry['product_type'])
-            score += type_sim * 30  # Weight: 30%
-
-        # Match by variant
-        if detected_variant and sku_entry['variant']:
-            if normalize_text(detected_variant) in normalize_text(sku_entry['variant']):
-                score += 15  # Weight: 15%
-        elif not detected_variant and not sku_entry['variant']:
-            score += 10  # Bonus for both having no variant
-
-        # Match by handle similarity
-        if handle and sku_entry['shopify_handle']:
-            handle_sim = similarity_score(handle, sku_entry['shopify_handle'])
-            score += handle_sim * 5  # Weight: 5%
-
+        score, unknown = judge(shopify_product, sku_entry) or (0, [])
+        if not score or unknown or score < best_score:
+            continue
         if score > best_score:
-            best_score = score
-            best_match = {
-                **sku_entry,
-                'match_score': score,
-                'detected_set': detected_set,
-                'detected_type': detected_type,
-                'detected_variant': detected_variant,
-            }
+            best, best_score = [], score
+        best.append({**sku_entry, "match_score": score})
+    return best
 
-    # Only return if score is above threshold
-    if best_score >= 40:
-        return best_match
+
+def only_match(fits: list[dict]) -> dict | None:
+    return fits[0] if len(fits) == 1 and fits[0]["match_score"] >= MIN_MATCH_SCORE else None
+
+
+def find_best_match(shopify_product: dict, sku_mapping: list[dict]) -> dict | None:
+    """The SKU a listing belongs to, or None when none fits or several fit equally well."""
+    return only_match(best_matches(shopify_product, sku_mapping))
+
+
+def why_unmatched(shopify_product: dict, fits: list[dict], sku_mapping: list[dict]) -> str | None:
+    """One line on what kept this listing from getting a SKU, when there is a near fit."""
+    if len(fits) > 1:
+        return f"Fits more than one SKU: {', '.join(fit['sku'] for fit in fits)}. Name the variant in the title."
+    if fits:
+        return f"Could be {fits[0]['sku']}, but the title does not say {fits[0]['variant']}."
+    if names_two_products(shopify_product["title"], sku_mapping):
+        return "The title names more than one product. Give each its own listing, or set the SKUs by hand."
+    # "Booster Bundle (6-Pack)" is as close to the Booster Pack: name the longer type.
+    near = [(len(result[1]), -len(words_of(entry["product_type"])), entry["sku"], result[1]) for entry in sku_mapping
+            if (result := judge(shopify_product, entry)) and result[1]]
+    if near:
+        *_, sku, unknown = min(near)
+        words = [re.sub(r"^setno(\w+)", lambda found: "set number " + found[1].replace("pt5", ".5"), word)
+                 for word in dict.fromkeys(unknown)]
+        return f"Not {sku}, because of: {', '.join(words)}."
     return None
+
+
+OPTION_COLUMNS = ("Option1 Value", "Option2 Value", "Option3 Value")
+
+
+def variant_title(title: str, options) -> str:
+    """A listing's title with a variant's options, "Booster Box - Case of 6", as they say what is sold."""
+    return " - ".join([title, *(option for option in options if option and option != "Default Title")])
 
 
 def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[list, list, list]:
@@ -204,13 +375,11 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
     title_idx = header.index('Title')
     tags_idx = header.index('Tags')
     sku_idx = header.index('Variant SKU')
+    option_idx = [header.index(name) for name in OPTION_COLUMNS if name in header]
 
     matched = []
     unmatched = []
     updated_rows = [header]  # Start with header
-
-    current_handle = None
-    current_match = None
 
     for row in rows:
         handle = row[handle_idx]
@@ -219,14 +388,16 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
 
         # New product (has title) or continuation (same handle, no title)
         if title:  # Main product row
-            current_handle = handle
+            # The SKU on this row belongs to the first variant, so its options
+            # ("Case of 6", "Japanese") are part of the name.
             shopify_product = {
                 'handle': handle,
-                'title': title,
+                'title': variant_title(title, (row[i] for i in option_idx if i < len(row))),
                 'tags': tags,
                 'current_sku': row[sku_idx] if sku_idx < len(row) else '',
             }
-            current_match = find_best_match(shopify_product, sku_mapping)
+            fits = best_matches(shopify_product, sku_mapping)
+            current_match = only_match(fits)
 
             if current_match:
                 matched.append({
@@ -239,20 +410,72 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
                     new_row[sku_idx] = current_match['sku']
                 updated_rows.append(new_row)
             else:
-                unmatched.append(shopify_product)
+                unmatched.append({**shopify_product, 'reason': why_unmatched(shopify_product, fits, sku_mapping)})
                 updated_rows.append(row)
         else:
-            # Image/variant row - apply same SKU as parent product
-            new_row = row.copy()
-            if current_match and handle == current_handle:
-                if len(new_row) > sku_idx and new_row[sku_idx]:
-                    new_row[sku_idx] = current_match['sku']
-            updated_rows.append(new_row)
+            # Image or variant row of the product above: left exactly as
+            # exported (review N08). Stamping the parent's SKU on every variant
+            # gave a multi-variant product duplicate SKUs, and the SKU-keyed
+            # comparisons then kept only one of those rows.
+            updated_rows.append(row)
 
     return matched, unmatched, updated_rows
 
 
-def print_summary(matched: list, unmatched: list):
+def rows_with_skus(rows: list) -> list[dict]:
+    """
+    Every variant with a SKU in a Shopify file: title with options, tags, handle
+    and SKU. Only a listing's first row has its title and tags.
+    """
+    header, *rows = rows
+    column = {name: i for i, name in enumerate(header)}
+    parents, found = {}, []
+    for row in rows:
+        def value(name):
+            return row[column[name]].strip() if name in column and column[name] < len(row) else ""
+        handle = value("Handle")
+        if value("Title"):
+            parents[handle] = (value("Title"), value("Tags"))
+        title, tags = parents.get(handle, (handle, ""))
+        if value("Variant SKU"):
+            found.append({"title": variant_title(title, map(value, OPTION_COLUMNS)), "tags": tags,
+                          "handle": handle, "sku": value("Variant SKU")})
+    return found
+
+
+def repeated_skus(rows: list) -> dict[str, list[str]]:
+    """
+    SKUs that more than one row of a Shopify file carries, with the titles.
+    compare_prices.py keeps one price per SKU, so the others would drop out.
+    """
+    used = {}
+    for listing in rows_with_skus(rows):
+        used.setdefault(listing["sku"], []).append(listing["title"])
+    return {sku: names for sku, names in used.items() if len(names) > 1}
+
+
+def doubtful_skus(rows: list, sku_mapping: list[dict]) -> list[dict]:
+    """
+    Variants that carry a SKU of the mapping which their title does not confirm,
+    each with a reason. Earlier versions gave a case the box's SKU, and every
+    variant the SKU of the first.
+    """
+    catalogue = {entry["sku"] for entry in sku_mapping}
+    doubtful = []
+    for listing in rows_with_skus(rows):
+        if listing["sku"] not in catalogue:
+            continue
+        fits = best_matches(listing, sku_mapping)
+        fit = only_match(fits)
+        if fit is None:
+            doubtful.append({**listing, "reason": why_unmatched(listing, fits, sku_mapping)})
+        elif fit["sku"] != listing["sku"]:
+            doubtful.append({**listing, "reason": f"The title fits {fit['sku']}."})
+    return doubtful
+
+
+def print_summary(matched: list, unmatched: list, repeated: dict[str, list[str]] | None = None,
+                  doubtful: list[dict] | None = None):
     """Print matching summary."""
     print("\n" + "=" * 80)
     print("SHOPIFY SKU MATCHING SUMMARY")
@@ -268,7 +491,7 @@ def print_summary(matched: list, unmatched: list):
             shop = m['shopify']
             match = m['match']
             old_sku = shop['current_sku'] or '(none)'
-            print(f"  {shop['title'][:45]:45}")
+            print(f"  {shop['title']}")
             print(f"    Old SKU: {old_sku:20} → New SKU: {match['sku']}")
             print(f"    Match: {match['set_name']} {match['product_type']} (score: {match['match_score']:.1f})")
             print()
@@ -279,13 +502,29 @@ def print_summary(matched: list, unmatched: list):
     if unmatched:
         print("\n✗ UNMATCHED PRODUCTS:")
         print("-" * 80)
-        for u in unmatched[:10]:
-            print(f"  {u['title'][:60]}")
+        for u in unmatched:
+            print(f"  {u['title']}")
             print(f"    Handle: {u['handle'][:50]}")
+            print(f"    SKU: {u['current_sku'] + ' (not changed)' if u['current_sku'] else '(none)'}")
+            if u.get('reason'):
+                print(f"    {u['reason']}")
             print()
 
-        if len(unmatched) > 10:
-            print(f"  ... and {len(unmatched) - 10} more unmatched products")
+    if doubtful:
+        print("\n⚠ SKUS THAT MAY BELONG TO ANOTHER PRODUCT:")
+        print("  compare_prices.py compares these listings with the product the SKU stands for.")
+        print("  If that is not what you sell there, remove or change the SKU in Shopify.")
+        print("-" * 80)
+        for d in doubtful:
+            print(f"  {d['title']} has {d['sku']}")
+            if d['reason']:
+                print(f"    {d['reason']}")
+
+    if repeated:
+        print("\n⚠ SKUS ON MORE THAN ONE LISTING (compare_prices.py can only compare one of them):")
+        print("-" * 80)
+        for sku, titles in sorted(repeated.items()):
+            print(f"  {sku}: {'; '.join(titles)}")
 
     print()
 
@@ -332,12 +571,13 @@ def main():
 
     matched, unmatched, updated_rows = process_shopify_export(args.shopify, args.mapping)
 
-    print_summary(matched, unmatched)
+    print_summary(matched, unmatched, repeated_skus(updated_rows),
+                  doubtful_skus(updated_rows, load_sku_mapping(args.mapping)))
 
     if args.apply:
         save_updated_csv(updated_rows, args.output)
         print(f"✓ Updated CSV saved to: {args.output}")
-        print(f"  Upload this file to Shopify to update your product SKUs.")
+        print("  Upload this file to Shopify to update your product SKUs.")
     else:
         print("DRY RUN - No file generated. Use --apply to create the updated CSV.")
 

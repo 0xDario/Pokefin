@@ -4,13 +4,19 @@ Unit tests for the weekly report's table markup in generate_weekly_report.py
 
 These tests cover:
 - build_html(...): every body row matches its header, cell for cell
+- the best set of the year, signs, wording, and the bounded PDF render
 
 Run with: python -m pytest tests/test_weekly_report.py -v
 """
+import os
+import re
+import subprocess
 import sys
 from datetime import date
 from html.parser import HTMLParser
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 # Mock external dependencies before importing the generator
 sys.modules['secretsFile'] = MagicMock()
@@ -79,3 +85,150 @@ def test_body_rows_match_their_header():
 
 def test_count_slot_fits_widest_sample_size():
     assert 'style="--n-digits:3;"' in _render()
+
+
+# --------------------------------------------------------------------------- #
+# Best set of the year
+# --------------------------------------------------------------------------- #
+META = {"n_products": 40, "n_sets": 12, "n_obs": 1000, "earliest": "Feb 3, 2025", "excluded": 2}
+
+
+def _set_products(name, m6, y1, n=3, kind="Main Series"):
+    return [{"pid": f"{name}{i}", "set_name": name, "category": "Booster Box", "variant": None,
+             "release_date": "2024-01-01", "expansion_type": kind, "set_id": name, "end_price": 100.0,
+             "distinct_prices": 50, "1m": 1.0, "3m": 2.0, "6m": m6, "1y": y1} for i in range(n)]
+
+
+def _edition(products):
+    cats, sets_rows = report.category_table(products), report.set_table(products)
+    tops = {w: report.top_products(products, w) for w in ("1y", "6m")}
+    return report.build_html(date(2026, 12, 24), products, cats, sets_rows, tops, META), sets_rows
+
+
+def _text(doc):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", doc.split("</style>")[1]))
+
+
+def _risers():
+    """Eleven sets with a better half-year than the set that won the year."""
+    products = [p for i in range(11) for p in _set_products(f"Riser{i}", 52.0 + i, 60.0)]
+    return products + _set_products("Winner", 10.0, 500.0)
+
+
+def test_top_set_of_the_year_is_picked_from_every_set(tmp_path):
+    doc, sets_rows = _edition(_risers())
+    assert "+500% Top Set 1-Yr: Winner" in _text(doc)
+    summary = report.write_summary(tmp_path / "s.json", date(2026, 12, 24), [], sets_rows, {}, META)
+    assert summary["best_set_1y"] == {"set_name": "Winner", "avg_1y": 500.0}
+
+
+def test_set_table_still_prints_nine_rows_by_six_month_return():
+    doc, _ = _edition(_risers())
+    table = doc.split("<caption>Best sets")[1].split("</table>")[0]
+    assert table.count("<tr><td>") == report.SETS_SHOWN == 9
+    assert "Riser10" in table and "Riser1<" not in table
+
+
+def test_one_product_cannot_make_the_best_set_of_the_year():
+    lucky = _set_products("Lucky", 5.0, None)
+    lucky[0]["1y"] = 900.0
+    _, sets_rows = _edition(_set_products("Steady", 6.0, 20.0) + lucky)
+    assert report.best_set_1y(sets_rows)["set_name"] == "Steady"
+
+
+# --------------------------------------------------------------------------- #
+# Signs
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("value, text", [(11.6, "+12%"), (-11.4, "-11%"), (0.4, "0%"), (-0.4, "0%"), (0.0, "0%")])
+def test_signs_agree_in_the_pdf_and_the_email(value, text):
+    import send_weekly_email
+    assert report.pct_text(value) == text
+    assert send_weekly_email.pct(value) == text
+
+
+def test_a_falling_market_is_printed_as_falling():
+    doc, _ = _edition(_set_products("Down", -12.0, -20.0) + _set_products("Flat", -0.3, 0.3))
+    text = _text(doc)
+    assert "+-" not in text and "-0%" not in text and "+0%" not in text
+    assert '<td class="neg">-20%</td>' in doc
+
+
+# --------------------------------------------------------------------------- #
+# Wording
+# --------------------------------------------------------------------------- #
+def test_claims_come_from_the_table():
+    doc, _ = _edition(_set_products("Alpha", 30.0, 10.0) + _set_products("Beta", 20.0, 40.0, kind="Special Expansion"))
+    text = _text(doc)
+    assert "Over six months Alpha leads at +30% on average; over a year Beta leads at +40%." in text
+    assert "by type: Main Series 1, Special Expansion 1." in text
+    for claim in ("Out-of-Print Effect", "most reliable edge", "anniversary", "at right", "archetypes"):
+        assert claim not in text
+
+
+def test_no_set_qualifies():
+    doc, _ = _edition(_set_products("Tiny", 30.0, 10.0, n=2))
+    assert "Too few sets cleared the sample threshold" in doc
+
+
+def test_source_and_disclaimer():
+    doc = _render()
+    assert "Figures are TCGplayer Market Price in USD" in doc
+    assert ("Market data for information only, not financial advice. "
+            "Past prices do not predict future prices.") in doc
+    assert "TCGplayer is a trademark of TCGplayer, Inc." in doc
+    for old in ("TCGPlayer", "likely", "internal analytical report", "invest accordingly", "&mdash;", "\u2014"):
+        assert old not in doc
+
+
+# --------------------------------------------------------------------------- #
+# PDF render (review F137)
+# --------------------------------------------------------------------------- #
+class TestRenderPdf:
+    def _render(self, tmp_path, wait=(0,), create_pdf=True, popen_error=None, euid=1000):
+        pdf, page = tmp_path / "out.pdf", tmp_path / "in.html"
+        page.write_text("<html></html>")
+        seen = {}
+
+        def popen(cmd, **kwargs):
+            if popen_error:
+                raise popen_error
+            seen.update(kwargs, cmd=cmd)
+            if create_pdf:
+                pdf.write_bytes(b"%PDF-1.7")
+            return MagicMock(pid=4242, **{"wait.side_effect": list(wait)})
+
+        with patch.object(report, "find_chrome", return_value="/usr/bin/google-chrome"), \
+             patch.object(report.subprocess, "Popen", side_effect=popen), \
+             patch.dict(os.environ, {"SMTP_PASS": "p"}), \
+             patch.object(report.os, "geteuid", return_value=euid, create=True), \
+             patch.object(report.os, "killpg", create=True) as killpg:
+            return report.render_pdf(str(page), str(pdf)), seen, killpg, pdf
+
+    def test_success(self, tmp_path):
+        ok, seen, killpg, _ = self._render(tmp_path)
+        assert ok is True
+        killpg.assert_not_called()
+        profile = next(a for a in seen["cmd"] if a.startswith("--user-data-dir=")).split("=", 1)[1]
+        assert not os.path.exists(profile)
+        assert seen["start_new_session"] is True
+        assert "SMTP_PASS" not in seen["env"]
+        assert "--no-sandbox" not in seen["cmd"]
+
+    def test_root_needs_no_sandbox(self, tmp_path):
+        assert "--no-sandbox" in self._render(tmp_path, euid=0)[1]["cmd"]
+
+    def test_a_hung_chrome_is_killed(self, tmp_path):
+        ok, _, killpg, _ = self._render(
+            tmp_path, wait=[subprocess.TimeoutExpired("chrome", 180), 0], create_pdf=False)
+        assert ok is False
+        killpg.assert_called_once()
+
+    @pytest.mark.parametrize("kwargs", [{"wait": (1,)}, {"popen_error": FileNotFoundError("chrome")}])
+    def test_a_failed_chrome_is_reported(self, tmp_path, kwargs):
+        assert self._render(tmp_path, **kwargs)[0] is False
+
+    def test_an_earlier_pdf_is_not_reported_as_new(self, tmp_path):
+        (tmp_path / "out.pdf").write_bytes(b"%PDF old")
+        ok, _, _, pdf = self._render(tmp_path, create_pdf=False)
+        assert ok is False
+        assert not pdf.exists()

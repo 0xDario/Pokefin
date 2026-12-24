@@ -29,11 +29,16 @@ SECRET_HEADER = "x-revalidate-secret"
 _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
 
-def should_revalidate_site(rate_stored: bool, prices_ok: bool, updated_count: int) -> bool:
-    """True when update_prices finished and the run wrote something the site shows."""
+def should_revalidate_site(rate_stored: bool, prices_ok: bool, updated_count: int,
+                           history_rows: int = 0) -> bool:
+    """
+    True when update_prices finished and the run wrote something the site shows:
+    a rate, a price or picture, or sales and listings rows (which a product
+    without a recent price gets too).
+    """
     if not prices_ok:
         return False
-    return bool(rate_stored) or updated_count > 0
+    return bool(rate_stored) or updated_count > 0 or history_rows > 0
 
 
 def _url_is_acceptable(url: str) -> bool:
