@@ -27,9 +27,9 @@ export const actionClass = `inline-block px-6 ${buttonClass}`;
 
 function Shell({ className = "", children }: { className?: string; children: ReactNode }) {
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
+    <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center px-3 py-4 sm:px-4">
       <div className="w-full max-w-md">
-        <div className={`bg-white rounded-2xl shadow-sm ring-1 ring-slate-200 p-8 ${className}`}>
+        <div className={`bg-white rounded-2xl shadow-sm ring-1 ring-slate-200 px-4 py-6 sm:p-8 ${className}`}>
           {children}
         </div>
       </div>

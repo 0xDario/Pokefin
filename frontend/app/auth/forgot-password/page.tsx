@@ -44,7 +44,8 @@ export default function ForgotPasswordPage() {
           email it a link to choose a new password. The link works once, on any device.
         </p>
         <p className="text-sm">
-          We send at most one email a minute. If you asked twice, use the newest one you have.
+          We send at most one email a minute, so use the newest link you have. If you already used
+          it, wait a minute and ask again.
         </p>
         <p className="text-sm">
           Nothing after a few minutes? Check your spam folder and the spelling of the address.{" "}
