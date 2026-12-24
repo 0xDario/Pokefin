@@ -149,6 +149,7 @@ describe("Sentry reporting", () => {
     expect(mockCaptureMessage).toHaveBeenCalledWith("holding_insert_failed", {
       level: "error",
       extra: { code: "23505", name: "PostgrestError", message: "duplicate key" },
+      fingerprint: ["holding_insert_failed", "23505"],
     });
   });
 
@@ -170,7 +171,10 @@ describe("Sentry reporting", () => {
     const err = new TypeError("fetch failed");
     logCaughtError("recipes_load_failed", err);
     await flush();
-    expect(mockCaptureException).toHaveBeenCalledWith(err, { tags: { label: "recipes_load_failed" } });
+    expect(mockCaptureException).toHaveBeenCalledWith(err, {
+      tags: { label: "recipes_load_failed" },
+      fingerprint: ["{{ default }}", "recipes_load_failed"],
+    });
   });
 
   it("does not report an aborted request", async () => {
@@ -193,6 +197,7 @@ describe("Sentry reporting", () => {
     expect(mockCaptureMessage).toHaveBeenCalledWith("recipes_load_failed", {
       level: "error",
       extra: { status: 502 },
+      fingerprint: ["recipes_load_failed", "502"],
     });
   });
 
@@ -204,10 +209,12 @@ describe("Sentry reporting", () => {
     expect(mockCaptureMessage).toHaveBeenCalledWith("z_failed", {
       level: "error",
       extra: { message: "raw" },
+      fingerprint: ["z_failed"],
     });
     expect(mockCaptureMessage).toHaveBeenCalledWith("w_failed", {
       level: "error",
       extra: { message: "non-error thrown" },
+      fingerprint: ["w_failed"],
     });
     expect(mockCaptureException).not.toHaveBeenCalled();
   });

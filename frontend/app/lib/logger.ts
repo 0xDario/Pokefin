@@ -35,9 +35,16 @@ function withSentry(send: (sentry: SentryModule) => void): void {
     .catch(() => undefined);
 }
 
+/**
+ * Sentry groups by stack trace before it looks at the message. A message sent
+ * from here carries only this file's frames, the same for every caller, so
+ * without a fingerprint unrelated failures would become one issue.
+ */
 function reportMessage(label: string, extra: LogFields): void {
+  const kind = extra.code ?? extra.status;
+  const fingerprint = kind ? [label, String(kind)] : [label];
   withSentry((sentry) => {
-    sentry.captureMessage(label, { level: "error", extra });
+    sentry.captureMessage(label, { level: "error", extra, fingerprint });
   });
 }
 
@@ -93,7 +100,12 @@ export function logCaughtError(label: string, err: unknown) {
     // not a failure anyone should be alerted about.
     if (err.name !== "AbortError") {
       withSentry((sentry) => {
-        sentry.captureException(err, { tags: { label } });
+        // Sentry's own grouping, split by label: a failed or timed-out fetch
+        // can have a stack without any frame of the caller.
+        sentry.captureException(err, {
+          tags: { label },
+          fingerprint: ["{{ default }}", label],
+        });
       });
     }
   } else if (typeof err === "string") {
