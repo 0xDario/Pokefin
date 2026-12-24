@@ -26,6 +26,7 @@ import argparse
 import logging
 import sys
 import time
+from urllib.parse import urlparse
 
 import requests
 from supabase import create_client
@@ -44,7 +45,6 @@ logger = logging.getLogger(__name__)
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 BUCKET = "product-images"
-REQUEST_TIMEOUT = 30
 
 
 def fetch_products_with_images(batch_size=500):
@@ -138,7 +138,7 @@ Examples:
         logger.setLevel(logging.DEBUG)
 
     try:
-        from main import build_thumbnail, upload_thumbnail  # noqa: F401
+        from main import build_thumbnail, fetch_validated_image, upload_thumbnail
     except ImportError as e:
         logger.error(f"Could not import thumbnail helpers from main.py: {e}")
         return 1
@@ -161,8 +161,13 @@ Examples:
 
     existing_objects = set() if args.force else list_existing_objects()
 
+    # Stored images live in this project's Storage bucket; legacy rows may
+    # still point at TCGplayer's CDN, which main.py's allowlist covers.
+    storage_hosts = (urlparse(SUPABASE_URL).hostname or "",)
+
     session = requests.Session()
     built = skipped = failed = 0
+    interrupted = False
     saved_bytes = 0
 
     try:
@@ -184,17 +189,17 @@ Examples:
                     skipped += 1
                     continue
 
-            try:
-                response = session.get(image_url, timeout=REQUEST_TIMEOUT)
-                if response.status_code != 200:
-                    logger.warning(f"   Image fetch returned {response.status_code}")
-                    failed += 1
-                    continue
-                original = response.content
-            except Exception as e:
-                logger.warning(f"   Image fetch failed: {e}")
+            # Same SSRF, redirect, size and magic-byte guards as the scraper
+            # (review F136). Never raises; logs why it refused.
+            fetched = fetch_validated_image(
+                image_url,
+                extra_allowed_hosts=storage_hosts,
+                session=session,
+            )
+            if fetched is None:
                 failed += 1
                 continue
+            original, _fmt = fetched
 
             thumb = build_thumbnail(original)
             if not thumb:
@@ -216,18 +221,23 @@ Examples:
 
             time.sleep(0.1)  # be gentle with storage
     except KeyboardInterrupt:
+        interrupted = True
         logger.info("\nInterrupted. Re-run to continue (already-built thumbs are skipped).")
     finally:
         session.close()
 
     logger.info("=" * 60)
-    logger.info("Thumbnail backfill complete!")
+    finished = not failed and not interrupted
+    if finished:
+        logger.info("Thumbnail backfill complete!")
+    elif failed:
+        logger.error(f"{failed} thumbnail(s) failed, see the lines above. Run this again to retry them.")
     logger.info(f"  Built:   {built}")
     logger.info(f"  Skipped: {skipped}")
     logger.info(f"  Failed:  {failed}")
     logger.info(f"  Approx. bytes saved per full page scroll: {saved_bytes / 1024 / 1024:.1f} MB")
     logger.info("=" * 60)
-    return 0
+    return 0 if finished else 1
 
 
 if __name__ == "__main__":

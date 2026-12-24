@@ -37,11 +37,13 @@ import time
 import random
 import json
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, parse_qs
 import requests
 from supabase import create_client
 from secrets_loader import load_supabase_credentials
+from tcgplayer_api import select_api_result
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 import os
@@ -199,6 +201,9 @@ class CheckpointManager:
         """Mark a product as successfully processed"""
         if product_id not in self.data['processed_products']:
             self.data['processed_products'].append(product_id)
+            # A retry that worked is no longer a failure.
+            if product_id in self.data['failed_products']:
+                self.data['failed_products'].remove(product_id)
             self.save()
 
     def mark_failed(self, product_id):
@@ -328,30 +333,17 @@ def fetch_price_history_json(session, product_id, range_key, referer=None, timeo
     return data
 
 
-def _select_api_result(data, preferred_variant=None, preferred_language=None):
-    results = data.get("result") or []
-    if not results:
-        return None
-
-    filtered = results
-    if preferred_language:
-        lang_matches = [r for r in filtered if r.get("language") == preferred_language]
-        if lang_matches:
-            filtered = lang_matches
-
-    if preferred_variant:
-        variant_matches = [r for r in filtered if r.get("variant") == preferred_variant]
-        if variant_matches:
-            filtered = variant_matches
-
-    return filtered[0] if filtered else None
-
-
 def _to_date(date_str):
     try:
         return datetime.strptime(date_str, "%Y-%m-%d").date()
     except (TypeError, ValueError):
         return None
+
+
+# How many days one bucket's price may stand for when the next bucket is
+# missing. The same limit the site and main.py apply to a price: past it, a
+# flat line would claim prices nobody recorded.
+MAX_CARRY_DAYS = 14
 
 
 def expand_buckets_to_daily(buckets, target_start_date=None, target_end_date=None):
@@ -385,7 +377,10 @@ def expand_buckets_to_daily(buckets, target_start_date=None, target_end_date=Non
     for idx, bucket in enumerate(bucket_items):
         start = bucket["start"]
         if idx + 1 < len(bucket_items):
-            end = bucket_items[idx + 1]["start"] - timedelta(days=1)
+            end = min(
+                bucket_items[idx + 1]["start"] - timedelta(days=1),
+                start + timedelta(days=MAX_CARRY_DAYS - 1),
+            )
         else:
             end = start  # Last bucket: assume single day to avoid overfill
 
@@ -441,7 +436,12 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
     a flag that is True only when every requested range got a usable API
     response. Callers need the flag to tell "TCGPlayer has no price history
     for this product" (no entries, all_ranges_ok) from a blocked or failed
-    request (no entries, not all_ranges_ok); only the second is worth a retry.
+    request (not all_ranges_ok); only the second is worth a retry.
+
+    When a range fails, the days it covers are left out of the entries even if
+    a coarser range has them: that would be a 3-day or weekly figure copied
+    onto each day, and because later runs only fill empty days, the real daily
+    price could never replace it.
 
     ranges defaults to every entry in API_RANGE_CONFIG. Pass a shorter prefix
     (see ranges_covering) to skip requests that cannot contain any date you
@@ -455,6 +455,8 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
 
     deduped = {}
     all_ranges_ok = True
+    # First day that a failed range should have answered for.
+    unanswered_from = None
 
     for range_config in (ranges if ranges is not None else API_RANGE_CONFIG):
         data = None
@@ -476,9 +478,11 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
             # Transport error, non-200 or bad JSON: a real failure, retry.
             logger.warning(f"   No usable API response for {range_config['label']} ({failure_reason})")
             all_ranges_ok = False
+            range_start = datetime.now(timezone.utc).date() - timedelta(days=range_config["covers_days"])
+            unanswered_from = range_start.strftime("%Y-%m-%d")
             continue
 
-        result = _select_api_result(
+        result = select_api_result(
             data,
             preferred_variant=preferred_variant,
             preferred_language=preferred_language,
@@ -500,6 +504,8 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
         )
 
         for entry in expanded:
+            if unanswered_from is not None and entry["date"] >= unanswered_from:
+                continue
             if entry["date"] not in deduped:
                 deduped[entry["date"]] = entry
 
@@ -601,6 +607,11 @@ def batch_insert_price_history(entries, batch_size=100):
                     supabase.table("product_price_history").insert(entry).execute()
                     inserted_count += 1
                 except Exception as inner_e:
+                    if "23505" in str(inner_e):
+                        # The day already has a price (the scraper or another
+                        # backfill wrote it meanwhile). Nothing is missing.
+                        logger.debug(f"{entry.get('recorded_at', 'unknown')} already has a price")
+                        continue
                     logger.error(f"Individual insert failed for {entry.get('recorded_at', 'unknown')}: {inner_e}")
                     failed_count += 1
 
@@ -621,6 +632,9 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
         checkpoint_file: Path to checkpoint file for resume capability
         product_ids: Optional iterable of DB product ids; when given, only
             those products are processed (index range is ignored)
+
+    Returns True when every product asked for is done, False when one failed,
+    does not exist, or was never reached.
     """
     # Validate days parameter
     if days > 365:
@@ -650,6 +664,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
     all_products = fetch_products_paginated()
 
     # Apply explicit product ids or index range if specified
+    missing = []
     if product_ids:
         wanted = set(product_ids)
         products = [p for p in all_products if p["id"] in wanted]
@@ -683,9 +698,10 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
         logger.info(f"Skipping {already_processed} already processed products from checkpoint")
         logger.info(f"{len(products_to_process)} products remaining")
 
-    products_processed = 0
     session_product_count = 0
     consecutive_failed_products = 0
+    not_visited = None  # a number once the run stopped before the last product
+    idx = 0
     api_session = None
 
     try:
@@ -784,7 +800,7 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                 # Continue with API fetch if check fails
 
             # === Retry logic for API fetch ===
-            # Only a request that got no usable response is retried. An
+            # Every range has to answer; a partial answer is retried. An
             # empty answer from every range means TCGPlayer has no price
             # history for the product, and asking again changes nothing.
             historical_data = None
@@ -817,11 +833,14 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                         session=api_session,
                     )
 
-                    if historical_data or ranges_ok:
+                    if ranges_ok:
                         rate_limiter.reset_errors()
                         break
                     else:
-                        logger.warning(f"   No API response on attempt {attempt}")
+                        logger.warning(
+                            f"   Incomplete API data on attempt {attempt} "
+                            f"({len(historical_data or [])} days from the ranges that responded)"
+                        )
                         if attempt < RATE_LIMIT_CONFIG['max_retries']:
                             # rate_limiter.wait() applies the backoff before
                             # the next attempt; no second sleep here.
@@ -850,11 +869,22 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
                         f"{consecutive_failed_products} products in a row got no API response; "
                         f"TCGPlayer is probably blocking or down. Stopping."
                     )
-                    logger.info(f"Resume with: python backfill_historical_prices.py --resume {checkpoint.checkpoint_file}")
+                    not_visited = len(products_to_process) - idx
                     break
                 continue
 
             consecutive_failed_products = 0
+
+            # What the ranges that did answer hold is worth keeping, but the
+            # product is only done when all of them answered: --resume skips
+            # processed products.
+            if not ranges_ok:
+                logger.error(
+                    f"   Incomplete data for product {product_id}; storing what is certain. "
+                    f"A resume will retry it."
+                )
+                checkpoint.mark_failed(product_id)
+                checkpoint.update_stats(failed=1)
 
             # Filter to only dates in our target range (respecting release date)
             filtered_data = [
@@ -864,8 +894,9 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
             if not filtered_data:
                 logger.info(f"   No data in target date range for product {product_id}")
-                checkpoint.mark_processed(product_id)
-                checkpoint.update_stats(skipped=1)
+                if ranges_ok:
+                    checkpoint.mark_processed(product_id)
+                    checkpoint.update_stats(skipped=1)
                 continue
 
             # Filter out dates that already exist
@@ -873,8 +904,9 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
             if not new_entries:
                 logger.info(f"   All {len(filtered_data)} dates already exist for product {product_id}")
-                checkpoint.mark_processed(product_id)
-                checkpoint.update_stats(skipped=1)
+                if ranges_ok:
+                    checkpoint.mark_processed(product_id)
+                    checkpoint.update_stats(skipped=1)
                 continue
 
             logger.info(f"   Inserting {len(new_entries)} new prices (skipping {len(filtered_data) - len(new_entries)} existing)...")
@@ -893,19 +925,23 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
             inserted_count, failed_count = batch_insert_price_history(batch_entries)
 
             if failed_count > 0:
-                logger.warning(f"   Inserted {inserted_count} records, {failed_count} failed for product {product_id}")
+                logger.warning(
+                    f"   Inserted {inserted_count} records, {failed_count} failed for product "
+                    f"{product_id} (will be retried on resume)"
+                )
                 checkpoint.update_stats(inserted=inserted_count, failed=failed_count)
+                checkpoint.mark_failed(product_id)
             else:
                 logger.info(f"   Inserted {inserted_count} new records for product {product_id}")
                 checkpoint.update_stats(inserted=inserted_count)
 
-            # Mark as successfully processed
-            checkpoint.mark_processed(product_id)
-            products_processed += 1
+            if ranges_ok and failed_count == 0:
+                checkpoint.mark_processed(product_id)
 
     except KeyboardInterrupt:
         logger.info("\n\nInterrupted by user. Progress saved to checkpoint.")
-        logger.info(f"Resume with: python backfill_historical_prices.py --resume {checkpoint.checkpoint_file}")
+        idx = max(idx - 1, 0)  # the product in progress was not finished
+        not_visited = len(products_to_process) - idx
 
     finally:
         if api_session:
@@ -916,13 +952,32 @@ def backfill_prices(start_idx=None, end_idx=None, reverse=False, days=365, check
 
     # Print final statistics
     stats = checkpoint.data['stats']
+    unfinished = [p["id"] for p in products_to_process[:idx] if not checkpoint.is_processed(p["id"])]
     logger.info("="*60)
-    logger.info("Backfill Complete!")
+    if not_visited is not None:
+        logger.error(f"Backfill stopped early: {not_visited} of {len(products_to_process)} products not visited")
+    if unfinished:
+        logger.error(f"{len(unfinished)} product(s) failed: {', '.join(map(str, unfinished))}")
+    if not_visited is not None or unfinished:
+        # The same products and requests again: without its flags a resume
+        # covers all products, and asks four ranges for each instead of one.
+        scope = (f"--products {','.join(map(str, product_ids))} " if product_ids
+                 else "--reverse " if reverse else "--forward " if end_idx is not None else "")
+        if gaps_only:
+            scope += "--gaps-only "
+        logger.error(f"Resume with: python backfill_historical_prices.py {scope}--resume {checkpoint.checkpoint_file}")
+    if missing:
+        logger.error(f"Product ids not found in products table: {missing}")
+    finished = not_visited is None and not unfinished and not missing
+    if finished:
+        logger.info("Backfill Complete!")
     logger.info(f"  Total inserted: {stats['total_inserted']} price records")
     logger.info(f"  Total skipped:  {stats['total_skipped']} products")
     logger.info(f"  Total failed:   {stats['total_failed']} operations")
     logger.info(f"  Checkpoint:     {checkpoint.checkpoint_file}")
     logger.info("="*60)
+    return finished
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
@@ -1016,7 +1071,7 @@ Examples:
         reverse = False
         logger.info("Processing ALL products")
 
-    backfill_prices(
+    finished = backfill_prices(
         start_idx=start_idx,
         end_idx=end_idx,
         reverse=reverse,
@@ -1025,3 +1080,4 @@ Examples:
         gaps_only=args.gaps_only,
         product_ids=product_ids,
     )
+    sys.exit(0 if finished else 1)
