@@ -5,6 +5,7 @@ import {
   createRowMatcher,
   filterComparisonRows,
   getPriceStatus,
+  plainSuggestions,
   summarizeComparison,
   type ComparisonRow,
   type Picks,
@@ -132,16 +133,24 @@ describe("matching", () => {
     const options = [
       "Pack", "Single Pack", "1 Pack", "Loose Pack", "Booster", "Bundle", "Case", "3 Packs", "2", "6", "x 2", "x2",
       "Qty 2", "Set of 2", "2 Units", "2 Boxes", "6 Boxes", "Two Boxes", "Box of 6", "English, 2",
+      "Nine Boxes", "Seven Boxes", "Eleven", "2pcs", "2 pcs", "2boxes", "2 Displays", "3 Displays", "2 Sets", "Double",
+      "Triple", "Duo", "Trio", "Twin", "Buy 2", "Buy 3", "2 for $500", "2 Sealed Boxes", "2 Factory Sealed Boxes",
+      "Boxes: 4", "Units: 4", "Boxes (4)", "Qty: 9 units", "½ Box", "1/2 Box", "②", "×２", "日本語", "中文版",
     ];
     expect(statusOfOptions(sku, title, options)).toEqual(options.map((option) => [option, "check", true]));
   });
 
   it.each([
-    ["PF-3", "Destined Rivals Booster Box", ["", "Box", "Sealed Box", "36", "36 Packs", "Box of 36", "36 packs, 10 cards per pack", "1", "2025", "Single"]],
+    ["PF-3", "Destined Rivals Booster Box", ["", "Box", "Sealed Box", "36", "36 Packs", "Box of 36", "36 packs, 10 cards per pack", "1", "2025", "Single", "1 Box", "Packs: 36", "2025-05-30", "Ships May 30, 2025"]],
     ["PF-3", "Destined Rivals", ["Box", "Booster Box", "36 Packs"]],
     ["PF-3", "Scarlet & Violet 10 Destined Rivals Booster Box", ["", "English"]],
     ["PF-3", "Destined Rivals Booster Box 25th Anniversary", [""]],
-    ["PF-1", "Destined Rivals Elite Trainer Box", ["Box", "9 Packs", "9 Booster Packs, 65 Card Sleeves"]],
+    ["PF-1", "Destined Rivals Elite Trainer Box", ["Box", "9 Packs", "9 Booster Packs, 65 Card Sleeves", "9 packs, 65 sleeves, 6 dice", "Regular"]],
+    ["PF-1", "Destined Rivals", ["ETB", "Regular", "Non Pokemon Center"]],
+    ["PF-5", "Destined Rivals", ["Pokemon Center", "Pokemon Center ETB"]],
+    ["PF-46", "Evolving Skies ETB", ["", "Umbreon", "Leafeon, Umbreon", "Umbreon, dented"]],
+    ["PF-12", "Paradox Rift ETB Roaring Moon", ["", "dented"]],
+    ["PF-34", "Lost Origin Ultra-Premium Collection", ["", "Charizard", "1 Box", "Default", "Regular", "Ships May 30, 2025"]],
     ["PF-2", "Destined Rivals Booster Bundle", ["6 Packs", "6", "Bundle"]],
     ["PF-4", "Destined Rivals Booster Pack", ["Pack", "Booster", "Single Pack", "10 cards"]],
     ["PF-11", "Prismatic Evolutions Binder Collection Box", [""]],
@@ -149,6 +158,34 @@ describe("matching", () => {
     ["PF-30", "Eevee Evolutions Premium Collection", [""]],
   ])("trusts %s on %p with a harmless option", (sku, title, options) => {
     expect(statusOfOptions(sku, title, options)).toEqual(options.map((option) => [option, "compared", false]));
+  });
+
+  // The SKU of one version, copied onto the others.
+  it.each([
+    ["PF-34", "Lost Origin Ultra-Premium Collection", ["Arceus", "Arceus VSTAR", "Pikachu"]],
+    ["PF-46", "Evolving Skies ETB", ["Sylveon", "Glaceon, Sylveon"]],
+    ["PF-12", "Paradox Rift ETB", ["Iron Valiant", "Valiant", "Walking Wake"]],
+    ["PF-12", "Paradox Rift ETB Roaring Moon / Iron Valiant", ["Iron Valiant"]],
+    ["PF-36", "Shrouded Fable Special Illustration Collection", ["Kingdra"]],
+    ["PF-45", "151 ex Box", ["Alakazam"]],
+    ["PF-1", "Destined Rivals", ["Pokemon Center", "Pokemon Center Exclusive", "PC"]],
+    ["PF-5", "Destined Rivals", ["ETB", "Regular", "Non Pokemon Center"]],
+    ["PF-4", "Destined Rivals Booster Pack", ["Packs: 10", "10 Packs", "Set"]],
+    ["PF-6", "Destined Rivals 3-Pack Blister", ["3 Blisters"]],
+    ["PF-17", "Scarlet & Violet / Destined Rivals Booster Box", ["Destined Rivals"]],
+    ["PF-28", "Mega Evolution / Phantasmal Flames Booster Box", ["Mega Evolution"]],
+  ])("asks when %s of %p sits on another version", (sku, title, options) => {
+    expect(statusOfOptions(sku, title, options)).toEqual(options.map((option) => [option, "check", true]));
+  });
+
+  it("asks when our sku sits on a title that adds a second set", () => {
+    expect(match(shopify("PF-27", 99, 50, "Mega Evolution + Phantasmal Flames Booster Bundle")).status).toBe("check");
+  });
+
+  it("leaves another version out of the suggestions one click accepts", () => {
+    const titles = ["Pokemon 151 Alakazam ex Box", "Destined Rivals 3-Pack Blister Yanma", "Destined Rivals ETB dented"];
+    const rows = compare(titles.map((title) => shopify("", 40, 20, title)), CATALOGUE);
+    expect(plainSuggestions(rows).map((row) => row.title)).toEqual(["Destined Rivals ETB dented"]);
   });
 
   it("quotes the option that does not fit the sku", () => {
