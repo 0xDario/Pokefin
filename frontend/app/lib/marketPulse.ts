@@ -20,22 +20,22 @@ export interface PulseSignalMeta {
 export const PULSE_SIGNAL_META: Record<PulseSignal, PulseSignalMeta> = {
   demand_surge: {
     label: "Demand surge",
-    description: "Price and volume rising together — buyout pressure",
+    description: "Price and sales both rising.",
     tone: "gain",
   },
   thin_supply: {
     label: "Thin supply",
-    description: "Price rising on falling volume — few boxes changing hands",
+    description: "Price rising while fewer units sell.",
     tone: "warn",
   },
   distribution: {
     label: "Distribution",
-    description: "Heavy selling into a falling price — supply hitting the market",
+    description: "Price falling while more units sell.",
     tone: "loss",
   },
   cooling: {
     label: "Cooling off",
-    description: "Price and volume both declining — interest fading",
+    description: "Price and sales both falling.",
     tone: "neutral",
   },
 };
@@ -43,25 +43,24 @@ export const PULSE_SIGNAL_META: Record<PulseSignal, PulseSignalMeta> = {
 const PRICE_THRESHOLD_PCT = 2;
 const VOLUME_THRESHOLD_PCT = 20;
 
-// Date-only strings must be parsed by splitting, never new Date("YYYY-MM-DD"),
-// which is UTC midnight and shifts a day in negative-offset timezones.
-function parseLocalDateKey(dateKey: string): Date {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
-
-function toLocalDateKey(d: Date): string {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
+// Every day in this module is a UTC day: bucket_date and snapshot_date are
+// written as UTC dates, recorded_at is UTC, and the SQL functions these mirror
+// count from current_date in a UTC database.
 function toUtcDateKey(d: Date): string {
   const yyyy = d.getUTCFullYear();
   const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
   const dd = String(d.getUTCDate()).padStart(2, "0");
   return `${yyyy}-${mm}-${dd}`;
+}
+
+/** The UTC day `days` after the UTC day of `d` (before it when negative), as YYYY-MM-DD. */
+function utcDayKeyFrom(d: Date, days: number): string {
+  return toUtcDateKey(new Date(utcMidnightMs(d) + days * 86_400_000));
+}
+
+/** Whole days from one YYYY-MM-DD key to another. */
+function daysBetweenKeys(from: string, to: string): number {
+  return Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 }
 
 /**
@@ -126,16 +125,7 @@ export function isPriceFresh(
   const recordedDateKey = toRecordedDateKey(recordedAt);
   if (recordedDateKey === null) return false;
 
-  const oldestAllowed = toUtcDateKey(
-    new Date(
-      Date.UTC(
-        referenceDate.getUTCFullYear(),
-        referenceDate.getUTCMonth(),
-        referenceDate.getUTCDate() - PRICE_STALENESS_TOLERANCE_DAYS
-      )
-    )
-  );
-  return recordedDateKey >= oldestAllowed;
+  return recordedDateKey >= utcDayKeyFrom(referenceDate, -PRICE_STALENESS_TOLERANCE_DAYS);
 }
 
 /**
@@ -196,20 +186,7 @@ export function isListingsSnapshotFresh(
   referenceDate: Date = new Date()
 ): boolean {
   if (!snapshotDate) return false;
-
-  const today = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate()
-  );
-  const oldestAllowed = toLocalDateKey(
-    new Date(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate() - LISTINGS_STALENESS_TOLERANCE_DAYS
-    )
-  );
-  return snapshotDate >= oldestAllowed;
+  return snapshotDate >= utcDayKeyFrom(referenceDate, -LISTINGS_STALENESS_TOLERANCE_DAYS);
 }
 
 /**
@@ -242,11 +219,13 @@ export function getDaysOfSupply(
   return totalQuantityAvailable / (unitsSold30d / 30);
 }
 
-// TCGPlayer writes explicit zero buckets, so a MISSING day row means "no data
-// collected", never "nothing sold". The current-day bucket is partial and the
-// scraper runs once a day, so the newest bucket normally trails today by a day
-// or two — anything beyond that tolerance means daily coverage has stopped and
-// a window sum would silently undercount.
+// When TCGplayer returns buckets at all, it includes explicit zeros for the
+// days without a sale, so a day MISSING between collected ones means "no data
+// collected", not "nothing sold". (For some products it returns no buckets;
+// those products have no rows here and no figures.) The current-day bucket is
+// partial and the scraper runs once a day, so the newest bucket normally
+// trails today by a day or two. Anything beyond that tolerance means daily
+// coverage has stopped and a window sum would silently undercount.
 // Mirror of the staleness guard in migrations/0018_volume_staleness_guard.sql,
 // which applies the identical rule to the RPC that feeds /market and /prices —
 // otherwise those pages and /product/[id] contradict each other for the same
@@ -255,11 +234,9 @@ export function getDaysOfSupply(
 // Keep both sides in sync.
 const DAILY_DATA_STALENESS_TOLERANCE_DAYS = 3;
 
-// Mirror of the prior_day_coverage rule in
-// migrations/0017_volume_prior_window_coverage.sql: the exact daily sum is only
-// preferred over the scaled weekly estimate once daily rows cover at least this
-// many of the 30 days in the prior window. Keep both sides in sync.
-const PRIOR_WINDOW_MIN_DAY_COVERAGE = 28;
+// A 30-day window is complete once unbroken daily rows cover at least this many
+// of its days. Mirrors migrations/0037_volume_windows_complete_days.sql.
+const COMPLETE_WINDOW_MIN_DAYS = 28;
 
 // Listings are snapshotted once per product per day, so the newest snapshot
 // normally trails today by a day at most. Beyond this the depth on screen is
@@ -283,25 +260,111 @@ const LISTINGS_STALENESS_TOLERANCE_DAYS = 3;
 // price_per_day input of get_set_analytics. Keep both sides in sync.
 export const PRICE_STALENESS_TOLERANCE_DAYS = 14;
 
-// The prior window's weekly fallback range (today-63 .. today-36) is 28 days,
-// i.e. exactly four Monday-anchored buckets. Mirrors the same requirement in
-// migrations/0021_volume_freshness_and_weekly_coverage.sql.
+// The prior window's weekly fallback range (anchor-63 .. anchor-36, see
+// getVolumeWindowAnchorKey) is 28 days, i.e. exactly four Monday-anchored
+// buckets. Mirrors migrations/0037_volume_windows_complete_days.sql.
 const PRIOR_WINDOW_WEEK_BUCKETS = 4;
 
+/** Newest day bucket that carries a real quantity, or null. */
+function newestUsableDayKey(sales: SalesHistoryEntry[]): string | null {
+  let newest: string | null = null;
+  for (const row of sales) {
+    // A row whose quantity failed to parse means the day was visited but its
+    // value is unknown. Letting its date count would make a run of unusable
+    // trailing buckets look like fresh collection.
+    if (row.granularity !== "day" || row.quantity_sold === null) continue;
+    if (newest === null || row.bucket_date > newest) newest = row.bucket_date;
+  }
+  return newest;
+}
+
 /**
- * Sum quantity_sold over granularity='day' rows inside the local-date window
- * [today - offsetDays - days + 1, today - offsetDays].
+ * The day the trailing sales windows end on (review N02).
  *
- * Returns null — meaning "unknown", not "zero" — when the daily data does not
+ * The bucket for the day of a visit is partial (main.py stores it and corrects
+ * it on the next visit, about 23 hours later), so a product's newest bucket is
+ * always partial and a window ending today held at most six full days plus a
+ * fraction of one: steady demand read as a falling trend. Windows end on the
+ * day before the newest usable bucket, never later than yesterday, while that
+ * bucket is inside DAILY_DATA_STALENESS_TOLERANCE_DAYS; otherwise (stale or no
+ * data) on yesterday. The prior window moves with the same anchor. Mirror of
+ * window_anchor in migrations/0037_volume_windows_complete_days.sql.
+ */
+export function getVolumeWindowAnchorKey(
+  sales: SalesHistoryEntry[],
+  referenceDate: Date = new Date()
+): string {
+  const yesterdayKey = utcDayKeyFrom(referenceDate, -1);
+  const newest = newestUsableDayKey(sales);
+  if (
+    newest === null ||
+    newest < utcDayKeyFrom(referenceDate, -DAILY_DATA_STALENESS_TOLERANCE_DAYS)
+  ) {
+    return yesterdayKey;
+  }
+  const dayBeforeNewest = utcDayKeyFrom(new Date(newest), -1);
+  return dayBeforeNewest < yesterdayKey ? dayBeforeNewest : yesterdayKey;
+}
+
+type SalesWindow = {
+  startKey: string;
+  units: number;
+  /** Days in the window that carry a quantity. */
+  days: number;
+  /** No hole between the first and the last of those days. */
+  unbroken: boolean;
+};
+
+/** The `days` days ending `offsetDays` before the anchor day. */
+function readSalesWindow(
+  sales: SalesHistoryEntry[],
+  days: number,
+  offsetDays: number,
+  referenceDate: Date
+): SalesWindow {
+  const anchor = new Date(getVolumeWindowAnchorKey(sales, referenceDate));
+  const startKey = utcDayKeyFrom(anchor, 1 - offsetDays - days);
+  const endKey = utcDayKeyFrom(anchor, -offsetDays);
+
+  // Only buckets carrying an actual quantity count as collected. A NULL
+  // quantity is what parse_daily_sales_buckets writes for a malformed or
+  // negative value from TCGplayer, i.e. "unknown": treating it as 0 would
+  // understate the window while making it look fully covered. Mirrors SQL
+  // SUM(), which skips NULLs.
+  let units = 0;
+  const covered = new Set<string>();
+  for (const row of sales) {
+    if (row.granularity !== "day" || row.quantity_sold === null) continue;
+    if (row.bucket_date < startKey || row.bucket_date > endKey) continue;
+    units += row.quantity_sold;
+    covered.add(row.bucket_date);
+  }
+
+  const keys = [...covered].sort();
+  return {
+    startKey,
+    units,
+    days: covered.size,
+    unbroken:
+      covered.size > 0 && daysBetweenKeys(keys[0], keys[keys.length - 1]) + 1 === covered.size,
+  };
+}
+
+/**
+ * Units sold over the `days` complete days that end `offsetDays` before the
+ * anchor day (getVolumeWindowAnchorKey).
+ *
+ * Returns null (meaning "unknown", not "zero") when the daily data does not
  * actually cover the window:
  *   (a) no day row with a real quantity falls inside the window, or
  *   (b) the newest day bucket anywhere in the array is more than
- *       DAILY_DATA_STALENESS_TOLERANCE_DAYS older than the window end, so the
- *       window is only partially collected, or
+ *       DAILY_DATA_STALENESS_TOLERANCE_DAYS older than referenceDate -
+ *       offsetDays, so collection has stopped, or
  *   (c) there is a hole inside the collected span (a skipped bucket or a
  *       partial upsert), which would otherwise pass as a complete window.
- * A product younger than the window still reports its lifetime total: there is
- * deliberately no "window start must be covered" condition.
+ * A product younger than the window still reports its lifetime total: there
+ * is deliberately no "window start must be covered" condition here. A trend
+ * needs both windows complete; getPriorUnitsSold30d sees to that.
  */
 export function getUnitsSoldWindow(
   sales: SalesHistoryEntry[],
@@ -309,173 +372,65 @@ export function getUnitsSoldWindow(
   offsetDays = 0,
   referenceDate: Date = new Date()
 ): number | null {
-  const dayRows = sales.filter((entry) => entry.granularity === "day");
-  if (dayRows.length === 0) return null;
-
-  const endDate = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate() - offsetDays
-  );
-  const startDate = new Date(
-    endDate.getFullYear(),
-    endDate.getMonth(),
-    endDate.getDate() - days + 1
-  );
-  const startKey = toLocalDateKey(startDate);
-  const endKey = toLocalDateKey(endDate);
-
-  let total = 0;
-  let newestDayKey: string | null = null;
-  // Only buckets carrying an actual quantity count as collected. A NULL
-  // quantity is what parse_daily_sales_buckets writes for a malformed or
-  // negative value from TCGPlayer, i.e. "unknown" — treating it as 0 would
-  // understate the window while making it look fully covered. Mirrors SQL
-  // SUM(), which skips NULLs.
-  const coveredDays = new Set<string>();
-  for (const row of dayRows) {
-    // Freshness is measured from buckets that carry a real quantity. A row
-    // whose quantity failed to parse means the day was visited but its value
-    // is unknown, so letting its date advance newestDayKey would make a run
-    // of unusable trailing buckets look like fresh collection and let a stale
-    // partial sum publish as complete.
-    if (row.quantity_sold === null) continue;
-    if (newestDayKey === null || row.bucket_date > newestDayKey) {
-      newestDayKey = row.bucket_date;
-    }
-    if (row.bucket_date >= startKey && row.bucket_date <= endKey) {
-      total += row.quantity_sold;
-      coveredDays.add(row.bucket_date);
-    }
+  const newest = newestUsableDayKey(sales);
+  if (
+    newest === null ||
+    newest < utcDayKeyFrom(referenceDate, -offsetDays - DAILY_DATA_STALENESS_TOLERANCE_DAYS)
+  ) {
+    return null;
   }
-
-  // (a) nothing usable collected inside the window at all.
-  if (coveredDays.size === 0) return null;
-
-  // (b) daily collection stopped before the window ended.
-  const freshestAllowedKey = toLocalDateKey(
-    new Date(
-      endDate.getFullYear(),
-      endDate.getMonth(),
-      endDate.getDate() - DAILY_DATA_STALENESS_TOLERANCE_DAYS
-    )
-  );
-  if (newestDayKey === null || newestDayKey < freshestAllowedKey) return null;
-
-  // (c) a hole inside the collected span — a skipped API bucket or a partial
-  // upsert would otherwise pass as a complete window and understate it. The
-  // span is measured between the window's own first and last collected day,
-  // not across the whole window, so a product younger than the window still
-  // reports its lifetime total (there is deliberately no start-coverage rule).
-  const keys = [...coveredDays].sort();
-  const spanDays =
-    Math.round(
-      (parseLocalDateKey(keys[keys.length - 1]).getTime() -
-        parseLocalDateKey(keys[0]).getTime()) /
-        86_400_000
-    ) + 1;
-  if (coveredDays.size !== spanDays) return null;
-
-  return total;
+  const window = readSalesWindow(sales, days, offsetDays, referenceDate);
+  return window.unbroken ? window.units : null;
 }
 
 /**
- * Count distinct day buckets carrying an actual quantity inside the window.
- * Rows are unique per (product, bucket_date, granularity) in the DB, so this
- * matches the SQL COUNT(*) FILTER (... AND quantity_sold IS NOT NULL) used by
- * the RPC. Counting null-quantity rows here would let an all-null window look
- * fully covered on this side while the SQL sum came back NULL.
- */
-function countDayCoverage(
-  sales: SalesHistoryEntry[],
-  days: number,
-  offsetDays: number,
-  referenceDate: Date
-): number {
-  const endDate = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate() - offsetDays
-  );
-  const startKey = toLocalDateKey(
-    new Date(
-      endDate.getFullYear(),
-      endDate.getMonth(),
-      endDate.getDate() - days + 1
-    )
-  );
-  const endKey = toLocalDateKey(endDate);
-
-  const covered = new Set<string>();
-  for (const row of sales) {
-    if (row.granularity !== "day") continue;
-    if (row.quantity_sold === null) continue;
-    if (row.bucket_date >= startKey && row.bucket_date <= endKey) {
-      covered.add(row.bucket_date);
-    }
-  }
-  return covered.size;
-}
-
-/**
- * Units sold in the prior-30d window (days 30-59 back). Daily rows only
- * reach ~30 days back at launch, so when they don't cover that window this
- * falls back to the backfilled Monday-anchored week rows: the four buckets
- * spanning roughly days 36-63 back, scaled from 28 to 30 days.
+ * Units sold in the 30 days before the current 30-day window: the baseline of
+ * the volume trend, or null when there is nothing fair to compare with. That
+ * is while either window is incomplete, and while the earlier one starts
+ * before the set was released: a new product would otherwise be measured
+ * against a few days of sales, or against the zeros before its release, and
+ * falling sales would read as growth.
  *
- * Source preference mirrors migrations/0017_volume_prior_window_coverage.sql
- * exactly: the exact daily sum wins only when daily rows cover at least
- * PRIOR_WINDOW_MIN_DAY_COVERAGE days of the window, otherwise the weekly
- * estimate does. Taking the larger of the two (the old rule) inflated the
- * denominator once daily coverage grew, because the 28->30 day scaling makes
- * the weekly estimate exceed the exact sum for roughly half the catalog.
+ * Daily rows only reach about 30 days back at launch, so when they do not
+ * cover the window this uses the Monday-anchored week rows: the four buckets
+ * dated anchor-63 .. anchor-36, scaled from 28 to 30 days. The exact daily sum
+ * wins whenever it is complete.
+ *
+ * Mirrors units_sold_prior_30d in
+ * migrations/0037_volume_windows_complete_days.sql. Keep both sides in sync.
  */
 export function getPriorUnitsSold30d(
   sales: SalesHistoryEntry[],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  releaseDate?: string | null
 ): number | null {
-  const daySum = getUnitsSoldWindow(sales, 30, 30, referenceDate);
-  const dayCoverage = countDayCoverage(sales, 30, 30, referenceDate);
+  const isComplete = (window: SalesWindow) =>
+    window.unbroken && window.days >= COMPLETE_WINDOW_MIN_DAYS;
+  const releaseKey = toRecordedDateKey(releaseDate);
+  const releasedBy = (dayKey: string) => releaseKey === null || releaseKey <= dayKey;
 
-  const startKey = toLocalDateKey(
-    new Date(
-      referenceDate.getFullYear(),
-      referenceDate.getMonth(),
-      referenceDate.getDate() - 63
-    )
-  );
-  const endKey = toLocalDateKey(
-    new Date(
-      referenceDate.getFullYear(),
-      referenceDate.getMonth(),
-      referenceDate.getDate() - 36
-    )
-  );
+  if (!isComplete(readSalesWindow(sales, 30, 0, referenceDate))) return null;
 
+  const prior = readSalesWindow(sales, 30, 30, referenceDate);
+  if (isComplete(prior) && releasedBy(prior.startKey)) return prior.units;
+
+  const anchor = new Date(getVolumeWindowAnchorKey(sales, referenceDate));
+  const startKey = utcDayKeyFrom(anchor, -63);
+  const endKey = utcDayKeyFrom(anchor, -36);
   let weekTotal = 0;
   const weekBuckets = new Set<string>();
   for (const row of sales) {
-    if (row.granularity !== "week") continue;
-    if (row.quantity_sold === null) continue;
-    if (row.bucket_date >= startKey && row.bucket_date <= endKey) {
-      weekTotal += row.quantity_sold;
-      weekBuckets.add(row.bucket_date);
-    }
+    if (row.granularity !== "week" || row.quantity_sold === null) continue;
+    if (row.bucket_date < startKey || row.bucket_date > endKey) continue;
+    weekTotal += row.quantity_sold;
+    weekBuckets.add(row.bucket_date);
   }
-  // The 28-day window spans exactly four Mondays, and the sum is scaled 30/28
-  // on that basis. With a bucket missing — an interrupted annual backfill, a
-  // failed upsert, a null quantity — scaling anyway would understate the
-  // trend denominator and inflate the trend. Require all four.
-  const weekSum =
-    weekBuckets.size === PRIOR_WINDOW_WEEK_BUCKETS
-      ? Math.round((weekTotal * 30) / 28)
-      : null;
-
-  // Prefer the exact source over the larger one (see the CASE in 0017).
-  if (daySum !== null && dayCoverage >= PRIOR_WINDOW_MIN_DAY_COVERAGE) {
-    return daySum;
-  }
-  return weekSum ?? daySum;
+  // With a bucket missing (an interrupted annual backfill, a failed upsert, a
+  // null quantity) scaling anyway would understate the baseline and inflate
+  // the trend, so all four are required.
+  return weekBuckets.size === PRIOR_WINDOW_WEEK_BUCKETS && releasedBy(startKey)
+    ? Math.round((weekTotal * 30) / 28)
+    : null;
 }
 
 /**
@@ -498,4 +453,32 @@ export function getPulseSignal(
   if (priceDown && volumeUp) return "distribution";
   if (priceDown && volumeDown) return "cooling";
   return null;
+}
+
+/**
+ * Why Market Pulse has no signal: one sentence per missing input. Null when
+ * both inputs exist (the caller then says "Stable" or names the signal).
+ */
+export function getPulseMissingReason({
+  hasPrice,
+  priceReturn30d,
+  unitsSold30d,
+  unitsSoldPrior30d,
+}: {
+  hasPrice: boolean;
+  priceReturn30d: number | null;
+  unitsSold30d: number | null;
+  unitsSoldPrior30d: number | null;
+}): string | null {
+  const reasons: string[] = [];
+  if (!hasPrice) reasons.push("There is no current price to measure a change to.");
+  else if (priceReturn30d === null) reasons.push("There is no price from a month ago to compare with.");
+
+  if (unitsSold30d === null) reasons.push("There are no recent sales figures.");
+  else if (unitsSoldPrior30d === null) {
+    reasons.push("A sales trend needs two full 30-day periods of sales, and there is less than that so far.");
+  } else if (unitsSoldPrior30d === 0) {
+    reasons.push("Nothing sold in the 30 days before these, so there is no sales trend.");
+  }
+  return reasons.length > 0 ? reasons.join(" ") : null;
 }

@@ -46,14 +46,12 @@ export const PRODUCT_NOT_FOUND_METADATA: Metadata = {
 
 export function buildProductMetadata(product: Product): Metadata {
   const name = getProductDisplayName(product);
-  const setName = product.sets?.name ?? "Unknown Set";
-  const label = getProductLabel(product);
   const path = productPath(product.id);
   return {
     // Bare title: the root layout template appends " · Pokéfin".
     title: name,
     // "Daily", never "Live": prices are scraped once a day (WP03).
-    description: `Daily TCGplayer Market Price, returns, volatility and price history for ${setName} ${label}.`,
+    description: `Daily TCGplayer Market Price, returns, volatility and price history for ${name}.`,
     // Explicit, from the product's own id, so any alias URL canonicalises here.
     alternates: { canonical: path },
     // Replaces the layout's openGraph block wholesale, so repeat siteName,

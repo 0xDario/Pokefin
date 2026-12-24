@@ -6,6 +6,7 @@ import {
   PriceHistoryEntry,
   Product,
   ProductReturnMetrics,
+  MarketHistoryMetrics,
   ProductVolumeMetrics,
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
@@ -30,17 +31,21 @@ import {
 } from "./currency";
 import {
   DAY_MS,
+  RETURN_WINDOW_DAYS,
   SET_FALLBACK_LONG_WINDOW_DAYS,
   SET_FALLBACK_SHORT_WINDOW_DAYS,
   daysSinceUtcMs,
   getHistoryMetrics,
+  getRangePrices,
   maxDrawdownPercent,
   perDay,
+  rangePoints,
+  recordedDayKey,
   releaseDateUtcMs,
+  returnAnchorToleranceDays,
   toDailyPoints,
   volatilityPercent,
   type DailyPoint,
-  type HistoryMetrics,
 } from "./marketMath";
 import {
   createMarketDataSupabaseClient,
@@ -256,16 +261,48 @@ function getConsistency(values: number[]) {
   return (values.filter((value) => value > 0).length / values.length) * 100;
 }
 
-function computeZScore(value: number | null, mean: number, std: number) {
-  if (value === null || std === 0) return 0;
-  return (value - mean) / std;
+function computeZScore(value: number, mean: number, std: number) {
+  return std === 0 ? 0 : (value - mean) / std;
 }
 
-// 50 products x 367 days is about 1 MB and 60 ms per request.
+/**
+ * Weighted average of the values that exist: a missing one is left out and the
+ * other weights make up for it, instead of counting it as 0. Null when none do.
+ */
+function weightedAverage(entries: ReadonlyArray<readonly [value: number | null, weight: number]>) {
+  let sum = 0;
+  let weights = 0;
+  for (const [value, weight] of entries) {
+    if (value === null) continue;
+    sum += value * weight;
+    weights += weight;
+  }
+  return weights === 0 ? null : sum / weights;
+}
+
+/** Weights of the Invest Score, on each metric's z-score. The same as get_set_analytics (0055). */
+const INVEST_SCORE_WEIGHTS = {
+  avg30: 0.2,
+  avg90: 0.4,
+  avg365: 0.2,
+  consistency90: 0.15,
+  consistency365: 0.1,
+  trend90: 0.1,
+  trend365: 0.05,
+  volatility90: -0.2,
+  maxDrawdown365: -0.15,
+} as const;
+type ScoredMetric = keyof typeof INVEST_SCORE_WEIGHTS;
+const SCORED_METRICS = Object.keys(INVEST_SCORE_WEIGHTS) as ScoredMetric[];
+
+/** Reads from here give a 1Y range (marketMath.rangePoints) its starting price, wherever that is. */
+const YEAR_RANGE_DAYS = RETURN_WINDOW_DAYS["1Y"] + returnAnchorToleranceDays(RETURN_WINDOW_DAYS["1Y"]);
+
+// 50 products x 380 days is about 1 MB and 60 ms per request.
 const SERIES_PRODUCTS_PER_REQUEST = 50;
 
 /**
- * product_id -> its daily prices of the last 366 days, oldest first.
+ * product_id -> its daily prices of a 1Y range, oldest first.
  *
  * Read per product (an embed), not as one long list: the API's row limit then
  * applies to each product's rows, and product_price_history holds at most one
@@ -285,12 +322,15 @@ async function fetchDailySeries(
       .in("id", productIds.slice(i, i + SERIES_PRODUCTS_PER_REQUEST))
       // The SQL leaves products that never had a price out of these figures.
       .not("usd_price", "is", null)
-      .gte("product_price_history.recorded_at", utcDateDaysAgo(SET_FALLBACK_LONG_WINDOW_DAYS));
+      .gte("product_price_history.recorded_at", utcDateDaysAgo(YEAR_RANGE_DAYS));
     if (error) throw error;
     for (const row of data ?? []) {
       seriesByProduct.set(
         row.id as number,
-        toDailyPoints(row.product_price_history as RecordedPrice[])
+        rangePoints(
+          toDailyPoints(row.product_price_history as RecordedPrice[]),
+          SET_FALLBACK_LONG_WINDOW_DAYS
+        ).points
       );
     }
   }
@@ -299,7 +339,7 @@ async function fetchDailySeries(
 
 /**
  * What get_set_analytics returns, computed here from the catalog and one year
- * of daily prices. Same windows, gates and weights as the SQL (0028).
+ * of daily prices. Same windows, gates and weights as the SQL (0054, 0055).
  */
 async function fetchSetAnalyticsFallback(
   products: Product[]
@@ -426,82 +466,50 @@ async function fetchSetAnalyticsFallback(
         trend90: getAverage(entry.trend90),
         trend365: getAverage(entry.trend365),
         pricePerDay: getAverage(entry.pricePerDay),
-        momentumScore:
-          avg90 !== null || avg30 !== null || avg365 !== null
-            ? (avg90 ?? 0) * 0.5 + (avg30 ?? 0) * 0.3 + (avg365 ?? 0) * 0.2
-            : null,
+        momentumScore: weightedAverage([
+          [avg90, 0.5],
+          [avg30, 0.3],
+          [avg365, 0.2],
+        ]),
       };
     }
   );
 
-  const metrics = {
-    avg30: { mean: 0, std: 0 },
-    avg90: { mean: 0, std: 0 },
-    avg365: { mean: 0, std: 0 },
-    consistency90: { mean: 0, std: 0 },
-    consistency365: { mean: 0, std: 0 },
-    trend90: { mean: 0, std: 0 },
-    trend365: { mean: 0, std: 0 },
-    volatility90: { mean: 0, std: 0 },
-    maxDrawdown365: { mean: 0, std: 0 },
-  };
-
-  (Object.keys(metrics) as Array<keyof typeof metrics>).forEach((key) => {
-    const values = setStats
-      .map((set) => set[key])
-      .filter((value): value is number => value !== null);
-
-    if (values.length === 0) return;
-
-    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-    const variance =
-      values.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
-      values.length;
-    metrics[key] = { mean, std: Math.sqrt(variance) };
-  });
+  const averages = new Map(
+    SCORED_METRICS.map((key) => {
+      const values = setStats
+        .map((set) => set[key])
+        .filter((value): value is number => value !== null);
+      const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+      const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+      return [key, { mean, std: Math.sqrt(variance) }] as const;
+    })
+  );
 
   const scored = setStats
     .map((set) => {
-      // Mirrors the guard 0023 puts on invest_score: with every return
-      // average withheld, computeZScore turns each of them into a 0 —
-      // "exactly market average" — and the set would be scored and ranked on
-      // the two ungated series metrics alone, landing in the stats page's top
-      // sets with no current price behind it.
+      // Mirrors the guard 0023 puts on invest_score: a set without a single
+      // return has no current price behind it, and must not be ranked on the
+      // ungated series metrics (volatility, drawdown, trend) alone.
       if (set.avg30 === null && set.avg90 === null && set.avg365 === null) {
         return { ...set, investScore: null };
       }
 
-      const investScore =
-        computeZScore(set.avg30, metrics.avg30.mean, metrics.avg30.std) * 0.2 +
-        computeZScore(set.avg90, metrics.avg90.mean, metrics.avg90.std) * 0.4 +
-        computeZScore(set.avg365, metrics.avg365.mean, metrics.avg365.std) * 0.2 +
-        computeZScore(
-          set.consistency90,
-          metrics.consistency90.mean,
-          metrics.consistency90.std
-        ) * 0.15 +
-        computeZScore(
-          set.consistency365,
-          metrics.consistency365.mean,
-          metrics.consistency365.std
-        ) * 0.1 +
-        computeZScore(set.trend90, metrics.trend90.mean, metrics.trend90.std) * 0.1 +
-        computeZScore(set.trend365, metrics.trend365.mean, metrics.trend365.std) * 0.05 -
-        computeZScore(
-          set.volatility90,
-          metrics.volatility90.mean,
-          metrics.volatility90.std
-        ) * 0.2 -
-        computeZScore(
-          set.maxDrawdown365,
-          metrics.maxDrawdown365.mean,
-          metrics.maxDrawdown365.std
-        ) * 0.15;
-
-      return {
-        ...set,
-        investScore,
-      };
+      let score = 0;
+      let used = 0;
+      let all = 0;
+      for (const key of SCORED_METRICS) {
+        const weight = INVEST_SCORE_WEIGHTS[key];
+        all += Math.abs(weight);
+        const value = set[key];
+        if (value === null) continue;
+        const { mean, std } = averages.get(key)!;
+        score += computeZScore(value, mean, std) * weight;
+        used += Math.abs(weight);
+      }
+      // A missing metric is left out and the others count for more. Taken as
+      // 0 it would mean "exactly average".
+      return { ...set, investScore: (score * all) / used };
     })
     // Unscored sets sort last and are left unranked, so "no rank" stays a
     // statement the output actually makes rather than position 64.
@@ -531,7 +539,10 @@ export type ProductListingsSnapshot = {
 
 export type ProductDetail = {
   product: Product;
+  /** A 1Y range, oldest first. */
   history: PriceHistoryEntry[];
+  /** The first price ever recorded; null when the history could not be read. */
+  firstPrice: PriceHistoryEntry | null;
   salesHistory: SalesHistoryEntry[];
   listings: ProductListingsSnapshot | null;
   siblings: Product[];
@@ -548,21 +559,32 @@ export type ProductDetail = {
  * day (or day and week), well under the API's row limit.
  */
 
-/** A year and two days, so a return over 365 days has a price to start from. */
-const PRODUCT_HISTORY_DAYS = 367;
+type ProductPriceRows = {
+  /** A 1Y range, oldest first. */
+  history: PriceHistoryEntry[];
+  /** The first price ever recorded, for growth since then. */
+  firstPrice: PriceHistoryEntry | null;
+};
 
 async function fetchProductPriceHistory(
   productId: number
-): Promise<PriceHistoryEntry[]> {
+): Promise<ProductPriceRows> {
   return sharedRead(`history:${productId}`, "server_product_history_failed", async () => {
-    const { data, error } = await createMarketDataSupabaseClient()
-      .from("product_price_history")
-      .select("product_id, usd_price, recorded_at")
-      .eq("product_id", productId)
-      .gte("recorded_at", utcDateDaysAgo(PRODUCT_HISTORY_DAYS))
-      .order("recorded_at", { ascending: true });
-    if (error) throw error;
-    return groupHistoryRowsByProduct(data || [])[productId] || [];
+    const prices = () =>
+      createMarketDataSupabaseClient()
+        .from("product_price_history")
+        .select("product_id, usd_price, recorded_at")
+        .eq("product_id", productId)
+        .order("recorded_at", { ascending: true });
+    const [year, first] = await Promise.all([
+      prices().gte("recorded_at", utcDateDaysAgo(YEAR_RANGE_DAYS)),
+      prices().limit(1),
+    ]);
+    if (year.error || first.error) throw year.error ?? first.error;
+    return {
+      history: groupHistoryRowsByProduct(year.data || [])[productId] || [],
+      firstPrice: groupHistoryRowsByProduct(first.data || [])[productId]?.[0] ?? null,
+    };
   });
 }
 
@@ -631,7 +653,7 @@ async function loadProductDetail(
   const summary = allProducts.find((p) => p.id === productId);
   if (!summary) return null;
 
-  const [history, { salesHistory, listings }] = await Promise.all([
+  const [{ history, firstPrice }, { salesHistory, listings }] = await Promise.all([
     getCachedProductPriceHistory(productId),
     getCachedProductMarketRows(productId),
   ]);
@@ -640,7 +662,7 @@ async function loadProductDetail(
   // freshness from the newest recorded_at directly rather than trusting the
   // summaries RPC to have been migrated — the same reason isListingsSnapshotFresh
   // guards the listings query below instead of relying on the volume RPC.
-  // History is fetched 367 days back, so a product last priced before that
+  // History is fetched about a year back, so a product last priced before that
   // window has an empty history and is correctly treated as unpriced.
   const newestRecordedAt = getLatestPriceRecordedAt(history);
   const priceRecordedAt = newestRecordedAt ?? summary.price_recorded_at;
@@ -685,7 +707,7 @@ async function loadProductDetail(
             (p.sets?.id ?? p.sets?.code) === setKey
         );
 
-  return { product, history, salesHistory, listings, siblings };
+  return { product, history, firstPrice, salesHistory, listings, siblings };
 }
 
 async function fetchLatestExchangeRate(): Promise<ExchangeRateSnapshot> {
@@ -714,12 +736,12 @@ async function fetchLatestExchangeRate(): Promise<ExchangeRateSnapshot> {
 }
 
 /**
- * The six returns of get_market_product_returns (migration 0028): the anchor
+ * The six returns of get_market_product_returns (migration 0054): the anchor
  * is the newest price recorded before UTC date `today - before`, and on or
- * after `today - notBefore` (null: however old). Older anchors give no return.
+ * after `today - notBefore`. Older anchors give no return.
  */
 const RETURN_ANCHORS = [
-  { key: "1D", alias: "anchor_1d", before: 0, notBefore: null },
+  { key: "1D", alias: "anchor_1d", before: 0, notBefore: 1 },
   { key: "7D", alias: "anchor_7d", before: 6, notBefore: 14 },
   { key: "1M", alias: "anchor_30d", before: 29, notBefore: 37 },
   { key: "3M", alias: "anchor_90d", before: 89, notBefore: 104 },
@@ -729,7 +751,7 @@ const RETURN_ANCHORS = [
   key: keyof ProductReturnMetrics;
   alias: string;
   before: number;
-  notBefore: number | null;
+  notBefore: number;
 }>;
 
 type AnchorAlias = "newest" | (typeof RETURN_ANCHORS)[number]["alias"];
@@ -760,11 +782,9 @@ async function fetchCatalogRows(
     for (const { alias, before, notBefore } of RETURN_ANCHORS) {
       query = query
         .lt(`${alias}.recorded_at`, utcDateDaysAgo(before))
+        .gte(`${alias}.recorded_at`, utcDateDaysAgo(notBefore))
         .order("recorded_at", { referencedTable: alias, ascending: false })
         .limit(1, { referencedTable: alias });
-      if (notBefore !== null) {
-        query = query.gte(`${alias}.recorded_at`, utcDateDaysAgo(notBefore));
-      }
     }
     const { data, error } = await query
       .order("last_updated", { ascending: false })
@@ -821,6 +841,9 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
           const past = anchors[alias][0]?.usd_price;
           returns[key] = past > 0 ? ((price - past) / past) * 100 : null;
         }
+        // No change of the day before there is a price from today: yesterday's
+        // price against itself would read as 0%.
+        if (recordedDayKey(guarded.priceRecordedAt) !== utcDateDaysAgo(0)) returns["1D"] = null;
         return returns;
       }),
     };
@@ -878,30 +901,37 @@ async function fetchVolumeMetrics(): Promise<
 }
 
 /**
- * product_id -> CAGR, max drawdown and volatility, from the same rows the
- * product page reads. No SQL function returns them. Reads a year of daily
- * prices, SERIES_PRODUCTS_PER_REQUEST products at a time, one request after
- * the other: seven requests per scrape, and only /market asks.
+ * product_id -> CAGR, max drawdown, volatility and the prices of the last 7
+ * days, from the same rows the product page reads. No SQL function returns
+ * them. Reads a year of daily prices, SERIES_PRODUCTS_PER_REQUEST products at a
+ * time, one request after the other: seven requests per scrape, and only
+ * /market asks.
  */
-async function fetchHistoryMetrics(): Promise<Record<number, HistoryMetrics>> {
+async function fetchHistoryMetrics(): Promise<Record<number, MarketHistoryMetrics>> {
   return sharedRead("history-metrics", "server_history_metrics_failed", async () => {
     const supabase = createMarketDataSupabaseClient();
-    const metrics: Record<number, HistoryMetrics> = {};
+    const metrics: Record<number, MarketHistoryMetrics> = {};
     for (let from = 0; ; from += SERIES_PRODUCTS_PER_REQUEST) {
       const { data, error } = await supabase
         .from("products")
-        .select("id, product_price_history ( usd_price, recorded_at )")
+        .select(
+          "id, year:product_price_history ( usd_price, recorded_at ), first:product_price_history ( usd_price, recorded_at )"
+        )
         .eq("active", true)
-        .gte("product_price_history.recorded_at", utcDateDaysAgo(PRODUCT_HISTORY_DAYS))
-        .order("recorded_at", { referencedTable: "product_price_history", ascending: true })
+        .gte("year.recorded_at", utcDateDaysAgo(YEAR_RANGE_DAYS))
+        .order("recorded_at", { referencedTable: "year", ascending: true })
+        .order("recorded_at", { referencedTable: "first", ascending: true })
+        .limit(1, { referencedTable: "first" })
         .order("id", { ascending: true })
         .range(from, from + SERIES_PRODUCTS_PER_REQUEST - 1);
       if (error) throw error;
       const page = data ?? [];
       for (const row of page) {
-        metrics[row.id as number] = getHistoryMetrics(
-          row.product_price_history as RecordedPrice[]
-        );
+        const year = row.year as RecordedPrice[];
+        metrics[row.id as number] = {
+          ...getHistoryMetrics(year, (row.first as RecordedPrice[])[0]),
+          last7Days: getRangePrices(year, RETURN_WINDOW_DAYS["7D"]),
+        };
       }
       if (page.length < SERIES_PRODUCTS_PER_REQUEST) return metrics;
     }
@@ -999,18 +1029,20 @@ export async function getCachedVolumeMetrics(): Promise<
   }
 }
 
+// A new key whenever the cached value's shape changes: entries written by the
+// previous code must never be read as the new shape.
 const getCachedHistoryMetricsRecord = unstable_cache(
   fetchHistoryMetrics,
-  ["market-history-metrics"],
+  ["market-history-metrics-2"],
   {
     revalidate: MARKET_CACHE_SECONDS,
     tags: [CACHE_TAGS.marketProducts],
   }
 );
 
-/** CAGR, max drawdown and volatility keyed by product_id; {} (uncached) when the read fails and nothing is cached. */
+/** CAGR, max drawdown, volatility and the last 7 days' prices keyed by product_id; {} (uncached) when the read fails and nothing is cached. */
 export async function getCachedHistoryMetrics(): Promise<
-  Record<number, HistoryMetrics>
+  Record<number, MarketHistoryMetrics>
 > {
   try {
     return await readForPage(getCachedHistoryMetricsRecord);
@@ -1048,25 +1080,23 @@ export async function getCachedSetAnalytics(): Promise<SetAnalyticsRow[]> {
   }
 }
 
-// New keys, not "product-detail": the cached value's shape changed, and
-// entries written by the previous code must never be read as rows.
 const getCachedProductPriceHistoryRows = unstable_cache(
   fetchProductPriceHistory,
-  ["product-detail-rows"],
+  ["product-detail-rows-2"],
   {
     revalidate: MARKET_CACHE_SECONDS,
     tags: [CACHE_TAGS.marketProducts],
   }
 );
 
-/** One product's last year of prices; [] (uncached) when the query fails and nothing is cached. */
+/** One product's last year of prices and its first one; empty (uncached) when the query fails and nothing is cached. */
 async function getCachedProductPriceHistory(
   productId: number
-): Promise<PriceHistoryEntry[]> {
+): Promise<ProductPriceRows> {
   try {
     return await readForPage(() => getCachedProductPriceHistoryRows(productId));
   } catch {
-    return [];
+    return { history: [], firstPrice: null };
   }
 }
 

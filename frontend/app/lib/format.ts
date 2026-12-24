@@ -237,3 +237,13 @@ const INTEGER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0
 export function formatInteger(value: number): string {
   return INTEGER_FORMAT.format(value);
 }
+
+/**
+ * 3.456 -> "+3.46%", -0.001 -> "0.00%". The sign comes from the rounded
+ * figure, so nothing prints as "-0.00%".
+ */
+export function formatSignedPercent(value: number): string {
+  const digits = Math.abs(value).toFixed(2);
+  if (Number(digits) === 0) return "0.00%";
+  return `${value > 0 ? "+" : "-"}${digits}%`;
+}

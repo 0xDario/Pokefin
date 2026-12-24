@@ -1,10 +1,11 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
   ChartTimeframe,
   PriceHistoryEntry,
+  ProductReturnMetrics,
   SalesHistoryEntry,
 } from "../../components/ProductPrices/types";
 
@@ -32,14 +33,40 @@ interface ProductDetailChartProps {
   history: PriceHistoryEntry[];
   releaseDate?: string;
   salesHistory?: SalesHistoryEntry[];
+  /** The figures in the tiles above, which the chart repeats (see PriceChart). */
+  returns?: ProductReturnMetrics | null;
+  maxDrawdown1Y: number | null;
+  priceWithheld: boolean;
 }
 
 export default function ProductDetailChart({
   history,
   releaseDate,
   salesHistory,
+  returns,
+  maxDrawdown1Y,
+  priceWithheld,
 }: ProductDetailChartProps) {
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("3M");
+  const radios = useRef<Partial<Record<ChartTimeframe, HTMLButtonElement | null>>>({});
+
+  // A radio group is one Tab stop; the arrow keys move the selection.
+  const handleKeyDown = (event: KeyboardEvent) => {
+    const last = TIMEFRAMES.length - 1;
+    const current = TIMEFRAMES.indexOf(timeframe);
+    const next = {
+      ArrowRight: current === last ? 0 : current + 1,
+      ArrowDown: current === last ? 0 : current + 1,
+      ArrowLeft: current === 0 ? last : current - 1,
+      ArrowUp: current === 0 ? last : current - 1,
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setTimeframe(TIMEFRAMES[next]);
+    radios.current[TIMEFRAMES[next]]?.focus();
+  };
   const hasHistory = history.length > 1;
 
   return (
@@ -49,6 +76,7 @@ export default function ProductDetailChart({
         <div
           role="radiogroup"
           aria-label="Chart timeframe"
+          onKeyDown={handleKeyDown}
           className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
         >
           {TIMEFRAMES.map((tf) => {
@@ -59,6 +87,10 @@ export default function ProductDetailChart({
                 type="button"
                 role="radio"
                 aria-checked={active}
+                tabIndex={active ? 0 : -1}
+                ref={(node) => {
+                  radios.current[tf] = node;
+                }}
                 onClick={() => setTimeframe(tf)}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold tabular-nums transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
                   active
@@ -80,6 +112,9 @@ export default function ProductDetailChart({
           height={CHART_HEIGHT}
           releaseDate={releaseDate}
           salesHistory={salesHistory}
+          returns={returns}
+          maxDrawdown1Y={maxDrawdown1Y}
+          priceWithheld={priceWithheld}
         />
       ) : (
         <div className="flex h-[320px] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-sm text-slate-500">

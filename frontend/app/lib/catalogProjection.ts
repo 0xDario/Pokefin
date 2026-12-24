@@ -1,10 +1,10 @@
 import type {
+  MarketHistoryMetrics,
   Product,
   ProductReturnMetrics,
   ProductVolumeMetrics,
   VolumeMetricsSummary,
 } from "../components/ProductPrices/types";
-import type { HistoryMetrics } from "./marketMath";
 import { hasCurrentPrice } from "./priceGuard";
 
 /**
@@ -89,13 +89,13 @@ export function toCatalogProducts(products: Product[]): Product[] {
 }
 
 /**
- * Adds CAGR, max drawdown and volatility, rounded as displayed. A product
- * missing from `metrics` is returned unchanged: the table then computes them
- * from the history its chart loads.
+ * Adds CAGR, max drawdown, volatility and the last 7 days' prices, rounded as
+ * displayed. A product missing from `metrics` is returned unchanged and shows
+ * no figures.
  */
 export function withHistoryMetrics(
   products: Product[],
-  metrics: Record<number, HistoryMetrics>
+  metrics: Record<number, MarketHistoryMetrics>
 ): Product[] {
   return products.map((product) => {
     const own = metrics[product.id];
@@ -106,6 +106,7 @@ export function withHistoryMetrics(
         cagr: round2(own.cagr),
         maxDrawdown: round2(own.maxDrawdown),
         volatility30d: round2(own.volatility30d),
+        last7Days: own.last7Days,
       },
     };
   });

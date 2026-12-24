@@ -76,7 +76,7 @@ it("answers 25 cards at 3M with three chunked queries", async () => {
   const results = await Promise.all(pending);
 
   expect(fromMock).toHaveBeenCalledTimes(3);
-  expect(inCalls.map((chunk) => chunk.length)).toEqual([10, 10, 5]);
+  expect(inCalls.map((chunk) => chunk.length)).toEqual([9, 9, 7]);
   results.forEach((history, index) => {
     expect(history).toHaveLength(3);
     expect(history.every((entry) => Math.floor(entry.usd_price / 100) === ids[index])).toBe(true);
@@ -183,8 +183,8 @@ it("fails only the products in the failed chunk, and a retry queries again", asy
   await jest.advanceTimersByTimeAsync(100);
   const statuses = (await pending).map((result) => result.status);
   expect(statuses).toEqual([
-    ...Array(10).fill("rejected"),
-    ...Array(2).fill("fulfilled"),
+    ...Array(9).fill("rejected"),
+    ...Array(3).fill("fulfilled"),
   ]);
   expect(fromMock).toHaveBeenCalledTimes(2);
 

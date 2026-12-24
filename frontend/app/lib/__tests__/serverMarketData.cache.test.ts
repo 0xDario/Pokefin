@@ -190,8 +190,8 @@ describe("how long entries live", () => {
       expect(SCRAPE_REVALIDATED_TAGS).toEqual(expect.arrayContaining(options.tags!));
     }
     const keys = caches.flatMap(({ keyParts }) => keyParts);
-    expect(keys).toContain("product-detail-rows");
-    expect(keys).not.toContain("product-detail");
+    // Entries under the earlier names have another shape and must not be read.
+    expect(keys).toEqual(expect.arrayContaining(["product-detail-rows-2", "market-history-metrics-2"]));
   });
 });
 
@@ -236,7 +236,7 @@ describe("product detail", () => {
 
     nextCache.__reads.length = 0;
     fromMock.mockImplementation(onlyTable("product_price_history", { data: [HISTORY_ROW], error: null }));
-    expect((await getCachedProductDetail(1))?.history).toEqual(HISTORY);
+    expect(await getCachedProductDetail(1)).toMatchObject({ history: HISTORY, firstPrice: HISTORY[0] });
     expect(nextCache.__reads).not.toContain(RETRY);
   });
 
@@ -319,10 +319,10 @@ describe("failed reads", () => {
     expect(await getCachedHistoryMetrics()).toEqual({});
     expect(nextCache.__reads).toContain(RETRY);
     fromMock.mockImplementation(
-      onlyTable("products", { data: [{ id: 7, product_price_history: HISTORY }], error: null })
+      onlyTable("products", { data: [{ id: 7, year: HISTORY, first: HISTORY }], error: null })
     );
     expect(await getCachedHistoryMetrics()).toEqual({
-      7: { cagr: null, maxDrawdown: null, volatility30d: null },
+      7: { cagr: null, maxDrawdown: null, volatility30d: null, last7Days: expect.any(Array) },
     });
   });
 

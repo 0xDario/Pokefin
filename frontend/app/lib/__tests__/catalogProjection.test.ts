@@ -94,11 +94,11 @@ it("keeps the two volume fields of every row", () => {
 it("adds the history figures as displayed, and leaves a product without them alone", () => {
   const other = { ...FULL, id: 2 };
   const [first, second] = withHistoryMetrics([FULL, other], {
-    1: { cagr: -21.4811, maxDrawdown: 4.8649, volatility30d: null },
+    1: { cagr: -21.4811, maxDrawdown: 4.8649, volatility30d: null, last7Days: [9.99, 10] },
   });
   expect(first).toEqual({
     ...FULL,
-    historyMetrics: { cagr: -21.48, maxDrawdown: 4.86, volatility30d: null },
+    historyMetrics: { cagr: -21.48, maxDrawdown: 4.86, volatility30d: null, last7Days: [9.99, 10] },
   });
   expect(second).toBe(other);
 });

@@ -16,6 +16,9 @@ INSERT INTO public.product_price_history (product_id, usd_price, recorded_at) VA
 -- A pack that moves by a few cents a day, below and back to today's price.
 UPDATE public.product_price_history SET usd_price = 10 - 0.05 * (((now() AT TIME ZONE 'utc')::date - recorded_at::date) % 4)
   WHERE product_id = 4;
+-- Its first price is more than a year old, so it has a yearly rate.
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  VALUES (4, 8, (now() AT TIME ZONE 'utc')::date - 400 + interval '4 hours');
 UPDATE public.products SET last_updated = '2026-09-25 04:12:00.123456';
 `;
 
@@ -179,7 +182,7 @@ test("every volatility figure says whether it is annualised or daily", async () 
   await visible(page.getByRole("columnheader", { name: "Volatility 90D (daily)" }).first());
   await page.goto("/market");
   await page.getByRole("button", { name: /Show all columns/i }).click();
-  await visible(page.getByRole("button", { name: /^Vol 30D \(ann\.\)/ }));
+  await visible(page.getByRole("button", { name: /^Volatility 30D \(ann\.\)/ }));
 });
 
 test("the market table shows and sorts CAGR, drawdown and volatility before any chart is opened", async () => {
@@ -187,17 +190,17 @@ test("the market table shows and sorts CAGR, drawdown and volatility before any 
   await page.goto("/product/4");
   const metrics = page.getByRole("heading", { name: "Return Metrics" }).locator("..");
   const tile = async (label) => {
-    const text = await metrics.getByText(label, { exact: true }).locator("..").innerText();
+    const text = await metrics.getByText(label).locator("..").innerText();
     return text.match(/[+-]?[\d,.]+%/)[0];
   };
-  const onProductPage = [await tile("CAGR"), await tile("Max Drawdown"), await tile("Volatility 30D (annualised)")];
+  const onProductPage = [await tile(/^CAGR$/), await tile(/^Max Drawdown since/), await tile(/^Volatility 30D/)];
   assert.ok(parseFloat(onProductPage[2]) > 0, onProductPage[2]);
 
   await page.goto("/market", { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Show all columns" }).click();
   await visible(page.getByRole("columnheader", { name: "CAGR" }));
   const headers = await page.getByRole("columnheader").allInnerTexts();
-  const columns = [/^cagr/i, /^max dd/i, /^vol 30d \(ann/i].map((name) => headers.findIndex((h) => name.test(h.trim())));
+  const columns = [/^cagr/i, /^max dd/i, /^volatility 30d/i].map((name) => headers.findIndex((h) => name.test(h.trim())));
   const rows = page.locator("tbody tr");
   const figures = async (row) => {
     const cells = await row.getByRole("cell").allInnerTexts();
@@ -206,7 +209,7 @@ test("the market table shows and sorts CAGR, drawdown and volatility before any 
   const pack = rows.filter({ hasText: "Booster Pack" });
   assert.deepEqual(await figures(pack), onProductPage);
 
-  const sort = page.getByRole("button", { name: /^Vol 30D \(ann\.\)/ });
+  const sort = page.getByRole("button", { name: /^Volatility 30D \(ann\.\)/ });
   await sort.click();
   await sort.click();
   // Largest first: the only product whose price moved.

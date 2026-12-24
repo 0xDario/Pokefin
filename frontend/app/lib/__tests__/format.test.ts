@@ -7,6 +7,7 @@ import {
   formatMonthDay,
   formatRecordedDate,
   formatRecordedTime,
+  formatSignedPercent,
   formatTimestamp,
   parseRecordedAt,
   recordedAtDateKey,
@@ -205,5 +206,18 @@ describe("formatInteger", () => {
   it("groups thousands", () => {
     expect(formatInteger(1234)).toBe("1,234");
     expect(formatInteger(999)).toBe("999");
+  });
+});
+
+describe("formatSignedPercent", () => {
+  it.each([
+    [3.456, "+3.46%"],
+    [-3.456, "-3.46%"],
+    [0, "0.00%"],
+    [-0.0021, "0.00%"],
+    [0.004, "0.00%"],
+    [-0.005, "-0.01%"],
+  ])("%d reads %s", (value, text) => {
+    expect(formatSignedPercent(value)).toBe(text);
   });
 });

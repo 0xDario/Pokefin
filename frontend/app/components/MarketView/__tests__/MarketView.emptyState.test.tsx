@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
 jest.mock("next/dynamic", () => () => () => null);
 jest.mock("../../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn().mockResolvedValue([]),

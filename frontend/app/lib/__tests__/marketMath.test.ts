@@ -10,14 +10,18 @@ import {
   cagrPercent,
   dateKeyUtcMs,
   daysSinceUtcMs,
-  getCagrPercent,
+  getHistoryMetrics,
   getMaxDrawdownPercent,
+  getRangePrices,
   getReturnPercent,
+  getTrackedGrowth,
   getVolatilityPercent,
   maxDrawdownPercent,
   percentChange,
   perDay,
+  rangePoints,
   releaseDateUtcMs,
+  returnAnchorToleranceDays,
   toDailyPoints,
   volatilityPercent,
   type HistoryRow,
@@ -68,9 +72,11 @@ describe("getReturnPercent", () => {
     expect(getReturnPercent(history, 7, new Date("2026-02-10T12:00:00Z"))).toBeNull();
   });
 
-  // Same limits as migration 0028: 7 days for 7D and 1M, 14 for the rest.
+  // Same limits as migration 0054: exactly the day before for 1D, 7 days for
+  // 7D and 1M, 14 for the rest.
   it.each([
-    [1, "2026-06-01", 50],
+    [1, "2026-09-29", 50],
+    [1, "2026-09-28", null],
     [7, "2026-09-16", 50],
     [7, "2026-09-15", null],
     [30, "2026-08-24", 50],
@@ -87,6 +93,62 @@ describe("getReturnPercent", () => {
     const result = getReturnPercent(history, days, new Date("2026-09-30T12:00:00Z"));
     if (expected === null) expect(result).toBeNull();
     else expect(result).toBeCloseTo(expected, 6);
+  });
+});
+
+describe("a 1D return", () => {
+  const history = makeHistory([
+    { recordedAt: "2026-09-28T04:00:00", usdPrice: 100 },
+    { recordedAt: "2026-09-29T04:00:00", usdPrice: 110 },
+  ]);
+
+  it("compares today with yesterday", () => {
+    expect(getReturnPercent(history, 1, new Date("2026-09-29T12:00:00Z"))).toBeCloseTo(10, 6);
+  });
+
+  it("is blank until today has a price, not a flat 0%", () => {
+    expect(getReturnPercent(history, 1, new Date("2026-09-30T00:30:00Z"))).toBeNull();
+  });
+});
+
+describe("rangePoints", () => {
+  const days = (...keys: string[]) => keys.map((dateKey, index) => ({ dateKey, price: index + 1 }));
+  const now = new Date("2026-09-30T12:00:00Z");
+  const keysOf = (keys: string[], range: number) => {
+    const { points, fromStart } = rangePoints(days(...keys), range, now);
+    return { keys: points.map((point) => point.dateKey), fromStart };
+  };
+
+  it("starts with the price in force on the first day", () => {
+    expect(keysOf(["2026-09-22", "2026-09-23", "2026-09-24", "2026-09-30"], 7)).toEqual({
+      keys: ["2026-09-23", "2026-09-24", "2026-09-30"],
+      fromStart: true,
+    });
+    // Nothing recorded on the 23rd: the price of the 21st still counted then.
+    expect(keysOf(["2026-09-20", "2026-09-21", "2026-09-24"], 7)).toEqual({
+      keys: ["2026-09-21", "2026-09-24"],
+      fromStart: true,
+    });
+  });
+
+  it("starts with the first price inside when the one before is too old, or there is none", () => {
+    expect(keysOf(["2026-09-15", "2026-09-26"], 7)).toEqual({ keys: ["2026-09-26"], fromStart: false });
+    expect(keysOf(["2026-09-26", "2026-09-27"], 7)).toEqual({
+      keys: ["2026-09-26", "2026-09-27"],
+      fromStart: false,
+    });
+    expect(keysOf([], 7)).toEqual({ keys: [], fromStart: false });
+  });
+
+  it("gives a sparkline the same first and last price as the return", () => {
+    const history = makeHistory([
+      { recordedAt: "2026-09-21T04:00:00", usdPrice: 90 },
+      { recordedAt: "2026-09-23T04:00:00", usdPrice: 120 },
+      { recordedAt: "2026-09-24T04:00:00", usdPrice: 100 },
+      { recordedAt: "2026-09-30T04:00:00", usdPrice: 110 },
+    ]);
+    expect(getRangePrices(history, 7, now)).toEqual([120, 100, 110]);
+    expect(getReturnPercent(history, 7, now)).toBeLessThan(0);
   });
 });
 
@@ -151,7 +213,7 @@ describe("offset-less recorded_at is UTC (F122)", () => {
     ).toBeNull();
   });
 
-  it("CAGR is the same for Z and offset-less spellings", () => {
+  it("growth is the same for Z and offset-less spellings", () => {
     const a = makeHistory([
       { recordedAt: "2025-02-10T04:00:00Z", usdPrice: 100 },
       { recordedAt: "2026-02-10T04:00:00Z", usdPrice: 121 },
@@ -160,24 +222,57 @@ describe("offset-less recorded_at is UTC (F122)", () => {
       { recordedAt: "2025-02-10 04:00:00", usdPrice: 100 },
       { recordedAt: "2026-02-10T04:00:00", usdPrice: 121 },
     ]);
-    expect(getCagrPercent(b)).toBeCloseTo(getCagrPercent(a)!, 10);
+    expect(getTrackedGrowth(b[0], b)).toEqual(getTrackedGrowth(a[0], a));
   });
 });
 
 describe("CAGR", () => {
-  it("is 21% for +21% over exactly 365 days", () => {
-    const history = makeHistory([
-      { recordedAt: "2025-02-10T00:00:00", usdPrice: 100 },
-      { recordedAt: "2026-02-10T00:00:00", usdPrice: 121 },
-    ]);
-    expect(getCagrPercent(history)).toBeCloseTo(21, 10);
+  const DAY = 86_400_000;
+
+  it("is the yearly rate over a year or more", () => {
+    expect(cagrPercent(100, 121, 0, 365 * DAY)).toBeCloseTo(21, 10);
+    expect(cagrPercent(100, 121, 0, 730 * DAY)).toBeCloseTo(10, 10);
   });
 
-  it("is null for a non-positive price or a non-positive span", () => {
-    expect(cagrPercent(0, 10, 0, 1000)).toBeNull();
-    expect(cagrPercent(10, 0, 0, 1000)).toBeNull();
+  it("is never extrapolated from less than a year", () => {
+    // 4 days at +4% a day used to print +165311103.62%.
+    expect(cagrPercent(100, 117, 0, 4 * DAY)).toBeNull();
+    expect(cagrPercent(100, 121, 0, 364 * DAY)).toBeNull();
+  });
+
+  it("is null for a non-positive price or span", () => {
+    expect(cagrPercent(0, 10, 0, 400 * DAY)).toBeNull();
+    expect(cagrPercent(10, 0, 0, 400 * DAY)).toBeNull();
     expect(cagrPercent(10, 20, 1000, 1000)).toBeNull();
-    expect(cagrPercent(10, 20, null, 1000)).toBeNull();
+    expect(cagrPercent(10, 20, null, 400 * DAY)).toBeNull();
+  });
+});
+
+describe("growth since the first recorded price", () => {
+  const last = makeHistory([{ recordedAt: "2026-02-10T00:10:00", usdPrice: 121 }]);
+
+  it("gives a yearly rate from the 365th day, whatever the hour of the scrape", () => {
+    const [first] = makeHistory([{ recordedAt: "2025-02-10T23:50:00", usdPrice: 100 }]);
+    expect(getTrackedGrowth(first, last)).toEqual({
+      since: "2025-02-10",
+      changePercent: expect.closeTo(21, 10),
+      cagr: expect.closeTo(21, 10),
+    });
+  });
+
+  it("gives only the plain change and its start before that", () => {
+    const [first] = makeHistory([{ recordedAt: "2025-12-24T04:00:00", usdPrice: 100 }]);
+    expect(getTrackedGrowth(first, last)).toEqual({
+      since: "2025-12-24",
+      changePercent: expect.closeTo(21, 10),
+      cagr: null,
+    });
+  });
+
+  it("needs two different days", () => {
+    expect(getTrackedGrowth(last[0], last)).toBeNull();
+    expect(getTrackedGrowth(null, last)).toBeNull();
+    expect(getTrackedGrowth(last[0], [])).toBeNull();
   });
 });
 
@@ -231,13 +326,19 @@ describe("max drawdown", () => {
     expect(maxDrawdownPercent([0, 0, 10, 5])).toBeCloseTo(50, 10);
   });
 
-  it("works on daily points from history", () => {
+  it("covers the same days as the return, so a longer range never has a smaller one", () => {
+    const now = new Date("2026-03-31T12:00:00Z");
     const history = makeHistory([
-      { recordedAt: "2026-03-01T00:00:00", usdPrice: 100 },
-      { recordedAt: "2026-03-02T00:00:00", usdPrice: 80 },
-      { recordedAt: "2026-03-03T00:00:00", usdPrice: 120 },
+      { recordedAt: "2025-03-01T00:00:00", usdPrice: 1000 }, // too old for any range
+      { recordedAt: "2026-03-22T00:00:00", usdPrice: 200 },
+      { recordedAt: "2026-03-23T00:00:00", usdPrice: 100 },
+      // The 24th is missing: a 7D range starts from the 23rd's price.
+      { recordedAt: "2026-03-25T00:00:00", usdPrice: 80 },
+      { recordedAt: "2026-03-31T00:00:00", usdPrice: 120 },
     ]);
-    expect(getMaxDrawdownPercent(history)).toBeCloseTo(20, 10);
+    expect(getMaxDrawdownPercent(history, 7, now)).toBeCloseTo(20, 10);
+    expect(getMaxDrawdownPercent(history, 30, now)).toBeCloseTo(60, 10);
+    expect(getHistoryMetrics(history, history[0], now).maxDrawdown).toBeCloseTo(60, 10);
   });
 });
 
@@ -298,7 +399,7 @@ describe("exported windows and factors", () => {
     expect(ANNUALISATION_FACTOR).toBe(Math.sqrt(365));
     expect(PRODUCT_VOLATILITY_LOOKBACK_POINTS).toBe(30);
     expect(SET_FALLBACK_SHORT_WINDOW_DAYS).toBe(90);
-    expect(SET_FALLBACK_LONG_WINDOW_DAYS).toBe(366);
+    expect(SET_FALLBACK_LONG_WINDOW_DAYS).toBe(365);
     expect(RETURN_WINDOW_DAYS).toEqual({ "1D": 1, "7D": 7, "1M": 30, "3M": 90, "6M": 180, "1Y": 365 });
   });
 
@@ -313,16 +414,16 @@ describe("exported windows and factors", () => {
   it("the set fallback windows equal the SQL windows they stand in for", () => {
     // From frontend/app/lib/__tests__ up four levels is the repo root.
     const sql = readFileSync(
-      join(__dirname, "../../../../migrations/0028_bounded_market_metrics.sql"),
+      join(__dirname, "../../../../migrations/0054_market_return_windows.sql"),
       "utf8"
+    ).replace(/\s+/g, " ");
+    expect(sql).toContain(`h.recorded_at >= current_date - ${SET_FALLBACK_SHORT_WINDOW_DAYS} WINDOW w AS`);
+    // The 1-year range starts at the anchor of the 1-year return, else inside it.
+    const lastDay = SET_FALLBACK_LONG_WINDOW_DAYS - 1;
+    const oldest = SET_FALLBACK_LONG_WINDOW_DAYS + returnAnchorToleranceDays(SET_FALLBACK_LONG_WINDOW_DAYS);
+    expect(sql).toContain(
+      `a.recorded_at < current_date - ${lastDay} AND a.recorded_at >= current_date - ${oldest} ` +
+        `ORDER BY a.recorded_at DESC LIMIT 1 ), current_date - ${lastDay}) WINDOW w AS`
     );
-    // The two subqueries of get_market_product_metrics, by their aliases.
-    const windowOf = (alias: string): number => {
-      const match = new RegExp(`current_date - (\\d+)\\s+WINDOW w AS [^\\n]+\\n\\s*\\) ${alias}\\b`).exec(sql);
-      expect(match).not.toBeNull();
-      return Number(match![1]);
-    };
-    expect(windowOf("days_90")).toBe(SET_FALLBACK_SHORT_WINDOW_DAYS);
-    expect(windowOf("days_366")).toBe(SET_FALLBACK_LONG_WINDOW_DAYS);
   });
 });

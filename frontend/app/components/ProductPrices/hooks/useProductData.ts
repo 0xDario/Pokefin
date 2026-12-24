@@ -144,6 +144,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
           return history;
         } catch (error) {
           logCaughtError("product_history_load_failed", error);
+          historyLoadingStore.fail(productId);
           return EMPTY_HISTORY;
         } finally {
           inFlightRef.current.delete(inFlightKey);

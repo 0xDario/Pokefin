@@ -17,7 +17,7 @@ function makeSale(
   };
 }
 
-// Monday, July 6 2026, constructed as a LOCAL date.
+// Monday, July 6 2026. Local noon is the same UTC day in every zone CI uses.
 const REFERENCE_DATE = new Date(2026, 6, 6, 12, 0, 0);
 
 describe("buildVolumeSeries (daily timeframes)", () => {
@@ -43,14 +43,14 @@ describe("buildVolumeSeries (daily timeframes)", () => {
   it("uses only day rows and excludes rows outside the window", () => {
     const sales = [
       makeSale("2026-06-29", 50, "week"), // weekly row ignored in daily mode
-      makeSale("2026-06-29", 9), // one day before the 7D window starts
+      makeSale("2026-06-28", 9), // one day before the 7D range starts
       makeSale("2026-07-01", null), // null quantity treated as 0
       makeSale("2026-07-03", 4),
     ];
 
     const series = buildVolumeSeries(sales, "7D", REFERENCE_DATE);
 
-    // Trimmed to the covered span 07-01..07-03 (the 06-29 row predates the
+    // Trimmed to the covered span 07-01..07-03 (the 06-28 row predates the
     // 7D window, and the weekly row is ignored in daily mode).
     expect(series).toHaveLength(3);
     expect(series.every((p) => !p.isWeekly)).toBe(true);
@@ -147,9 +147,9 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
 
     const series = buildVolumeSeries(sales, "6M", REFERENCE_DATE);
 
-    // 180-day range starts 2026-01-08 (Thu); the week bucket for Monday
+    // The 180-day range starts 2026-01-07 (Wed), 180 days back; the week bucket for Monday
     // 2026-01-05 is clamped to the window start so the chart merge keeps it.
-    expect(series[0].date).toBe("2026-01-08");
+    expect(series[0].date).toBe("2026-01-07");
     expect(series[series.length - 1].date).toBe("2026-07-06");
     expect(series).toHaveLength(27);
     expect(series.every((p) => p.isWeekly)).toBe(true);
@@ -214,4 +214,10 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
     expect(series[series.length - 1].date).toBe("2026-06-29");
     expect(series.find((p) => p.date === "2026-07-06")).toBeUndefined();
   });
+});
+
+it("follows the UTC day, like the prices it is drawn with", () => {
+  // 9 pm in Toronto on July 5 is July 6 in UTC.
+  const series = buildVolumeSeries([makeSale("2026-07-06", 3)], "7D", new Date("2026-07-06T01:00:00Z"));
+  expect(series).toEqual([{ date: "2026-07-06", volume: 3, isWeekly: false }]);
 });

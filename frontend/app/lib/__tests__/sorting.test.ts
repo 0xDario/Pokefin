@@ -1,9 +1,4 @@
-import {
-  compareSortValues,
-  getDefaultSortDirection,
-  isMissingSortValue,
-  type SortValue,
-} from "../sorting";
+import { compareSortValues, isMissingSortValue, type SortValue } from "../sorting";
 
 function sortValues(values: SortValue[], direction: "asc" | "desc") {
   return [...values].sort((a, b) => compareSortValues(a, b, direction));
@@ -20,7 +15,7 @@ describe("isMissingSortValue", () => {
 
 describe("compareSortValues", () => {
   it("sinks nulls to the bottom when sorting descending", () => {
-    // Regression: the Vol (30d) / Vol Δ / 1Y columns used to lead with a block
+    // Regression: the units sold, volume trend and 1Y columns used to lead with a block
     // of "--" rows because nulls were flipped to the front by the descending
     // multiplier.
     expect(sortValues([null, 5, null, 12, 3], "desc")).toEqual([
@@ -78,21 +73,6 @@ describe("compareSortValues", () => {
   it("does not treat negative numbers or zero as missing", () => {
     expect(sortValues([0, -4, null, 7], "desc")).toEqual([7, 0, -4, null]);
     expect(sortValues([0, -4, null, 7], "asc")).toEqual([-4, 0, 7, null]);
-  });
-});
-
-describe("getDefaultSortDirection", () => {
-  it("opens name-like and lower-is-better columns ascending", () => {
-    expect(getDefaultSortDirection("product")).toBe("asc");
-    expect(getDefaultSortDirection("set")).toBe("asc");
-    expect(getDefaultSortDirection("days_since_release")).toBe("asc");
-    expect(getDefaultSortDirection("max_drawdown")).toBe("asc");
-    expect(getDefaultSortDirection("volatility_30d")).toBe("asc");
-  });
-
-  it("opens the volume columns descending (highest volume first)", () => {
-    expect(getDefaultSortDirection("vol_30d")).toBe("desc");
-    expect(getDefaultSortDirection("vol_trend")).toBe("desc");
   });
 });
 

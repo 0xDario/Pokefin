@@ -6,6 +6,8 @@ import {
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
 import { parseRecordedAt } from "./format";
+import { DAY_MS, dateKeyUtcMs, returnAnchorToleranceDays } from "./marketMath";
+import { utcMidnightMs } from "./marketPulse";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 
 export type MarketSummaryRow = {
@@ -79,14 +81,20 @@ export function getDaysForTimeframe(timeframe: ChartTimeframe): number {
   return TIMEFRAME_TO_DAYS[timeframe];
 }
 
+/**
+ * First UTC day to read for a chart of this range: far enough back for the
+ * price its return starts from (marketMath.rangePoints), and a day more in case
+ * midnight UTC passes while the page is open.
+ */
 export function getHistoryStartDate(timeframe: ChartTimeframe): string {
-  const now = new Date();
-  const startDate = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - getDaysForTimeframe(timeframe) - 2
-  );
-  return startDate.toISOString().split("T")[0];
+  const days = getDaysForTimeframe(timeframe);
+  return toDateKey(utcMidnightMs() - (days + returnAnchorToleranceDays(days) + 1) * DAY_MS);
+}
+
+/** The most price rows one product has between getHistoryStartDate and today. */
+export function getHistoryRowLimit(timeframe: ChartTimeframe): number {
+  const days = getDaysForTimeframe(timeframe);
+  return days + returnAnchorToleranceDays(days) + 2;
 }
 
 export type VolumeSeriesPoint = {
@@ -102,27 +110,17 @@ export type VolumeSeriesPoint = {
 // weekly rows cover them — 3M and up must take the weekly merge path.
 const DAILY_VOLUME_MAX_DAYS = 35;
 
-function toLocalDateKey(d: Date): string {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+function toDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
 }
 
-// Date-only strings must be parsed via split, never new Date("YYYY-MM-DD"),
-// which is UTC midnight and shifts a day in negative-offset timezones.
-function parseLocalDateKey(dateKey: string): Date {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
-
-function getMondayOfWeek(d: Date): Date {
-  const offset = (d.getDay() + 6) % 7; // 0 for Monday, 6 for Sunday
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - offset);
+function mondayOfWeek(ms: number): number {
+  return ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS; // Sunday is 0
 }
 
 /**
- * Build a sales-volume series aligned to the chart's local-date calendar.
+ * Build a sales-volume series on the chart's calendar: UTC days, from `days`
+ * days ago up to today.
  * Short timeframes (<= DAILY_VOLUME_MAX_DAYS) get one point per day from
  * granularity='day' rows; longer timeframes get Monday-week-start buckets
  * that prefer summed day rows and fall back to the TCGPlayer 'week' row
@@ -142,20 +140,12 @@ export function buildVolumeSeries(
   referenceDate: Date = new Date()
 ): VolumeSeriesPoint[] {
   const days = getDaysForTimeframe(timeframe);
-  const today = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate()
-  );
-  const startDate = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate() - days + 1
-  );
+  const todayMs = utcMidnightMs(referenceDate);
+  const startMs = todayMs - days * DAY_MS;
 
   if (days <= DAILY_VOLUME_MAX_DAYS) {
-    const startKey = toLocalDateKey(startDate);
-    const endKey = toLocalDateKey(today);
+    const startKey = toDateKey(startMs);
+    const endKey = toDateKey(todayMs);
 
     const volumeByDay = new Map<string, number>();
     for (const entry of sales) {
@@ -172,48 +162,32 @@ export function buildVolumeSeries(
     // there would claim "nothing sold" where nothing was ever recorded.
     // Gaps *inside* the span stay zero-filled: TCGPlayer writes explicit
     // zero buckets, so a missing day inside the span is a genuine no-sale.
-    let firstCoveredKey: string | null = null;
-    let lastCoveredKey: string | null = null;
-    for (const key of volumeByDay.keys()) {
-      if (lastCoveredKey === null || key > lastCoveredKey) lastCoveredKey = key;
-      if (firstCoveredKey === null || key < firstCoveredKey) firstCoveredKey = key;
-    }
-    if (lastCoveredKey === null || firstCoveredKey === null) return [];
+    const coveredKeys = [...volumeByDay.keys()].sort();
+    if (coveredKeys.length === 0) return [];
 
     const result: VolumeSeriesPoint[] = [];
-    const cursor = parseLocalDateKey(firstCoveredKey);
-    while (cursor <= today) {
-      const key = toLocalDateKey(cursor);
-      if (key > lastCoveredKey) break;
-      result.push({
-        date: key,
-        volume: volumeByDay.get(key) ?? 0,
-        isWeekly: false,
-      });
-      cursor.setDate(cursor.getDate() + 1);
+    const lastMs = dateKeyUtcMs(coveredKeys[coveredKeys.length - 1])!;
+    for (let ms = dateKeyUtcMs(coveredKeys[0])!; ms <= lastMs; ms += DAY_MS) {
+      const key = toDateKey(ms);
+      result.push({ date: key, volume: volumeByDay.get(key) ?? 0, isWeekly: false });
     }
     return result;
   }
 
-  const firstMonday = getMondayOfWeek(startDate);
-  const lastMonday = getMondayOfWeek(today);
-  const firstMondayKey = toLocalDateKey(firstMonday);
-  const lastMondayKey = toLocalDateKey(lastMonday);
+  const firstMonday = mondayOfWeek(startMs);
+  const lastMonday = mondayOfWeek(todayMs);
 
-  const daySumByWeek = new Map<string, number>();
-  const weekRowByWeek = new Map<string, number>();
+  const daySumByWeek = new Map<number, number>();
+  const weekRowByWeek = new Map<number, number>();
   for (const entry of sales) {
-    const weekKey = toLocalDateKey(
-      getMondayOfWeek(parseLocalDateKey(entry.bucket_date))
-    );
-    if (weekKey < firstMondayKey || weekKey > lastMondayKey) continue;
+    const bucketMs = dateKeyUtcMs(entry.bucket_date);
+    if (bucketMs === null) continue;
+    const week = mondayOfWeek(bucketMs);
+    if (week < firstMonday || week > lastMonday) continue;
     if (entry.granularity === "day") {
-      daySumByWeek.set(
-        weekKey,
-        (daySumByWeek.get(weekKey) ?? 0) + (entry.quantity_sold ?? 0)
-      );
-    } else if (!weekRowByWeek.has(weekKey)) {
-      weekRowByWeek.set(weekKey, entry.quantity_sold ?? 0);
+      daySumByWeek.set(week, (daySumByWeek.get(week) ?? 0) + (entry.quantity_sold ?? 0));
+    } else if (!weekRowByWeek.has(week)) {
+      weekRowByWeek.set(week, entry.quantity_sold ?? 0);
     }
   }
 
@@ -221,25 +195,14 @@ export function buildVolumeSeries(
   // weeks before this product's first collected bucket never had data, and a
   // run of 0 bars at the left edge reads as a demand collapse that never
   // happened. Products whose history starts mid-window are the common case.
-  let firstCoveredWeekKey: string | null = null;
-  let lastCoveredWeekKey: string | null = null;
-  for (const key of [...daySumByWeek.keys(), ...weekRowByWeek.keys()]) {
-    if (lastCoveredWeekKey === null || key > lastCoveredWeekKey) {
-      lastCoveredWeekKey = key;
-    }
-    if (firstCoveredWeekKey === null || key < firstCoveredWeekKey) {
-      firstCoveredWeekKey = key;
-    }
-  }
-  if (lastCoveredWeekKey === null || firstCoveredWeekKey === null) return [];
+  const coveredWeeks = [...daySumByWeek.keys(), ...weekRowByWeek.keys()];
+  if (coveredWeeks.length === 0) return [];
+  const lastCoveredWeek = Math.max(...coveredWeeks);
 
   const result: VolumeSeriesPoint[] = [];
-  const cursor = parseLocalDateKey(firstCoveredWeekKey);
-  while (cursor <= lastMonday) {
-    const key = toLocalDateKey(cursor);
-    if (key > lastCoveredWeekKey) break;
-    const daySum = daySumByWeek.get(key);
-    const weekRow = weekRowByWeek.get(key);
+  for (let week = Math.min(...coveredWeeks); week <= lastCoveredWeek; week += 7 * DAY_MS) {
+    const daySum = daySumByWeek.get(week);
+    const weekRow = weekRowByWeek.get(week);
     // Day rows only cover ~30 trailing days, so the week at the edge of daily
     // coverage has a partial day sum alongside a complete week row — take the
     // larger of the two rather than letting a partial sum shadow the full week.
@@ -250,11 +213,10 @@ export function buildVolumeSeries(
     result.push({
       // The first Monday can precede the chart window; clamp it to the window
       // start so the calendar merge in PriceChart doesn't drop the bucket.
-      date: cursor < startDate ? toLocalDateKey(startDate) : key,
+      date: toDateKey(Math.max(week, startMs)),
       volume,
       isWeekly: true,
     });
-    cursor.setDate(cursor.getDate() + 7);
   }
   return result;
 }

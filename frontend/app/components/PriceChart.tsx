@@ -1,18 +1,20 @@
 "use client";
 
 import React, { useMemo, memo } from "react";
-import { resolvePrice } from "../lib/priceGuard";
 import { useCurrency } from "../context/CurrencyContext";
 import { convertUsd, type Currency } from "../lib/currency";
-import { formatMoney, formatMonthDay, parseRecordedAt } from "../lib/format";
+import { formatDateOnly, formatMoney, formatMonthDay, formatSignedPercent } from "../lib/format";
 import {
   DAY_MS,
-  cagrPercent,
+  RETURN_WINDOW_DAYS,
   dateKeyUtcMs,
-  maxDrawdownPercent,
+  findMaxDrawdown,
+  getReturnPercent,
   percentChange,
-  releaseDateUtcMs,
+  rangePoints,
+  toDailyPoints,
 } from "../lib/marketMath";
+import { PRICE_STALENESS_TOLERANCE_DAYS, utcMidnightMs } from "../lib/marketPulse";
 import {
   ResponsiveContainer,
   Area,
@@ -26,7 +28,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import { buildVolumeSeries } from "../lib/marketData";
-import type { SalesHistoryEntry } from "./ProductPrices/types";
+import type { ProductReturnMetrics, SalesHistoryEntry } from "./ProductPrices/types";
 import type { ChartTooltipProps } from "./charts/tooltipProps";
 
 type PriceHistoryEntry = {
@@ -35,9 +37,9 @@ type PriceHistoryEntry = {
 };
 
 type ChartPoint = {
-  date: string;
+  /** UTC day, YYYY-MM-DD: the calendar of recorded_at, the returns and the sales figures. */
+  day: string;
   price: number | null;
-  timestamp: string;
   trend: number | null;
   volume?: number;
   volumeIsWeekly?: boolean;
@@ -107,7 +109,9 @@ export function PriceTooltip({
 
   return (
     <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-blue-500">
-      <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
+      <p className="text-xs font-semibold text-slate-300 mb-1">
+        {typeof label === "string" ? formatDateOnly(label, label) : label}
+      </p>
       <p className="text-lg font-bold">
         <span className="text-blue-400">{formatMoney(priceEntry.value, currency)}</span>
         {currency === "CAD" && (
@@ -146,6 +150,38 @@ export function PriceDot({
   );
 }
 
+type DayPrice = { day: string; price: number | null };
+
+/**
+ * One entry per UTC day of the range, from `days` days ago up to today. A day
+ * without a price shows the last one before it, as long as that would still
+ * count as current; past that the line stops rather than drawing a flat price
+ * for days on which nothing was recorded.
+ */
+function fillDays(points: ReturnType<typeof rangePoints>["points"], days: number, now: Date): DayPrice[] {
+  const todayMs = utcMidnightMs(now);
+  const startMs = todayMs - days * DAY_MS;
+  const priceByDay = new Map(points.map((point) => [point.dateKey, point.price]));
+
+  // The price a return starts from can be a few days older than the range.
+  const first = points[0];
+  const firstMs = first ? dateKeyUtcMs(first.dateKey)! : null;
+  let last = firstMs !== null && firstMs < startMs ? { ms: firstMs, price: first.price } : null;
+
+  const result: DayPrice[] = [];
+  for (let ms = startMs; ms <= todayMs; ms += DAY_MS) {
+    const day = new Date(ms).toISOString().slice(0, 10);
+    const price = priceByDay.get(day);
+    if (price !== undefined) last = { ms, price };
+    const isCurrent = last !== null && ms - last.ms <= PRICE_STALENESS_TOLERANCE_DAYS * DAY_MS;
+    result.push({ day, price: isCurrent ? last!.price : null });
+  }
+  return result;
+}
+
+/** Longer ranges draw one point per this many days. */
+const POINT_EVERY_DAYS = { "7D": 1, "1M": 1, "3M": 2, "6M": 3, "1Y": 7 } as const;
+
 /**
  * Memoized PriceChart component - only re-renders when its props or the
  * display currency change
@@ -157,7 +193,11 @@ const PriceChart = memo(function PriceChart({
   heightClassName,
   releaseDate,
   salesHistory,
+  returns,
+  maxDrawdown1Y,
+  priceWithheld = false,
 }: {
+  /** At least the range and its starting price (getHistoryStartDate), oldest first. */
   data: PriceHistoryEntry[];
   range: "7D" | "1M" | "3M" | "6M" | "1Y";
   height?: number;
@@ -169,144 +209,28 @@ const PriceChart = memo(function PriceChart({
   heightClassName?: string;
   releaseDate?: string;
   salesHistory?: SalesHistoryEntry[];
+  /**
+   * The figures printed beside the chart. The chart repeats them instead of
+   * measuring again, because its history can be newer than they are. Left out,
+   * it measures them itself by the same rules.
+   */
+  returns?: ProductReturnMetrics | null;
+  maxDrawdown1Y?: number | null;
+  /** The site shows no current price, so a change up to "now" is withheld too. */
+  priceWithheld?: boolean;
 }) {
   const { currency, exchangeRate } = useCurrency();
+
+  const days = RETURN_WINDOW_DAYS[range];
 
   // Everything from here to chartDataWithTrend is in USD and does not depend on
   // the currency, so a USD/CAD toggle does not parse and bucket the history
   // again (F073). displayData applies the rate once.
-  const groupedDaily = useMemo(() => {
-    // Group by LOCAL date, keeping the first entry for each date.
-    // Convert UTC timestamps to the browser's local timezone so the chart
-    // reflects the user's calendar (e.g., Eastern time sees "Feb 4" data
-    // even if the UTC timestamp is "2026-02-05T01:00:00").
-    const map = new Map<string, PriceHistoryEntry>();
-    for (const entry of data) {
-      // recorded_at is a UTC instant, usually without an offset. The bucket
-      // below is deliberately the viewer's LOCAL date (see comment above).
-      const dateObj = parseRecordedAt(entry.recorded_at);
-      if (Number.isNaN(dateObj.getTime())) continue;
-
-      // Format as local YYYY-MM-DD
-      const yyyy = dateObj.getFullYear();
-      const mm = String(dateObj.getMonth() + 1).padStart(2, "0");
-      const dd = String(dateObj.getDate()).padStart(2, "0");
-      const localDate = `${yyyy}-${mm}-${dd}`;
-
-      if (!map.has(localDate)) {
-        map.set(localDate, entry);
-      }
-    }
-
-    // Convert to array and sort by date in ascending order (oldest to newest for chart display)
-    const result: Array<{ date: string; price: number | null; timestamp: string; recordedAt?: string }> = Array.from(map.entries())
-      .map(([dateStr]) => {
-        const entry = map.get(dateStr)!;
-        const displayDate = formatMonthDay(dateStr);
-        return {
-          date: displayDate,
-          price: entry.usd_price,
-          timestamp: dateStr,
-          // The raw value, kept because `timestamp` above is a LOCAL date key.
-          // Freshness is a UTC-date question, and judging it from the local
-          // bucket shifts it by a day for anyone west of UTC.
-          recordedAt: entry.recorded_at,
-        };
-      })
-      .sort((a, b) => a.timestamp.localeCompare(b.timestamp)); // Sort by date ascending
-
-    return result;
-  }, [data]);
-
-  const slicedData = useMemo(() => {
-    const daysNeeded = range === "7D" ? 7 : range === "1M" ? 30 : range === "3M" ? 90 : range === "6M" ? 180 : 365;
-
-    // Anchor the date range to today's LOCAL date so all products share
-    // the exact same start/end dates for a given timeframe.
-    const today = new Date();
-    // Captured once so every day in the loop clamps against the same instant.
-    const nowMs = today.getTime();
-    const endDate = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    const startDate = new Date(endDate);
-    startDate.setDate(startDate.getDate() - daysNeeded + 1); // inclusive range: startDate..endDate = daysNeeded days
-
-    const toKey = (d: Date) => {
-      const yyyy = d.getFullYear();
-      const mm = String(d.getMonth() + 1).padStart(2, "0");
-      const dd = String(d.getDate()).padStart(2, "0");
-      return `${yyyy}-${mm}-${dd}`;
-    };
-
-    const startKey = toKey(startDate);
-    const endKey = toKey(endDate);
-
-    // Build a lookup of actual data points within the range
-    const dataByDate = new Map<
-      string,
-      { date: string; price: number | null; timestamp: string; recordedAt?: string }
-    >();
-    for (const entry of groupedDaily) {
-      if (entry.timestamp >= startKey && entry.timestamp <= endKey) {
-        dataByDate.set(entry.timestamp, entry);
-      }
-    }
-
-    // Build the full date range:
-    // - Before first data point: insert null (no line drawn)
-    // - Between/after data points: forward-fill the last known price
-    //   so the line extends smoothly to the end of the range
-    const result: Array<{ date: string; price: number | null; timestamp: string; recordedAt?: string }> = [];
-    let lastKnownPrice: number | null = null;
-    let lastRecordedAt: string | null = null;
-    const cursor = new Date(startDate);
-    while (cursor <= endDate) {
-      const key = toKey(cursor);
-      const displayDate = formatMonthDay(key);
-      const existing = dataByDate.get(key);
-
-      // Expiry is asked of isPriceFresh, the same helper the price itself is
-      // judged by, rather than counted in chart rows — a row counter works in
-      // LOCAL buckets and expires a day early west of UTC.
-      //
-      // The reference is the last instant of this chart day, clamped to now.
-      // Rows bucket by local date and isPriceFresh reads UTC dates, and for
-      // part of every day those two calendars name different days: neither the
-      // cursor instant nor its calendar fields rebuilt as UTC agrees with the
-      // card at all hours — each is right for roughly half of them, in
-      // opposite halves. Clamping makes the FINAL chart day resolve to `now`,
-      // which is exactly what the card passes, so the two agree at the
-      // boundary in every timezone at every hour. Earlier days resolve to the
-      // end of their own local day, which is a real instant and monotonic.
-      const referenceDate = new Date(
-        Math.min(cursor.getTime() + 24 * 60 * 60 * 1000 - 1, nowMs)
-      );
-
-      if (existing) {
-        lastKnownPrice = existing.price;
-        lastRecordedAt = existing.recordedAt ?? null;
-        result.push(existing);
-      } else if (
-        resolvePrice(
-          lastKnownPrice,
-          { kind: "timestamp", recordedAt: lastRecordedAt },
-          referenceDate
-        ).hasCurrentPrice
-      ) {
-        // Forward-fill across short gaps only. Single missed scrapes are
-        // routine and a continuous line is the honest read of them, but the
-        // fill expires at the same tolerance the price guard uses: past it
-        // the line stops rather than drawing a flat, hoverable price for
-        // days on which nothing was recorded and nobody can buy.
-        result.push({ date: displayDate, price: lastKnownPrice, timestamp: key });
-      } else {
-        // Before any data exists, or past the fill's expiry: null (no line)
-        result.push({ date: displayDate, price: null, timestamp: key });
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-
-    return result;
-  }, [range, groupedDaily]);
+  const { dailyRange, slicedData } = useMemo(() => {
+    const now = new Date();
+    const dailyRange = rangePoints(toDailyPoints(data), days, now);
+    return { dailyRange, slicedData: fillDays(dailyRange.points, days, now) };
+  }, [data, days]);
 
   // Opt-in sales-volume series. Only computed when the salesHistory prop is
   // provided; without it the chart renders exactly as before.
@@ -320,7 +244,7 @@ const PriceChart = memo(function PriceChart({
   // exactly like the no-volume path rather than as a row of zero bars.
   const hasVolume = volumeSeries !== null && volumeSeries.length > 0;
 
-  // Merge volume into the same local-date calendar the chart iterates.
+  // Merge volume into the calendar the chart iterates.
   // Volume is never forward-filled. Dates the series doesn't cover (it is
   // trimmed at the last collected bucket) get `undefined`, not 0, so no bar is
   // drawn there — a 0 bar would claim "nothing sold" where we simply have no
@@ -335,7 +259,7 @@ const PriceChart = memo(function PriceChart({
     const isWeeklySeries = volumeSeries.some((point) => point.isWeekly);
 
     return slicedData.map((point) => {
-      const volumePoint = volumeByDate.get(point.timestamp);
+      const volumePoint = volumeByDate.get(point.day);
       return {
         ...point,
         trend: null,
@@ -345,19 +269,50 @@ const PriceChart = memo(function PriceChart({
     });
   }, [slicedData, volumeSeries]);
 
-  // Downsample data for longer ranges to reduce jaggedness
+  // From the daily prices, never from the thinned points below: those skip most
+  // first prices, peaks and troughs.
+  const drawdown = useMemo(() => {
+    const { points } = dailyRange;
+    const found = findMaxDrawdown(points.map((point) => point.price));
+    return found && {
+      percent: found.percent,
+      peakDay: points[found.peakIndex].dateKey,
+      troughDay: points[found.troughIndex].dateKey,
+    };
+  }, [dailyRange]);
+
+  const releaseDay = releaseDate?.split("T")[0].split(" ")[0] ?? null;
+
+  // Draw fewer points on longer ranges to reduce jaggedness
   const chartData = useMemo<ChartPoint[]>(() => {
-    if (range === "7D" || range === "1M") {
-      return slicedDataWithVolume;
+    const step = POINT_EVERY_DAYS[range];
+    if (step === 1) return slicedDataWithVolume;
+
+    // One point for every `step` days. The days a figure or a marker refers to
+    // take the place of the point they fall with: the first price, the ends of
+    // the largest fall, the highest and lowest price, the release.
+    const prices = slicedDataWithVolume.flatMap(({ price }) => (price === null ? [] : [price]));
+    const highest = Math.max(...prices);
+    const lowest = Math.min(...prices);
+    const marked = new Set([
+      slicedDataWithVolume.find(({ price }) => price !== null)?.day,
+      slicedDataWithVolume.find(({ price }) => price === highest)?.day,
+      slicedDataWithVolume.find(({ price }) => price === lowest)?.day,
+      drawdown?.peakDay,
+      drawdown?.troughDay,
+      releaseDay,
+    ]);
+    const last = slicedDataWithVolume.length - 1;
+    const kept = new Set([0, last]);
+    for (let start = 0; start < last; start += step) {
+      const inBucket = slicedDataWithVolume
+        .slice(start, start + step)
+        .flatMap(({ day }, offset) => (marked.has(day) ? [start + offset] : []));
+      for (const index of inBucket.length > 0 ? inBucket : [start]) kept.add(index);
     }
 
-    // For longer ranges, we smooth the data
-    const step = range === "3M" ? 2 : range === "6M" ? 3 : 7; // 7 days for 1Y
-
     if (!hasVolume) {
-      return slicedDataWithVolume.filter(
-        (_, index) => index % step === 0 || index === slicedDataWithVolume.length - 1
-      );
+      return slicedDataWithVolume.filter((_, index) => kept.has(index));
     }
 
     // With volume present, skipped points must roll their volume into the
@@ -371,8 +326,7 @@ const PriceChart = memo(function PriceChart({
 
     for (let index = 0; index < slicedDataWithVolume.length; index += 1) {
       const point = slicedDataWithVolume[index];
-      const retained =
-        index % step === 0 || index === slicedDataWithVolume.length - 1;
+      const retained = kept.has(index);
       const hasOwnVolume = typeof point.volume === "number";
 
       if (retained) {
@@ -395,7 +349,7 @@ const PriceChart = memo(function PriceChart({
     }
 
     return result;
-  }, [slicedDataWithVolume, range, hasVolume]);
+  }, [slicedDataWithVolume, range, hasVolume, drawdown, releaseDay]);
 
   const chartDataWithTrend = useMemo<ChartPoint[]>(() => {
     const lookback = range === "7D" ? 3 : range === "1M" ? 5 : range === "3M" ? 10 : 14;
@@ -430,7 +384,6 @@ const PriceChart = memo(function PriceChart({
   // Show "Only Xd of data" badge only for newly released products whose data
   // starts partway through the visible range (i.e., the first entry is null).
   const dataAvailability = useMemo(() => {
-    const daysNeeded = range === "7D" ? 7 : range === "1M" ? 30 : range === "3M" ? 90 : range === "6M" ? 180 : 365;
     const firstDataIndex = slicedData.findIndex(d => d.price !== null);
     // Nothing usable anywhere in the window — a short range on a product whose
     // last reading predates it. Both gap checks below key off a real data
@@ -447,18 +400,16 @@ const PriceChart = memo(function PriceChart({
       .findIndex(d => d.price !== null);
     const hasTrailingGap =
       firstDataIndex >= 0 && lastDataIndex < slicedData.length - 1;
-    const daysCovered =
-      firstDataIndex >= 0 ? lastDataIndex - firstDataIndex + 1 : 0;
+    // Days from the first to the last, as "days since release" counts them.
+    const daysCovered = Math.max(1, lastDataIndex - firstDataIndex);
 
     return {
       isIncomplete: hasNoData || hasLeadingGap || hasTrailingGap,
       hasNoData,
       hasTrailingGap,
       actualDays: daysCovered,
-      requestedDays: daysNeeded,
-      percentComplete: Math.round((daysCovered / daysNeeded) * 100),
     };
-  }, [range, slicedData]);
+  }, [slicedData]);
 
   // Calculate min and max for better Y-axis domain
   const priceStats = useMemo(() => {
@@ -493,73 +444,42 @@ const PriceChart = memo(function PriceChart({
     return { ticks, format, width: yAxisWidth(ticks.map(format)) };
   }, [priceStats.min, priceStats.max, currency]);
 
-  // The chips describe the CHARTED series (the downsampled 3M/6M/1Y points),
-  // not the daily history: range ROI, range CAGR and range max drawdown.
-  // Computing them from daily points would change the numbers shown, because
-  // daily data catches troughs the downsampled series skips. Percentages are
-  // the same in USD and CAD, so this runs on the USD series and a currency
-  // toggle does not recompute it.
+  // Percentages are the same in USD and CAD, so this runs on the USD series.
+  //
+  // The return is the one the rest of the site shows for the range. When there
+  // is none (a product younger than the range, or a hole where it starts), the
+  // change since the first price in the range stands in, under its own date.
+  // No yearly rate: a range is a year at most, and a year's rate is its return.
   const investorStats = useMemo(() => {
-    const priced = chartDataWithTrend.filter(
-      (point): point is ChartPoint & { price: number } => point.price !== null
-    );
+    const { points, fromStart } = dailyRange;
+    if (points.length < 2) return null;
 
-    if (priced.length < 2) {
-      return { returnPct: null, cagr: null, maxDrawdown: null };
-    }
+    // A return measures up to a current price. Max drawdown describes the
+    // series that exists, so it survives without one, the same split the SQL
+    // and the product page use.
+    const hasEndpoint = !priceWithheld && slicedData[slicedData.length - 1].price !== null;
+    const rangeReturn = returns ? returns[range] : getReturnPercent(data, days);
+    const since = formatDateOnly(points[0].dateKey);
+    const change = !hasEndpoint
+      ? null
+      : rangeReturn !== null
+        ? { label: `${range} return`, percent: rangeReturn }
+        : {
+            label: `Return since ${since}`,
+            percent: percentChange(points[0].price, points[points.length - 1].price),
+          };
 
-    // ROI and CAGR measure from a start point TO an endpoint, so a range whose
-    // tail expired has no endpoint to measure to: filtering the nulls out would
-    // silently promote the last stale reading into that role. Max drawdown
-    // describes the series that exists, so it survives, the same split the
-    // SQL and the product page use.
-    const endpointExpired =
-      chartDataWithTrend[chartDataWithTrend.length - 1].price === null;
-
-    const first = priced[0];
-    const last = priced[priced.length - 1];
-
+    const drawdownPercent = (range === "1Y" ? maxDrawdown1Y : null) ?? drawdown?.percent ?? null;
     return {
-      returnPct: endpointExpired ? null : percentChange(first.price, last.price),
-      cagr: endpointExpired
-        ? null
-        : cagrPercent(
-            first.price,
-            last.price,
-            dateKeyUtcMs(first.timestamp),
-            dateKeyUtcMs(last.timestamp)
-          ),
-      maxDrawdown: maxDrawdownPercent(priced.map((point) => point.price)),
+      change,
+      drawdown:
+        drawdownPercent === null
+          ? null
+          : { label: fromStart ? `Max DD ${range}` : `Max DD since ${since}`, percent: -drawdownPercent },
     };
-  }, [chartDataWithTrend]);
+  }, [data, days, range, dailyRange, slicedData, drawdown, returns, maxDrawdown1Y, priceWithheld]);
 
-  // Check if release date is within the visible chart range
-  const releaseDateInfo = useMemo(() => {
-    if (!releaseDate || chartDataWithTrend.length === 0) return null;
-
-    const releaseKey = releaseDate.split("T")[0].split(" ")[0];
-    const releaseMs = releaseDateUtcMs(releaseDate);
-    const rangeStartMs = dateKeyUtcMs(chartDataWithTrend[0].timestamp);
-    const rangeEndMs = dateKeyUtcMs(
-      chartDataWithTrend[chartDataWithTrend.length - 1].timestamp
-    );
-
-    if (releaseMs === null || rangeStartMs === null || rangeEndMs === null) {
-      return null;
-    }
-
-    if (rangeEndMs - releaseMs > 365 * DAY_MS) {
-      return null;
-    }
-
-    if (releaseMs < rangeStartMs || releaseMs > rangeEndMs) {
-      return null;
-    }
-
-    const match = chartDataWithTrend.find((d) => d.timestamp === releaseKey);
-
-    return match ? match.date : null;
-  }, [releaseDate, chartDataWithTrend]);
+  const showRelease = releaseDay !== null && chartData.some((point) => point.day === releaseDay);
 
   // Nothing to plot in this window. Rendering the axes anyway would put a
   // $0-$100 scale on screen for a product that has no price at all, so say so
@@ -587,30 +507,17 @@ const PriceChart = memo(function PriceChart({
       {/* Chart container with conditional styling */}
       <div className={`w-full ${dataAvailability.isIncomplete ? "opacity-90 border-l-4 border-amber-300 pl-2" : ""}`}>
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-          {investorStats.returnPct !== null && (
-            <span
-              title={`Change over the charted ${range} range`}
-              className="rounded-full border border-slate-200 bg-white px-2 py-1"
-            >
-              ROI: {investorStats.returnPct > 0 ? "+" : ""}
-              {investorStats.returnPct.toFixed(2)}%
+          {investorStats?.change && investorStats.change.percent !== null && (
+            <span className="rounded-full border border-slate-200 bg-white px-2 py-1">
+              {investorStats.change.label}: {formatSignedPercent(investorStats.change.percent)}
             </span>
           )}
-          {investorStats.cagr !== null && (
+          {investorStats?.drawdown && (
             <span
-              title={`Annualised growth over the charted ${range} range`}
+              title="Largest fall from a peak to a later low"
               className="rounded-full border border-slate-200 bg-white px-2 py-1"
             >
-              CAGR: {investorStats.cagr > 0 ? "+" : ""}
-              {investorStats.cagr.toFixed(2)}%
-            </span>
-          )}
-          {investorStats.maxDrawdown !== null && (
-            <span
-              title={`Largest peak-to-trough drop in the charted ${range} range`}
-              className="rounded-full border border-slate-200 bg-white px-2 py-1"
-            >
-              Max DD: -{investorStats.maxDrawdown.toFixed(2)}%
+              {investorStats.drawdown.label}: {formatSignedPercent(investorStats.drawdown.percent)}
             </span>
           )}
           {/* In the row, not on top of it: it must never cover a figure. */}
@@ -632,7 +539,7 @@ const PriceChart = memo(function PriceChart({
         </div>
         <div className={heightClassName} style={heightClassName ? undefined : { height }}>
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={displayData} margin={{ top: releaseDateInfo ? 25 : 10, right: 10, left: 0, bottom: 0 }}>
+            <ComposedChart data={displayData} margin={{ top: showRelease ? 25 : 10, right: 10, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="priceArea" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.15} />
@@ -650,7 +557,8 @@ const PriceChart = memo(function PriceChart({
 
               {/* X-Axis with date labels */}
               <XAxis
-                dataKey="date"
+                dataKey="day"
+                tickFormatter={(day: string) => formatMonthDay(day)}
                 tick={{ fill: "#64748b", fontSize: 11 }}
                 tickLine={{ stroke: "#cbd5e1" }}
                 axisLine={{ stroke: "#cbd5e1" }}
@@ -691,9 +599,9 @@ const PriceChart = memo(function PriceChart({
               />
 
               {/* Release Date Reference Line */}
-              {releaseDateInfo && (
+              {showRelease && (
                 <ReferenceLine
-                  x={releaseDateInfo}
+                  x={releaseDay}
                   stroke="#ef4444"
                   strokeWidth={2}
                   strokeDasharray="3 3"

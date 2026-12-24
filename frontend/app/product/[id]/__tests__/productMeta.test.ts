@@ -43,7 +43,7 @@ describe("buildProductMetadata", () => {
       // No "Pokéfin": the root layout's template adds it.
       title: NAME,
       description:
-        "Daily TCGplayer Market Price, returns, volatility and price history for Prismatic Evolutions Elite Trainer Box.",
+        "Daily TCGplayer Market Price, returns, volatility and price history for Prismatic Evolutions Elite Trainer Box (Pokemon Center).",
       alternates: { canonical: "/product/42" },
       openGraph: {
         type: "website",

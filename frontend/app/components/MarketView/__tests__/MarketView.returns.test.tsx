@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
+jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
 jest.mock("next/dynamic", () => () => () => null);
 jest.mock("../../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
@@ -46,7 +47,7 @@ async function cellsAfterOpeningChart(returns: Product["returns"]) {
   const row = screen.getByText("Booster Box").closest("tr")!;
   const before = within(row).getAllByRole("cell").map((cell) => cell.textContent);
   fireEvent.click(within(row).getByRole("button", { name: /show/i }));
-  await waitFor(() => expect(screen.getByText("Price history")).toBeInTheDocument());
+  await screen.findByText("Price history", { exact: false });
   return { before, after: within(row).getAllByRole("cell").map((cell) => cell.textContent) };
 }
 
@@ -65,15 +66,15 @@ it("still computes returns from the history when the server sent none", async ()
 
 it.each([
   ["CAGR", ["High", "Low", "None"], ["Low", "High", "None"]],
-  ["Max DD", ["Low", "High", "None"], ["High", "Low", "None"]],
-  ["Vol 30D (ann.)", ["Low", "High", "None"], ["High", "Low", "None"]],
+  ["Max DD 1Y", ["Low", "High", "None"], ["High", "Low", "None"]],
+  ["Volatility 30D (ann.)", ["Low", "High", "None"], ["High", "Low", "None"]],
 ])("sorts the whole table by %s without opening a chart", (header, first, second) => {
   const figures = { High: 30, Low: 10, None: null };
   const products = Object.entries(figures).map(([variant, value], i) => ({
     ...product(null),
     id: i + 1,
     variant,
-    historyMetrics: { cagr: value, maxDrawdown: value, volatility30d: value },
+    historyMetrics: { cagr: value, maxDrawdown: value, volatility30d: value, last7Days: [] },
   }));
   render(<MarketView initialProducts={products} initialVolumeMetrics={{}} />);
   fireEvent.click(screen.getByRole("button", { name: "Show all columns" }));

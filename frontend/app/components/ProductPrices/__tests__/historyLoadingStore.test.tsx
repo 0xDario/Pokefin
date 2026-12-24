@@ -1,8 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import {
   createHistoryLoadingStore,
+  useHasHistoryFailed,
   useIsHistoryLoading,
-  useLoadingProductIds,
   type HistoryLoadingStore,
 } from "../hooks/historyLoadingStore";
 
@@ -57,8 +57,8 @@ describe("the hooks", () => {
     return <p>{`${id}: ${useIsHistoryLoading(store, id)}`}</p>;
   }
 
-  function All({ store }: { store: HistoryLoadingStore }) {
-    return <p>{`all: ${useLoadingProductIds(store).join(",")}`}</p>;
+  function Failed({ store, id }: { store: HistoryLoadingStore; id: number }) {
+    return <p>{`${id} failed: ${useHasHistoryFailed(store, id)}`}</p>;
   }
 
   it("re-renders only the component whose product changed", () => {
@@ -67,7 +67,6 @@ describe("the hooks", () => {
       <>
         <One store={store} id={1} />
         <One store={store} id={2} />
-        <All store={store} />
       </>
     );
     const before = { ...renders };
@@ -75,13 +74,25 @@ describe("the hooks", () => {
     act(() => store.start(1));
     expect(screen.getByText("1: true")).toBeInTheDocument();
     expect(screen.getByText("2: false")).toBeInTheDocument();
-    expect(screen.getByText("all: 1")).toBeInTheDocument();
     expect(renders["one-1"]).toBe(before["one-1"] + 1);
     expect(renders["one-2"]).toBe(before["one-2"]);
 
     act(() => store.finish(1));
     expect(screen.getByText("1: false")).toBeInTheDocument();
-    expect(screen.getByText("all:")).toBeInTheDocument();
+  });
+
+  it("remembers a failure until the next try", () => {
+    const store = createHistoryLoadingStore();
+    render(<Failed store={store} id={1} />);
+    act(() => {
+      store.start(1);
+      store.fail(1);
+      store.finish(1);
+    });
+    expect(screen.getByText("1 failed: true")).toBeInTheDocument();
+    expect(store.hasFailed(2)).toBe(false);
+    act(() => store.start(1));
+    expect(screen.getByText("1 failed: false")).toBeInTheDocument();
   });
 
   it("reports false without a store", () => {

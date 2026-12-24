@@ -1,0 +1,168 @@
+// The figures on the product page, Market View and Set Analytics agree with
+// each other, say what they cover, and can be read on a phone.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { startApp, visible } from "./app.mjs";
+
+const TODAY = "(now() AT TIME ZONE 'utc')::date";
+const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
+DELETE FROM public.product_price_history;
+-- 1: the scraper stored today's price and then could not update the product.
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 1, CASE d WHEN 0 THEN 575 ELSE 540 END, ${TODAY} - d + interval '4 hours' FROM generate_series(0, 100) d;
+-- 2: more than a year of prices that move every day, up to today's 180.
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 2, round((180 - d * 0.1 + 12 * sin(d / 5.0) + CASE d WHEN 47 THEN 25 ELSE 0 END)::numeric, 2), ${TODAY} - d + interval '4 hours'
+  FROM generate_series(0, 420) d;
+-- 3: priced for 20 days only.
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 3, 60, ${TODAY} - d + interval '4 hours' FROM generate_series(0, 20) d;
+-- 4: moved yesterday, and has no price from today yet.
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 4, CASE d WHEN 1 THEN 10 ELSE 9 END, ${TODAY} - d + interval '20 hours' FROM generate_series(1, 40) d;
+-- 5: a set released 40 days ago, selling less every week.
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (1, 'NEW', 'Brand New Set', ${TODAY} - 40, 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES (2, 1, 99, 'https://example.com/5', NULL);
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 5, 99 + d, ${TODAY} - d + interval '4 hours' FROM generate_series(0, 40) d;
+INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
+  SELECT 5, ${TODAY} - d, 'day', d FROM generate_series(0, 40) d;
+INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
+  SELECT p, ${TODAY} - d, 'day', 2 FROM generate_series(2, 3) p, generate_series(0, 70) d;
+`;
+
+let app;
+before(async () => {
+  app = await startApp({ seed: SEED });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+const tileOf = (page, label) => page.getByText(label, { exact: true }).first().locator("..");
+
+test("the chart repeats the page's returns, and names another period", async () => {
+  const page = await app.newPage();
+  await page.goto("/product/2");
+  await visible(page.locator(".recharts-surface").first());
+  const drawdowns = [];
+  for (const range of ["7D", "1M", "3M", "6M", "1Y"]) {
+    await page.getByRole("radio", { name: range }).click();
+    const chip = await page.getByText(new RegExp(`^${range} return: `)).innerText();
+    const tile = (await tileOf(page, range).innerText()).split("\n").at(-1);
+    assert.equal(chip, `${range} return: ${tile}`);
+    drawdowns.push(-parseFloat((await page.getByText(new RegExp(`^Max DD ${range}: `)).innerText()).split(": ")[1]));
+  }
+  assert.deepEqual(drawdowns, [...drawdowns].sort((a, b) => a - b));
+  assert.ok((await tileOf(page, "Max Drawdown 1Y").innerText()).endsWith(`-${drawdowns.at(-1).toFixed(2)}%`));
+  // A yearly rate needs a year of prices.
+  assert.match(await tileOf(page, "CAGR").innerText(), /[+-]\d/);
+  assert.equal(await page.getByText(/CAGR:/).count(), 0);
+
+  await page.goto("/product/5");
+  await visible(page.getByText(/^Return since \w{3} \d+, \d{4}: -/));
+  await visible(page.getByText(/^Max DD since /));
+  await visible(page.getByText("Release Date", { exact: true }).last());
+  assert.equal(await page.getByText("CAGR", { exact: true }).count(), 0);
+});
+
+test("a price that was recorded today but not confirmed is not called old", async () => {
+  const page = await app.newPage();
+  await page.goto("/product/1");
+  await visible(page.getByText("The latest price is still being checked."));
+  assert.equal(await page.getByText(/last recorded/).count(), 0);
+  await visible(page.getByText(/^Max DD 3M/));
+  assert.equal(await page.getByText(/ return: |^Return since/).count(), 0);
+});
+
+test("Market Pulse says which figure is missing", async () => {
+  const page = await app.newPage();
+  await page.goto("/product/3");
+  await visible(page.getByText("There is no price from a month ago to compare with.", { exact: true }));
+  await page.goto("/product/5");
+  // Twelve complete days before the current thirty are no month to compare with.
+  await visible(page.getByText(/A sales trend needs two full 30-day periods/));
+});
+
+test("there is no 1D change until today has a price", async () => {
+  const page = await app.newPage();
+  await page.goto("/prices?chart=7D&view=flat");
+  const lines = page.getByText(/^1D:/);
+  await visible(lines.first());
+  // Products 2, 3 and 5 have a price from today. 4 used to show 0.00%.
+  const card = page.locator("[data-height-key]").filter({ has: page.locator('a[href="/product/4"]') });
+  await visible(card.getByText(/^7D:/));
+  assert.equal(await card.getByText(/^1D:/).count(), 0);
+  assert.equal(await lines.count(), 3);
+});
+
+for (const width of [320, 390]) {
+  test(`Market View can be used on a phone (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+    await page.goto("/market", { waitUntil: "networkidle" });
+    const table = page.locator(".pf-sticky-table");
+    const row = page.locator("tbody tr").filter({ has: page.locator('a[href="/product/2"]') });
+    const inside = async (locator) => {
+      const box = await locator.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+    };
+    const sideways = () => table.evaluate((el) => el.scrollWidth - el.clientWidth);
+    assert.equal(await sideways(), 0);
+    await inside(row.getByText("Elite Trainer Box"));
+    await inside(row.getByText("C$248.40").last());
+    await inside(row.getByText(/^1M/));
+
+    await page.getByLabel("Sort by").selectOption({ label: "Units sold (30d)" });
+    await visible(row.getByText(/^Sold 30d\s*60$/));
+
+    await row.getByRole("button", { name: /^Show price chart/ }).tap();
+    await inside(page.getByText(/^1Y return: /));
+    await inside(page.locator(".recharts-surface").first());
+    assert.equal(await sideways(), 0);
+
+    await row.getByRole("link").tap();
+    await page.waitForURL("**/product/2");
+  });
+}
+
+test("frozen columns sit edge to edge, and the chart stays in view", async () => {
+  const page = await app.newPage({ viewport: { width: 1100, height: 800 } });
+  await page.goto("/market", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Show all columns" }).click();
+  await page.getByRole("button", { name: /^Show price chart/ }).first().click();
+  const wrapper = page.locator(".pf-sticky-table");
+  await wrapper.evaluate((el) => el.scrollTo({ left: 400 }));
+  const { rank, product } = await page.locator("tbody tr").first().evaluate((tr) => {
+    const [a, b] = [...tr.children].map((td) => td.getBoundingClientRect());
+    return { rank: a.right, product: b.left };
+  });
+  assert.equal(rank, product);
+  const outer = await wrapper.boundingBox();
+  const chart = await page.locator(".recharts-surface").first().boundingBox();
+  assert.ok(chart.x >= outer.x && chart.x + chart.width <= outer.x + outer.width, JSON.stringify({ outer, chart }));
+});
+
+for (const width of [390, 1280]) {
+  test(`the set stays beside its numbers on Set Analytics (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 800 } });
+    await page.goto("/analytics");
+    const table = page.getByRole("region", { name: "All Set Metrics" });
+    await table.evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
+    const name = await table.getByText("Brand New Set").boundingBox();
+    const outer = await table.boundingBox();
+    assert.ok(name.x >= outer.x && name.x + name.width <= outer.x + outer.width, JSON.stringify({ name, outer }));
+  });
+}
+
+test("Set Analytics says how much data is behind a set", async () => {
+  const page = await app.newPage();
+  await page.goto("/analytics");
+  const row = page.getByRole("row").filter({ hasText: "Brand New Set" });
+  await visible(row.getByText("Thin data"));
+  await visible(row.getByText("Only 1 product has a current price"));
+  await visible(row.getByRole("cell", { name: "1 of 1" }));
+  // Destined Rivals: three of four are priced, and 120 units sold.
+  await visible(page.getByRole("row").filter({ hasText: "Destined Rivals" }).getByRole("cell", { name: "3 of 4" }).first());
+  assert.equal(await page.getByRole("region", { name: /^Top 10/ }).getByText("Brand New Set").count(), 0);
+});
