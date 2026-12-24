@@ -49,3 +49,12 @@ it.each([401, 500])("rethrows a %i without falling back", async (status) => {
   await expect(getPortfolioHistory(1, 30, [HOLDING])).rejects.toBeInstanceOf(PortfolioApiError);
   expect(fromMock).not.toHaveBeenCalled();
 });
+
+it("rejects when the fallback's price read fails, instead of reporting no history", async () => {
+  fetchHistoryMock.mockRejectedValue(new PortfolioApiError("not yet", 501));
+  const query: Record<string, unknown> = {};
+  for (const step of ["select", "in", "gte", "order"]) query[step] = () => query;
+  query.range = () => Promise.resolve({ data: null, error: { code: "57014", message: "timeout" } });
+  fromMock.mockReturnValue(query);
+  await expect(getPortfolioHistory(1, 3, [HOLDING])).rejects.toThrow("Failed to load price history");
+});

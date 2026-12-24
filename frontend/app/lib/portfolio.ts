@@ -313,7 +313,8 @@ export async function getPortfolioHistoryInBrowser(
   if (aborted) return [];
   if (error || !priceHistory) {
     logSupabaseError("price_history_fetch_failed", error);
-    return [];
+    // Not []: that reads as "no data yet", and this is a failed read.
+    throw new Error("Failed to load price history");
   }
 
   const priceHistoryByProduct = new Map<
@@ -431,8 +432,8 @@ export async function getPortfolioHistoryInBrowser(
  * `holdings` is only used to skip the request for an empty portfolio (the
  * server reads the holdings itself), and to feed the fallback. `portfolioId`
  * is kept for the same reason; the route looks the portfolio up from the
- * session. Rejects on a route or network error; the hook logs it and shows an
- * empty chart.
+ * session. Rejects on a route or network error; the hook logs it and the chart
+ * card says it could not load.
  */
 export async function getPortfolioHistory(
   portfolioId: number,

@@ -162,6 +162,43 @@ test("the chart asks for one computed series per range, not the price rows", asy
   assert.deepEqual(priceReads, []);
 });
 
+test("a chart range that fails to load says so and can be retried", async () => {
+  const { page } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText("Holdings (1)"));
+  const chart = page.locator("svg.recharts-surface").first();
+  await visible(chart);
+
+  const history = (url) => url.pathname === "/api/portfolio/history";
+  await page.route(history, (route) => route.fulfill({ status: 500, json: { error: "x" } }));
+  await page.getByRole("button", { name: "1Y", exact: true }).click();
+  await visible(page.getByText("Could not load the chart. Please try again."));
+  assert.equal(await page.getByText("No historical data available yet").count(), 0);
+
+  // The range that did load is still one click away.
+  await page.getByRole("button", { name: "1M", exact: true }).click();
+  await visible(chart);
+  await page.getByRole("button", { name: "1Y", exact: true }).click();
+  await visible(page.getByText("Could not load the chart. Please try again."));
+
+  await page.unroute(history);
+  await page.getByRole("button", { name: "Try Again" }).click();
+  await visible(chart);
+  assert.equal(await page.getByText("Could not load the chart").count(), 0);
+});
+
+test("a chart range asked for after the session ended leads back to sign-in", async () => {
+  const { page } = await openPortfolio();
+  await (await fillAddForm(page)).save();
+  await visible(page.getByText("Holdings (1)"));
+  await page.context().clearCookies();
+  await page.getByRole("button", { name: "3M", exact: true }).click();
+  const message = page.getByText("Your session has expired. Please sign in again.");
+  await visible(message);
+  await message.locator("..").getByRole("link", { name: "Sign In" }).click();
+  await visible(page.getByRole("heading", { name: "Welcome back" }));
+});
+
 test("the chart series belongs to the signed-in user", async () => {
   const owner = await openPortfolio();
   await (await fillAddForm(owner.page)).save();
