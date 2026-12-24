@@ -362,7 +362,10 @@ const ProductCard = memo(function ProductCard({
             <div className="text-left @sm:text-right @sm:ml-2">
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
                 <MiniSparkline history={history} days={365} />
-                <p className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
+                {/* Sized by the column too: "US$11,850.00" is wider than one of
+                    three cards on a 1024px screen, and wider still in the fallback
+                    font, before the web font has loaded. */}
+                <p className="text-[clamp(1rem,13.5cqi,1.25rem)] leading-7 md:text-[clamp(1rem,13.5cqi,1.5rem)] md:leading-8 font-bold text-slate-900 tracking-tight tabular-nums">
                   <Price usd={product.usd_price} />
                 </p>
               </div>

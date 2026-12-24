@@ -13,4 +13,6 @@ INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) V
 INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
   SELECT p.id, p.usd_price, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
   FROM public.products p, generate_series(0, 40) d;
-INSERT INTO public.exchange_rates (usd_to_cad) VALUES (1.38);
+-- As the scraper stores it: the bank's calendar date, at midnight and without a zone.
+INSERT INTO public.exchange_rates (usd_to_cad, recorded_at)
+  VALUES (1.38, (now() AT TIME ZONE 'utc')::date);

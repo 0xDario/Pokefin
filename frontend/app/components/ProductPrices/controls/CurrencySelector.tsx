@@ -66,7 +66,6 @@ export default function CurrencySelector({ value, onChange }: CurrencySelectorPr
         {exchangeRate !== null && (
           <span className="text-[11px] font-medium text-slate-500 tabular-nums">
             <span className="whitespace-nowrap">1 USD = {exchangeRate.toFixed(4)} CAD</span>{" "}
-            {/* The Bank of Canada's business day, stored as midnight: a date, not a moment. */}
             <span className="whitespace-nowrap">({formatDateOnly(exchangeRateDate)})</span>
           </span>
         )}
