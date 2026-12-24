@@ -179,3 +179,11 @@ table {
 .pf-loading-screen {
   animation: pf-appear 0s 120ms backwards;
 }
+/* Set by ProductLoadingScreen while it covers the page. The second rule keeps
+   the header from shifting by the width of the scrollbar. */
+html[data-pf-scroll-lock] {
+  overflow: hidden;
+}
+html[data-pf-scroll-lock="gutter"] {
+  scrollbar-gutter: stable;
+}

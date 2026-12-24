@@ -84,7 +84,12 @@ export type ListingsSnapshotFields = {
 };
 
 export type ListingsOffer = {
-  /** Lowest TCGplayer ask in the snapshot, USD. */
+  /**
+   * Asking price, without its shipping, of the listing that is cheapest once
+   * shipping is counted, USD. main.py asks TCGplayer for the first listing by
+   * price plus shipping, so one with a lower price and dear shipping can
+   * exist: never call this the lowest price before shipping.
+   */
   lowPrice: number;
   /** Active TCGplayer listings in the snapshot. */
   offerCount: number;
@@ -96,8 +101,8 @@ export type ListingsOffer = {
  * no price of any kind) AND a listings snapshot at most 3 days old
  * (isListingsSnapshotFresh, the same gate as the page's "Active listings"
  * tile), with a positive lowest ask and at least one listing.
- * The page uses the same function for the visible "Lowest TCGplayer listing"
- * line (step 7b), so the JSON-LD never states a number the page hides.
+ * The page uses the same function for the visible "Cheapest TCGplayer
+ * listing" line (step 7b), so the JSON-LD never states a number the page hides.
  */
 export function getListingsOffer(
   product: Product,
@@ -133,8 +138,8 @@ type JsonLd = Record<string, unknown>;
 /**
  * schema.org Product for /product/[id].
  *
- * `offers` is an AggregateOffer describing TCGplayer's listings (lowest ask,
- * number of listings, link to the TCGplayer page), present only when
+ * `offers` is an AggregateOffer describing TCGplayer's listings (cheapest
+ * one, number of listings, link to the TCGplayer page), present only when
  * getListingsOffer returns one. Never an `Offer` with Pokéfin's URL: that
  * would state that Pokéfin sells the item at that price. Without a fresh
  * snapshot `offers` is omitted. The Market Price stays in the visible page,

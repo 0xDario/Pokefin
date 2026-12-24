@@ -111,12 +111,12 @@ test("a product tells search engines what TCGplayer sellers ask, and shows visit
     offerCount: 1200,
     url: "https://www.tcgplayer.com/product/1",
   });
-  await visible(page.getByText("Lowest TCGplayer listing: $1,512.50 across 1,200 listings, before shipping."));
+  await visible(page.getByText("Cheapest TCGplayer listing once shipping is counted: $1,512.50 plus any shipping, across 1,200 listings."));
 
   // The listings of product 2 are 10 days old: neither may show them.
   await page.goto("/product/2");
   assert.equal(JSON.parse(await page.locator('script[type="application/ld+json"]').textContent()).offers, undefined);
-  assert.equal(await page.getByText("Lowest TCGplayer listing").count(), 0);
+  assert.equal(await page.getByText("Cheapest TCGplayer listing").count(), 0);
 });
 
 test("a wrong address gets a page that says so and offers a search", async () => {
@@ -185,6 +185,40 @@ test("a product that takes a moment shows its outline from the click until it is
   assert.equal(await outline.count(), 0);
   assert.equal(await page.title(), "Destined Rivals Elite Trainer Box · Pokéfin");
 });
+
+for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 700 }, phone: { width: 390, height: 844 } })) {
+  test(`the list keeps its place behind a product that is loading (${device})`, async () => {
+    const page = await app.newPage({ viewport });
+    await slowProducts(page, 1500);
+    await page.goto("/prices", { waitUntil: "networkidle" });
+    const link = page.locator('a[href="/product/3"]').first();
+    await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 200));
+    const toTop = page.getByRole("button", { name: "Scroll to top" });
+    await visible(toTop);
+    await page.waitForTimeout(400); // it slides in
+    const button = await toTop.boundingBox();
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const before = await scrollY();
+    assert.ok(before > 300, `scrolled to ${before}`);
+
+    await link.click();
+    await visible(page.locator("[data-product-loading]"));
+    await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
+    await page.mouse.wheel(0, -250);
+    await page.waitForTimeout(500);
+    assert.ok(await page.locator("[data-product-loading]").isVisible(), "still loading");
+    assert.equal(await scrollY(), before);
+
+    await page.waitForURL("**/product/3");
+    await visible(page.getByRole("heading", { name: "Return Metrics" }));
+    assert.equal(await scrollY(), 0, "the product opens at its top");
+    await page.mouse.wheel(0, 200);
+    await page.waitForFunction(() => window.scrollY > 0);
+    await page.goBack();
+    await page.waitForURL("**/prices");
+    await page.waitForFunction((y) => Math.abs(window.scrollY - y) < 2, before);
+  });
+}
 
 test("a visitor who changes their mind while a product loads is not kept waiting for it", async () => {
   const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
