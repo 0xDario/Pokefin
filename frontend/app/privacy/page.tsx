@@ -95,7 +95,7 @@ export default function PrivacyPage() {
         <li>
           <strong>Access &amp; portability</strong> — export every record we
           hold about you as a single JSON file from your{" "}
-          <Link href="/account" className="text-blue-600 underline">
+          <Link href="/account" prefetch={false} className="text-blue-600 underline">
             account page
           </Link>
           .
@@ -106,7 +106,7 @@ export default function PrivacyPage() {
         </li>
         <li>
           <strong>Erasure</strong> — delete your account from your{" "}
-          <Link href="/account" className="text-blue-600 underline">
+          <Link href="/account" prefetch={false} className="text-blue-600 underline">
             account page
           </Link>
           ; this triggers a cascading delete across all per-user tables.

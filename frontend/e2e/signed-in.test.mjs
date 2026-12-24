@@ -71,6 +71,41 @@ test("a wrong password can be corrected without reloading the page", async () =>
   assert.notEqual(tokens[0], tokens[1], "a captcha token must never be sent twice");
 });
 
+// Pages behind sign-in redirect a signed-out visitor to the login form. The
+// browser remembers a redirect it was given for a link, so one that was looked
+// up while signed out must not decide where the same link leads afterwards.
+for (const [from, start, menuItem, opened] of [
+  ["reading the privacy page", async (page) => {
+    await page.goto("/privacy", { waitUntil: "networkidle" });
+    await page.getByRole("link", { name: "account page" }).last().scrollIntoViewIfNeeded();
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("banner").getByRole("link", { name: "Sign In" }).click();
+  }, "Account Settings", "/account"],
+  ["following a link to the account page", async (page) => {
+    await page.goto("/privacy", { waitUntil: "networkidle" });
+    await page.getByRole("link", { name: "account page" }).first().click();
+  }, "Account Settings", "/account"],
+  ["following the footer's Portfolio link", async (page) => {
+    await page.goto("/", { waitUntil: "networkidle" });
+    await page.getByRole("contentinfo").getByRole("link", { name: "Portfolio" }).click();
+  }, "My Portfolio", "/portfolio"],
+]) {
+  test(`${menuItem} opens after ${from} signed out, then signing in`, async () => {
+    const user = await app.createUser();
+    const page = await app.newPage();
+    await start(page);
+    await page.waitForURL("**/auth/login**");
+    await page.getByLabel("Email").fill(user.email);
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL("/");
+    await page.getByRole("button", { name: user.username, exact: false }).click();
+    await page.getByRole("link", { name: menuItem }).click();
+    await page.waitForURL(`**${opened}`);
+    await visible(page.getByRole("heading", { level: 1 }));
+  });
+}
+
 test("signing out ends the session on the server", async () => {
   const { page, user } = await signedInPage();
   await page.getByRole("button", { name: user.username, exact: false }).click();

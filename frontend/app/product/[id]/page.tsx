@@ -33,9 +33,10 @@ import { formatDateOnly, formatMoney, formatRecordedDate } from "../../lib/forma
 import ProductDetailChart from "./ProductDetailChart";
 
 // ISR (review F147). Each product page is rendered on its first request, then
-// served from the CDN until the "market-products" tag is marked stale: by the
-// scraper hook (POST /api/revalidate) after each run, or by this daily
-// backstop. Must stay a number literal: Next reads segment config statically.
+// served from the CDN until the scraper hook (POST /api/revalidate) reports a
+// run, or until this daily backstop. After twice this time the copy is no longer
+// served at all (PAGE_EXPIRE_SECONDS).
+// Must stay a number literal: Next reads segment config statically.
 // serverMarketData.ts lowers it: to an hour while REVALIDATE_SECRET is not set,
 // and to minutes when a page had to render without some of its data.
 export const revalidate = 86400;

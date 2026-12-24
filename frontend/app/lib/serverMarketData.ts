@@ -22,6 +22,7 @@ import {
   getLatestPriceRecordedAt,
   utcMidnightMs,
 } from "./marketPulse";
+import { MARKET_CACHE_SECONDS } from "./cachePeriod";
 import { CACHE_TAGS } from "./cacheTags";
 import { recordedAtDateKey } from "./format";
 import {
@@ -30,40 +31,8 @@ import {
 } from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
-import { getRevalidateSecret } from "./revalidateSecret";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * How long a market cache may be served without a refresh when the scraper
- * reports its runs. main.py calls POST /api/revalidate after every run that
- * wrote data, which marks these tags stale within seconds, so this is only the
- * backstop for a run that never reported (scraper host down, hook
- * misconfigured). One day, not an hour: a product is re-priced at most once
- * per 23 hours, so an hourly clock re-ran the heaviest queries many times a
- * day for identical output (review F151, F123).
- *
- * The backstop also bounds values computed from the clock, not the data: the
- * 14-day price-freshness cutoff the RPC applies at call time, and day counts
- * such as "days since release". If the scraper stops, a price can stay on a
- * page up to one day past its cutoff. Never raise this above a day, and never
- * replace it with `revalidate: false`.
- */
-const DAILY_BACKSTOP_SECONDS = 24 * 60 * 60;
-
-/**
- * Without REVALIDATE_SECRET nothing can tell the site about a scrape, and a
- * day-long cache would show yesterday's prices. An hour is what the site used
- * before the hook existed.
- */
-const NO_HOOK_SECONDS = 60 * 60;
-
-/**
- * The ISR period of every page that reads these caches too, because Next takes
- * the lowest revalidate it sees during a render.
- */
-const MARKET_CACHE_SECONDS =
-  getRevalidateSecret() === null ? NO_HOOK_SECONDS : DAILY_BACKSTOP_SECONDS;
 
 /** How soon a page that had to render without some of its data tries again. */
 const RETRY_SECONDS = 5 * 60;
@@ -106,7 +75,7 @@ class MarketReadError extends Error {
  * Run a database read on behalf of a cache. Pages regenerating at the same
  * moment share one run instead of each starting their own (after a scrape,
  * every product page finds the shared summaries stale at once). A failure is
- * logged once, counted for withEarlyRetry, and rethrown.
+ * logged once, counted for readForPage, and rethrown.
  */
 function sharedRead<T>(
   key: string,
@@ -136,19 +105,33 @@ const readRetryMarker = unstable_cache(
   { revalidate: RETRY_SECONDS }
 );
 
+// Reading this inside a render puts the market-pages tag on that page and on
+// nothing else. The scraper hook expires that tag, so the next request renders
+// the page anew, while the market data itself is only marked stale and stays
+// available for when the database fails. cache(): once per render is enough.
+const markMarketPage = cache(
+  unstable_cache(async () => true, ["market-page"], {
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.marketPages],
+  })
+);
+
 /**
- * Await a cached read; if a database read failed meanwhile, whether that
- * rejected or Next quietly served the previous entry, have the page being
- * rendered retry in minutes. Otherwise ISR would keep a page with a gap in it,
- * or with old numbers, for the full period.
+ * Every cached read below goes through here.
+ *
+ * Marks the page being rendered as one that shows market data. And if a
+ * database read failed meanwhile, whether that rejected or Next quietly served
+ * the previous entry, has that page retry in minutes. Otherwise ISR would keep
+ * a page with a gap in it, or with old numbers, for the full period.
  */
-async function withEarlyRetry<T>(readCache: () => Promise<T>): Promise<T> {
+async function readForPage<T>(readCache: () => Promise<T>): Promise<T> {
+  // Both markers are only hints about the page; neither may replace the result.
+  await markMarketPage().catch(() => {});
   const failuresBefore = failedReads;
   try {
     return await readCache();
   } finally {
     if (failedReads !== failuresBefore) {
-      // Only a hint about when to retry; it must not replace the result.
       await readRetryMarker().catch(() => {});
     }
   }
@@ -994,7 +977,7 @@ const getCachedExchangeRateSnapshot = unstable_cache(
  */
 export async function getCachedExchangeRate(): Promise<ExchangeRateSnapshot> {
   try {
-    return await withEarlyRetry(getCachedExchangeRateSnapshot);
+    return await readForPage(getCachedExchangeRateSnapshot);
   } catch {
     return { rate: DEFAULT_EXCHANGE_RATE, date: null };
   }
@@ -1011,7 +994,7 @@ const getCachedSummaries = unstable_cache(
 
 /** The whole catalog, with current prices and returns. Rejects when neither the RPC nor the tables could be read and nothing is cached. */
 export async function getCachedMarketProductSummaries(): Promise<Product[]> {
-  return withEarlyRetry(getCachedSummaries);
+  return readForPage(getCachedSummaries);
 }
 
 const getCachedVolumeMetricsRecord = unstable_cache(
@@ -1028,7 +1011,7 @@ export async function getCachedVolumeMetrics(): Promise<
   Record<number, ProductVolumeMetrics>
 > {
   try {
-    return await withEarlyRetry(getCachedVolumeMetricsRecord);
+    return await readForPage(getCachedVolumeMetricsRecord);
   } catch {
     return {};
   }
@@ -1052,7 +1035,7 @@ const getCachedSetAnalyticsFromRpc = unstable_cache(
  */
 export async function getCachedSetAnalytics(): Promise<SetAnalyticsRow[]> {
   try {
-    return await withEarlyRetry(getCachedSetAnalyticsFromRpc);
+    return await readForPage(getCachedSetAnalyticsFromRpc);
   } catch {
     const products = await getCachedMarketProductSummaries();
     return sharedRead(
@@ -1079,7 +1062,7 @@ async function getCachedProductPriceHistory(
   productId: number
 ): Promise<PriceHistoryEntry[]> {
   try {
-    return await withEarlyRetry(() => getCachedProductPriceHistoryRows(productId));
+    return await readForPage(() => getCachedProductPriceHistoryRows(productId));
   } catch {
     return [];
   }
@@ -1099,7 +1082,7 @@ async function getCachedProductMarketRows(
   productId: number
 ): Promise<ProductMarketRows> {
   try {
-    return await withEarlyRetry(() => getCachedProductSalesRows(productId));
+    return await readForPage(() => getCachedProductSalesRows(productId));
   } catch {
     return { salesHistory: [], listings: null };
   }

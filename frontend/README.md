@@ -65,10 +65,13 @@ The public pages are static files that Next.js regenerates in the background
 (ISR). All market data goes through `app/lib/serverMarketData.ts`.
 
 - After a run that wrote data, the scraper calls `POST /api/revalidate` with
-  `REVALIDATE_SECRET`. Each page then regenerates on its next visit. A daily
-  limit covers a run that never reported.
+  `REVALIDATE_SECRET`. The next request for each page then renders it anew,
+  prefetches included. A daily limit covers a run that never reported.
 - While `REVALIDATE_SECRET` is not set, the route refuses every call and pages
   refresh every hour.
+- A page older than two refresh periods is rendered again before it is served
+  (`app/lib/cachePeriod.ts`). Between one and two periods the next visitor still
+  gets the old copy, and only a full page load, not a prefetch, renews it.
 - When a database read fails, a page keeps its last good data and tries again
   after 5 minutes.
 - Add a read by wrapping it in `sharedRead()` and `unstable_cache()`. Give it a
@@ -78,6 +81,9 @@ The public pages are static files that Next.js regenerates in the background
   Read history per product, as an embed on `products`, not as one long list.
 - Link to a product with `components/IntentLink.tsx`. A plain `<Link>` downloads
   the whole product page as soon as it scrolls into view.
+- A link to `/account` or `/portfolio` that a signed-out visitor can see needs
+  `prefetch={false}`. The browser remembers the redirect to the login form and
+  follows it again after signing in.
 
 ## Dates, times and money
 
