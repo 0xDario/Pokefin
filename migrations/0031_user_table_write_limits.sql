@@ -27,9 +27,12 @@
 --                           (portfolios_user_id_uidx, 0003), so per user too.
 --      box_recipes          100 per user (GET /api/box-recipes lists 100)
 --    They raise program_limit_exceeded (54000), which app/lib/rowLimits.ts
---    turns into a message. An advisory lock per owner makes them exact when
---    many requests arrive at once. Rows above a cap stay; only new ones are
---    refused. The caps apply to service_role and SECURITY DEFINER functions too.
+--    turns into a message. They are checked after the insert, once for each
+--    statement: a repeated attempt whose first answer got lost then still fails
+--    on its idempotency key (23505, "already saved"), also in the last free
+--    place. An advisory lock per owner makes them exact when many requests
+--    arrive at once. Rows above a cap stay; only new ones are refused. The caps
+--    apply to service_role and SECURITY DEFINER functions too.
 --
 -- Pre-check (every count must be 0):
 --   SELECT
@@ -94,27 +97,27 @@ AS $$
 DECLARE
   owner_column text := TG_ARGV[0];
   row_cap      integer := TG_ARGV[1]::integer;
-  owner_value  text := to_jsonb(NEW) ->> owner_column;
-  current_rows integer;
+  added        record;
+  row_count    integer;
 BEGIN
-  IF owner_value IS NULL THEN
-    RETURN NEW;
-  END IF;
-  -- One writer at a time for each owner. The count below then sees everything
-  -- the others committed, and the rows that this statement added before.
-  PERFORM pg_advisory_xact_lock(hashtextextended(TG_TABLE_NAME || ':' || owner_value, 0));
-  -- ($1).<owner_column> keeps the column's own type, so its index is used.
-  -- LIMIT stops counting at the cap.
-  EXECUTE format(
-    'SELECT count(*) FROM (SELECT 1 FROM %I.%I WHERE %I = ($1).%I LIMIT %s) capped',
-    TG_TABLE_SCHEMA, TG_TABLE_NAME, owner_column, owner_column, row_cap
-  ) INTO current_rows USING NEW;
-  IF current_rows >= row_cap THEN
-    RAISE EXCEPTION '% row limit reached', TG_TABLE_NAME
-      USING ERRCODE = 'program_limit_exceeded',
-            HINT = format('At most %s rows per %s.', row_cap, owner_column);
-  END IF;
-  RETURN NEW;
+  FOR added IN EXECUTE format(
+    'SELECT DISTINCT %1$I AS owner FROM new_rows WHERE %1$I IS NOT NULL', owner_column
+  ) LOOP
+    -- One writer at a time for each owner: the count then sees everything the
+    -- others committed, next to the rows of this statement.
+    PERFORM pg_advisory_xact_lock(hashtextextended(TG_TABLE_NAME || ':' || added.owner::text, 0));
+    -- LIMIT stops counting just above the cap.
+    EXECUTE format(
+      'SELECT count(*) FROM (SELECT 1 FROM %I.%I WHERE %I = $1 LIMIT %s) capped',
+      TG_TABLE_SCHEMA, TG_TABLE_NAME, owner_column, row_cap + 1
+    ) INTO row_count USING added.owner;
+    IF row_count > row_cap THEN
+      RAISE EXCEPTION '% row limit reached', TG_TABLE_NAME
+        USING ERRCODE = 'program_limit_exceeded',
+              HINT = format('At most %s rows per %s.', row_cap, owner_column);
+    END IF;
+  END LOOP;
+  RETURN NULL;
 END
 $$;
 
@@ -123,10 +126,12 @@ REVOKE ALL ON FUNCTION public.enforce_owner_row_cap() FROM public, anon, authent
 
 DROP TRIGGER IF EXISTS portfolio_holdings_row_cap_trg ON public.portfolio_holdings;
 CREATE TRIGGER portfolio_holdings_row_cap_trg
-  BEFORE INSERT ON public.portfolio_holdings
-  FOR EACH ROW EXECUTE FUNCTION public.enforce_owner_row_cap('portfolio_id', '1000');
+  AFTER INSERT ON public.portfolio_holdings
+  REFERENCING NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION public.enforce_owner_row_cap('portfolio_id', '1000');
 
 DROP TRIGGER IF EXISTS box_recipes_row_cap_trg ON public.box_recipes;
 CREATE TRIGGER box_recipes_row_cap_trg
-  BEFORE INSERT ON public.box_recipes
-  FOR EACH ROW EXECUTE FUNCTION public.enforce_owner_row_cap('user_id', '100');
+  AFTER INSERT ON public.box_recipes
+  REFERENCING NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION public.enforce_owner_row_cap('user_id', '100');

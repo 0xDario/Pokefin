@@ -89,7 +89,12 @@ test("a portfolio holds 1,000 entries, however they arrive", async () => {
   const [row] = (await user.api("GET", `portfolio_holdings?portfolio_id=eq.${full}&limit=1`)).data;
   assert.ok((await user.api("PATCH", `portfolio_holdings?id=eq.${row.id}`, { quantity: 5 })).ok);
   assert.ok((await user.api("DELETE", `portfolio_holdings?id=eq.${row.id}`)).ok);
-  assert.ok((await user.api("POST", "portfolio_holdings", holdings(full, 1))).ok);
+  // The last free place, saved twice because the first answer got lost: that is
+  // "already saved" (23505), not "full".
+  const last = holdings(full, 1).map((h) => ({ ...h, client_idempotency_key: randomUUID() }));
+  assert.ok((await user.api("POST", "portfolio_holdings", last)).ok);
+  assert.equal((await user.api("POST", "portfolio_holdings", last)).code, "23505");
+  assert.equal(count("portfolio_holdings", "portfolio_id", full), 1000);
 });
 
 test("many requests at once cannot get past a limit", async () => {
