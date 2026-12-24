@@ -215,9 +215,8 @@ describe("POST /api/box-recipes", () => {
       expect(insert.insert.mock.calls[0][0]).toMatchObject({ client_idempotency_key: KEY });
     });
 
-    // 54000: the account is full, and this recipe is the one that filled it.
-    it.each(["23505", "54000"])("updates the recipe that an earlier attempt saved, and leaves its sharing alone (%s)", async (code) => {
-      const [, update] = answers({ data: null, error: { code } }, { data: ROW, error: null });
+    it("updates the recipe that an earlier attempt saved, and leaves its sharing alone", async () => {
+      const [, update] = answers({ data: null, error: { code: "23505" } }, { data: ROW, error: null });
       const res = await POST(post({ ...BODY, idempotencyKey: KEY }));
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ recipe: ROW });
@@ -231,11 +230,6 @@ describe("POST /api/box-recipes", () => {
       const [, second] = answers({ data: null, error: { code } }, { data: ROW, error: null });
       expect((await POST(post({ ...BODY, idempotencyKey: KEY }))).status).toBe(201);
       expect(second.insert.mock.calls[0][0]).not.toHaveProperty("client_idempotency_key");
-    });
-
-    it("fails when the account is full of other recipes", async () => {
-      answers({ data: null, error: { code: "54000" } }, { data: null, error: null });
-      expect((await POST(post({ ...BODY, idempotencyKey: KEY }))).ok).toBe(false);
     });
 
     it("refuses a key that is not one", async () => {

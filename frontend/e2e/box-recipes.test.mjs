@@ -113,6 +113,11 @@ test("a recipe built without an account is still there after signing in, and aft
 
 test("saving again after a lost answer keeps one recipe, with the last values", async () => {
   const user = await app.createUser();
+  // The one that gets lost is the last that fits.
+  app.stack.sql(`insert into public.box_recipes (user_id, name, retail_price) select '${user.id}', 'Other', 1 from generate_series(1, 99)`);
+  const lost = () => app.stack.sql(
+    `select string_agg(name || '|' || retail_price, ',') from public.box_recipes where user_id = '${user.id}' and name <> 'Other'`
+  );
   const page = await signedIn(user);
   await addPacks(page);
   await nameField(page).fill("Lost answer");
@@ -122,12 +127,12 @@ test("saving again after a lost answer keeps one recipe, with the last values", 
   }, { times: 1 });
   await button(page, "Save").click();
   await visible(page.getByText("We couldn't reach Pokéfin. Check your connection and try again."));
-  assert.equal(recipesOf(user.id), "Lost answer|0|0|CAD|false");
+  assert.equal(lost(), "Lost answer|0");
   await page.getByLabel(/^Retail/).fill("80");
   await button(page, "Save").click();
   await visible(button(page, "Make shareable"));
-  assert.equal(recipesOf(user.id), "Lost answer|80|0|CAD|false");
-  await visible(button(page, "Show saved recipes (1)"));
+  assert.equal(lost(), "Lost answer|80");
+  await visible(button(page, "Show saved recipes (100)"));
 });
 
 test("a recipe deleted in another tab can be saved as a new one", async () => {
@@ -181,6 +186,14 @@ test("every saved recipe can be reached and opened with the keyboard, also past 
   assert.equal(new Set(await rows.allInnerTexts()).size, 110);
   await page.getByRole("button", { name: /^Bulk 110/ }).press("Enter");
   await page.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Bulk 110");
+
+  // A full account is told so, and the recipe stays in the form.
+  await button(page, "New").click();
+  await addPacks(page);
+  await nameField(page).fill("One too many");
+  await button(page, "Save").click();
+  await visible(page.getByText("You can save up to 100 recipes. Delete one you no longer need, then save again."));
+  assert.equal(await nameField(page).inputValue(), "One too many");
 });
 
 test("the page does not move while it loads, and keeps what was typed before that", async () => {

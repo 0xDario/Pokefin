@@ -62,12 +62,7 @@ export async function GET(req: NextRequest) {
 
 /** PostgREST and Postgres for "no such column": migration 0050 is not applied yet. */
 const MISSING_COLUMN = new Set(["PGRST204", "42703"]);
-/**
- * Answers that can mean "an earlier attempt was saved": the key is taken
- * (23505), or the account is full (54000, migration 0031), which is found out
- * first and can be because of that very recipe.
- */
-const MAYBE_SAVED = new Set(["23505", "54000"]);
+const UNIQUE_VIOLATION = "23505";
 
 /**
  * Create a recipe. share_code is minted by the database trigger, never here.
@@ -103,7 +98,7 @@ export async function POST(req: NextRequest) {
   if (key && error && MISSING_COLUMN.has(error.code)) {
     ({ data, error } = await insert(recipe));
   }
-  if (key && error && MAYBE_SAVED.has(error.code)) {
+  if (key && error?.code === UNIQUE_VIOLATION) {
     // Sharing has its own request, so it is not touched here.
     const values = { ...parsed.value };
     delete values.is_public;
