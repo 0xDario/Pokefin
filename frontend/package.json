@@ -13,7 +13,7 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:scripts": "node --test scripts/*.test.mjs",
-    "test:e2e": "node --test --test-concurrency=1 e2e/*.test.mjs"
+    "test:e2e": "node --test --test-concurrency=1 ${E2E_SHARD:+--test-shard=$E2E_SHARD} e2e/*.test.mjs"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.4",
