@@ -527,7 +527,9 @@ After `0027`, `0022` also reports a body `MISMATCH` for
 `get_market_product_metrics`, `0026_sets_era_number` one for
 `get_market_product_summaries` and `0023` one for `get_set_analytics`. All
 correct. (`20260506` already mismatches in production before `0028`: see
-`audits/remediation/sql/WP10-live-metrics-20260508.sql`.)
+`audits/remediation/sql/WP10-live-metrics-20260508.sql`.) `0037` in turn
+re-defines `0027`'s function, `0054` re-defines `get_market_product_returns` and
+`get_market_product_metrics` from `0028`, and `0055` its `get_set_analytics`.
 
 The editor's own trap is worth knowing: it runs **the selected text** when
 there is a selection, so a stray click before Run silently applies a fragment.
@@ -553,6 +555,8 @@ replaying a subset:
 - `0023` and `0026_sets_era_number` must precede `0028`, which re-defines
   `get_set_analytics` and `get_market_product_summaries` (same shape as
   `0026`). Replaying either after `0028` silently restores the slow body.
+- `0027` must precede `0037`, and `0028` must precede `0054` and `0055`:
+  replaying an older one silently restores its rules.
 - Otherwise apply numbered files in numeric order.
 
 All history tables are readable by `anon`/`authenticated` under RLS and written

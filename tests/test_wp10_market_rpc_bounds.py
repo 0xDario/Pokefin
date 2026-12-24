@@ -51,13 +51,18 @@ def squash(text):
 def test_metrics_reads_are_bounded_per_product_and_unsorted():
     name, body = effective("get_market_product_metrics")
     s = squash(body)
-    # 366, not 365: the window of the function 0028 replaced in production.
-    for days in (90, 366):
+    # The 1-year pass starts at return_365d's anchor (0054), one index probe.
+    anchor = ("coalesce(( select a.recorded_at from public.product_price_history a "
+              "where a.product_id = r.product_id and a.recorded_at < current_date - 364 "
+              "and a.recorded_at >= current_date - 379 "
+              "order by a.recorded_at desc limit 1 ), current_date - 364)")
+    for start in ("current_date - 90", anchor):
         assert (f"where h.product_id = r.product_id and h.recorded_at >= "
-                f"current_date - {days} window w as (order by h.recorded_at") in s, (
-            f"{name}: the {days}-day pass must read one product in index order (F142)")
+                f"{start} window w as (order by h.recorded_at") in s, (
+            f"{name}: each pass must read one product in index order (F142)")
     assert s.count("from public.product_price_history h") == 2, (
         f"{name}: only the two bounded passes may read history (F142)")
+    assert s.count("from public.product_price_history") == 3
     assert "distinct on" not in s and "partition by" not in s, (
         f"{name}: sorting the whole year again (F142)")
 
@@ -83,9 +88,9 @@ def test_anchors_are_index_probes():
 
 
 def test_return_anchors_have_a_maximum_age():
-    # Return anchor tolerances (0028 header): 7 days for 7d and 30d, 14 days
-    # for 90d, 180d and 365d, so the lower bound is current_date - (N + tol).
-    # WP25 greps 0028 for these literals.
+    # Return anchor tolerances (0028 and 0054 headers): 7 days for 7d and 30d,
+    # 14 days for 90d, 180d and 365d, so the lower bound is
+    # current_date - (N + tol). WP25 greps 0028 for these literals.
     name, body = effective("get_market_product_returns")
     s = squash(body)
     for upper, lower in (("6", "14"), ("29", "37"), ("89", "104"),
@@ -93,8 +98,11 @@ def test_return_anchors_have_a_maximum_age():
         probe = (f"h.recorded_at < current_date - {upper} "
                  f"and h.recorded_at >= current_date - {lower} ")
         assert probe in s, f"{name}: anchor-age bound {probe!r} missing"
-    assert "h.recorded_at < current_date order by" in s, (
-        f"{name}: the 1d anchor has no lower bound")
+    # 1d compares today with yesterday, and only once today has a price.
+    assert ("h.recorded_at < current_date and h.recorded_at >= current_date - 1 "
+            "and exists ( select 1 from public.product_price_history t "
+            "where t.product_id = ap.id and t.recorded_at >= current_date ) order by") in s, (
+        f"{name}: the 1d anchor must be yesterday's price")
 
 
 def test_summaries_compute_only_what_they_return():
