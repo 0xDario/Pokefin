@@ -135,3 +135,22 @@ export function describeWriteError(code: string | null | undefined): {
   }
   return { httpStatus: 500, message: "Could not save the holding. Please try again." };
 }
+
+/**
+ * Longest chart window GET /api/portfolio/history serves. The UI asks for at
+ * most 365 (TIMEFRAME_DAYS in usePortfolioData.ts); one spare day. The RPC
+ * clamps independently (0..3650, migration 0029).
+ */
+export const HISTORY_DAYS_MAX = 366;
+
+/** The `days` query parameter: a whole number 1..HISTORY_DAYS_MAX, digits only. */
+export function parseHistoryDays(raw: string | null): Parsed<number> {
+  if (raw === null || !/^\d{1,4}$/.test(raw)) {
+    return { ok: false, error: "Invalid days" };
+  }
+  const days = Number(raw);
+  if (days < 1 || days > HISTORY_DAYS_MAX) {
+    return { ok: false, error: "Invalid days" };
+  }
+  return { ok: true, value: days };
+}

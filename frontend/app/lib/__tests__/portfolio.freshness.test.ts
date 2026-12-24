@@ -28,7 +28,7 @@ import { supabase } from "../supabase";
 import { logSupabaseError } from "../logger";
 import {
   calculatePortfolioSummary,
-  getPortfolioHistory,
+  getPortfolioHistoryInBrowser,
 } from "../portfolio";
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
 
@@ -167,7 +167,7 @@ describe("calculatePortfolioSummary with a partially priced portfolio", () => {
   });
 });
 
-describe("getPortfolioHistory coverage", () => {
+describe("getPortfolioHistoryInBrowser coverage", () => {
   it("charts the priced holdings on a day when another has no price yet", async () => {
     const holdings = [
       makeHolding({ id: 1, product_id: 1, quantity: 2 }),
@@ -185,7 +185,7 @@ describe("getPortfolioHistory coverage", () => {
       }))
     );
 
-    const history = await getPortfolioHistory(1, 3, holdings);
+    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
 
     expect(history.length).toBeGreaterThan(0);
     for (const point of history) {
@@ -215,7 +215,7 @@ describe("getPortfolioHistory coverage", () => {
     }));
     mockPriceHistoryRows([...filler, ...recent]);
 
-    const history = await getPortfolioHistory(1, 3, holdings);
+    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
 
     expect(history.length).toBeGreaterThan(0);
     for (const point of history) {
@@ -236,7 +236,7 @@ describe("getPortfolioHistory coverage", () => {
       },
     ]);
 
-    const history = await getPortfolioHistory(1, 3, holdings);
+    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
 
     expect(history.length).toBeGreaterThan(0);
     for (const point of history) {
@@ -247,13 +247,13 @@ describe("getPortfolioHistory coverage", () => {
   });
 });
 
-describe("getPortfolioHistory date series (F111)", () => {
+describe("getPortfolioHistoryInBrowser date series (F111)", () => {
   afterEach(() => jest.useRealTimers());
 
   async function datesAt(now: string) {
     jest.useFakeTimers({ now: new Date(now), doNotFake: ["nextTick", "queueMicrotask"] });
     mockPriceHistoryRows([]);
-    return (await getPortfolioHistory(1, 7, [makeHolding({ product_id: 1 })])).map((p) => p.date);
+    return (await getPortfolioHistoryInBrowser(1, 7, [makeHolding({ product_id: 1 })])).map((p) => p.date);
   }
 
   // The DST cases only tell old and new code apart in a zone west of UTC;
@@ -275,7 +275,7 @@ describe("getPortfolioHistory date series (F111)", () => {
   it("returns nothing, silently, when already aborted", async () => {
     const controller = new AbortController();
     controller.abort();
-    expect(await getPortfolioHistory(1, 7, [makeHolding()], controller.signal)).toEqual([]);
+    expect(await getPortfolioHistoryInBrowser(1, 7, [makeHolding()], controller.signal)).toEqual([]);
     expect(fromMock).not.toHaveBeenCalled();
     expect(logSupabaseError).not.toHaveBeenCalled();
   });
