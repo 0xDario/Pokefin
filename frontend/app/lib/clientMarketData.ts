@@ -29,9 +29,9 @@ import { supabase } from "./supabase";
  * not, according to how old price_recorded_at was when the RPC ran. A
  * long-lived tab therefore kept computing box NAV — and its buy/hold/avoid
  * verdict — from a price that had since changed or crossed the 14-day cutoff,
- * with no way to notice. An hour matches the server-side
- * getCachedMarketProductSummaries revalidate, so both halves of the app age
- * their view of the catalog at the same rate.
+ * with no way to notice. An hour is well inside the scraper's 4-hour
+ * cadence, so a long-lived tab picks up each scrape within the hour; the
+ * server side refreshes on the scraper's revalidate hook (serverMarketData.ts).
  */
 const MARKET_PRODUCTS_TTL_MS = 60 * 60 * 1000;
 

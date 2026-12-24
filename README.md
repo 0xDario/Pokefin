@@ -113,12 +113,19 @@ mkdir -p ~/.config/pokefin && chmod 700 ~/.config/pokefin
 cat > ~/.config/pokefin/env <<'EOF'
 SUPABASE_URL=your-supabase-url
 SUPABASE_SERVICE_ROLE_KEY=your-supabase-secret-key
+REVALIDATE_URL=https://www.pokefin.ca/api/revalidate
+REVALIDATE_SECRET=the-same-value-as-in-vercel
 EOF
 chmod 600 ~/.config/pokefin/env
 
 # Alternative for local dev only:
 cp secretsFileTemplate.py secretsFile.py   # then edit it
 ```
+
+After each run that writes data, the scraper POSTs to `REVALIDATE_URL` so the
+site refreshes its caches at once; leave both `REVALIDATE_*` lines out locally to
+skip it. Use the `www` address: `pokefin.ca` redirects there, and the hook does
+not follow redirects.
 
 `secrets_loader` reads `os.environ` and falls back to `secretsFile.py`. It does
 **not** read the env file itself — `run_scraper.sh` is what sources it. So if

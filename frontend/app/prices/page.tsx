@@ -5,6 +5,7 @@ import {
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
+import { toCatalogProducts, toVolumeSummaries } from "../lib/catalogProjection";
 
 export default async function PricesPage() {
   const [products, exchangeRate, volumeMetrics] = await Promise.all([
@@ -12,6 +13,10 @@ export default async function PricesPage() {
     getCachedExchangeRate(),
     getCachedVolumeMetrics(),
   ]);
+
+  // Only the fields the client tree reads go into the HTML (review F068).
+  const catalogProducts = toCatalogProducts(products);
+  const catalogVolumeMetrics = toVolumeSummaries(volumeMetrics);
 
   return (
     <main className="p-3 md:p-6">
@@ -27,9 +32,9 @@ export default async function PricesPage() {
         </p>
       </div>
       <ProductPrices
-        initialProducts={products}
+        initialProducts={catalogProducts}
         initialExchangeRate={exchangeRate.rate}
-        initialVolumeMetrics={volumeMetrics}
+        initialVolumeMetrics={catalogVolumeMetrics}
       />
 
       <CardRinkPromo variant="footer" />

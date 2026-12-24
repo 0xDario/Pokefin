@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import CardRinkPromo from "../../components/CardRinkPromo";
+import IntentLink from "../../components/IntentLink";
 import ProductImage from "../../components/ProductPrices/shared/ProductImage";
 import ExpansionTypeBadge from "../../components/ProductPrices/shared/ExpansionTypeBadge";
 import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge";
@@ -22,11 +23,37 @@ import {
   PulseTone,
   utcMidnightMs,
 } from "../../lib/marketPulse";
-import { getCachedProductDetail } from "../../lib/serverMarketData";
+import {
+  getCachedMarketProductSummaries,
+  getCachedProductDetail,
+} from "../../lib/serverMarketData";
 import { Product } from "../../components/ProductPrices/types";
 import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
 import { formatDateOnly, formatMoney, formatRecordedDate } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
+
+// ISR (review F147). Each product page is rendered on its first request, then
+// served from the CDN until the "market-products" tag is marked stale: by the
+// scraper hook (POST /api/revalidate) after each run, or by this daily
+// backstop. Must stay a number literal: Next reads segment config statically.
+// serverMarketData.ts lowers it: to an hour while REVALIDATE_SECRET is not set,
+// and to minutes when a page had to render without some of its data.
+export const revalidate = 86400;
+
+/**
+ * One product is rendered at build time; any other id is rendered on its first
+ * visit and then cached like a prerendered page (dynamicParams defaults to
+ * true). Not all of them: that would put some 300 renders into every build.
+ *
+ * Not none either: Next records at build time how a route may be prefetched
+ * (.next/server/prefetch-hints.json), and only for routes it rendered. Without
+ * an entry, IntentLink's prefetch fetches the route's outline but never the
+ * page. No product (an empty or unreachable catalog) costs only that prefetch.
+ */
+export async function generateStaticParams(): Promise<Array<{ id: string }>> {
+  const products = await getCachedMarketProductSummaries().catch(() => []);
+  return products.slice(0, 1).map(({ id }) => ({ id: String(id) }));
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -141,11 +168,7 @@ export default async function ProductPage({
   const detail = await getCachedProductDetail(productId);
   if (!detail) notFound();
 
-  const { product, history, siblings } = detail;
-  // Coalesce: a ProductDetail cached by unstable_cache before this feature
-  // shipped won't have the new fields yet.
-  const salesHistory = detail.salesHistory ?? [];
-  const listings = detail.listings ?? null;
+  const { product, history, salesHistory, listings, siblings } = detail;
 
   const setName = product.sets?.name ?? "Unknown Set";
   const setCode = product.sets?.code ?? "N/A";
@@ -159,7 +182,7 @@ export default async function ProductPage({
       ? null
       : Math.max(0, Math.floor((todayUtcMs - releaseMs) / DAY_MS));
   // usd_price is already null when the newest recorded price is past the
-  // staleness tolerance (see fetchProductDetail), so this derives nothing
+  // staleness tolerance (see loadProductDetail), so this derives nothing
   // from a price the page itself refuses to show.
   // derivedFromPrice has already established there IS a current price, so
   // this only has to decide whether a per-day figure is meaningful.
@@ -389,7 +412,7 @@ export default async function ProductPage({
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {siblings.map((sib) => (
-              <Link
+              <IntentLink
                 key={sib.id}
                 href={`/product/${sib.id}`}
                 className="group rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all"
@@ -405,7 +428,7 @@ export default async function ProductPage({
                 <div className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
                   {formatMoney(sib.usd_price, "USD")}
                 </div>
-              </Link>
+              </IntentLink>
             ))}
           </div>
         </section>

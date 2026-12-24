@@ -59,6 +59,26 @@ A static page that calls `useSearchParams()` loses everything up to the nearest
 hydration, writes it without a page download, and follows Back, Forward and
 links to the same page.
 
+## Page caching
+
+The public pages are static files that Next.js regenerates in the background
+(ISR). All market data goes through `app/lib/serverMarketData.ts`.
+
+- After a run that wrote data, the scraper calls `POST /api/revalidate` with
+  `REVALIDATE_SECRET`. Each page then regenerates on its next visit. A daily
+  limit covers a run that never reported.
+- While `REVALIDATE_SECRET` is not set, the route refuses every call and pages
+  refresh every hour.
+- When a database read fails, a page keeps its last good data and tries again
+  after 5 minutes.
+- Add a read by wrapping it in `sharedRead()` and `unstable_cache()`. Give it a
+  tag from `app/lib/cacheTags.ts`, let it throw on failure, and never call one
+  cached function from inside another: Next.js skips the cache for the inner one.
+- The API returns at most 1,000 rows and does not say when it left some out.
+  Read history per product, as an embed on `products`, not as one long list.
+- Link to a product with `components/IntentLink.tsx`. A plain `<Link>` downloads
+  the whole product page as soon as it scrolls into view.
+
 ## Dates, times and money
 
 Every date, timestamp and amount a visitor sees goes through

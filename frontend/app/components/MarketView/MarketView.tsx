@@ -23,7 +23,7 @@ import {
 import {
   ChartTimeframe,
   Product,
-  ProductVolumeMetrics,
+  VolumeMetricsSummary,
 } from "../ProductPrices/types";
 import ProductImage from "../ProductPrices/shared/ProductImage";
 import ExpansionTypeBadge from "../ProductPrices/shared/ExpansionTypeBadge";
@@ -106,7 +106,7 @@ interface MarketViewProps {
   initialProducts?: Product[];
   initialExchangeRate?: number;
   /** Server-rendered volume metrics (see getCachedVolumeMetrics). */
-  initialVolumeMetrics?: Record<number, ProductVolumeMetrics> | null;
+  initialVolumeMetrics?: Record<number, VolumeMetricsSummary> | null;
 }
 
 // Module-level so the "no server data" default keeps a stable identity across

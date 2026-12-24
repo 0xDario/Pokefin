@@ -33,6 +33,16 @@ export interface ProductVolumeMetrics {
   listings_snapshot_date: string | null;
 }
 
+/**
+ * The volume fields client components read. Pages send this shape
+ * (catalogProjection.ts); full ProductVolumeMetrics rows from the client
+ * fetch satisfy it too.
+ */
+export type VolumeMetricsSummary = Pick<
+  ProductVolumeMetrics,
+  "units_sold_30d" | "units_sold_prior_30d"
+>;
+
 export interface ProductReturnMetrics {
   "1D": number | null;
   "7D": number | null;
@@ -70,7 +80,8 @@ export interface Product {
     expansion_type?: string;
     generation_id?: number;
     generations?: {
-      id: number;
+      // Absent on the slimmed products of /prices and /market.
+      id?: number;
       name: string;
     };
   } | null;

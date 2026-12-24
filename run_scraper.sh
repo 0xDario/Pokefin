@@ -26,6 +26,8 @@ log_message "Changed to directory: $PROJECT_DIR"
 # no 'export', chmod 600):
 #   SUPABASE_URL=https://<ref>.supabase.co
 #   SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
+#   REVALIDATE_URL=https://www.pokefin.ca/api/revalidate  (no redirect)
+#   REVALIDATE_SECRET=<same value as the Vercel env var>
 # Override the path via POKEFIN_ENV_FILE if your secrets live elsewhere.
 ENV_FILE="${POKEFIN_ENV_FILE:-$HOME/.config/pokefin/env}"
 if [ -f "$ENV_FILE" ]; then

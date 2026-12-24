@@ -50,6 +50,12 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  experimental: {
+    // Client router cache for prefetched static pages: 30 minutes instead of
+    // the default 5 (research/performance-excellence.md §8). It only extends a
+    // TTL; delete this key to roll back.
+    staleTimes: { static: 1800 },
+  },
   // The Next image optimizer is disabled on purpose (commit bd29639 marked
   // the only next/image use unoptimized). With unoptimized: true Vercel
   // provisions no /_next/image endpoint, so nobody can make us fetch and

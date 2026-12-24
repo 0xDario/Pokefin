@@ -1,0 +1,155 @@
+// What visitors get from the page caches: fast pages that ask the database for
+// nothing, new prices as soon as the scraper reports a run, and no gaps when
+// the database fails. Only a production build caches pages like this.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { BASE_URL, startApp, visible } from "./app.mjs";
+
+const SECRET = "e2e-revalidate-secret-e2e-revalidate-secret";
+const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
+UPDATE public.products SET sku = 'SKU-' || id;
+-- Enough products to scroll through.
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant)
+  SELECT 1, 2, 100 + n, 'https://example.com/more-' || n, 'Variant ' || n FROM generate_series(1, 40) n;
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT p.id, p.usd_price, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
+  FROM public.products p, generate_series(0, 40) d WHERE p.id > 4;
+INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
+  SELECT p.id, (now() AT TIME ZONE 'utc')::date - d, 'day', 3 FROM public.products p, generate_series(1, 60) d;
+`;
+
+let app;
+before(async () => {
+  app = await startApp({ seed: SEED, env: { REVALIDATE_SECRET: SECRET } });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+const text = async (path) =>
+  (await (await fetch(`${BASE_URL}${path}`)).text()).replace(/<!--[\s\S]*?-->/g, "");
+const hook = (headers, method = "POST") => fetch(`${BASE_URL}/api/revalidate`, { method, headers });
+
+/** What the scraper does: a new price for a product, in both tables. */
+function scrape(id, price) {
+  app.stack.sql(`
+    UPDATE public.products SET usd_price = ${price} WHERE id = ${id};
+    UPDATE public.product_price_history SET usd_price = ${price}
+      WHERE product_id = ${id} AND recorded_at::date = (now() AT TIME ZONE 'utc')::date;`);
+}
+
+/** Load a page until it shows `expected`: the first visit after a scrape still gets the old copy. */
+async function eventually(path, expected) {
+  for (let i = 0; i < 40; i++) {
+    if ((await text(path)).includes(expected)) return;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.fail(`${path} never showed ${expected}`);
+}
+
+test("a second visit to a product page asks the database for nothing", async () => {
+  await fetch(`${BASE_URL}/product/5`);
+  app.stack.requests.length = 0;
+  const second = await fetch(`${BASE_URL}/product/5`);
+  assert.equal(second.headers.get("x-nextjs-cache"), "HIT");
+  assert.match(second.headers.get("cache-control"), /s-maxage=86400\b/);
+  assert.deepEqual(app.stack.requests, []);
+
+  assert.equal((await fetch(`${BASE_URL}/product/999999`)).status, 404);
+  assert.equal((await fetch(`${BASE_URL}/product/abc`)).status, 404);
+});
+
+test("new prices appear everywhere once the scraper reports, and not before", async () => {
+  // The box calculator and seller tools get the plain number, not "$1,234.56".
+  const pages = [["/", "$1,234.56"], ["/prices", "1234.56"], ["/market", "1234.56"], ["/product/1", "$1,234.56"], ["/compare", "1234.56"]];
+  for (const [path] of pages) await fetch(`${BASE_URL}${path}`);
+  scrape(1, 1234.56);
+  scrape(4, 12.34);
+  for (const [path, price] of pages) assert.ok(!(await text(path)).includes(price), path);
+
+  assert.equal((await hook({})).status, 401);
+  assert.equal((await hook({ "x-revalidate-secret": SECRET.slice(1) })).status, 401);
+  assert.equal((await hook({ "x-revalidate-secret": SECRET }, "GET")).status, 405);
+  for (const [path, price] of pages) assert.ok(!(await text(path)).includes(price), path);
+
+  const accepted = await hook({ "x-revalidate-secret": SECRET });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual((await accepted.json()).revalidated, ["market-products", "set-analytics", "exchange-rate"]);
+  for (const [path, price] of [...pages, ["/box-calculator", "12.34"]]) await eventually(path, price);
+});
+
+test("a failing database leaves the last good page up, and is tried again within minutes", async () => {
+  const path = "/product/6";
+  const before = await text(path);
+  assert.ok(before.includes("$102.00"));
+  assert.ok(before.includes("recorded_at"), "the page carries its price history");
+
+  // As good as down for this page: the price history and sales queries fail.
+  app.stack.sql("REVOKE SELECT ON public.product_price_history, public.product_sales_history FROM anon;");
+  try {
+    await hook({ "x-revalidate-secret": SECRET });
+    let page;
+    for (let i = 0; i < 40; i++) {
+      page = await fetch(`${BASE_URL}${path}`);
+      if (/s-maxage=300\b/.test(page.headers.get("cache-control"))) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.match(page.headers.get("cache-control"), /s-maxage=300\b/);
+    const html = await page.text();
+    assert.ok(html.includes("$102.00"));
+    assert.ok(html.includes("recorded_at"), "still has its price history");
+    assert.ok(html.includes("quantity_sold"), "still has its sales");
+  } finally {
+    app.stack.sql("GRANT SELECT ON public.product_price_history, public.product_sales_history TO anon;");
+  }
+  await hook({ "x-revalidate-secret": SECRET });
+});
+
+test("the tools arrive with their data, without asking the database from the browser", async () => {
+  app.stack.requests.length = 0;
+  const page = await app.newPage();
+  await page.goto("/box-calculator", { waitUntil: "networkidle" });
+  await page.locator("option", { hasText: "Destined Rivals — C$" }).waitFor({ state: "attached" });
+  await page.goto("/compare", { waitUntil: "networkidle" });
+  await visible(page.getByText(/1 USD = 1\.3800 CAD/));
+  assert.equal(await page.getByText("Loading market data").count(), 0);
+  assert.deepEqual(app.stack.requests.filter((r) => r.fromBrowser && r.path.startsWith("/rest/")), []);
+});
+
+test("scrolling the catalog loads no product page; pointing at one loads just that one", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+  const fetched = [];
+  page.on("request", (r) => {
+    const { pathname, searchParams } = new URL(r.url());
+    if (searchParams.has("_rsc")) fetched.push(pathname);
+  });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  fetched.length = 0;
+  const height = await page.evaluate(() => document.body.scrollHeight);
+  for (let y = 0; y < height; y += 600) {
+    await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(60);
+  }
+  await visible(page.getByRole("contentinfo").getByRole("link", { name: "Privacy" }).first());
+  await page.waitForTimeout(500);
+  assert.deepEqual(fetched, [], "nothing on the way down, footer links included");
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const link = page.locator('a[href^="/product/"]').first();
+  const href = await link.getAttribute("href");
+  await link.hover();
+  await page.waitForTimeout(600);
+  assert.ok(fetched.length > 0 && fetched.every((path) => path === href), `${href}: ${fetched}`);
+
+  fetched.length = 0;
+  await page.mouse.move(0, 0);
+  await link.hover();
+  await page.waitForTimeout(400);
+  assert.deepEqual(fetched, [], "the same product is not loaded twice");
+
+  // It loaded the page itself, not only the route's outline: nothing is left to ask for.
+  await link.click();
+  await page.waitForURL(`**${href}`);
+  await visible(page.getByRole("heading", { name: "Return Metrics" }));
+  assert.deepEqual(fetched.filter((path) => path === href), []);
+});

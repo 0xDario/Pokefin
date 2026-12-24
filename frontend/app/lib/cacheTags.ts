@@ -1,0 +1,21 @@
+/**
+ * Cache tags carried by the market-data caches in serverMarketData.ts.
+ *
+ * app/api/revalidate/route.ts expires exactly these after each scraper run,
+ * so a cache that is not tagged here is never refreshed by the scraper hook
+ * and waits for the daily backstop instead.
+ */
+export const CACHE_TAGS = {
+  exchangeRate: "exchange-rate",
+  marketProducts: "market-products",
+  setAnalytics: "set-analytics",
+} as const;
+
+export type CacheTag = (typeof CACHE_TAGS)[keyof typeof CACHE_TAGS];
+
+/** Every tag a scraper run can make stale: prices, volume, listings and the rate. */
+export const SCRAPE_REVALIDATED_TAGS: readonly CacheTag[] = [
+  CACHE_TAGS.marketProducts,
+  CACHE_TAGS.setAnalytics,
+  CACHE_TAGS.exchangeRate,
+];

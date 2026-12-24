@@ -1,0 +1,90 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, type ComponentProps } from "react";
+
+/**
+ * Hover dwell before a prefetch, so a pointer sweeping across the catalog
+ * prefetches nothing (research/performance-excellence.md §8).
+ */
+export const INTENT_DWELL_MS = 80;
+
+// Each href is prefetched at most once per page load. router.prefetch also
+// dedupes in its own cache; this skips the call and the timer.
+const prefetchedHrefs = new Set<string>();
+
+/** Test hook: forget which hrefs were prefetched. */
+export function resetIntentPrefetchForTests(): void {
+  prefetchedHrefs.clear();
+}
+
+type IntentLinkProps = Omit<ComponentProps<typeof Link>, "href" | "prefetch"> & {
+  href: string;
+};
+
+/**
+ * A product link for grids and lists. Next 16 prefetches a static route in
+ * full when its Link enters the viewport, and product pages are ISR (WP11),
+ * so a catalog scroll would fetch up to 306 product pages. This link never
+ * prefetches on viewport entry: only after an 80 ms hover, on focus, and on
+ * pointerdown (80 to 150 ms before the click on touch screens).
+ */
+export default function IntentLink({
+  href,
+  onMouseEnter,
+  onMouseLeave,
+  onFocus,
+  onPointerDown,
+  ...rest
+}: IntentLinkProps) {
+  const router = useRouter();
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    []
+  );
+
+  const cancel = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const prefetchNow = () => {
+    cancel();
+    if (prefetchedHrefs.has(href)) return;
+    prefetchedHrefs.add(href);
+    router.prefetch(href);
+  };
+
+  return (
+    <Link
+      {...rest}
+      href={href}
+      prefetch={false}
+      onMouseEnter={(event) => {
+        onMouseEnter?.(event);
+        if (!prefetchedHrefs.has(href) && timerRef.current === null) {
+          timerRef.current = setTimeout(prefetchNow, INTENT_DWELL_MS);
+        }
+      }}
+      onMouseLeave={(event) => {
+        onMouseLeave?.(event);
+        cancel();
+      }}
+      onFocus={(event) => {
+        onFocus?.(event);
+        prefetchNow();
+      }}
+      onPointerDown={(event) => {
+        onPointerDown?.(event);
+        prefetchNow();
+      }}
+    />
+  );
+}

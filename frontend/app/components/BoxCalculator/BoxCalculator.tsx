@@ -7,6 +7,7 @@ import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useBoxRecipes } from "./hooks/useBoxRecipes";
 import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
+import type { BoosterPackData } from "./boosterPackData";
 import { PackEntry, BoxRecipe, NavResult } from "./types";
 import type { Currency } from "../ProductPrices/types";
 import { CURRENCY_SYMBOL, formatInteger, formatMoney } from "../../lib/format";
@@ -84,10 +85,20 @@ function calculateNav(
   };
 }
 
-export default function BoxCalculator() {
+type BoxCalculatorProps = {
+  /** Built on the server by box-calculator/page.tsx. Absent: fetched in the browser. */
+  initialPackData?: BoosterPackData;
+  /** Server-cached USD to CAD rate. Absent when the server only had the fallback. */
+  initialExchangeRate?: number;
+};
+
+export default function BoxCalculator({
+  initialPackData,
+  initialExchangeRate,
+}: BoxCalculatorProps = {}) {
   const { user } = useAuth();
   const searchParams = useSearchParams();
-  const { sets, loading: pricesLoading, getPackPrice } = useBoosterPackPrices();
+  const { sets, loading: pricesLoading, getPackPrice } = useBoosterPackPrices(initialPackData);
   const {
     selectedCurrency,
     exchangeRate,
@@ -95,7 +106,7 @@ export default function BoxCalculator() {
     setSelectedCurrency,
     convertPrice,
     formatPrice,
-  } = useCurrencyConversion();
+  } = useCurrencyConversion(initialExchangeRate);
 
   const setNameMap = useMemo(
     () => new Map(sets.map((s) => [s.id, s.name])),

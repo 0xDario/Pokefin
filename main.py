@@ -33,6 +33,7 @@ if sys.version_info < (3, 11):
     )
 
 from secrets_loader import load_supabase_credentials
+from revalidate_hook import should_revalidate_site, trigger_site_revalidation
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 
@@ -978,6 +979,7 @@ def fetch_and_store_exchange_rate():
     """
     Fetch the latest USD→CAD exchange rate from Bank of Canada
     and store it in Supabase (exchange_rates table).
+    Returns True when a new row was stored.
     """
     try:
         logger.info("Fetching USD→CAD exchange rate from Bank of Canada...")
@@ -1031,11 +1033,14 @@ def fetch_and_store_exchange_rate():
                 "recorded_at": rate_date.isoformat()
             }).execute()
             logger.info("Exchange rate stored in Supabase successfully.")
+            return True
         except Exception as e:
             logger.warning(f"Supabase insert failed: {e}")
+            return False
 
     except Exception as e:
         logger.error(f"Failed to fetch or store exchange rate: {e}")
+        return False
 
 
 def fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago, batch_size=500):
@@ -1069,7 +1074,10 @@ def fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago, bat
 
 
 def update_prices():
-    """Main function to update product prices and images."""
+    """
+    Main function to update product prices and images.
+    Returns the number of products updated.
+    """
     # Calculate timestamps in UTC.
     #
     # Deliberately UNDER 24h. With a flat 24h gate a product scraped at 08:03
@@ -1104,7 +1112,7 @@ def update_prices():
 
     if not products_to_update:
         logger.info("No products requiring updates (within time windows).")
-        return
+        return 0
 
     logger.info(f"Found {len(products_to_update)} products to update")
 
@@ -1318,6 +1326,7 @@ def update_prices():
         f"Sales history rows written: {sales_rows_written} (failed: {sales_rows_failed}); "
         f"listings snapshots written: {listings_rows_written} (failed: {listings_rows_failed})"
     )
+    return updated_count
 
 
 def _record_price_history(product_id, price):
@@ -1545,6 +1554,34 @@ def check_shopify_prices(threshold_pct: float = 5.0) -> None:
         logger.error(f"Shopify price check failed: {e}")
 
 
+def run_jobs_once():
+    """
+    One scraper run: exchange rate, prices, then tell the website to refresh
+    its caches when the run wrote something. Never raises.
+    """
+    rate_stored = False
+    try:
+        rate_stored = bool(fetch_and_store_exchange_rate())
+    except Exception as e:
+        logger.error(f"fetch_and_store_exchange_rate failed: {e}")
+
+    prices_ok = False
+    updated_count = 0
+    try:
+        updated_count = update_prices() or 0
+        prices_ok = True
+    except Exception as e:
+        logger.error(f"update_prices failed: {e}")
+
+    if should_revalidate_site(rate_stored=rate_stored, prices_ok=prices_ok, updated_count=updated_count):
+        try:
+            trigger_site_revalidation()
+        except Exception as e:  # trigger_site_revalidation never raises; belt and braces
+            logger.warning(f"Site revalidation failed: {e}")
+    else:
+        logger.info("Site revalidation not needed: this run wrote nothing new (or update_prices failed).")
+
+
 # === Run Script ===
 if __name__ == "__main__":
     import argparse
@@ -1571,15 +1608,7 @@ if __name__ == "__main__":
         logger.info("Running immediately (--run-now flag detected)...")
         logger.info(f"Current UTC time: {datetime.now(timezone.utc).isoformat()}")
 
-        try:
-            fetch_and_store_exchange_rate()
-        except Exception as e:
-            logger.error(f"fetch_and_store_exchange_rate failed: {e}")
-
-        try:
-            update_prices()
-        except Exception as e:
-            logger.error(f"update_prices failed: {e}")
+        run_jobs_once()
 
         logger.info("Immediate run complete. Exiting.")
     else:
@@ -1603,15 +1632,7 @@ if __name__ == "__main__":
                 time.sleep(wait_secs)
 
                 logger.info(f"Running scheduled jobs at UTC {datetime.now(timezone.utc).isoformat()} ...")
-                try:
-                    fetch_and_store_exchange_rate()
-                except Exception as e:
-                    logger.error(f"fetch_and_store_exchange_rate failed: {e}")
-
-                try:
-                    update_prices()
-                except Exception as e:
-                    logger.error(f"update_prices failed: {e}")
+                run_jobs_once()
 
                 time.sleep(1)
         except KeyboardInterrupt:

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
+import IntentLink from "./components/IntentLink";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
@@ -47,7 +48,7 @@ function MoverCard({ product }: { product: Product }) {
   const isUp = change !== null && change > 0;
 
   return (
-    <Link
+    <IntentLink
       href={`/product/${product.id}`}
       className="group w-[180px] flex-shrink-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all"
     >
@@ -79,7 +80,7 @@ function MoverCard({ product }: { product: Product }) {
             : `${isUp ? "+" : ""}${change.toFixed(1)}%`}
         </span>
       </div>
-    </Link>
+    </IntentLink>
   );
 }
 

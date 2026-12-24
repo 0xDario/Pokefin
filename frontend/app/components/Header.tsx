@@ -220,12 +220,14 @@ export default function Header() {
                 aria-hidden={authPending ? true : undefined}
               >
                 <Link
+                  prefetch={false}
                   href="/auth/login"
                   className="text-sm font-semibold text-slate-700 hover:text-slate-900 px-3 py-2"
                 >
                   Sign In
                 </Link>
                 <Link
+                  prefetch={false}
                   href="/auth/signup"
                   className="text-sm font-semibold bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
                 >
@@ -328,6 +330,7 @@ export default function Header() {
                 aria-hidden={authPending ? true : undefined}
               >
                 <Link
+                  prefetch={false}
                   href="/auth/login"
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-center px-4 py-2 border border-slate-300 rounded-md text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50"
@@ -335,6 +338,7 @@ export default function Header() {
                   Sign In
                 </Link>
                 <Link
+                  prefetch={false}
                   href="/auth/signup"
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-center px-4 py-2 rounded-md text-sm font-semibold text-white bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)]"

@@ -1,10 +1,11 @@
 import "server-only";
 
+import { cache } from "react";
 import { unstable_cache } from "next/cache";
-import { createClient } from "@supabase/supabase-js";
 import {
   PriceHistoryEntry,
   Product,
+  ProductReturnMetrics,
   ProductVolumeMetrics,
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
@@ -19,193 +20,159 @@ import {
 } from "./marketData";
 import {
   getLatestPriceRecordedAt,
-  PRICE_STALENESS_TOLERANCE_DAYS,
   utcMidnightMs,
 } from "./marketPulse";
+import { CACHE_TAGS } from "./cacheTags";
 import { recordedAtDateKey } from "./format";
+import {
+  createMarketDataSupabaseClient,
+  type MarketDataSupabaseClient,
+} from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.invalid";
-const supabaseAnonKey =
-  process.env.NEXT_PUBLIC_SUPABASE_KEY || "placeholder-key";
-
-if (
-  !process.env.NEXT_PUBLIC_SUPABASE_URL ||
-  !process.env.NEXT_PUBLIC_SUPABASE_KEY
-) {
-  // eslint-disable-next-line no-console
-  console.warn(
-    "[serverMarketData] NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_KEY is unset; using placeholders, runtime calls will fail."
-  );
-}
-
-function createMarketDataSupabaseClient() {
-  return createClient(supabaseUrl, supabaseAnonKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
+import { getRevalidateSecret } from "./revalidateSecret";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * How long a market cache may be served without a refresh when the scraper
+ * reports its runs. main.py calls POST /api/revalidate after every run that
+ * wrote data, which marks these tags stale within seconds, so this is only the
+ * backstop for a run that never reported (scraper host down, hook
+ * misconfigured). One day, not an hour: a product is re-priced at most once
+ * per 23 hours, so an hourly clock re-ran the heaviest queries many times a
+ * day for identical output (review F151, F123).
+ *
+ * The backstop also bounds values computed from the clock, not the data: the
+ * 14-day price-freshness cutoff the RPC applies at call time, and day counts
+ * such as "days since release". If the scraper stops, a price can stay on a
+ * page up to one day past its cutoff. Never raise this above a day, and never
+ * replace it with `revalidate: false`.
+ */
+const DAILY_BACKSTOP_SECONDS = 24 * 60 * 60;
+
+/**
+ * Without REVALIDATE_SECRET nothing can tell the site about a scrape, and a
+ * day-long cache would show yesterday's prices. An hour is what the site used
+ * before the hook existed.
+ */
+const NO_HOOK_SECONDS = 60 * 60;
+
+/**
+ * The ISR period of every page that reads these caches too, because Next takes
+ * the lowest revalidate it sees during a render.
+ */
+const MARKET_CACHE_SECONDS =
+  getRevalidateSecret() === null ? NO_HOOK_SECONDS : DAILY_BACKSTOP_SECONDS;
+
+/** How soon a page that had to render without some of its data tries again. */
+const RETRY_SECONDS = 5 * 60;
+
+/*
+ * Never call one of the cached functions at the bottom of this file from
+ * inside the callback of another. Next.js skips the cache for a nested
+ * unstable_cache call and always runs the callback
+ * (isNestedUnstableCache in next/dist/server/web/spec-extension/unstable-cache.js).
+ * fetchProductDetail used to call getCachedMarketProductSummaries from inside
+ * getCachedProductDetail, so every product-page cache miss re-ran
+ * get_market_product_summaries: about 300 extra RPC calls an hour in
+ * production (review F143, F151). Compose cached reads in plain async
+ * functions instead, as getCachedProductDetail and getCachedSetAnalytics do.
+ *
+ * A function passed to unstable_cache throws on a failed read rather than
+ * returning a stand-in: Next does not store a rejected result, keeps serving
+ * the last good entry if there is one, and otherwise the exported wrapper
+ * degrades. A stand-in returned from inside the cache would be served for up
+ * to MARKET_CACHE_SECONDS.
+ */
+
+const inFlight = new Map<string, Promise<unknown>>();
+let failedReads = 0;
+
+type DatabaseError = { code?: unknown; message?: unknown };
+
+/** PostgREST errors are plain objects; keep the code, drop details and hint. */
+class MarketReadError extends Error {
+  readonly code: string | null;
+  constructor(cause: unknown) {
+    const { code, message } = (cause ?? {}) as DatabaseError;
+    super(typeof message === "string" ? message : "read failed");
+    this.name = "MarketReadError";
+    this.code = typeof code === "string" ? code : null;
+  }
+}
+
+/**
+ * Run a database read on behalf of a cache. Pages regenerating at the same
+ * moment share one run instead of each starting their own (after a scrape,
+ * every product page finds the shared summaries stale at once). A failure is
+ * logged once, counted for withEarlyRetry, and rethrown.
+ */
+function sharedRead<T>(
+  key: string,
+  failureLabel: string,
+  read: () => Promise<T>
+): Promise<T> {
+  const running = inFlight.get(key) as Promise<T> | undefined;
+  if (running) return running;
+
+  const started = read()
+    .catch((cause: unknown) => {
+      failedReads += 1;
+      const error = new MarketReadError(cause);
+      logSupabaseError(failureLabel, error);
+      throw error;
+    })
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, started);
+  return started;
+}
+
+// Reading this inside a render caps that page's own ISR period at
+// RETRY_SECONDS; unstable_cache has no other way to say so.
+const readRetryMarker = unstable_cache(
+  async () => true,
+  ["market-read-retry"],
+  { revalidate: RETRY_SECONDS }
+);
+
+/**
+ * Await a cached read; if a database read failed meanwhile, whether that
+ * rejected or Next quietly served the previous entry, have the page being
+ * rendered retry in minutes. Otherwise ISR would keep a page with a gap in it,
+ * or with old numbers, for the full period.
+ */
+async function withEarlyRetry<T>(readCache: () => Promise<T>): Promise<T> {
+  const failuresBefore = failedReads;
+  try {
+    return await readCache();
+  } finally {
+    if (failedReads !== failuresBefore) {
+      // Only a hint about when to retry; it must not replace the result.
+      await readRetryMarker().catch(() => {});
+    }
+  }
+}
+
 type FallbackSetStats = Omit<SetAnalyticsRow, "investScore" | "rank">;
 
-type PriceHistoryRow = {
-  product_id: number;
-  usd_price: number;
-  recorded_at: string;
-};
+/** The API returns at most this many rows, and does not say when it cut some off. */
+const API_MAX_ROWS = 1000;
 
-type MarketDataSupabaseClient = ReturnType<
-  typeof createMarketDataSupabaseClient
->;
-
-const HISTORY_PAGE_SIZE = 1000;
-// Bounded loop - MAX_PAGES * PAGE_SIZE caps the worst-case fetch so a runaway
-// query can't tie up a serverless function indefinitely.
-const HISTORY_MAX_PAGES = 50;
-
-/**
- * Page through product_price_history for a set of products.
- *
- * The cap is a real ceiling, not a formality: a full year across every active
- * product is comfortably over 100k rows, so the 367-day callers come back
- * short and the rows they do get are the oldest ones. That is survivable for
- * the returns built from them and fatal for a freshness verdict, which is why
- * freshness has its own narrow window — see fetchNewestPricedAt. Truncation is
- * logged either way; silently returning half a history is how this went
- * unnoticed.
- */
-async function fetchPriceHistoryPages(
-  supabase: MarketDataSupabaseClient,
-  productIds: number[],
-  startDateStr: string
-): Promise<PriceHistoryRow[]> {
-  const rows: PriceHistoryRow[] = [];
-  let from = 0;
-
-  for (let page = 0; page < HISTORY_MAX_PAGES; page++) {
-    const to = from + HISTORY_PAGE_SIZE - 1;
-    const { data, error } = await supabase
-      .from("product_price_history")
-      .select("product_id, usd_price, recorded_at")
-      .in("product_id", productIds)
-      .gte("recorded_at", startDateStr)
-      .order("recorded_at", { ascending: true })
-      // recorded_at alone is not a total order — the scraper writes a batch of
-      // rows per tick and they can share a timestamp — so offset paging could
-      // repeat or skip a row at a page boundary. A skipped row in
-      // fetchNewestPricedAt reads as "this product has no recent history" and
-      // withholds a current price.
-      .order("id", { ascending: true })
-      .range(from, to);
-
-    if (error) {
-      throw error;
-    }
-
-    if (!data || data.length === 0) {
-      return rows;
-    }
-
-    rows.push(...data);
-    if (data.length < HISTORY_PAGE_SIZE) {
-      return rows;
-    }
-
-    from += HISTORY_PAGE_SIZE;
-  }
-
-  logCaughtError(
-    "price_history_page_cap_reached",
-    new Error(
-      `Stopped at ${rows.length} rows from ${startDateStr}; the tail is missing.`
-    )
-  );
-  return rows;
+/** UTC date `days` before today, "YYYY-MM-DD": the SQL functions' `current_date - days`. */
+function utcDateDaysAgo(days: number): string {
+  return new Date(utcMidnightMs() - days * DAY_MS).toISOString().slice(0, 10);
 }
 
-/**
- * product_id -> newest recorded_at, for products priced inside the staleness
- * tolerance. Products absent from the map have no recent price row.
- *
- * Its own query rather than a max() over the paged history above, because that
- * fetch is ordered oldest-first and gets cut off by the page cap: the newest
- * row it can show is months old, which would read as "every product is stale"
- * and blank every price on the site. This window is only
- * PRICE_STALENESS_TOLERANCE_DAYS wide, so it is a few thousand rows and always
- * complete.
- */
-async function fetchNewestPricedAt(
-  supabase: MarketDataSupabaseClient,
-  productIds: number[]
-): Promise<Map<number, { recordedAt: string; usdPrice: number | null }>> {
-  const windowStart = new Date(
-    utcMidnightMs() - PRICE_STALENESS_TOLERANCE_DAYS * DAY_MS
-  )
-    .toISOString()
-    .split("T")[0];
+/** Keeps the id list in a request's URL at about 1 KB. */
+const IDS_PER_REQUEST = 200;
 
-  const rows = await fetchPriceHistoryPages(supabase, productIds, windowStart);
-
-  const newestByProduct = new Map<
-    number,
-    { recordedAt: string; usdPrice: number | null }
-  >();
-  for (const row of rows) {
-    const current = newestByProduct.get(row.product_id);
-    if (current === undefined || row.recorded_at > current.recordedAt) {
-      newestByProduct.set(row.product_id, {
-        recordedAt: row.recorded_at,
-        usdPrice: row.usd_price,
-      });
-    }
-  }
-  return newestByProduct;
-}
+type RecordedPrice = { usd_price: number; recorded_at: string };
 
 /**
- * product_id -> when the product was last priced, however long ago (null for
- * a product with no price row at all). For products with no row inside the
- * staleness tolerance: the paged history cannot date them, because the page
- * cap cuts off its newest rows and the last one left is months too old.
- *
- * One request that reads one row per product. On an error it returns an empty
- * map: a missing product means "unknown", which is not the same as "never".
- */
-async function fetchLastPricedAt(
-  supabase: MarketDataSupabaseClient,
-  productIds: number[]
-): Promise<Map<number, string | null>> {
-  if (productIds.length === 0) return new Map();
-  const { data, error } = await supabase
-    .from("products")
-    .select("id, product_price_history ( recorded_at )")
-    .in("id", productIds)
-    .order("recorded_at", {
-      referencedTable: "product_price_history",
-      ascending: false,
-    })
-    .limit(1, { referencedTable: "product_price_history" });
-
-  if (error) {
-    logSupabaseError("server_last_priced_at_failed", error);
-    return new Map();
-  }
-  return new Map(
-    (data || []).map((row) => [
-      row.id as number,
-      (row.product_price_history[0]?.recorded_at as string | undefined) ?? null,
-    ])
-  );
-}
-
-/**
- * fetchNewestPricedAt for callers outside this module (the portfolio route
- * handlers), scoped to a few product ids. Reference data, so it uses the same
+ * product_id -> newest recorded price, however old, for the portfolio route
+ * handlers (holdings of deactivated products, which the summaries leave out).
+ * Reads one row per product. Reference data, so it uses the same
  * anonymous client as the rest of this file. Fails closed: on any error it
  * returns an empty map, which withholds those products' prices instead of
  * trusting products.usd_price.
@@ -213,43 +180,36 @@ async function fetchLastPricedAt(
 export async function fetchNewestPricedAtForProducts(
   productIds: number[]
 ): Promise<Map<number, { recordedAt: string; usdPrice: number | null }>> {
-  if (productIds.length === 0) return new Map();
-  try {
-    return await fetchNewestPricedAt(createMarketDataSupabaseClient(), productIds);
-  } catch (error) {
-    logSupabaseError(
-      "server_price_freshness_failed",
-      error as { code?: unknown; message?: unknown }
-    );
-    return new Map();
+  const newestByProduct = new Map<
+    number,
+    { recordedAt: string; usdPrice: number | null }
+  >();
+  const supabase = createMarketDataSupabaseClient();
+  for (let i = 0; i < productIds.length; i += IDS_PER_REQUEST) {
+    const { data, error } = await supabase
+      .from("products")
+      .select("id, product_price_history ( usd_price, recorded_at )")
+      .in("id", productIds.slice(i, i + IDS_PER_REQUEST))
+      .order("recorded_at", {
+        referencedTable: "product_price_history",
+        ascending: false,
+      })
+      .limit(1, { referencedTable: "product_price_history" });
+    if (error) {
+      logSupabaseError("server_price_freshness_failed", error);
+      return new Map();
+    }
+    for (const row of data ?? []) {
+      const newest = (row.product_price_history as RecordedPrice[])[0];
+      if (newest) {
+        newestByProduct.set(row.id as number, {
+          recordedAt: newest.recorded_at,
+          usdPrice: newest.usd_price,
+        });
+      }
+    }
   }
-}
-
-/**
- * The price to publish for a product, or null.
- *
- * Mirrors the gate in migration 0023: the value must be recent AND must still
- * equal the history row that dates it. products.usd_price and the history row
- * are two independent writes in main.py, so a failed update leaves the cached
- * value behind its own timestamp, and a timestamp-only check would publish one
- * event's value under another's date.
- */
-function guardedPrice(
-  ownPrice: number | null | undefined,
-  newest: { recordedAt: string; usdPrice: number | null } | undefined
-) {
-  // Absent from the tolerance-window query means no row was recorded in it —
-  // a successful lookup that found nothing, not a failed one.
-  return resolvePrice(
-    ownPrice,
-    newest === undefined
-      ? { kind: "timestamp", recordedAt: null }
-      : {
-          kind: "snapshot",
-          recordedAt: newest.recordedAt,
-          recordedPrice: newest.usdPrice,
-        }
-  );
+  return newestByProduct;
 }
 
 function getReleaseMs(releaseDate?: string | null) {
@@ -260,37 +220,9 @@ function getReleaseMs(releaseDate?: string | null) {
   return Date.UTC(year, month - 1, day);
 }
 
-function getReturnPercent(
-  history: PriceHistoryEntry[] | undefined,
-  days: number
-): number | null {
-  if (!history || history.length < 2) return null;
+type DailyPoint = { dateKey: string; price: number };
 
-  const latestEntry = history[history.length - 1];
-  // UTC calendar days, the anchor of the RPC this path stands in for (F122).
-  const targetKey = new Date(utcMidnightMs() - days * DAY_MS).toISOString().slice(0, 10);
-
-  const latestKey = recordedAtDateKey(latestEntry.recorded_at);
-  if (latestKey === null || latestKey <= targetKey) return null;
-
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    const key = recordedAtDateKey(history[i].recorded_at);
-    if (key !== null && key <= targetKey) {
-      const pastPrice = history[i].usd_price;
-      if (pastPrice === 0) return null;
-      return ((latestEntry.usd_price - pastPrice) / pastPrice) * 100;
-    }
-  }
-
-  return null;
-}
-
-function buildDailySeries(
-  history: PriceHistoryEntry[] | undefined,
-  maxDays?: number
-) {
-  if (!history || history.length === 0) return [];
-
+function buildDailySeries(history: PriceHistoryEntry[]): DailyPoint[] {
   const map = new Map<string, number>();
   for (const entry of history) {
     const dateKey = recordedAtDateKey(entry.recorded_at);
@@ -300,14 +232,12 @@ function buildDailySeries(
     }
   }
 
-  const points = Array.from(map.entries())
+  return Array.from(map.entries())
     .map(([dateKey, price]) => ({ dateKey, price }))
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
-
-  return maxDays && points.length > maxDays ? points.slice(-maxDays) : points;
 }
 
-function getVolatility(points: Array<{ dateKey: string; price: number }>) {
+function getVolatility(points: DailyPoint[]) {
   if (points.length < 3) return null;
 
   const changes: number[] = [];
@@ -327,7 +257,7 @@ function getVolatility(points: Array<{ dateKey: string; price: number }>) {
   return Math.sqrt(variance);
 }
 
-function getMaxDrawdown(points: Array<{ dateKey: string; price: number }>) {
+function getMaxDrawdown(points: DailyPoint[]) {
   if (points.length < 2) return null;
   let peak = points[0].price;
   let maxDrawdown = 0;
@@ -347,7 +277,7 @@ function getMaxDrawdown(points: Array<{ dateKey: string; price: number }>) {
   return Math.abs(maxDrawdown);
 }
 
-function getTrendSlope(points: Array<{ dateKey: string; price: number }>) {
+function getTrendSlope(points: DailyPoint[]) {
   if (points.length < 2) return null;
 
   let sumX = 0;
@@ -398,22 +328,57 @@ function computeZScore(value: number | null, mean: number, std: number) {
   return (value - mean) / std;
 }
 
-async function fetchSetAnalyticsFallback(): Promise<SetAnalyticsRow[]> {
-  const supabase = createMarketDataSupabaseClient();
-  const products = await getCachedMarketProductSummaries();
+// 50 products x 367 days is about 1 MB and 60 ms per request.
+const SERIES_PRODUCTS_PER_REQUEST = 50;
+
+/**
+ * product_id -> its daily prices of the last 366 days, oldest first.
+ *
+ * Read per product (an embed), not as one long list: the API's row limit then
+ * applies to each product's rows, and product_price_history holds at most one
+ * per day, so nothing can be cut off. The list form needed 120 pages for a
+ * year of history and gave up after 50, which is how months of recent prices
+ * went missing (review F146).
+ */
+async function fetchDailySeries(
+  supabase: MarketDataSupabaseClient,
+  productIds: number[]
+): Promise<Map<number, DailyPoint[]>> {
+  const seriesByProduct = new Map<number, DailyPoint[]>();
+  for (let i = 0; i < productIds.length; i += SERIES_PRODUCTS_PER_REQUEST) {
+    const { data, error } = await supabase
+      .from("products")
+      .select("id, product_price_history ( usd_price, recorded_at )")
+      .in("id", productIds.slice(i, i + SERIES_PRODUCTS_PER_REQUEST))
+      // The SQL leaves products that never had a price out of these figures.
+      .not("usd_price", "is", null)
+      .gte("product_price_history.recorded_at", utcDateDaysAgo(366));
+    if (error) throw error;
+    for (const row of data ?? []) {
+      seriesByProduct.set(
+        row.id as number,
+        buildDailySeries(row.product_price_history as PriceHistoryEntry[])
+      );
+    }
+  }
+  return seriesByProduct;
+}
+
+/**
+ * What get_set_analytics returns, computed here from the catalog and one year
+ * of daily prices. Same windows, gates and weights as the SQL (0028).
+ */
+async function fetchSetAnalyticsFallback(
+  products: Product[]
+): Promise<SetAnalyticsRow[]> {
   if (products.length === 0) return [];
+  const supabase = createMarketDataSupabaseClient();
+  const seriesByProduct = await fetchDailySeries(
+    supabase,
+    products.map((product) => product.id)
+  );
+  const start90 = utcDateDaysAgo(90);
 
-  const productIds = products.map((product) => product.id);
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 367);
-  const startDateStr = startDate.toISOString().split("T")[0];
-
-  const [allRows, newestPricedAt] = await Promise.all([
-    fetchPriceHistoryPages(supabase, productIds, startDateStr),
-    fetchNewestPricedAt(supabase, productIds),
-  ]);
-
-  const priceHistory = groupHistoryRowsByProduct(allRows);
   const setMap = new Map<
     string,
     {
@@ -459,30 +424,22 @@ async function fetchSetAnalyticsFallback(): Promise<SetAnalyticsRow[]> {
     const entry = setMap.get(key)!;
     entry.productCount += 1;
 
-    const history = priceHistory[product.id];
-
-    // Resolved before the returns, not after: a product with no current price
-    // must not contribute one to the set's averages either. Mirrors the gate
-    // 0023 puts on get_set_analytics, which this path stands in for.
-    const freshPrice = guardedPrice(
-      product.usd_price,
-      newestPricedAt.get(product.id)
-    ).usdPrice;
-
-    if (freshPrice !== null) {
-      const ret30 = getReturnPercent(history, 30);
-      const ret90 = getReturnPercent(history, 90);
-      const ret365 = getReturnPercent(history, 365);
-      if (ret30 !== null) entry.returns30.push(ret30);
-      if (ret90 !== null) entry.returns90.push(ret90);
-      if (ret365 !== null) entry.returns365.push(ret365);
-    }
+    // The catalog has already withheld the price and the returns of a product
+    // without a current price, so neither reaches the set's averages. Mirrors
+    // the gate 0023 puts on get_set_analytics.
+    const freshPrice = product.usd_price;
+    const ret30 = product.returns?.["1M"] ?? null;
+    const ret90 = product.returns?.["3M"] ?? null;
+    const ret365 = product.returns?.["1Y"] ?? null;
+    if (ret30 !== null) entry.returns30.push(ret30);
+    if (ret90 !== null) entry.returns90.push(ret90);
+    if (ret365 !== null) entry.returns365.push(ret365);
 
     // Volatility, drawdown and trend stay ungated — they come from the
     // recorded daily series and remain true descriptions of it however old
     // its last point is. Same split as the SQL.
-    const series90 = buildDailySeries(history, 90);
-    const series365 = buildDailySeries(history, 365);
+    const series365 = seriesByProduct.get(product.id) ?? [];
+    const series90 = series365.filter((point) => point.dateKey >= start90);
     const volatility90 = getVolatility(series90);
     const maxDrawdown365 = getMaxDrawdown(series365);
     const trend90 = getTrendSlope(series90);
@@ -493,12 +450,6 @@ async function fetchSetAnalyticsFallback(): Promise<SetAnalyticsRow[]> {
     if (trend90 !== null) entry.trend90.push(trend90);
     if (trend365 !== null) entry.trend365.push(trend365);
 
-    // Non-nullness alone was never enough here: a product whose SKU has gone
-    // dead keeps its last successful price forever, and averaging that into
-    // the set's price/day presents a months-old number as today's. freshPrice
-    // comes from the tolerance-window query above, not from `history` — that
-    // one is page-capped, and reading its truncation as staleness would empty
-    // price/day for every set on the board.
     const releaseMs = getReleaseMs(set.release_date);
     if (releaseMs !== null && freshPrice !== null && freshPrice > 0) {
       const daysSinceRelease = Math.max(
@@ -657,61 +608,101 @@ export type ProductDetail = {
   siblings: Product[];
 };
 
-async function fetchProductDetail(
+/*
+ * The per-product queries behind /product/[id], cached per product id. They
+ * deliberately do NOT read the market summaries: this runs inside
+ * unstable_cache, where a nested cached read is never served from cache.
+ *
+ * Two caches, so a failed sales query cannot take the price chart with it.
+ * Each rejects when its query fails, so the failure is not cached and the last
+ * good entry stays (N04). Every query returns at most one row per product and
+ * day (or day and week), well under the API's row limit.
+ */
+
+async function fetchProductPriceHistory(
+  productId: number
+): Promise<PriceHistoryEntry[]> {
+  return sharedRead(`history:${productId}`, "server_product_history_failed", async () => {
+    const { data, error } = await createMarketDataSupabaseClient()
+      .from("product_price_history")
+      .select("product_id, usd_price, recorded_at")
+      .eq("product_id", productId)
+      .gte("recorded_at", utcDateDaysAgo(367))
+      .order("recorded_at", { ascending: true });
+    if (error) throw error;
+    return groupHistoryRowsByProduct(data || [])[productId] || [];
+  });
+}
+
+type ProductMarketRows = {
+  salesHistory: SalesHistoryEntry[];
+  listings: ProductListingsSnapshot | null;
+};
+
+/** The sales and listings tables may not exist yet pre-migration. */
+function isMissingTable(error: { code?: string }): boolean {
+  return error.code === "42P01" || error.code === "PGRST205";
+}
+
+async function fetchProductMarketRows(
+  productId: number
+): Promise<ProductMarketRows> {
+  return sharedRead(`sales:${productId}`, "server_product_sales_history_failed", async () => {
+    const supabase = createMarketDataSupabaseClient();
+    const [
+      { data: salesRows, error: salesError },
+      { data: listingsRows, error: listingsError },
+    ] = await Promise.all([
+      // Both 'day' and 'week' granularities.
+      supabase
+        .from("product_sales_history")
+        .select(
+          "bucket_date, granularity, quantity_sold, transaction_count, low_sale_price, high_sale_price, market_price"
+        )
+        .eq("product_id", productId)
+        .gte("bucket_date", utcDateDaysAgo(400))
+        .order("bucket_date", { ascending: true }),
+      supabase
+        .from("product_listings_history")
+        .select(
+          "active_listings, total_quantity_available, lowest_listing_price, snapshot_date"
+        )
+        .eq("product_id", productId)
+        .order("snapshot_date", { ascending: false })
+        .limit(1),
+    ]);
+
+    for (const error of [salesError, listingsError]) {
+      if (error && !isMissingTable(error)) throw error;
+      if (error) logSupabaseError("server_product_sales_table_missing", error);
+    }
+
+    const row = listingsRows?.[0];
+    return {
+      salesHistory: (salesRows || []) as SalesHistoryEntry[],
+      listings: row
+        ? {
+            active_listings: row.active_listings ?? null,
+            total_quantity_available: row.total_quantity_available ?? null,
+            lowest_listing_price: row.lowest_listing_price ?? null,
+            snapshot_date: row.snapshot_date ?? null,
+          }
+        : null,
+    };
+  });
+}
+
+async function loadProductDetail(
   productId: number
 ): Promise<ProductDetail | null> {
   const allProducts = await getCachedMarketProductSummaries();
   const summary = allProducts.find((p) => p.id === productId);
   if (!summary) return null;
 
-  const supabase = createMarketDataSupabaseClient();
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 367);
-  const startDateStr = startDate.toISOString().split("T")[0];
-
-  // Sales-volume history (both 'day' and 'week' granularities). The tables
-  // may not exist yet pre-migration; errors degrade to an empty array.
-  const salesStartDate = new Date();
-  salesStartDate.setDate(salesStartDate.getDate() - 400);
-  const salesStartDateStr = salesStartDate.toISOString().split("T")[0];
-
-  // The three queries have no data dependency on each other, so they run
-  // concurrently: a cold product page otherwise pays three serial round trips
-  // before any HTML is emitted.
-  const [
-    { data: historyRows, error },
-    { data: salesRows, error: salesError },
-    { data: listingsRows, error: listingsError },
-  ] = await Promise.all([
-    supabase
-      .from("product_price_history")
-      .select("product_id, usd_price, recorded_at")
-      .eq("product_id", productId)
-      .gte("recorded_at", startDateStr)
-      .order("recorded_at", { ascending: true }),
-    supabase
-      .from("product_sales_history")
-      .select(
-        "bucket_date, granularity, quantity_sold, transaction_count, low_sale_price, high_sale_price, market_price"
-      )
-      .eq("product_id", productId)
-      .gte("bucket_date", salesStartDateStr)
-      .order("bucket_date", { ascending: true }),
-    supabase
-      .from("product_listings_history")
-      .select(
-        "active_listings, total_quantity_available, lowest_listing_price, snapshot_date"
-      )
-      .eq("product_id", productId)
-      .order("snapshot_date", { ascending: false })
-      .limit(1),
+  const [history, { salesHistory, listings }] = await Promise.all([
+    getCachedProductPriceHistory(productId),
+    getCachedProductMarketRows(productId),
   ]);
-
-  if (error) {
-    logSupabaseError("server_product_history_failed", error);
-  }
-
-  const history = groupHistoryRowsByProduct(historyRows || [])[productId] || [];
 
   // This page has the product's own price history in hand, so it decides
   // freshness from the newest recorded_at directly rather than trusting the
@@ -723,19 +714,17 @@ async function fetchProductDetail(
   const priceRecordedAt = newestRecordedAt ?? summary.price_recorded_at;
 
   // Deliberately NOT compared against the newest history row's VALUE here,
-  // though the SQL and the fallbacks both do that. The two numbers come from
-  // different moments: `summary` is served by getCachedMarketProductSummaries
-  // (revalidate 3600) while the history above is queried live, so after any
-  // ordinary scraper update the cached summary lags the history by up to an
-  // hour. Comparing them would then withhold the price AND every return for a
-  // perfectly healthy product, and getCachedProductDetail would cache that
-  // verdict for another hour.
+  // though the SQL and the fallbacks both do that. `summary` and `history`
+  // come from two different cache entries. Both carry the market-products tag
+  // and are refreshed together by the scraper hook, but the time limit can
+  // expire one before the other, so for a while after a scrape the summary may
+  // lag the history. Comparing them would then withhold the price AND every
+  // return for a healthy product until the next refresh.
   //
   // The check belongs where both values are read in one snapshot, which is
-  // migration 0023 — post-0023 the RPC has already made it, so repeating it
-  // here buys nothing and costs the steady state. The timestamp check below is
-  // safe across the skew: a fresher recorded_at only makes it more permissive,
-  // and a price an hour old is well inside a 14-day tolerance.
+  // migration 0023: post-0023 the RPC has already made it. The timestamp check
+  // below is safe across the skew: a fresher recorded_at only makes it more
+  // permissive, and a price a few hours old is well inside a 14-day tolerance.
   const guardedDetail = resolvePrice(summary.usd_price, {
     kind: "timestamp",
     recordedAt: priceRecordedAt,
@@ -751,29 +740,6 @@ async function fetchProductDetail(
     // could still award "Demand surge" to a product nobody can price.
     returns: derivedFromPrice(guardedDetail, () => summary.returns ?? null),
   };
-
-  let salesHistory: SalesHistoryEntry[] = [];
-  if (salesError) {
-    logSupabaseError("server_product_sales_history_failed", salesError);
-  } else {
-    salesHistory = (salesRows || []) as SalesHistoryEntry[];
-  }
-
-  // Latest marketplace listings snapshot; null when missing.
-  let listings: ProductListingsSnapshot | null = null;
-  if (listingsError) {
-    logSupabaseError("server_product_listings_failed", listingsError);
-  } else {
-    const row = listingsRows?.[0];
-    if (row) {
-      listings = {
-        active_listings: row.active_listings ?? null,
-        total_quantity_available: row.total_quantity_available ?? null,
-        lowest_listing_price: row.lowest_listing_price ?? null,
-        snapshot_date: row.snapshot_date ?? null,
-      };
-    }
-  }
 
   // Siblings share the same set. Match on set id when present, falling back to
   // code so products from the cached summaries still group correctly.
@@ -791,141 +757,200 @@ async function fetchProductDetail(
 }
 
 async function fetchLatestExchangeRate(): Promise<ExchangeRateSnapshot> {
-  const supabase = createMarketDataSupabaseClient();
-  const { data, error } = await supabase
-    .from("exchange_rates")
-    .select("usd_to_cad, recorded_at")
-    .order("recorded_at", { ascending: false })
-    .limit(1)
-    .single();
+  return sharedRead("exchange-rate", "server_exchange_rate_failed", async () => {
+    const supabase = createMarketDataSupabaseClient();
+    const { data, error } = await supabase
+      .from("exchange_rates")
+      .select("usd_to_cad, recorded_at")
+      .order("recorded_at", { ascending: false })
+      .limit(1)
+      .single();
 
-  if (error || !data) {
-    return { rate: DEFAULT_EXCHANGE_RATE, date: null };
-  }
+    if (error) throw error;
+    const rate = data?.usd_to_cad;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
+      throw new Error("exchange_rates returned no usable usd_to_cad");
+    }
 
-  return {
-    rate: data.usd_to_cad,
-    date: data.recorded_at ?? null,
-  };
-}
-
-async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
-  const supabase = createMarketDataSupabaseClient();
-  const { data: fallbackData, error: fallbackError } = await supabase
-    .from("products")
-    .select(
-      `id, usd_price, last_updated, url, image_url, variant, sku,
-       sets ( id, name, code, release_date, generation_id, expansion_type, generations!inner ( id, name ) ),
-       product_types ( id, name, label )`
-    )
-    .eq("active", true)
-    .order("last_updated", { ascending: false });
-
-  if (fallbackError) {
-    throw fallbackError;
-  }
-
-  const products = mapProductsQueryResultToProducts(fallbackData || []);
-  if (products.length === 0) {
-    return products;
-  }
-
-  const productIds = products.map((product) => product.id);
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - 367);
-  const startDateStr = startDate.toISOString().split("T")[0];
-
-  const [allRows, newestPricedAt] = await Promise.all([
-    fetchPriceHistoryPages(supabase, productIds, startDateStr),
-    fetchNewestPricedAt(supabase, productIds),
-  ]);
-
-  const historyByProduct = groupHistoryRowsByProduct(allRows);
-  const lastPricedAt = await fetchLastPricedAt(
-    supabase,
-    productIds.filter((id) => !newestPricedAt.has(id))
-  );
-
-  return products.map((product) => {
-    // The products table has no freshness column, so this path derives it from
-    // the tolerance-window query. Not from the year of history paged in above:
-    // that fetch is ordered oldest-first and the page cap truncates it well
-    // short of today, so every product would look months stale and the whole
-    // catalog would render "--".
-    const guarded = guardedPrice(product.usd_price, newestPricedAt.get(product.id));
-    // Undefined when the lookup failed: the date is unknown, not absent.
-    const priceRecordedAt =
-      guarded.priceRecordedAt ?? lastPricedAt.get(product.id);
-    const history = historyByProduct[product.id];
     return {
-      ...product,
-      usd_price: guarded.usdPrice,
-      price_recorded_at: priceRecordedAt,
-      // Returns are withheld with the price, matching the gate 0023 applies
-      // to the RPC this path stands in for. getReturnPercent only needs the
-      // latest history row to fall inside the window, so a product last
-      // priced 15-29 days ago would otherwise report a numeric 1M return
-      // beside a blank price — the same "one stale number becomes six" the
-      // migration exists to stop.
-      returns: derivedFromPrice(guarded, () => ({
-        "1D": getReturnPercent(history, 1),
-        "7D": getReturnPercent(history, 7),
-        "1M": getReturnPercent(history, 30),
-        "3M": getReturnPercent(history, 90),
-        "6M": getReturnPercent(history, 180),
-        "1Y": getReturnPercent(history, 365),
-      })),
+      rate,
+      date: data.recorded_at ?? null,
     };
   });
 }
 
-async function fetchMarketProductSummaries(): Promise<Product[]> {
-  const supabase = createMarketDataSupabaseClient();
-  const { data, error } = await supabase.rpc("get_market_product_summaries");
+/**
+ * The six returns of get_market_product_returns (migration 0028): the anchor
+ * is the newest price recorded before UTC date `today - before`, and on or
+ * after `today - notBefore` (null: however old). Older anchors give no return.
+ */
+const RETURN_ANCHORS = [
+  { key: "1D", alias: "anchor_1d", before: 0, notBefore: null },
+  { key: "7D", alias: "anchor_7d", before: 6, notBefore: 14 },
+  { key: "1M", alias: "anchor_30d", before: 29, notBefore: 37 },
+  { key: "3M", alias: "anchor_90d", before: 89, notBefore: 104 },
+  { key: "6M", alias: "anchor_180d", before: 179, notBefore: 194 },
+  { key: "1Y", alias: "anchor_365d", before: 364, notBefore: 379 },
+] as const satisfies ReadonlyArray<{
+  key: keyof ProductReturnMetrics;
+  alias: string;
+  before: number;
+  notBefore: number | null;
+}>;
 
-  if (!error && data) {
-    return ((data || []) as MarketSummaryRow[]).map(mapMarketSummaryRowToProduct);
+type AnchorAlias = "newest" | (typeof RETURN_ANCHORS)[number]["alias"];
+type CatalogRow = {
+  id: number;
+  usd_price: number | null;
+} & Record<AnchorAlias, RecordedPrice[]>;
+
+async function fetchCatalogRows(
+  supabase: MarketDataSupabaseClient
+): Promise<CatalogRow[]> {
+  const rows: CatalogRow[] = [];
+  for (;;) {
+    const embeds = ["newest", ...RETURN_ANCHORS.map(({ alias }) => alias)]
+      .map((alias) => `${alias}:product_price_history ( usd_price, recorded_at )`)
+      .join(", ");
+    let query = supabase
+      .from("products")
+      .select(
+        `id, usd_price, last_updated, url, image_url, variant, sku,
+         sets ( id, name, code, era_number, release_date, generation_id, expansion_type, generations ( id, name ) ),
+         product_types ( id, name, label ),
+         ${embeds}`
+      )
+      .eq("active", true)
+      .order("recorded_at", { referencedTable: "newest", ascending: false })
+      .limit(1, { referencedTable: "newest" });
+    for (const { alias, before, notBefore } of RETURN_ANCHORS) {
+      query = query
+        .lt(`${alias}.recorded_at`, utcDateDaysAgo(before))
+        .order("recorded_at", { referencedTable: alias, ascending: false })
+        .limit(1, { referencedTable: alias });
+      if (notBefore !== null) {
+        query = query.gte(`${alias}.recorded_at`, utcDateDaysAgo(notBefore));
+      }
+    }
+    const { data, error } = await query
+      .order("last_updated", { ascending: false })
+      .order("id", { ascending: true })
+      .range(rows.length, rows.length + API_MAX_ROWS - 1);
+    if (error) throw error;
+    const page = (data ?? []) as unknown as CatalogRow[];
+    rows.push(...page);
+    if (page.length < API_MAX_ROWS) return rows;
   }
+}
 
-  return fetchProductsWithFallbackReturns();
+/**
+ * What get_market_product_summaries returns, read from the tables: the newest
+ * price of each product and its six return anchors, one indexed lookup each,
+ * seven rows per product in a single request. It used to page through a year
+ * of everybody's history, more than its page cap allowed, so the newest months
+ * were cut off and most returns came back blank (review F146).
+ */
+async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
+  const rows = await fetchCatalogRows(createMarketDataSupabaseClient());
+
+  return rows.map((row) => {
+    const { newest, anchor_1d, anchor_7d, anchor_30d, anchor_90d, anchor_180d, anchor_365d, ...item } = row;
+    const anchors = { anchor_1d, anchor_7d, anchor_30d, anchor_90d, anchor_180d, anchor_365d };
+    const [product] = mapProductsQueryResultToProducts([item]);
+
+    // Mirrors the gate in migration 0023: the value must be recent AND must
+    // still equal the history row that dates it. products.usd_price and the
+    // history row are two independent writes in main.py, so a failed update
+    // leaves the cached value behind its own timestamp, and a timestamp-only
+    // check would publish one event's value under another's date.
+    const guarded = resolvePrice(
+      product.usd_price,
+      newest[0] === undefined
+        ? { kind: "timestamp", recordedAt: null }
+        : {
+            kind: "snapshot",
+            recordedAt: newest[0].recorded_at,
+            recordedPrice: newest[0].usd_price,
+          }
+    );
+    return {
+      ...product,
+      url: product.url ?? "",
+      last_updated: product.last_updated ?? "",
+      usd_price: guarded.usdPrice,
+      price_recorded_at: guarded.priceRecordedAt,
+      // Withheld with the price: every return is measured from it.
+      returns: derivedFromPrice(guarded, () => {
+        const price = guarded.usdPrice as number;
+        const returns = {} as ProductReturnMetrics;
+        for (const { key, alias } of RETURN_ANCHORS) {
+          const past = anchors[alias][0]?.usd_price;
+          returns[key] = past > 0 ? ((price - past) / past) * 100 : null;
+        }
+        return returns;
+      }),
+    };
+  });
+}
+
+/**
+ * The catalog with returns. Falls back inside the cached function, unlike the
+ * other reads: the fallback gives the same numbers, so it is safe to keep.
+ */
+async function fetchMarketProductSummaries(): Promise<Product[]> {
+  return sharedRead("summaries", "server_market_products_failed", async () => {
+    const supabase = createMarketDataSupabaseClient();
+    const { data, error } = await supabase.rpc("get_market_product_summaries");
+
+    if (!error && data) {
+      const rows = data as MarketSummaryRow[];
+      if (rows.length >= API_MAX_ROWS) {
+        logCaughtError(
+          "market_summaries_row_limit_reached",
+          new Error(`Got ${rows.length} products; any beyond that are missing.`)
+        );
+      }
+      return rows.map(mapMarketSummaryRowToProduct);
+    }
+
+    logSupabaseError("server_market_summaries_failed", error);
+    return fetchProductsWithFallbackReturns();
+  });
 }
 
 /**
  * Per-product sales-volume metrics keyed by product_id — the server-side twin
  * of fetchVolumeMetrics in clientMarketData. Shipping this in the rendered HTML
  * means market/catalog pages never have to round-trip for it after hydration.
- * Errors — including the RPC not existing yet — degrade to an empty record.
+ * Errors, including the RPC not existing yet, reject; getCachedVolumeMetrics
+ * degrades them to an empty record without caching it.
  */
 async function fetchVolumeMetrics(): Promise<
   Record<number, ProductVolumeMetrics>
 > {
-  const supabase = createMarketDataSupabaseClient();
-  const { data, error } = await supabase.rpc(
-    "get_market_product_volume_metrics"
-  );
+  return sharedRead("volume", "server_volume_metrics_failed", async () => {
+    const supabase = createMarketDataSupabaseClient();
+    const { data, error } = await supabase.rpc(
+      "get_market_product_volume_metrics"
+    );
+    if (error) throw error;
 
-  if (error) {
-    logSupabaseError("server_volume_metrics_failed", error);
-    return {};
-  }
-
-  const byProduct: Record<number, ProductVolumeMetrics> = {};
-  for (const row of (data || []) as ProductVolumeMetrics[]) {
-    byProduct[row.product_id] = row;
-  }
-  return byProduct;
+    const byProduct: Record<number, ProductVolumeMetrics> = {};
+    for (const row of (data || []) as ProductVolumeMetrics[]) {
+      byProduct[row.product_id] = row;
+    }
+    return byProduct;
+  });
 }
 
-async function fetchSetAnalytics(): Promise<SetAnalyticsRow[]> {
-  const supabase = createMarketDataSupabaseClient();
-  const { data, error } = await supabase.rpc("get_set_analytics");
+/** get_set_analytics mapped to SetAnalyticsRow. Rejects on error (not cached). */
+async function fetchSetAnalyticsFromRpc(): Promise<SetAnalyticsRow[]> {
+  return sharedRead("set-analytics", "server_set_analytics_failed", async () => {
+    const supabase = createMarketDataSupabaseClient();
+    const { data, error } = await supabase.rpc("get_set_analytics");
+    if (error) throw error;
 
-  if (error) {
-    logSupabaseError("server_set_analytics_failed", error);
-    return fetchSetAnalyticsFallback();
-  }
-
-  return ((data || []) as any[]).map((row) => ({
+    return ((data || []) as any[]).map((row) => ({
     key: row.key,
     name: row.name,
     code: row.code,
@@ -949,42 +974,142 @@ async function fetchSetAnalytics(): Promise<SetAnalyticsRow[]> {
     momentumScore: row.momentum_score ?? null,
     investScore: row.invest_score ?? null,
     rank: row.rank ?? null,
-  }));
+    }));
+  });
 }
 
-export const getCachedExchangeRate = unstable_cache(fetchLatestExchangeRate, ["exchange-rate"], {
-  revalidate: 3600,
-  tags: ["exchange-rate"],
-});
+const getCachedExchangeRateSnapshot = unstable_cache(
+  fetchLatestExchangeRate,
+  ["exchange-rate"],
+  {
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.exchangeRate],
+  }
+);
 
-export const getCachedMarketProductSummaries = unstable_cache(
+/**
+ * Latest USD to CAD rate. On a failed read with nothing cached returns the
+ * hard-coded fallback with `date: null`, uncached. Callers treat
+ * `date === null` as "this is the fallback, not a real rate".
+ */
+export async function getCachedExchangeRate(): Promise<ExchangeRateSnapshot> {
+  try {
+    return await withEarlyRetry(getCachedExchangeRateSnapshot);
+  } catch {
+    return { rate: DEFAULT_EXCHANGE_RATE, date: null };
+  }
+}
+
+const getCachedSummaries = unstable_cache(
   fetchMarketProductSummaries,
   ["market-product-summaries"],
   {
-    revalidate: 3600,
-    tags: ["market-products"],
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.marketProducts],
   }
 );
 
-export const getCachedVolumeMetrics = unstable_cache(
+/** The whole catalog, with current prices and returns. Rejects when neither the RPC nor the tables could be read and nothing is cached. */
+export async function getCachedMarketProductSummaries(): Promise<Product[]> {
+  return withEarlyRetry(getCachedSummaries);
+}
+
+const getCachedVolumeMetricsRecord = unstable_cache(
   fetchVolumeMetrics,
   ["market-volume-metrics"],
   {
-    revalidate: 3600,
-    tags: ["market-products"],
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.marketProducts],
   }
 );
 
-export const getCachedSetAnalytics = unstable_cache(fetchSetAnalytics, ["set-analytics"], {
-  revalidate: 3600,
-  tags: ["set-analytics"],
-});
+/** Volume metrics keyed by product_id; {} (uncached) when the RPC fails and nothing is cached. */
+export async function getCachedVolumeMetrics(): Promise<
+  Record<number, ProductVolumeMetrics>
+> {
+  try {
+    return await withEarlyRetry(getCachedVolumeMetricsRecord);
+  } catch {
+    return {};
+  }
+}
 
-export const getCachedProductDetail = unstable_cache(
-  fetchProductDetail,
-  ["product-detail"],
+const getCachedSetAnalyticsFromRpc = unstable_cache(
+  fetchSetAnalyticsFromRpc,
+  ["set-analytics"],
   {
-    revalidate: 3600,
-    tags: ["market-products"],
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.setAnalytics],
   }
 );
+
+/**
+ * Set analytics from the RPC; on an RPC error with nothing cached, computed
+ * here from the cached summaries. That runs outside any unstable_cache
+ * callback, so its getCachedMarketProductSummaries read is a real cache read.
+ * It is not cached itself: it only runs while the RPC is failing, and then
+ * only when /stats or /analytics regenerates.
+ */
+export async function getCachedSetAnalytics(): Promise<SetAnalyticsRow[]> {
+  try {
+    return await withEarlyRetry(getCachedSetAnalyticsFromRpc);
+  } catch {
+    const products = await getCachedMarketProductSummaries();
+    return sharedRead(
+      "set-analytics-fallback",
+      "server_set_analytics_fallback_failed",
+      () => fetchSetAnalyticsFallback(products)
+    );
+  }
+}
+
+// New keys, not "product-detail": the cached value's shape changed, and
+// entries written by the previous code must never be read as rows.
+const getCachedProductPriceHistoryRows = unstable_cache(
+  fetchProductPriceHistory,
+  ["product-detail-rows"],
+  {
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.marketProducts],
+  }
+);
+
+/** One product's last year of prices; [] (uncached) when the query fails and nothing is cached. */
+async function getCachedProductPriceHistory(
+  productId: number
+): Promise<PriceHistoryEntry[]> {
+  try {
+    return await withEarlyRetry(() => getCachedProductPriceHistoryRows(productId));
+  } catch {
+    return [];
+  }
+}
+
+const getCachedProductSalesRows = unstable_cache(
+  fetchProductMarketRows,
+  ["product-detail-sales"],
+  {
+    revalidate: MARKET_CACHE_SECONDS,
+    tags: [CACHE_TAGS.marketProducts],
+  }
+);
+
+/** One product's sales and listings; empty (uncached) when the queries fail and nothing is cached. */
+async function getCachedProductMarketRows(
+  productId: number
+): Promise<ProductMarketRows> {
+  try {
+    return await withEarlyRetry(() => getCachedProductSalesRows(productId));
+  } catch {
+    return { salesHistory: [], listings: null };
+  }
+}
+
+/**
+ * Everything /product/[id] renders. Composes cached reads (the catalog
+ * summaries and this product's own rows) in a plain function, never one
+ * inside the other. React's cache() dedupes the generateMetadata and page
+ * calls within one render; across renders the page itself is ISR.
+ */
+export const getCachedProductDetail = cache(loadProductDetail);
+

@@ -55,7 +55,8 @@ function run(args, env, { wait }) {
   );
 }
 
-export async function startApp({ seed } = {}) {
+/** `env` adds to the app's environment, at build time and at run time. */
+export async function startApp({ seed, env: extraEnv } = {}) {
   const cleanups = [];
   const stop = async () => {
     for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -75,6 +76,8 @@ export async function startApp({ seed } = {}) {
       SENTRY_DSN: "",
       SENTRY_AUTH_TOKEN: "",
       NEXT_TELEMETRY_DISABLED: "1",
+      REVALIDATE_SECRET: "",
+      ...extraEnv,
     };
     // unstable_cache persists here; never mix test data with another build's.
     const clearCache = () => rmSync(path.join(frontendDir, ".next", "cache", "fetch-cache"), { recursive: true, force: true });

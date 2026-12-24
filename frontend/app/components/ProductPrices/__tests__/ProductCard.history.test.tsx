@@ -3,6 +3,9 @@ import ProductCard from "../cards/ProductCard";
 import { createHistoryLoadingStore } from "../hooks/historyLoadingStore";
 import type { PriceHistoryEntry, Product } from "../types";
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ prefetch: jest.fn(), push: jest.fn(), replace: jest.fn() }),
+}));
 jest.mock("../shared/ProductImage", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/LazyPriceChart", () => ({
   __esModule: true,

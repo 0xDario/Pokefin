@@ -49,7 +49,7 @@ import {
 import {
   ChartTimeframe,
   Product,
-  ProductVolumeMetrics,
+  VolumeMetricsSummary,
   SortBy,
   SortDirection,
   ViewMode,
@@ -62,7 +62,7 @@ interface ProductPricesProps {
    * Server-rendered sales-volume metrics keyed by product_id. When supplied the
    * volume chips are correct on first paint and no client fetch happens.
    */
-  initialVolumeMetrics?: Record<number, ProductVolumeMetrics>;
+  initialVolumeMetrics?: Record<number, VolumeMetricsSummary>;
 }
 
 // Quiet period before filter/search changes are written to the URL. Long

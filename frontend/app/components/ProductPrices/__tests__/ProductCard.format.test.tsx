@@ -3,6 +3,9 @@ import ProductCard from "../cards/ProductCard";
 import { formatMoney } from "../../../lib/format";
 import type { Product } from "../types";
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ prefetch: jest.fn(), push: jest.fn(), replace: jest.fn() }),
+}));
 // Heavy children are irrelevant to formatting and pull in next/dynamic and Recharts.
 jest.mock("../../MarketView/MiniSparkline", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/LazyPriceChart", () => ({ __esModule: true, default: () => null }));

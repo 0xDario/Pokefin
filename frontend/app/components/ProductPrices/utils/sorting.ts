@@ -1,4 +1,4 @@
-import { Product, ProductVolumeMetrics, SortBy, SortDirection } from "../types";
+import { Product, VolumeMetricsSummary, SortBy, SortDirection } from "../types";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 
 function normalize(value?: string | null): string {
@@ -97,7 +97,7 @@ export function sortProducts(
   products: Product[],
   sortKey: SortBy,
   sortDirection: SortDirection,
-  volumeMetrics: Record<number, ProductVolumeMetrics> = {}
+  volumeMetrics: Record<number, VolumeMetricsSummary> = {}
 ): Product[] {
   if (sortKey === "release_date") {
     // Decorate once, then sort: new Date() and getProductSortOrder() run once

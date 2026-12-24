@@ -7,7 +7,10 @@
 import { renderToString } from "react-dom/server";
 import type { Product } from "../types";
 
-jest.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+jest.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ prefetch: jest.fn(), push: jest.fn(), replace: jest.fn() }),
+}));
 jest.mock("../../../lib/clientMarketData", () => ({}));
 jest.mock("../../../lib/exchangeRate", () => ({}));
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import IntentLink from "../../IntentLink";
 import ProductImage from "../shared/ProductImage";
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
@@ -200,23 +200,23 @@ const ProductCard = memo(function ProductCard({
         ref={cardRef}
         className={`pf-card-flat bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
       >
-        <Link href={`/product/${product.id}`} className="block">
+        <IntentLink href={`/product/${product.id}`} className="block">
           <ProductImage
             imageUrl={product.image_url}
             productName={`${setName} ${productType}`}
             className="w-full h-40 sm:h-48"
             preferThumbnail
           />
-        </Link>
+        </IntentLink>
 
         <div className="p-4 md:p-5">
           <div className="mb-3">
-            <Link
+            <IntentLink
               href={`/product/${product.id}`}
               className="inline-block text-lg md:text-xl font-bold text-slate-900 leading-tight hover:text-[var(--pf-pokeball)] transition-colors"
             >
               <h2>{setName}</h2>
-            </Link>
+            </IntentLink>
             <div className="flex flex-wrap items-center gap-1.5">
               <EraNumberBadge eraNumber={eraNumber} />
               <ExpansionTypeBadge type={product.sets?.expansion_type} />
@@ -300,14 +300,14 @@ const ProductCard = memo(function ProductCard({
       className={`pf-card-grouped ${showSetAsPrimary ? "pf-card-by-type" : ""} bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
     >
       <div className="flex flex-col sm:flex-row">
-        <Link href={`/product/${product.id}`} className="block flex-shrink-0">
+        <IntentLink href={`/product/${product.id}`} className="block flex-shrink-0">
           <ProductImage
             imageUrl={product.image_url}
             productName={`${setName} ${productType}`}
             className="w-full h-48 sm:w-32 sm:h-32"
             preferThumbnail
           />
-        </Link>
+        </IntentLink>
 
         {/* The price goes beside the name only when this column has room for
             both. That depends on the column, not the screen: three cards at
@@ -317,12 +317,12 @@ const ProductCard = memo(function ProductCard({
             <div className="min-w-0 flex-1">
               {showSetAsPrimary ? (
                 <>
-                  <Link
+                  <IntentLink
                     href={`/product/${product.id}`}
                     className="inline-block text-sm md:text-base font-semibold text-slate-900 leading-tight hover:text-[var(--pf-pokeball)] transition-colors"
                   >
                     <h3>{setName}</h3>
-                  </Link>
+                  </IntentLink>
                   <EraNumberBadge eraNumber={eraNumber} className="ml-1.5 align-middle" />
                   <p className="text-xs md:text-sm text-slate-700 mt-1">
                     {productType}
@@ -334,12 +334,12 @@ const ProductCard = memo(function ProductCard({
                 </>
               ) : (
                 <>
-                  <Link
+                  <IntentLink
                     href={`/product/${product.id}`}
                     className="inline-block text-sm md:text-base font-semibold text-slate-900 leading-tight hover:text-[var(--pf-pokeball)] transition-colors"
                   >
                     <h3>{productType}</h3>
-                  </Link>
+                  </IntentLink>
                   {product.variant && <VariantBadge variant={product.variant} />}
                   <p className="text-[11px] text-slate-500 mt-1">{generation}</p>
                 </>
