@@ -90,10 +90,71 @@ async function waitFor(what, probe, timeoutMs = 30_000) {
   throw new Error(`${what} did not start in ${timeoutMs} ms${last ? `: ${last.message}` : ""}`);
 }
 
+/** Undo quoted-printable, so links that were wrapped over lines are whole again. */
+const decodeMail = (raw) =>
+  raw.replace(/=\r?\n/g, "").replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
+/** An SMTP server that keeps every message in memory and delivers nothing. */
+function startMailbox(port) {
+  const messages = [];
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    let to = [];
+    let inData = false;
+    const reply = (line) => socket.write(`${line}\r\n`);
+    reply("220 e2e");
+    socket.on("error", () => {});
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      for (;;) {
+        const end = buffer.indexOf(inData ? "\r\n.\r\n" : "\r\n");
+        if (end < 0) return;
+        const text = buffer.slice(0, end);
+        buffer = buffer.slice(end + (inData ? 5 : 2));
+        if (inData) {
+          const body = decodeMail(text);
+          messages.push({
+            to,
+            subject: /^Subject: (.*)$/m.exec(text)?.[1].trim() ?? "",
+            links: [...body.matchAll(/href="([^"]+)"/g)].map((m) => m[1].replaceAll("&amp;", "&")),
+            body,
+          });
+          inData = false;
+          to = [];
+          reply("250 ok");
+          continue;
+        }
+        const verb = text.slice(0, 4).toUpperCase();
+        if (verb === "RCPT") to.push(/<([^>]+)>/.exec(text)?.[1].toLowerCase());
+        if (verb === "DATA") inData = true;
+        reply(verb === "DATA" ? "354 go" : verb === "QUIT" ? "221 bye" : "250 ok");
+        if (verb === "QUIT") socket.end();
+      }
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve({ server, messages }));
+  });
+}
+
+// The auth server can only verify captchas with Cloudflare, so the gateway
+// stands in for it: a token is required and works once, with the same errors
+// the hosted project returns.
+const CAPTCHA_PATHS = /^\/auth\/v1\/(signup|recover|resend|otp|magiclink|token\?grant_type=password)/;
+const usedCaptchaTokens = new Set();
+function captchaProblem(body) {
+  const token = body?.gotrue_meta_security?.captcha_token;
+  if (!token) return "no captcha_token found";
+  if (usedCaptchaTokens.has(token)) return "timeout-or-duplicate";
+  usedCaptchaTokens.add(token);
+  return null;
+}
+
 /** Forward /auth/v1 and /rest/v1 like the hosted gateway does. */
-function startGateway(routes, anonKey) {
+function startGateway(routes, anonKey, listenPort) {
   const requests = [];
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const cors = {
       "access-control-allow-origin": req.headers.origin ?? "*",
       "access-control-allow-headers": req.headers["access-control-request-headers"] ?? "*",
@@ -105,6 +166,29 @@ function startGateway(routes, anonKey) {
     if (!prefix) return res.writeHead(404, cors).end();
     const headers = { ...req.headers, host: "127.0.0.1" };
     if (!headers.authorization) headers.authorization = `Bearer ${headers.apikey ?? anonKey}`;
+    let body = null;
+    if (req.method === "POST" && CAPTCHA_PATHS.test(req.url)) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      body = Buffer.concat(chunks);
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body.toString("utf8"));
+      } catch {}
+      const problem = captchaProblem(parsed);
+      if (problem) {
+        const message = `captcha protection: request disallowed (${problem})`;
+        requests.push({ method: req.method, path: req.url.split("?")[0], status: 400, fromBrowser: false });
+        res.writeHead(400, { ...cors, "content-type": "application/json" });
+        return res.end(
+          JSON.stringify(
+            headers["x-supabase-api-version"]
+              ? { code: "captcha_failed", message }
+              : { code: 400, error_code: "captcha_failed", msg: message }
+          )
+        );
+      }
+    }
     const upstream = http.request(
       { host: "127.0.0.1", port: routes[prefix], method: req.method, path: req.url.slice(prefix.length), headers },
       (up) => {
@@ -120,11 +204,12 @@ function startGateway(routes, anonKey) {
       }
     );
     upstream.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, cors).end()));
-    req.pipe(upstream);
+    if (body) upstream.end(body);
+    else req.pipe(upstream);
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port, requests }));
+    server.listen(listenPort, "127.0.0.1", () => resolve({ server, requests }));
   });
 }
 
@@ -168,7 +253,8 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
       return child;
     };
 
-    const [pgPort, authPort, restPort, restAdminPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
+    const [pgPort, authPort, restPort, restAdminPort, mailPort, gatewayPort] = await Promise.all(Array.from({ length: 6 }, freePort));
+    const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
     const data = path.join(work, "data");
     execFileSync(path.join(bin, "initdb"), ["-D", data, "-U", "postgres", "-A", "trust", "--no-sync"], { stdio: "pipe", cwd: work, ...asUser });
     start("postgres", path.join(bin, "postgres"), ["-D", data, "-p", String(pgPort), "-c", "listen_addresses=127.0.0.1", "-k", work, "-c", "fsync=off", "-c", "wal_level=logical"], asUser);
@@ -195,15 +281,21 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
       GOTRUE_DB_MIGRATIONS_PATH: path.join(authDir, "migrations"),
       GOTRUE_API_HOST: "127.0.0.1",
       PORT: String(authPort),
-      API_EXTERNAL_URL: `http://127.0.0.1:${authPort}`,
+      // Links in emails go through the gateway, like on the hosted project.
+      API_EXTERNAL_URL: gatewayUrl,
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: "/auth/v1/verify",
+      GOTRUE_MAILER_URLPATHS_RECOVERY: "/auth/v1/verify",
       GOTRUE_SITE_URL: siteUrl,
       GOTRUE_JWT_SECRET: JWT_SECRET,
       GOTRUE_JWT_AUD: "authenticated",
       GOTRUE_JWT_DEFAULT_GROUP_NAME: "authenticated",
       GOTRUE_JWT_ADMIN_ROLES: "service_role",
       GOTRUE_JWT_EXP: "3600",
-      // No mail server here: new accounts are confirmed at once.
-      GOTRUE_MAILER_AUTOCONFIRM: "true",
+      GOTRUE_MAILER_AUTOCONFIRM: "false",
+      GOTRUE_SMTP_HOST: "127.0.0.1",
+      GOTRUE_SMTP_PORT: String(mailPort),
+      GOTRUE_SMTP_ADMIN_EMAIL: "noreply@example.com",
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: "10000",
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true",
       // Same password rule as production (audits/HARDENING_FOLLOWUPS.md).
       GOTRUE_PASSWORD_MIN_LENGTH: "12",
@@ -243,6 +335,8 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
     const ordered = [...FIRST_MIGRATIONS, ...files.filter((f) => !FIRST_MIGRATIONS.includes(f))];
     for (const f of ordered) psqlFile(path.join(migrationsDir, f));
 
+    const mailbox = await startMailbox(mailPort);
+    cleanups.push(() => new Promise((r) => mailbox.server.close(r)));
     start("auth", authBin, ["serve"], { env: authEnv, cwd: authDir });
     start("postgrest", path.join(postgrestDir, "postgrest"), [], {
       env: {
@@ -254,6 +348,8 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
         PGRST_SERVER_HOST: "127.0.0.1",
         PGRST_SERVER_PORT: String(restPort),
         PGRST_ADMIN_SERVER_PORT: String(restAdminPort),
+        // The hosted project's "Max rows". A query that expects more gets cut off.
+        PGRST_DB_MAX_ROWS: "1000",
       },
     });
     const up = (u) => async () => (await fetch(u)).ok;
@@ -265,16 +361,24 @@ export async function startStack({ siteUrl, verbose = Boolean(process.env.E2E_VE
     }
 
     const anonKey = signJwt({ role: "anon" });
-    const gateway = await startGateway({ "/auth/v1": authPort, "/rest/v1": restPort }, anonKey);
+    const gateway = await startGateway({ "/auth/v1": authPort, "/rest/v1": restPort }, anonKey, gatewayPort);
     cleanups.push(() => new Promise((r) => { gateway.server.closeAllConnections(); gateway.server.close(r); }));
 
     return {
-      url: `http://127.0.0.1:${gateway.port}`,
+      url: gatewayUrl,
       anonKey,
       /** Every request the gateway forwarded, oldest first. */
       requests: gateway.requests,
       /** Run SQL as the database owner; returns unaligned text. */
       sql: psql,
+      databaseUrl: url("postgres"),
+      /** The newest email sent to this address, once it has arrived. */
+      async mailTo(address) {
+        const find = () => mailbox.messages.findLast((m) => m.to.includes(address.toLowerCase()));
+        await waitFor(`email to ${address}`, find, 10_000);
+        return find();
+      },
+      mails: mailbox.messages,
       logs,
       stop,
     };

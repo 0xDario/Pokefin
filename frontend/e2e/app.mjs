@@ -2,6 +2,7 @@
 // tests a browser page plus a sign-in helper.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -18,13 +19,12 @@ export const PASSWORD = "Correct-horse-battery-1";
 /** Wait until something is on the page; fails the test after 10 seconds. */
 export const visible = (locator) => locator.waitFor({ state: "visible" });
 
-// Cloudflare's widget cannot run offline. This stand-in keeps the two
-// properties the forms rely on: a token arrives by callback, and every reset
-// issues a new one.
+// Cloudflare's widget cannot run offline. This stand-in keeps the properties
+// the forms rely on: a token arrives by callback, every reset issues a new
+// one, and a token works once (the gateway in stack.mjs checks that).
 const TURNSTILE_STUB = `(() => {
-  let n = 0;
   const widgets = {};
-  const solve = (id) => setTimeout(() => widgets[id]?.callback?.("token-" + ++n), 20);
+  const solve = (id) => setTimeout(() => widgets[id]?.callback?.("token-" + crypto.randomUUID()), 20);
   window.turnstile = {
     ready: (cb) => cb(),
     render: (_el, opts) => { const id = "w" + Object.keys(widgets).length; widgets[id] = opts; solve(id); return id; },
@@ -117,11 +117,17 @@ export async function startApp({ seed } = {}) {
         const res = await fetch(`${stack.url}/auth/v1/signup`, {
           method: "POST",
           headers: { apikey: stack.anonKey, "content-type": "application/json" },
-          body: JSON.stringify({ email, password: PASSWORD, data: { username } }),
+          body: JSON.stringify({
+            email,
+            password: PASSWORD,
+            data: { username },
+            gotrue_meta_security: { captcha_token: `setup-${randomUUID()}` },
+          }),
         });
         const body = await res.json();
         if (!res.ok) throw new Error(`createUser: ${res.status} ${JSON.stringify(body)}`);
-        return { id: body.user.id, email, username };
+        stack.sql(`update auth.users set email_confirmed_at = now() where id = '${body.id}'`);
+        return { id: body.id, email, username };
       },
 
       /** A page in its own cookie jar. Each gets its own IP so the rate limiter never links tests. */
