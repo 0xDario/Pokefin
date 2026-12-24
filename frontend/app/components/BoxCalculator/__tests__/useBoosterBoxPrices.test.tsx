@@ -1,6 +1,9 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { fetchMarketProductsClient } from "../../../lib/clientMarketData";
-import { useBoosterPackPrices } from "../hooks/useBoosterBoxPrices";
+import {
+  compareSetsNewestFirst,
+  useBoosterPackPrices,
+} from "../hooks/useBoosterBoxPrices";
 import type { Product } from "../../ProductPrices/types";
 
 jest.mock("../../../lib/clientMarketData", () => ({
@@ -103,5 +106,37 @@ describe("useBoosterPackPrices", () => {
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.boosterPackPrices).toEqual([]);
+  });
+});
+
+describe("compareSetsNewestFirst (F117)", () => {
+  const set = (id: number, name: string, releaseDate: string) => ({
+    id,
+    name,
+    code: `S${id}`,
+    releaseDate,
+  });
+
+  it("orders newest first, undated sets last, ties by name", () => {
+    const sorted = [
+      set(1, "Undated B", ""),
+      set(2, "Old", "2023-03-31"),
+      set(3, "New", "2025-01-17"),
+      set(4, "Undated A", ""),
+      set(5, "Same day B", "2024-11-08"),
+      set(6, "Same day A", "2024-11-08"),
+    ].sort(compareSetsNewestFirst);
+    expect(sorted.map((s) => s.name)).toEqual([
+      "New",
+      "Same day A",
+      "Same day B",
+      "Old",
+      "Undated A",
+      "Undated B",
+    ]);
+  });
+
+  it("never returns NaN", () => {
+    expect(Number.isNaN(compareSetsNewestFirst(set(1, "a", ""), set(2, "b", "2024-01-01")))).toBe(false);
   });
 });

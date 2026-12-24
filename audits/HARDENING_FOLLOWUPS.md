@@ -146,7 +146,7 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
-- **Signed-in data ran as anon (review 2026-09-25, F001), parts 1 and 2 fixed.**
+- **Signed-in data ran as anon (review 2026-09-25, F001), fixed.**
   After fec21dc made every session cookie HttpOnly, the browser Supabase
   client (app/lib/supabase.ts) could no longer see the session, so its
   profiles/portfolios/box_recipes queries ran as anon and RLS rejected them
@@ -155,9 +155,15 @@ All probes should return the expected 401/403/429/redirect results.
   route client. Portfolio reads and writes now go through /api/portfolio,
   /api/portfolio/holdings, /api/portfolio/holdings/[id] and
   /api/portfolio/import (WP05); history still reads product_price_history on
-  the anonymous client until WP10. Box recipes follow in WP06. The earlier
-  "web app verified end-to-end in incognito" note predates fec21dc; re-verify
-  a signed-in session after WP06.
+  the anonymous client until WP10. Box recipes go through /api/box-recipes
+  and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
+  stays on the anonymous client. The earlier "web app verified end-to-end in
+  incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migration 0026_box_recipes_sharing_and_currency: pending apply** (WP06).
+  Apply it before deploying WP06: the routes select the new `currency`
+  column. It shares its number with 0026_sets_era_number.sql, which is
+  already applied; the two are independent. Input for WP21's baseline: the
+  `currency` column, three CHECK constraints and the share code trigger.
 - **Migrations 0008–0014 applied** (2026-05-27, via Supabase MCP).
   Advisor re-run confirms all critical issues resolved; remaining
   warnings are intentional (reference-table anon SELECT, definer

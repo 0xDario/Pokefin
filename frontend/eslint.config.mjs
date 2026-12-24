@@ -9,7 +9,6 @@ import nextTypescript from "eslint-config-next/typescript";
 // Files that must never import the anonymous browser Supabase client
 // (app/lib/supabase.ts). Session cookies are HttpOnly, so that client always
 // runs as `anon` and RLS rejects every user-table query (review F001).
-// WP06 (box recipes) appends its files here.
 const ANON_CLIENT_FORBIDDEN_FILES = [
   "app/context/AuthContext.tsx",
   "app/account/page.tsx",
@@ -23,6 +22,12 @@ const ANON_CLIENT_FORBIDDEN_FILES = [
   "app/api/portfolio/**/*.ts",
   "app/components/Portfolio/**/*.{ts,tsx}",
   "app/portfolio/**/*.{ts,tsx}",
+  // WP06: box recipes (review F001, part 3). sharedRecipe.ts is deliberately
+  // absent: get_shared_recipe is granted to anon and stays on that client.
+  "app/components/BoxCalculator/BoxCalculator.tsx",
+  "app/components/BoxCalculator/hooks/useBoxRecipes.ts",
+  "app/lib/boxRecipes.ts",
+  "app/api/box-recipes/**/*.ts",
 ];
 
 export default [
@@ -79,10 +84,9 @@ export default [
       ],
     },
   },
-  // WP05: portfolios / portfolio_holdings / portfolio_lots may be queried only
+  // WP05, WP06: user tables (portfolio, profile, box recipes) may be queried only
   // from route handlers (app/api/**) and server modules (app/lib/server/**).
   // Browser code runs as anon and RLS + migration 0013 reject it there.
-  // WP06 adds box_recipes to this list once useBoxRecipes stops querying it.
   {
     files: ["app/**/*.{ts,tsx}", "proxy.ts"],
     ignores: ["app/api/**", "app/lib/server/**", "**/__tests__/**"],
@@ -91,7 +95,7 @@ export default [
         "error",
         {
           selector:
-            "CallExpression[callee.property.name='from'][arguments.0.value=/^(portfolios|portfolio_holdings|portfolio_lots|profiles)$/]",
+            "CallExpression[callee.property.name='from'][arguments.0.value=/^(portfolios|portfolio_holdings|portfolio_lots|profiles|box_recipes)$/]",
           message:
             "User tables are only reachable through cookie-backed route handlers (app/api/*). The browser Supabase client is anonymous and RLS rejects it here.",
         },
