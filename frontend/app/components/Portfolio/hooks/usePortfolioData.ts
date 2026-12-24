@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import {
   calculatePortfolioSummary,
@@ -104,17 +104,21 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
   const [historyCache, setHistoryCache] = useState<HistoryCache | null>(null);
   const [timeframe, setTimeframe] = useState<PortfolioTimeframe>("1M");
+  const loadInFlight = useRef(false);
 
   useEffect(() => {
     if (userId === null) return;
     const controller = new AbortController();
+    loadInFlight.current = true;
     fetchPortfolio(controller.signal).then(
       ({ portfolio, holdings }) => {
         if (controller.signal.aborted) return;
+        loadInFlight.current = false;
         setCore({ userId, status: "ready", portfolio, holdings });
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
+        loadInFlight.current = false;
         logCaughtError("portfolio_data_fetch_failed", err);
         setCore({ userId, status: "error", errorText: loadErrorMessage(err) });
       }
@@ -183,6 +187,13 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     setReloadToken((token) => token + 1);
   }, []);
 
+  // A refresh that is still running may have read the database before this
+  // change, and its answer would undo it on screen. Start it again: the effect
+  // cleanup aborts the old request.
+  const restartPendingLoad = useCallback(() => {
+    if (loadInFlight.current) setReloadToken((token) => token + 1);
+  }, []);
+
   const applyHoldingSaved = useCallback((saved: HoldingWithProduct) => {
     setCore((prev) => {
       if (prev === null || prev.status !== "ready") return prev;
@@ -194,7 +205,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
           : [saved, ...prev.holdings],
       };
     });
-  }, []);
+    restartPendingLoad();
+  }, [restartPendingLoad]);
 
   const applyHoldingDeleted = useCallback((holdingId: number) => {
     setCore((prev) =>
@@ -202,7 +214,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         ? prev
         : { ...prev, holdings: prev.holdings.filter((h) => h.id !== holdingId) }
     );
-  }, []);
+    restartPendingLoad();
+  }, [restartPendingLoad]);
 
   return {
     portfolio,

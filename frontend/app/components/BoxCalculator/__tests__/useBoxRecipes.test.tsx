@@ -201,3 +201,25 @@ it("turns a shared recipe into an unsaved copy in its own currency", async () =>
   expect(recipe?.shareCode).toBeUndefined();
   expect(recipe?.packs[0].setName).toBe("Surging Sparks");
 });
+
+it("keeps a recipe saved while the list is still loading", async () => {
+  let resolveList!: (r: Response) => void;
+  const saved = { ...ROW, id: 4, name: "New" };
+  fetchMock
+    .mockReturnValueOnce(new Promise<Response>((r) => { resolveList = r; }))
+    .mockResolvedValueOnce(jsonResponse({ recipe: saved }, 201))
+    .mockResolvedValue(jsonResponse({ recipes: [saved, ROW] }));
+  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  await act(async () => {
+    await result.current.saveRecipe({
+      name: "New",
+      retailPrice: 1,
+      promoValue: 0,
+      currency: "USD",
+      packs: [{ id: "p", setId: 7, setName: "x", quantity: 1 }],
+    });
+  });
+  // The first list request read the database before the save.
+  await act(async () => resolveList(jsonResponse({ recipes: [ROW] })));
+  expect(result.current.savedRecipes.map((r) => r.id)).toEqual([4, 3]);
+});

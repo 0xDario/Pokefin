@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import { logCaughtError } from "../../../lib/logger";
 import type {
@@ -132,6 +132,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
     failed: false,
   });
   const [reloadKey, setReloadKey] = useState(0);
+  const loadInFlight = useRef(false);
 
   // One GET per signed-in user id (and per explicit retry). It depends on the
   // id, not on the user object or setNameMap, so the set list arriving does
@@ -139,6 +140,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
+    loadInFlight.current = true;
     (async () => {
       let loaded: BoxRecipeRow[] | null = null;
       try {
@@ -153,6 +155,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
         logCaughtError("recipes_load_failed", error);
       }
       if (cancelled) return;
+      loadInFlight.current = false;
       const rows = loaded;
       setStore((prev) =>
         rows
@@ -184,6 +187,13 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
 
   const reloadRecipes = useCallback(() => setReloadKey((k) => k + 1), []);
 
+  // A list request still running may have read the database before this
+  // change, and its answer would undo it on screen. Start it again: the
+  // effect cleanup drops the old answer.
+  const restartPendingLoad = useCallback(() => {
+    if (loadInFlight.current) setReloadKey((k) => k + 1);
+  }, []);
+
   const upsertRow = useCallback(
     (row: BoxRecipeRow) => {
       setStore((prev) =>
@@ -191,8 +201,9 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
           ? { ...prev, rows: [row, ...prev.rows.filter((r) => r.id !== row.id)] }
           : prev
       );
+      restartPendingLoad();
     },
-    [userId]
+    [userId, restartPendingLoad]
   );
 
   const saveRecipe = useCallback(
@@ -259,13 +270,14 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
             ? { ...prev, rows: prev.rows.filter((r) => r.id !== recipeId) }
             : prev
         );
+        restartPendingLoad();
         return true;
       } catch (error) {
         logCaughtError("recipe_delete_failed", error);
         return false;
       }
     },
-    [userId]
+    [userId, restartPendingLoad]
   );
 
   const loadSharedRecipe = useCallback(
