@@ -26,11 +26,11 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Pokémon Sealed Product Price Tracker",
   description:
-    "Get up-to-date Pokémon sealed product prices, refreshed hourly from TCGPlayer. Track the latest market trends and values for Pokémon TCG sealed items.",
+    "Get up-to-date Pokémon sealed product prices, updated daily from TCGplayer. Track the latest market trends and values for Pokémon TCG sealed items.",
   openGraph: {
     title: "Pokémon Sealed Product Price Tracker",
     description:
-      "Get up-to-date Pokémon sealed product prices, refreshed hourly from TCGPlayer. Track the latest market trends and values for Pokémon TCG sealed items.",
+      "Get up-to-date Pokémon sealed product prices, updated daily from TCGplayer. Track the latest market trends and values for Pokémon TCG sealed items.",
     url: "https://pokefin.ca",
   },
 };

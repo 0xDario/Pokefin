@@ -86,7 +86,7 @@ export default function Footer() {
               </span>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Sealed Pokémon TCG market data — prices refreshed hourly from TCGPlayer.
+              Sealed Pokémon TCG market data, with prices updated daily from TCGplayer.
             </p>
             <Link
               href="https://cardrinktcg.ca"
@@ -108,7 +108,7 @@ export default function Footer() {
             >
               Privacy
             </Link>
-            <span>Data refreshed hourly from TCGPlayer</span>
+            <span>Prices updated daily from TCGplayer</span>
           </div>
         </div>
       </div>
