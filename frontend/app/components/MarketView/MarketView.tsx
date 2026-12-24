@@ -288,16 +288,30 @@ export default function MarketView({
       // is withheld, all five windows would fall through at once. A product
       // with no current price has nothing to measure a return from, so the
       // recompute is skipped entirely rather than per-window.
+      //
+      // The same goes for one null window in a returns object the server did
+      // send: it withheld that return (0028: no price near the start of the
+      // window), and measuring it here once the chart loads the history would
+      // turn "--" into a figure covering a different period.
       const priced = hasCurrentPrice(product);
-      const returns: ReturnMap = priced
-        ? {
-            "7D": product.returns?.["7D"] ?? getReturnPercent(history, 7, convertPrice),
-            "1M": product.returns?.["1M"] ?? getReturnPercent(history, 30, convertPrice),
-            "3M": product.returns?.["3M"] ?? getReturnPercent(history, 90, convertPrice),
-            "6M": product.returns?.["6M"] ?? getReturnPercent(history, 180, convertPrice),
-            "1Y": product.returns?.["1Y"] ?? getReturnPercent(history, 365, convertPrice),
-          }
-        : { "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null };
+      const measured = product.returns;
+      const returns: ReturnMap = !priced
+        ? { "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null }
+        : measured
+          ? {
+              "7D": measured["7D"] ?? null,
+              "1M": measured["1M"] ?? null,
+              "3M": measured["3M"] ?? null,
+              "6M": measured["6M"] ?? null,
+              "1Y": measured["1Y"] ?? null,
+            }
+          : {
+              "7D": getReturnPercent(history, 7, convertPrice),
+              "1M": getReturnPercent(history, 30, convertPrice),
+              "3M": getReturnPercent(history, 90, convertPrice),
+              "6M": getReturnPercent(history, 180, convertPrice),
+              "1Y": getReturnPercent(history, 365, convertPrice),
+            };
       const releaseMs = getReleaseMs(product.sets?.release_date ?? null);
       const daysSinceRelease =
         releaseMs === null
