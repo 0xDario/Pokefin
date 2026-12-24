@@ -6,11 +6,14 @@ import type {
   VolumeMetricsSummary,
 } from "../ProductPrices/types";
 import {
+  daysSinceUtcMs,
   getCagrPercent,
   getMaxDrawdownPercent,
   getReturnPercent,
   getVolatilityPercent,
-} from "./returns";
+  perDay,
+  releaseDateUtcMs,
+} from "../../lib/marketMath";
 
 export const RETURN_WINDOWS = [
   { label: "7D", days: 7 },
@@ -20,20 +23,12 @@ export const RETURN_WINDOWS = [
   { label: "1Y", days: 365 },
 ] as const;
 
-export const DAY_MS = 24 * 60 * 60 * 1000;
+// Re-exported under the names MarketView.tsx and buildRows.test.ts import.
+export { DAY_MS, releaseDateUtcMs as getReleaseMs } from "../../lib/marketMath";
 
 export type ReturnWindowLabel = (typeof RETURN_WINDOWS)[number]["label"];
 
 export type ReturnMap = Record<ReturnWindowLabel, number | null>;
-
-export function getReleaseMs(releaseDate?: string | null): number | null {
-  if (!releaseDate) return null;
-  const dateKey = releaseDate.split("T")[0].split(" ")[0];
-  const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
-  if (!isoDateRegex.test(dateKey)) return null;
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return Date.UTC(year, month - 1, day);
-}
 
 export interface MarketRow {
   product: Product;
@@ -82,33 +77,29 @@ export function buildMarketRow(
           "1Y": measured["1Y"] ?? null,
         }
       : {
-          "7D": getReturnPercent(history, 7, convertPrice),
-          "1M": getReturnPercent(history, 30, convertPrice),
-          "3M": getReturnPercent(history, 90, convertPrice),
-          "6M": getReturnPercent(history, 180, convertPrice),
-          "1Y": getReturnPercent(history, 365, convertPrice),
+          "7D": getReturnPercent(history, 7),
+          "1M": getReturnPercent(history, 30),
+          "3M": getReturnPercent(history, 90),
+          "6M": getReturnPercent(history, 180),
+          "1Y": getReturnPercent(history, 365),
         };
-  const releaseMs = getReleaseMs(product.sets?.release_date ?? null);
-  const daysSinceRelease =
-    releaseMs === null
-      ? null
-      : Math.max(0, Math.floor((todayUtcMs - releaseMs) / DAY_MS));
+  const releaseMs = releaseDateUtcMs(product.sets?.release_date);
+  const daysSinceRelease = daysSinceUtcMs(releaseMs, todayUtcMs);
   const price = derivedFromPrice(product, () =>
     convertPrice(product.usd_price as number)
   );
-  const pricePerDay =
-    price !== null && daysSinceRelease && daysSinceRelease > 0
-      ? price / daysSinceRelease
-      : null;
+  const pricePerDay = perDay(price, daysSinceRelease);
   // CAGR is a return like any other — its end point is the newest history
   // row, which for a stale product is the price this row renders as "--".
   // Max drawdown and volatility stay ungated: they describe the recorded
   // series rather than measuring from it to today.
-  const cagr = derivedFromPrice(product, () =>
-    getCagrPercent(history, convertPrice)
-  );
-  const maxDrawdown = getMaxDrawdownPercent(history, convertPrice);
-  const volatility30d = getVolatilityPercent(history, convertPrice, 30);
+  const cagr = derivedFromPrice(product, () => getCagrPercent(history));
+  const maxDrawdown = getMaxDrawdownPercent(history);
+  // Annualised (daily std-dev times sqrt(365)); the column header says so.
+  const volatility30d = getVolatilityPercent(history, {
+    lookbackPoints: 30,
+    unit: "annualised",
+  });
   const unitsSold30d = volume?.units_sold_30d ?? null;
   const volumeTrend = getVolumeTrendPercent(
     unitsSold30d,

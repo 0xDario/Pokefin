@@ -12,7 +12,7 @@ jest.mock("../supabase", () => ({
   },
 }));
 
-import { matchProduct, parseCollectrCSV, calculateImportSummary } from "../import";
+import { CSV_MAX_ROWS, matchProduct, parseCollectrCSV, calculateImportSummary } from "../import";
 import type { CollectrCSVRow, ImportMatchResult, ProductSearchResult } from "../../components/Portfolio/types";
 
 describe("parseCollectrCSV", () => {
@@ -249,5 +249,70 @@ describe("matchProduct", () => {
     expect(matchProduct(row("Stellar Crown", "Stellar Crown 3 Pack Blister"), products)).toEqual({
       product: products[0], confidence: "high",
     });
+  });
+});
+
+describe("parseCollectrCSV with RFC 4180 quoting (F003)", () => {
+  const HEADER =
+    "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price,Price Override,Watchlist,Date Added,Notes";
+  const row = (productName: string, notes: string) =>
+    `Sealed Product,Pokemon,Surging Sparks,${productName},,,Normal,Ungraded,Near Mint,200,2,250,0,false,2025-06-08,${notes}`;
+
+  it("keeps a multi-line quoted note in one row and does not lose the next row", () => {
+    const csv = [
+      HEADER,
+      row("Surging Sparks Booster Box", '"Bought at the shop.\nSecond line"'),
+      row("Surging Sparks Elite Trainer Box", ""),
+    ].join("\n");
+    const rows = parseCollectrCSV(csv);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].notes).toBe("Bought at the shop.\nSecond line");
+    expect(rows[0].averageCostPaid).toBe(200);
+    expect(rows[0].quantity).toBe(2);
+    expect(rows[1].productName).toBe("Surging Sparks Elite Trainer Box");
+  });
+
+  it('keeps quote characters written as ""', () => {
+    const csv = [HEADER, row("Surging Sparks Booster Box", '"He said ""mint"", really"')].join("\n");
+    expect(parseCollectrCSV(csv)[0].notes).toBe('He said "mint", really');
+  });
+
+  it("keeps a literal quote in an unquoted note", () => {
+    const csv = [HEADER, row("Surging Sparks Booster Box", '12" shelf'), row("Surging Sparks Booster Bundle", "")].join("\n");
+    const rows = parseCollectrCSV(csv);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].notes).toBe('12" shelf');
+  });
+
+  it("reads CRLF files and still trims padded fields", () => {
+    const csv = [HEADER, row("Surging Sparks Booster Box ", " padded ")].join("\r\n") + "\r\n";
+    const rows = parseCollectrCSV(csv);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].productName).toBe("Surging Sparks Booster Box");
+    expect(rows[0].portfolioName).toBe("Sealed Product");
+    expect(rows[0].notes).toBe("padded");
+  });
+
+  it("keeps a quoted comma inside the set name", () => {
+    const csv = [
+      HEADER,
+      'Sealed Product,Pokemon,"Scarlet & Violet, 151",151 Booster Bundle,,,Normal,Ungraded,Near Mint,60,3,70,0,false,2025-06-09,',
+    ].join("\n");
+    const [parsed] = parseCollectrCSV(csv);
+    expect(parsed.set).toBe("Scarlet & Violet, 151");
+    expect(parsed.quantity).toBe(3);
+  });
+
+  it("skips blank lines", () => {
+    const csv = [HEADER, "", row("Surging Sparks Booster Box", ""), "   ", ""].join("\n");
+    expect(parseCollectrCSV(csv)).toHaveLength(1);
+  });
+
+  it("caps at CSV_MAX_ROWS records and counts a multi-line record once", () => {
+    const lines = [HEADER, row("Box 0", '"first\nsecond"')];
+    for (let i = 1; i <= CSV_MAX_ROWS; i += 1) lines.push(row(`Box ${i}`, ""));
+    const rows = parseCollectrCSV(lines.join("\n"));
+    expect(rows).toHaveLength(CSV_MAX_ROWS);
+    expect(rows[CSV_MAX_ROWS - 1].productName).toBe(`Box ${CSV_MAX_ROWS - 1}`);
   });
 });

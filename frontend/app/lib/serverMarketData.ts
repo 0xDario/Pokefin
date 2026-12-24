@@ -24,15 +24,24 @@ import {
 } from "./marketPulse";
 import { MARKET_CACHE_SECONDS } from "./cachePeriod";
 import { CACHE_TAGS } from "./cacheTags";
-import { recordedAtDateKey } from "./format";
+import {
+  DAY_MS,
+  SET_FALLBACK_LONG_WINDOW_DAYS,
+  SET_FALLBACK_SHORT_WINDOW_DAYS,
+  daysSinceUtcMs,
+  maxDrawdownPercent,
+  perDay,
+  releaseDateUtcMs,
+  toDailyPoints,
+  volatilityPercent,
+  type DailyPoint,
+} from "./marketMath";
 import {
   createMarketDataSupabaseClient,
   type MarketDataSupabaseClient,
 } from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** How soon a page that had to render without some of its data tries again. */
 const RETRY_SECONDS = 5 * 60;
@@ -195,71 +204,6 @@ export async function fetchNewestPricedAtForProducts(
   return newestByProduct;
 }
 
-function getReleaseMs(releaseDate?: string | null) {
-  if (!releaseDate) return null;
-  const dateKey = releaseDate.split("T")[0].split(" ")[0];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return Date.UTC(year, month - 1, day);
-}
-
-type DailyPoint = { dateKey: string; price: number };
-
-function buildDailySeries(history: PriceHistoryEntry[]): DailyPoint[] {
-  const map = new Map<string, number>();
-  for (const entry of history) {
-    const dateKey = recordedAtDateKey(entry.recorded_at);
-    if (dateKey === null) continue;
-    if (!map.has(dateKey)) {
-      map.set(dateKey, entry.usd_price);
-    }
-  }
-
-  return Array.from(map.entries())
-    .map(([dateKey, price]) => ({ dateKey, price }))
-    .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
-}
-
-function getVolatility(points: DailyPoint[]) {
-  if (points.length < 3) return null;
-
-  const changes: number[] = [];
-  for (let i = 1; i < points.length; i += 1) {
-    const previous = points[i - 1].price;
-    if (previous === 0) continue;
-    changes.push(((points[i].price - previous) / previous) * 100);
-  }
-
-  if (changes.length < 2) return null;
-
-  const mean = changes.reduce((sum, value) => sum + value, 0) / changes.length;
-  const variance =
-    changes.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
-    changes.length;
-
-  return Math.sqrt(variance);
-}
-
-function getMaxDrawdown(points: DailyPoint[]) {
-  if (points.length < 2) return null;
-  let peak = points[0].price;
-  let maxDrawdown = 0;
-
-  for (const point of points) {
-    if (point.price > peak) {
-      peak = point.price;
-      continue;
-    }
-
-    const drawdown = ((point.price - peak) / peak) * 100;
-    if (drawdown < maxDrawdown) {
-      maxDrawdown = drawdown;
-    }
-  }
-
-  return Math.abs(maxDrawdown);
-}
-
 function getTrendSlope(points: DailyPoint[]) {
   if (points.length < 2) return null;
 
@@ -335,12 +279,12 @@ async function fetchDailySeries(
       .in("id", productIds.slice(i, i + SERIES_PRODUCTS_PER_REQUEST))
       // The SQL leaves products that never had a price out of these figures.
       .not("usd_price", "is", null)
-      .gte("product_price_history.recorded_at", utcDateDaysAgo(366));
+      .gte("product_price_history.recorded_at", utcDateDaysAgo(SET_FALLBACK_LONG_WINDOW_DAYS));
     if (error) throw error;
     for (const row of data ?? []) {
       seriesByProduct.set(
         row.id as number,
-        buildDailySeries(row.product_price_history as PriceHistoryEntry[])
+        toDailyPoints(row.product_price_history as RecordedPrice[])
       );
     }
   }
@@ -360,7 +304,7 @@ async function fetchSetAnalyticsFallback(
     supabase,
     products.map((product) => product.id)
   );
-  const start90 = utcDateDaysAgo(90);
+  const start90 = utcDateDaysAgo(SET_FALLBACK_SHORT_WINDOW_DAYS);
 
   const setMap = new Map<
     string,
@@ -423,8 +367,13 @@ async function fetchSetAnalyticsFallback(
     // its last point is. Same split as the SQL.
     const series365 = seriesByProduct.get(product.id) ?? [];
     const series90 = series365.filter((point) => point.dateKey >= start90);
-    const volatility90 = getVolatility(series90);
-    const maxDrawdown365 = getMaxDrawdown(series365);
+    // Daily, not annualised: this stands in for get_set_analytics, whose SQL
+    // is stddev_pop of daily percent changes, and /stats labels it "daily".
+    const volatility90 = volatilityPercent(
+      series90.map((point) => point.price),
+      "daily"
+    );
+    const maxDrawdown365 = maxDrawdownPercent(series365.map((point) => point.price));
     const trend90 = getTrendSlope(series90);
     const trend365 = getTrendSlope(series365);
 
@@ -433,27 +382,18 @@ async function fetchSetAnalyticsFallback(
     if (trend90 !== null) entry.trend90.push(trend90);
     if (trend365 !== null) entry.trend365.push(trend365);
 
-    const releaseMs = getReleaseMs(set.release_date);
-    if (releaseMs !== null && freshPrice !== null && freshPrice > 0) {
-      const daysSinceRelease = Math.max(
-        0,
-        Math.floor((utcMidnightMs() - releaseMs) / DAY_MS)
+    if (freshPrice !== null && freshPrice > 0) {
+      const pricePerDay = perDay(
+        freshPrice,
+        daysSinceUtcMs(releaseDateUtcMs(set.release_date))
       );
-      if (daysSinceRelease > 0) {
-        entry.pricePerDay.push(freshPrice / daysSinceRelease);
-      }
+      if (pricePerDay !== null) entry.pricePerDay.push(pricePerDay);
     }
   }
 
-  const todayUtcMs = utcMidnightMs();
-
   const setStats: FallbackSetStats[] = Array.from(setMap.entries()).map(
     ([key, entry]) => {
-      const releaseMs = getReleaseMs(entry.releaseDate);
-      const daysSinceRelease =
-        releaseMs === null
-          ? null
-          : Math.max(0, Math.floor((todayUtcMs - releaseMs) / DAY_MS));
+      const daysSinceRelease = daysSinceUtcMs(releaseDateUtcMs(entry.releaseDate));
 
       const avg30 = getAverage(entry.returns30);
       const avg90 = getAverage(entry.returns90);

@@ -120,6 +120,15 @@ function renderReturnValue(value: number | null) {
   );
 }
 
+// Volatility is a size, not a gain or a loss: no sign and no gain/loss colour
+// (the product page renders it the same way).
+function renderVolatilityValue(value: number | null) {
+  if (value === null || Number.isNaN(value)) {
+    return <span className="text-slate-500">--</span>;
+  }
+  return <span className="font-semibold text-slate-700">{value.toFixed(2)}%</span>;
+}
+
 // Module-level (not closures) so the memoised table body below has no unstable
 // dependencies.
 function renderProductCell(product: Product) {
@@ -424,7 +433,7 @@ export default function MarketView({
                 )}
                 {showAllColumns && (
                   <td className="px-3 py-4 text-right">
-                    {renderReturnValue(volatility30d)}
+                    {renderVolatilityValue(volatility30d)}
                   </td>
                 )}
                 {RETURN_WINDOWS.map((window) => {
@@ -714,9 +723,10 @@ export default function MarketView({
                         <button
                           type="button"
                           onClick={() => handleSort("volatility_30d")}
+                          title="Annualised volatility: standard deviation of daily price changes over the last 30 priced days, times the square root of 365. Set Analytics shows the daily figure, about 19 times smaller for the same price swings."
                           className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
                         >
-                          Vol 30D{getSortIndicator("volatility_30d")}
+                          Vol 30D (ann.){getSortIndicator("volatility_30d")}
                         </button>
                       </th>
                     )}

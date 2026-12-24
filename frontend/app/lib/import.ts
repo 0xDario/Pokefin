@@ -4,6 +4,7 @@ import type {
   NewHoldingInput,
   ProductSearchResult,
 } from "../components/Portfolio/types";
+import { parseCsv } from "./csv";
 import { getAllProducts } from "./portfolio";
 import { importHoldingRows } from "./portfolioApi";
 import {
@@ -143,19 +144,30 @@ const SUPPORTED_PRODUCT_TYPES: SupportedProductType[] = [
  * Numeric coercion uses safeFloat/safeInt which reject Infinity, NaN,
  * negative and out-of-range values — matching DB CHECK constraints.
  * The caller is expected to enforce CSV_MAX_BYTES before invoking
- * (see ImportHoldingsModal); we also enforce CSV_MAX_ROWS here so
- * an oversized server-side caller can't bypass it.
+ * (see ImportHoldingsModal); we also enforce CSV_MAX_ROWS here,
+ * counted in records after parsing, so an oversized server-side caller can't
+ * bypass it.
  */
 export function parseCollectrCSV(csvContent: string): CollectrCSVRow[] {
-  const lines = csvContent.split("\n").filter((line) => line.trim());
-  if (lines.length < 2) return [];
+  // RFC 4180 records (lib/csv.ts): quoted commas, "" escapes and a newline
+  // inside a quoted Notes field stay in one record (F003). Blank lines are
+  // dropped, as the old line split did.
+  const records = parseCsv(csvContent).filter((fields) =>
+    fields.some((field) => field.trim() !== "")
+  );
+  if (records.length < 2) return [];
 
-  // Skip header row
-  const dataLines = lines.slice(1).slice(0, CSV_MAX_ROWS);
+  // Skip the header row. The cap is applied after parsing, so a record with
+  // a multi-line note counts once. CSV_MAX_BYTES (enforced by the modal)
+  // already bounds the parse.
+  const dataRecords = records.slice(1, CSV_MAX_ROWS + 1);
   const rows: CollectrCSVRow[] = [];
 
-  for (const line of dataLines) {
-    const values = parseCSVLine(line);
+  for (const record of dataRecords) {
+    // Per-field trim, as before: Collectr pads names ("Booster Box ,"),
+    // import.test.ts asserts the trimmed name, and the matcher compares
+    // portfolioName and category exactly.
+    const values = record.map((field) => field.trim());
     if (values.length < 16) continue;
 
     const row: CollectrCSVRow = {
@@ -181,31 +193,6 @@ export function parseCollectrCSV(csvContent: string): CollectrCSVRow[] {
   }
 
   return rows;
-}
-
-/**
- * Parse a single CSV line handling quoted values
- */
-function parseCSVLine(line: string): string[] {
-  const values: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-
-    if (char === '"') {
-      inQuotes = !inQuotes;
-    } else if (char === "," && !inQuotes) {
-      values.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  values.push(current.trim());
-
-  return values;
 }
 
 /**

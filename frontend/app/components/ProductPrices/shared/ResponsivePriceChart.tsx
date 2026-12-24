@@ -1,8 +1,11 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useResponsive } from "../hooks/useResponsive";
 import { PriceHistoryEntry, Currency, ChartTimeframe } from "../types";
+
+// One height for the skeleton and the chart, set by CSS breakpoints, so the
+// first paint on a phone is already 150 px, with nothing to measure (F073).
+const CHART_HEIGHT_CLASSES = "h-[150px] md:h-[200px]";
 
 // Recharts (~109 KB gzip) is fetched only when a chart actually mounts.
 // The import specifier must match the other chart wrappers so all of them
@@ -12,7 +15,9 @@ const PriceChart = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="h-[150px] md:h-[200px] w-full animate-pulse rounded-md border border-slate-200 bg-slate-100" />
+      <div
+        className={`${CHART_HEIGHT_CLASSES} w-full animate-pulse rounded-md border border-slate-200 bg-slate-100`}
+      />
     ),
   }
 );
@@ -27,10 +32,7 @@ interface ResponsivePriceChartProps {
 }
 
 /**
- * Responsive wrapper for PriceChart that adjusts height based on screen size
- *
- * - Mobile (< 768px): 150px height
- * - Desktop (>= 768px): 200px height
+ * PriceChart at 150 px below the md breakpoint (768 px) and 200 px above it.
  */
 export default function ResponsivePriceChart({
   data,
@@ -40,11 +42,6 @@ export default function ResponsivePriceChart({
   className = "",
   releaseDate,
 }: ResponsivePriceChartProps) {
-  const { isMobile } = useResponsive();
-
-  // Mobile: 150px, Desktop: 200px
-  const height = isMobile ? 150 : 200;
-
   return (
     <div className={className}>
       <PriceChart
@@ -52,7 +49,7 @@ export default function ResponsivePriceChart({
         range={range}
         currency={currency}
         exchangeRate={exchangeRate}
-        height={height}
+        heightClassName={CHART_HEIGHT_CLASSES}
         releaseDate={releaseDate}
       />
     </div>

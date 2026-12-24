@@ -135,3 +135,46 @@ test("the comparison table labels CAD and USD amounts", async () => {
   await visible(row.getByText("$1,649.99", { exact: true }));
   await visible(row.getByText("+C$23.01"));
 });
+
+test("on a phone every column of the seller tables can be scrolled to and none is squashed", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto("/compare");
+  // The hint is centred in what the visitor sees, not in the wider table.
+  const hint = page.getByText("Upload a Shopify CSV to see matched products.");
+  await visible(hint);
+  const { x, width } = await hint.boundingBox();
+  assert.ok(x >= 0 && x + width <= 390, `the hint spans ${x} to ${x + width}`);
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "shop.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("Handle,Title,Variant SKU,Variant Price,Cost per item\nbox,Booster Box,BOX-1,99999.99,12345.67\n"),
+  });
+  await page.getByRole("button", { name: "Show USD" }).click();
+  for (const [tab, lastHeader] of [["Price comparison", "Status"], ["Shopify margin", "Margin"], ["Market margin", "Margin"]]) {
+    await page.getByRole("tab", { name: tab }).click();
+    const table = page.getByRole("table");
+    await visible(table.getByRole("cell", { name: "BOX-1", exact: true }));
+    const last = table.getByRole("columnheader", { name: lastHeader });
+    await last.evaluate((el) => el.closest("div").scrollTo({ left: 9999 }));
+    const box = await last.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 390, `${tab}: ${lastHeader} ends at ${box.x + box.width}`);
+    const squashed = await table.evaluate((t) =>
+      [...t.querySelectorAll("tbody td")].filter((td) => td.scrollWidth > td.clientWidth).map((td) => td.innerText)
+    );
+    assert.deepEqual(squashed, [], tab);
+    const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(pageOverflow, 0);
+  }
+});
+
+test("every volatility figure says whether it is annualised or daily", async () => {
+  const page = await app.newPage(VISITORS[0]);
+  await page.goto("/product/1");
+  await visible(page.getByText("Volatility 30D (annualised)"));
+  await page.goto("/analytics");
+  await visible(page.getByRole("columnheader", { name: "Volatility 90D (daily)" }).first());
+  await page.goto("/market");
+  await page.getByRole("button", { name: /Show all columns/i }).click();
+  await visible(page.getByRole("button", { name: /^Vol 30D \(ann\.\)/ }));
+});
