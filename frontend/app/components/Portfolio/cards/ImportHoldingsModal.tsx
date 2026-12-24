@@ -68,17 +68,18 @@ export default function ImportHoldingsModal({
     setError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    // Otherwise choosing a corrected file under the same name is no change,
+    // and nothing would happen.
+    e.target.value = "";
 
     if (file.size > CSV_MAX_BYTES) {
       setError(
         `File is too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Maximum is ${CSV_MAX_BYTES / 1024 / 1024} MB.`
       );
-      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
     if (!CSV_ACCEPTED_MIME.has(file.type) && !file.name.toLowerCase().endsWith(".csv")) {
       setError(`Unsupported file type: ${file.type || "unknown"}. Please upload a .csv file.`);
-      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
