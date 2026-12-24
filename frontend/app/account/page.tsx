@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
 import { AUTH_MESSAGES } from "../lib/authErrors";
-import { loginPathWithNext } from "../lib/redirects";
 import {
   PASSWORD_HINT,
   PASSWORD_MIN_LENGTH,
@@ -54,14 +54,7 @@ export default function AccountPage() {
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // proxy.ts already redirects anonymous requests for /account server-side.
-  // This only handles a session that ends while the page is open, and only
-  // on an authoritative answer: never on a network error, 429 or 5xx.
-  useEffect(() => {
-    if (sessionStatus === "anonymous") {
-      router.push(loginPathWithNext("/account"));
-    }
-  }, [sessionStatus, router]);
+  useSessionGate("/account");
 
   const handleUsernameUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,7 +196,7 @@ export default function AccountPage() {
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
           <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
-          <span>Redirecting to login…</span>
+          <span>Redirecting…</span>
         </div>
       </div>
     );

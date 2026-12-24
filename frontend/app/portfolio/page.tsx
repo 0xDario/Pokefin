@@ -1,16 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
 import PortfolioDashboard from "../components/Portfolio/PortfolioDashboard";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
-import { loginPathWithNext } from "../lib/redirects";
 
 export default function PortfolioPage() {
   const { user, loading: authLoading, sessionStatus, refreshSession } = useAuth();
-  const router = useRouter();
 
   // Currency state
   const [currency, setCurrency] = useState<"USD" | "CAD">("USD");
@@ -33,13 +31,7 @@ export default function PortfolioPage() {
     };
   }, []);
 
-  // proxy.ts gates /portfolio server-side; this only reacts to a session that
-  // ends while the page is open, and only on an authoritative answer.
-  useEffect(() => {
-    if (sessionStatus === "anonymous") {
-      router.push(loginPathWithNext("/portfolio"));
-    }
-  }, [sessionStatus, router]);
+  useSessionGate("/portfolio");
 
   if (sessionStatus === "unknown") {
     if (authLoading) {
@@ -57,7 +49,7 @@ export default function PortfolioPage() {
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
           <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
-          <span>Redirecting to login…</span>
+          <span>Redirecting…</span>
         </div>
       </div>
     );

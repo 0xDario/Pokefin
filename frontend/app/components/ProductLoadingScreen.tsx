@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { useLinkStatus } from "next/link";
 import { createPortal } from "react-dom";
 import ProductSkeleton from "./ProductSkeleton";
@@ -16,7 +17,21 @@ import ProductSkeleton from "./ProductSkeleton";
  */
 export default function ProductLoadingScreen() {
   const { pending } = useLinkStatus();
-  if (!pending) return null;
+  return pending ? <Screen /> : null;
+}
+
+function Screen() {
+  // The page underneath must not move unseen: Back would return the visitor
+  // to a place they never were. globals.css has the styles.
+  useEffect(() => {
+    const root = document.documentElement;
+    const hasScrollbar = window.innerWidth > root.clientWidth;
+    root.dataset.pfScrollLock = hasScrollbar ? "gutter" : "";
+    return () => {
+      delete root.dataset.pfScrollLock;
+    };
+  }, []);
+
   return createPortal(
     <div
       data-product-loading

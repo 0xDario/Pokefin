@@ -410,6 +410,15 @@ describe("signOut", () => {
     expect(status()).toHaveTextContent("anonymous");
     expect(screen.getByTestId("user")).toHaveTextContent("no-user");
     expect(screen.getByTestId("profile")).toHaveTextContent("no-profile");
+    expect(auth().signedOutHere).toBe(true);
+  });
+
+  it("is not what happened when the server ends the session", async () => {
+    const auth = await renderAuth();
+    route("/api/auth/me", () => Promise.resolve(jsonResponse(401, { error: "Unauthorized" })));
+    await act(async () => { await auth().refreshSession(); });
+    expect(status()).toHaveTextContent("anonymous");
+    expect(auth().signedOutHere).toBe(false);
   });
 
   it("clears locally even when the request fails", async () => {

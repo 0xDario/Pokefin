@@ -398,12 +398,12 @@ export default async function ProductPage({
         </div>
         {listingsOffer && (
           <p className="mt-3 text-xs text-slate-500">
-            Lowest TCGplayer listing:{" "}
+            Cheapest TCGplayer listing once shipping is counted:{" "}
             <span className="font-semibold text-slate-700 tabular-nums">
               {formatMoney(listingsOffer.lowPrice, "USD")}
             </span>{" "}
-            across {formatInteger(listingsOffer.offerCount)}{" "}
-            {listingsOffer.offerCount === 1 ? "listing" : "listings"}, before shipping.
+            plus any shipping, across {formatInteger(listingsOffer.offerCount)}{" "}
+            {listingsOffer.offerCount === 1 ? "listing" : "listings"}.
           </p>
         )}
       </section>

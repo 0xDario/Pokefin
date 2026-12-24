@@ -30,8 +30,10 @@ it("covers the page while the product is on its way, and does not start over whe
   expect(container).not.toContainElement(status);
   fireEvent.click(status);
   expect(onLinkClick).not.toHaveBeenCalled();
+  expect(document.documentElement).toHaveAttribute("data-pf-scroll-lock");
 
   mockPending = false;
   rerender(<div onClick={onLinkClick}><ProductLoadingScreen key="again" /></div>);
   expect(screen.queryByRole("status")).toBeNull();
+  expect(document.documentElement).not.toHaveAttribute("data-pf-scroll-lock");
 });
