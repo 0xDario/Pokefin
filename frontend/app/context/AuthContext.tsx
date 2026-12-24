@@ -47,6 +47,8 @@ interface AuthContextType {
   accountDeleted: () => void;
   /** Headers for a request that acts on the account this page is showing. */
   accountHeaders: () => Record<string, string>;
+  /** The server refused with 409: say that another account is signed in now, and show it. */
+  accountChanged: () => void;
   /** Send the confirmation email of a sign-up again. */
   resendConfirmation: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   resetPassword: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
@@ -171,6 +173,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // (network error, 429, 5xx, unreadable body). Lets focus and "online" retry at once.
   const lastRefreshFailed = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
+  // What another tab reported since the last check here that got an answer
+  // (`id: null` means signed out).
+  const heard = useRef<{ id: string | null } | undefined>(undefined);
   // Bumped by sign-in / sign-up / sign-out so an older in-flight
   // /api/auth/me answer cannot overwrite the new state.
   const generation = useRef(0);
@@ -207,9 +212,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const gen = generation.current;
     lastRefreshStartedAt.current = Date.now();
     clearTimeout(retryTimer.current);
+    // A report that arrives from now on is newer than the answer to this check.
+    const known = heard.current;
+    const isOutdated = (id: string | null) =>
+      heard.current !== undefined && heard.current !== known && heard.current.id !== id;
+    const answered = () => {
+      lastRefreshFailed.current = false;
+      failedChecks.current = 0;
+      heard.current = undefined;
+    };
     const failed = () => {
       lastRefreshFailed.current = true;
-      if (shown.current.status !== "unknown") return;
+      // This tab may still show an account that another tab signed out of.
+      const isContradicted =
+        heard.current !== undefined && heard.current.id !== (shown.current.user?.id ?? null);
+      if (shown.current.status !== "unknown" && !isContradicted) return;
       const delays = UNKNOWN_RETRY_DELAYS_MS;
       const delay = delays[Math.min(failedChecks.current, delays.length - 1)];
       failedChecks.current += 1;
@@ -233,7 +250,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (gen !== generation.current) return;
       if (res.status === 401 || res.status === 403) {
-        lastRefreshFailed.current = false;
+        if (isOutdated(null)) return start();
+        answered();
         apply({ user: null, profile: null });
         return;
       }
@@ -249,7 +267,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (gen !== generation.current) return;
-      lastRefreshFailed.current = false;
+      if (isOutdated(body.user?.id ?? null)) return start();
+      answered();
       if (body.accountGone) {
         showAccountDeleted();
         return;
@@ -305,9 +324,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (typeof BroadcastChannel !== "undefined") {
       channel.current = new BroadcastChannel(CHANNEL_NAME);
       channel.current.onmessage = ({ data }: MessageEvent<string | null>) => {
-        if (data === (shown.current.user?.id ?? null)) return;
-        invalidatePending();
-        void startRefresh();
+        // Never restart a check that is on its way: with a dozen tabs, each
+        // one's answer would restart all the others, and use up the rate limit.
+        if (!inFlight.current && data === (shown.current.user?.id ?? null)) return;
+        heard.current = { id: data };
+        if (!inFlight.current) void startRefresh();
       };
     }
 
@@ -319,12 +340,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("online", onOnline);
     };
-  }, [refreshSession, startRefresh, invalidatePending]);
+  }, [refreshSession, startRefresh]);
 
   const accountHeaders = useCallback((): Record<string, string> => {
     const id = shown.current.user?.id;
     return id ? { [ACCOUNT_HEADER]: id } : {};
   }, []);
+
+  // Said here, not on the page: the page starts afresh for the other account.
+  const accountChanged = useCallback(() => {
+    setNotice({ tone: "alert", text: AUTH_MESSAGES.accountChanged });
+    void startRefresh();
+  }, [startRefresh]);
 
   /** POST to one of our auth routes. `error` is ready to show. */
   const post = useCallback(
@@ -454,11 +481,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         "We couldn't change your password. Please try again.",
         accountHeaders()
       );
-      // Show the account that is signed in now, or that none is.
-      if (error?.code === ACCOUNT_CHANGED_CODE || error?.code === "sessionExpired") void startRefresh();
+      if (error?.code === ACCOUNT_CHANGED_CODE) accountChanged();
+      else if (error?.code === "sessionExpired") void startRefresh();
       return { error };
     },
-    [post, accountHeaders, startRefresh]
+    [post, accountHeaders, accountChanged, startRefresh]
   );
 
   const updateUsername = useCallback(
@@ -481,7 +508,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (!res.ok) {
         const { message, code } = await readFailure(res, USERNAME_UPDATE_FAILED);
-        if (code === ACCOUNT_CHANGED_CODE) void startRefresh();
+        if (code === ACCOUNT_CHANGED_CODE) accountChanged();
         return { error: message };
       }
       try {
@@ -492,13 +519,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           invalidatePending();
           const { user } = shown.current;
           if (user?.id === saved.id) apply({ user, profile: saved });
+          // The dropped check was also the one to look into this report.
+          if (heard.current) void startRefresh();
         }
       } catch {
         /* Saved, but the body was unreadable; the next refresh brings the profile. */
       }
       return { error: null };
     },
-    [apply, accountHeaders, invalidatePending, startRefresh]
+    [apply, accountHeaders, accountChanged, invalidatePending, startRefresh]
   );
 
   const value = useMemo<AuthContextType>(
@@ -514,6 +543,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut,
       accountDeleted,
       accountHeaders,
+      accountChanged,
       resendConfirmation,
       resetPassword,
       updatePassword,
@@ -528,6 +558,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut,
       accountDeleted,
       accountHeaders,
+      accountChanged,
       resendConfirmation,
       resetPassword,
       updatePassword,

@@ -59,7 +59,14 @@ test("a confirmation link opened on another device signs in there", async () => 
 
   // The scanner's page is out of date now.
   await scanner.getByRole("button", { name: "Confirm email" }).click();
-  await visible(scanner.getByText("That link is invalid or has expired"));
+  await visible(scanner.getByText("That link is invalid, has expired or was already used."));
+
+  // The same email, opened again on the phone that is signed in by now.
+  await phone.goto(mail.links[0]);
+  await phone.getByRole("button", { name: "Confirm email" }).click();
+  await visible(phone.getByRole("heading", { name: "You are signed in" }));
+  await visible(phone.getByText("This account is whitney"));
+  assert.equal(await phone.getByLabel("Password").count(), 0);
 });
 
 test("a reset link opened on another device changes the password", async () => {

@@ -25,6 +25,7 @@ const makeAuth = () => ({
   profile: PROFILE as typeof PROFILE | null,
   updateUsername: jest.fn().mockResolvedValue({ error: null }),
   refreshSession: jest.fn().mockResolvedValue(undefined),
+  accountChanged: jest.fn(),
   updatePassword: jest.fn().mockResolvedValue({ error: null }),
   accountHeaders: () => ({ "x-pokefin-account": "u1" }),
   accountDeleted: jest.fn(),
@@ -291,7 +292,8 @@ describe("export and deletion (WP15)", () => {
     fetchMock.mockResolvedValue(failure(409, "x"));
     const dialog = await confirmDeletion();
     expect(within(dialog).getByRole("alert")).toHaveTextContent("nothing was changed");
-    expect(mockAuth.refreshSession).toHaveBeenCalledTimes(1);
+    // The context says it again: this page starts afresh for the other account.
+    expect(mockAuth.accountChanged).toHaveBeenCalledTimes(1);
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
   });
 

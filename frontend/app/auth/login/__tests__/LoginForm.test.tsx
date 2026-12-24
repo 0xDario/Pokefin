@@ -21,7 +21,12 @@ jest.mock("next/link", () => ({
 }));
 
 jest.mock("../../../context/AuthContext", () => ({
-  useAuth: () => ({ signIn: mockSignIn, sessionStatus: mockStatus }),
+  useAuth: () => ({
+    signIn: mockSignIn,
+    sessionStatus: mockStatus,
+    user: mockStatus === "authenticated" ? { id: "u1", email: "ash@example.com" } : null,
+    profile: mockStatus === "authenticated" ? { id: "u1", username: "ash" } : null,
+  }),
 }));
 
 // Issues a token on mount so the submit button enables. A plain function
@@ -80,15 +85,31 @@ it("stays on the form when signing in fails", async () => {
 });
 
 it.each([
-  ["?error=auth_link", "That link is invalid or has expired"],
+  ["?error=auth_link", "That link is invalid, has expired or was already used. Sign in below."],
   ["?error=other_browser", "opened in a different browser"],
   ["?error=unavailable", "couldn't sign you in from that link"],
   ["?notice=confirmed", "Your email address is confirmed. Sign in below."],
 ])("says what became of an email link (%s)", (search, text) => {
   mockSearch = search;
-  mockStatus = "authenticated";
   render(<LoginForm />);
   expect(screen.getByRole("status")).toHaveTextContent(text);
+  expect(screen.getByLabelText("Password")).toBeVisible();
+});
+
+// For example the confirmation link, opened a second time.
+it.each([
+  ["?error=auth_link", "already used. You don't need it: you are signed in."],
+  ["?error=other_browser", "You don't need it: you are signed in."],
+  ["?error=unavailable", "You are still signed in."],
+  ["?notice=confirmed", "Your email address is confirmed, and you are signed in."],
+])("shows no form to a signed-in visitor whom a link led here (%s)", (search, text) => {
+  mockSearch = `${search}&next=%2Fportfolio`;
+  mockStatus = "authenticated";
+  render(<LoginForm />);
+  expect(screen.getByRole("heading", { name: "You are signed in" })).toBeVisible();
+  expect(screen.getByText(new RegExp(text.replace(/[.?]/g, "\\$&")))).toHaveTextContent("This account is ash.");
+  expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/portfolio");
+  expect(screen.queryByLabelText("Password")).toBeNull();
   expect(mockReplace).not.toHaveBeenCalled();
 });
 

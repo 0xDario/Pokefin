@@ -182,7 +182,7 @@ test("nobody can find out whether an address has an account", async () => {
     await signUp(page, `newcomer_${n}`, email);
     await visible(page.getByRole("heading", { name: "Check your email" }));
     await page.getByRole("button", { name: "Send the link again" }).click();
-    await visible(page.getByText("a new link is on its way"));
+    await visible(page.getByText("use the newest link we sent"));
     const words = (await page.locator("main, body").first().innerText()).replaceAll(email, "ADDRESS");
     // Twice: the limit of one email a minute exists only for real accounts.
     for (let i = 0; i < 2; i++) {
@@ -206,7 +206,7 @@ test("a visitor who never confirmed gets a new link from the login form", async 
   await visible(page.getByText("Please confirm your email address first."));
   const before = app.stack.mails.length;
   await page.getByRole("button", { name: "Send me a new confirmation link" }).click();
-  await visible(page.getByText("a new link is on its way"));
+  await visible(page.getByText("use the newest link we sent"));
   assert.equal(app.stack.mails.length, before + 1);
   await page.goto(app.stack.mails.at(-1).links[0]);
   await visible(inHeader(page, /janine/));

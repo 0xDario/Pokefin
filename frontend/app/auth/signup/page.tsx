@@ -75,8 +75,7 @@ export default function SignUpPage() {
       <ResultCard icon="mail" title="Check your email">
         <p>
           If <strong className="text-slate-900 break-words">{email}</strong> is new to Pokéfin, a
-          confirmation link is on its way. Open it to activate your account, in this browser if you
-          can.
+          confirmation link is on its way. Open it on any device to activate your account.
         </p>
         <p className="text-sm">
           Already have an account?{" "}

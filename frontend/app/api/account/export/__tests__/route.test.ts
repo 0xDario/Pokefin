@@ -75,6 +75,22 @@ describe("POST /api/account/export", () => {
     expect(rpcMock).not.toHaveBeenCalled();
   });
 
+  // Neither may read as "your session has expired".
+  it.each([
+    ["is down", { message: "x", status: 503 }],
+    ["answers 429 to the renewal", { message: "x", status: 429 }],
+  ])("returns 503 when the auth service %s", async (_name, error) => {
+    getUserMock.mockResolvedValue({ data: { user: null }, error });
+    expect((await POST(makeRequest())).status).toBe(503);
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("does not hand another account's data to a page that shows this one", async () => {
+    const res = await POST(makeRequest({ "x-pokefin-account": "22222222-2222-2222-2222-222222222222" }));
+    expect(res.status).toBe(409);
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
   it("returns the RPC document as a no-store JSON attachment", async () => {
     const doc = { user_id: USER_ID, portfolios: [], box_recipes: [] };
     rpcMock.mockResolvedValue({ data: doc, error: null });
