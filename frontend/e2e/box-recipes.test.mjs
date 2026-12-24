@@ -81,7 +81,7 @@ test("the database owns share codes and never reveals the owner", async () => {
     await fetch(`${app.stack.url}/auth/v1/token?grant_type=password`, {
       method: "POST",
       headers: { apikey: app.stack.anonKey, "content-type": "application/json" },
-      body: JSON.stringify({ email: user.email, password: PASSWORD }),
+      body: JSON.stringify({ email: user.email, password: PASSWORD, gotrue_meta_security: { captcha_token: "direct-1" } }),
     })
   ).json();
   const rest = (path, init = {}, token = session.access_token) =>
