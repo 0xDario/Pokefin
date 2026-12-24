@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef, useState } from "react";
+import { type CSSProperties, memo, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import ProductImage from "../shared/ProductImage";
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
@@ -13,6 +13,7 @@ import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "
 import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
 import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
+import type { CardHeights } from "../utils/cardHeights";
 
 interface ProductCardProps {
   product: Product;
@@ -35,6 +36,8 @@ interface ProductCardProps {
   exchangeRate: number;
   formatPrice: (price: number | null | undefined) => string;
   onLoadChart: (productId: number, timeframe: ChartTimeframe) => void;
+  /** Heights from an earlier visit to the page, for the time this card is off screen. */
+  cardHeights?: CardHeights;
 }
 
 // Color the card's left edge based on 1M return so the catalog scans like a
@@ -131,6 +134,7 @@ const ProductCard = memo(function ProductCard({
   exchangeRate,
   formatPrice,
   onLoadChart,
+  cardHeights,
 }: ProductCardProps) {
   const [showFullChart, setShowFullChart] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -151,6 +155,14 @@ const ProductCard = memo(function ProductCard({
   const releaseDate = formatDateOnly(product.sets?.release_date);
 
   const accentClass = getAccentClass(product.returns?.["1M"]);
+
+  // The same product has another height in each layout.
+  const heightKey = `${viewMode === "flat" ? "flat" : showSetAsPrimary ? "type" : "set"}:${product.id}`;
+  const knownHeight = cardHeights?.get(heightKey);
+  const heightStyle =
+    knownHeight === undefined
+      ? undefined
+      : ({ "--pf-card-height": `${knownHeight}px` } as CSSProperties);
 
   // Load history when the card comes near the viewport. Re-entering the
   // viewport calls again on purpose: after a timeframe change, off-screen
@@ -204,6 +216,8 @@ const ProductCard = memo(function ProductCard({
     return (
       <div
         ref={cardRef}
+        data-height-key={heightKey}
+        style={heightStyle}
         className={`pf-card-flat bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
       >
         <Link href={`/product/${product.id}`} className={`block ${PICTURE_FOCUS_RING}`}>
@@ -303,6 +317,8 @@ const ProductCard = memo(function ProductCard({
   return (
     <div
       ref={cardRef}
+      data-height-key={heightKey}
+      style={heightStyle}
       className={`pf-card-grouped ${showSetAsPrimary ? "pf-card-by-type" : ""} bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
     >
       <div className="flex flex-col sm:flex-row">

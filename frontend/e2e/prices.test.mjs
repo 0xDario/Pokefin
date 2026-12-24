@@ -206,6 +206,34 @@ for (const view of ["grouped", "flat"]) {
 }
 
 for (const view of ["grouped", "type_grouped", "flat"]) {
+  test(`Back from a product shows the card that was clicked where it was (${view})`, async () => {
+    // Low enough that the last card is far down and the others are off screen.
+    const page = await app.newPage({ viewport: { width: 390, height: 300 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    const all = page.locator(".pf-card-grid > *");
+    // Like a visitor: every card is seen, and so has its real height, on the way down.
+    for (let i = 0; i < 6; i += 1) {
+      await all.nth(i).scrollIntoViewIfNeeded();
+      await lineDrawn(all.nth(i));
+    }
+    const link = all.last().locator("h2, h3").first();
+    await link.scrollIntoViewIfNeeded();
+    const top = () => link.evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    const before = await top();
+    await link.click();
+    await page.waitForURL("**/product/*");
+    await page.goBack();
+    await lineDrawn(all.last());
+    await page.waitForTimeout(500);
+    const after = await top();
+    assert.ok(Math.abs(after - before) <= 2, `was at ${before}, now at ${after}`);
+
+    // The heights were for that width only.
+    assert.notEqual(await all.last().evaluate((e) => e.style.getPropertyValue("--pf-card-height")), "");
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.waitForFunction(() => !document.querySelector(".pf-card-grid > [style*='--pf-card-height']"));
+  });
+
   test(`the keyboard focus ring of a card's picture is drawn on all sides (${view})`, async () => {
     const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
