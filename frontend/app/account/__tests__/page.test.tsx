@@ -239,30 +239,34 @@ describe("export and deletion (WP15)", () => {
   });
 
   const lost = () => Promise.reject(new TypeError("Failed to fetch"));
-  const me = (user: object | null) => ({ ok: true, status: 200, json: async () => ({ user }) });
+  const deleted = { ok: true, status: 200, json: async () => ({ success: true }) };
 
-  it("finds out that the account is gone when only the answer was lost", async () => {
-    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(me(null));
+  it("asks the server again when only the answer was lost", async () => {
+    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(deleted);
     await confirmDeletion();
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/auth/me", expect.anything());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/account/delete", expect.objectContaining({ method: "DELETE" }));
     expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
   });
 
-  it("finds out on the second try when the connection stayed away", async () => {
+  it("finds out later when the connection stayed away", async () => {
     fetchMock.mockImplementationOnce(lost).mockImplementationOnce(lost);
     const dialog = await confirmDeletion();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't reach Pokéfin");
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
-    fetchMock.mockResolvedValueOnce(failure(401, "Unauthorized"));
+    fetchMock.mockResolvedValueOnce(deleted);
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
     });
     expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the account page when the deletion never arrived", async () => {
-    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(me({ id: "u1" }));
+  // The session can end before the deletion runs. Saying "deleted" then would
+  // leave someone's data in place while they believe that it is gone.
+  it("never says the account is gone just because the session is", async () => {
+    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(failure(401, "Unauthorized"));
     const dialog = await confirmDeletion();
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't reach Pokéfin");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't confirm that your account was deleted");
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
   });
 

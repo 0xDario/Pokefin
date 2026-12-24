@@ -88,8 +88,10 @@ export async function POST(req: NextRequest) {
   }
   const { user } = auth;
 
+  // Only the reset form leaves the current password out. When one is given, it
+  // is always checked, also just after a reset link was opened.
   let fromResetLink = false;
-  if (req.cookies.get(RECOVERY_COOKIE)?.value === user.id) {
+  if (!currentPassword && req.cookies.get(RECOVERY_COOKIE)?.value === user.id) {
     const { data } = await supabase.auth.getSession();
     fromResetLink = startedWithEmailLink(data.session?.access_token, RECOVERY_MAX_AGE_SECONDS);
   }

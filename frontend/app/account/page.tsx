@@ -23,16 +23,8 @@ import {
 
 const EXPORT_FAILED_MESSAGE = "We couldn't prepare your data export. Please try again.";
 const DELETE_FAILED_MESSAGE = "We couldn't delete your account. Please try again.";
-
-/** False when that is uncertain. */
-async function nobodyIsSignedIn(): Promise<boolean> {
-  try {
-    const res = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
-    return res.ok && (await res.json()).user === null;
-  } catch {
-    return false;
-  }
-}
+const DELETE_UNCONFIRMED_MESSAGE =
+  "We couldn't confirm that your account was deleted. Try to sign in: if your account still exists, delete it again.";
 
 export default function AccountPage() {
   const { user, loading, sessionStatus, refreshSession } = useAuth();
@@ -100,8 +92,7 @@ function AccountSettings({ user }: { user: User }) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  // The answer to a deletion can get lost after the account was deleted. Without
-  // a session afterwards, that is what happened.
+  // An answer to a deletion got lost, so the account may or may not be gone.
   const deleteAnswerLost = useRef(false);
 
   // Data export (GDPR Art. 15 / 20)
@@ -210,32 +201,36 @@ function AccountSettings({ user }: { user: User }) {
     }
   };
 
+  const requestDeletion = () =>
+    fetch("/api/account/delete", {
+      method: "DELETE",
+      headers: { "x-pokefin-request": "1", ...accountHeaders() },
+    });
+
   const handleDeleteAccount = async () => {
     setDeleteLoading(true);
     setDeleteError(null);
     let response: Response;
     try {
-      response = await fetch("/api/account/delete", {
-        method: "DELETE",
-        headers: { "x-pokefin-request": "1", ...accountHeaders() },
+      response = await requestDeletion().catch((err) => {
+        logCaughtError("account_delete_failed", err);
+        deleteAnswerLost.current = true;
+        // Ask again rather than guess. The route answers success if the account
+        // is already gone, and deletes it if the first request never arrived.
+        return requestDeletion();
       });
     } catch (err) {
       logCaughtError("account_delete_failed", err);
-      deleteAnswerLost.current = true;
-      if (await nobodyIsSignedIn()) {
-        accountDeleted();
-        return;
-      }
       setDeleteError(NETWORK_ERROR_MESSAGE);
       setDeleteLoading(false);
       return;
     }
-    if (response.status === 401 && deleteAnswerLost.current) {
-      accountDeleted();
-      return;
-    }
     if (!response.ok) {
-      setDeleteError(refusalMessage(response.status, DELETE_FAILED_MESSAGE));
+      // No session proves nothing: it may have expired before the deletion.
+      const unconfirmed = response.status === 401 && deleteAnswerLost.current;
+      setDeleteError(
+        unconfirmed ? DELETE_UNCONFIRMED_MESSAGE : refusalMessage(response.status, DELETE_FAILED_MESSAGE)
+      );
       setDeleteLoading(false);
       return;
     }

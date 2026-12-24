@@ -267,6 +267,20 @@ describe("update-password", () => {
       await expectMessage(await fromLink(userId), 400, "currentPasswordRequired");
       expect(mockAuth.updateUser).not.toHaveBeenCalled();
     });
+
+    it("still checks a current password that is given", async () => {
+      mockAuth.getSession.mockResolvedValue(session("recovery"));
+      const res = await updatePassword(
+        post(
+          "/api/auth/update-password",
+          { password: GOOD_PASSWORD, currentPassword: "Not-my-password-1" },
+          { cookie: "pf-recovery=u1" }
+        )
+      );
+      // Goes down the checking path, which needs a captcha, instead of skipping it.
+      await expectMessage(res, 400, "captchaRequired");
+      expect(mockAuth.updateUser).not.toHaveBeenCalled();
+    });
   });
 });
 
