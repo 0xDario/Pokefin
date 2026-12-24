@@ -200,3 +200,17 @@ it("aborts the load on unmount", async () => {
   await act(async () => load.resolve({ portfolio: PORTFOLIO, holdings: [] }));
   expect(logCaughtError).not.toHaveBeenCalled();
 });
+
+it("does not lose a change made while a background refresh is running", async () => {
+  historyMock.mockResolvedValue([]);
+  const { result } = await ready();
+  const stale = deferred<unknown>();
+  fetchPortfolioMock.mockReturnValueOnce(stale.promise);
+  fetchPortfolioMock.mockResolvedValue({ portfolio: PORTFOLIO, holdings: [holding(2), holding(1)] });
+  act(() => result.current.refresh());
+  await act(async () => result.current.applyHoldingSaved(holding(2)));
+  // The refresh read the database before holding 2 was saved.
+  await act(async () => stale.resolve({ portfolio: PORTFOLIO, holdings: [holding(1)] }));
+  expect(result.current.holdings.map((h) => h.id)).toEqual([2, 1]);
+  expect(fetchPortfolioMock).toHaveBeenCalledTimes(3);
+});

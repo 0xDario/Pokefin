@@ -520,6 +520,22 @@ describe("updateUsername", () => {
     expect(status()).toHaveTextContent("authenticated");
   });
 
+  it("is not undone by a session check that read the old name", async () => {
+    const auth = await renderAuth();
+    let resolveMe!: (v: unknown) => void;
+    fetchMock.mockImplementation((url: string) =>
+      url === "/api/profile"
+        ? Promise.resolve(jsonResponse(200, { profile: { ...ME_SIGNED_IN.profile, username: "ash_k" } }))
+        : new Promise((r) => { resolveMe = r; })
+    );
+    await act(async () => {
+      void auth().refreshSession();
+      await auth().updateUsername("ash_k");
+    });
+    await act(async () => resolveMe(jsonResponse(200, ME_SIGNED_IN)));
+    expect(screen.getByTestId("profile")).toHaveTextContent("ash_k");
+  });
+
   it("signs out on 401", async () => {
     expect(await save(() => jsonResponse(401, { error: "Unauthorized" }))).toBe(
       "Your session has expired. Please sign in again."
