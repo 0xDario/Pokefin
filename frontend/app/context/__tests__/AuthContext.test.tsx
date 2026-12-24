@@ -687,6 +687,70 @@ describe("other tabs", () => {
     expect(status()).toHaveTextContent("anonymous");
     expect(meCalls()).toBe(2);
   });
+
+  // Or this tab would go on showing an account that is signed out by now.
+  it.each([
+    ["while a check is on its way", true],
+    ["when no check is running", false],
+  ])("are not forgotten when the check fails that would look into it (%s)", async (_name, busy) => {
+    jest.useFakeTimers();
+    try {
+      const passes = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+      const focusLater = async () => {
+        await passes(60_000);
+        await act(async () => { window.dispatchEvent(new Event("focus")); });
+      };
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      render(<AuthProvider><TestConsumer /></AuthProvider>);
+      await passes(0);
+      const channel = FakeChannel.open.at(-1)!;
+      const answers: Array<(res: ReturnType<typeof jsonResponse>) => void> = [];
+      fetchMock.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+      if (busy) await focusLater();
+      expect(answers).toHaveLength(busy ? 1 : 0);
+      act(() => channel.onmessage!({ data: null }));
+      expect(answers).toHaveLength(1);
+      await act(async () => answers[0](jsonResponse(429, { error: "Too many requests" })));
+      expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+
+      await passes(UNKNOWN_RETRY_DELAYS_MS[0]);
+      expect(answers).toHaveLength(2);
+      await act(async () => answers[1](jsonResponse(503, { error: "Session check unavailable" })));
+      await passes(UNKNOWN_RETRY_DELAYS_MS[1]);
+      expect(answers).toHaveLength(3);
+      await act(async () => answers[2](jsonResponse(200, { user: null, profile: null })));
+      expect(status()).toHaveTextContent("anonymous");
+
+      // Looked into: a later failure is not retried any more.
+      await focusLater();
+      await act(async () => answers[3](jsonResponse(503, { error: "Session check unavailable" })));
+      await passes(120_000);
+      expect(answers).toHaveLength(4);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("are looked into after a saved name dropped the check that would have", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    const channel = FakeChannel.open.at(-1)!;
+    let save!: (res: ReturnType<typeof jsonResponse>) => void;
+    fetchMock.mockImplementation((url: string) =>
+      url === "/api/profile" ? new Promise((resolve) => { save = resolve; }) : new Promise(() => {})
+    );
+    let saving!: Promise<unknown>;
+    act(() => { saving = auth().updateUsername("ash_k"); });
+    act(() => channel.onmessage!({ data: null }));
+    expect(meCalls()).toBe(2);
+    fetchMock.mockImplementation(async () => jsonResponse(200, { user: null, profile: null }));
+    await act(async () => {
+      save(jsonResponse(200, { profile: { ...ME_SIGNED_IN.profile, username: "ash_k" } }));
+      await saving;
+    });
+    await flush();
+    expect(status()).toHaveTextContent("anonymous");
+  });
 });
 
 describe("context surface", () => {

@@ -173,9 +173,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // (network error, 429, 5xx, unreadable body). Lets focus and "online" retry at once.
   const lastRefreshFailed = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
-  // The account that another tab reported while a check was on its way here
-  // (null: signed out, undefined: nothing heard).
-  const heard = useRef<string | null | undefined>(undefined);
+  // What another tab reported since the last check here that got an answer
+  // (`id: null` means signed out).
+  const heard = useRef<{ id: string | null } | undefined>(undefined);
   // Bumped by sign-in / sign-up / sign-out so an older in-flight
   // /api/auth/me answer cannot overwrite the new state.
   const generation = useRef(0);
@@ -212,12 +212,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const gen = generation.current;
     lastRefreshStartedAt.current = Date.now();
     clearTimeout(retryTimer.current);
-    // This check is newer than any report so far.
-    heard.current = undefined;
-    const isOutdated = (id: string | null) => heard.current !== undefined && heard.current !== id;
+    // A report that arrives from now on is newer than the answer to this check.
+    const known = heard.current;
+    const isOutdated = (id: string | null) =>
+      heard.current !== undefined && heard.current !== known && heard.current.id !== id;
+    const answered = () => {
+      lastRefreshFailed.current = false;
+      failedChecks.current = 0;
+      heard.current = undefined;
+    };
     const failed = () => {
       lastRefreshFailed.current = true;
-      if (shown.current.status !== "unknown") return;
+      // This tab may still show an account that another tab signed out of.
+      const isContradicted =
+        heard.current !== undefined && heard.current.id !== (shown.current.user?.id ?? null);
+      if (shown.current.status !== "unknown" && !isContradicted) return;
       const delays = UNKNOWN_RETRY_DELAYS_MS;
       const delay = delays[Math.min(failedChecks.current, delays.length - 1)];
       failedChecks.current += 1;
@@ -241,8 +250,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (gen !== generation.current) return;
       if (res.status === 401 || res.status === 403) {
-        lastRefreshFailed.current = false;
         if (isOutdated(null)) return start();
+        answered();
         apply({ user: null, profile: null });
         return;
       }
@@ -258,8 +267,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (gen !== generation.current) return;
-      lastRefreshFailed.current = false;
       if (isOutdated(body.user?.id ?? null)) return start();
+      answered();
       if (body.accountGone) {
         showAccountDeleted();
         return;
@@ -317,8 +326,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       channel.current.onmessage = ({ data }: MessageEvent<string | null>) => {
         // Never restart a check that is on its way: with a dozen tabs, each
         // one's answer would restart all the others, and use up the rate limit.
-        if (inFlight.current) heard.current = data;
-        else if (data !== (shown.current.user?.id ?? null)) void startRefresh();
+        if (!inFlight.current && data === (shown.current.user?.id ?? null)) return;
+        heard.current = { id: data };
+        if (!inFlight.current) void startRefresh();
       };
     }
 
@@ -509,13 +519,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           invalidatePending();
           const { user } = shown.current;
           if (user?.id === saved.id) apply({ user, profile: saved });
+          // The dropped check was also the one to look into this report.
+          if (heard.current) void startRefresh();
         }
       } catch {
         /* Saved, but the body was unreadable; the next refresh brings the profile. */
       }
       return { error: null };
     },
-    [apply, accountHeaders, accountChanged, invalidatePending]
+    [apply, accountHeaders, accountChanged, invalidatePending, startRefresh]
   );
 
   const value = useMemo<AuthContextType>(
