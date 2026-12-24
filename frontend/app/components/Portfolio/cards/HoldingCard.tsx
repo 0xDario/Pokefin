@@ -26,28 +26,60 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
   const holdingName = detail ? `${title} ${detail}` : title;
 
   return (
-    <div className="flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden">
-      <div className="flex items-start gap-3 p-4">
+    <div className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden">
+      {/* On a phone the details go below the picture, over the full width: next
+          to it there is no room for a large amount. */}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 p-4 @sm:grid-rows-[auto_1fr]">
         {/* Product Image */}
         {product?.image_url ? (
           <img
             src={product.image_url}
             alt={holdingName}
-            className="w-16 h-16 md:w-20 md:h-20 object-cover rounded-lg flex-shrink-0"
+            className="w-16 h-16 md:w-20 md:h-20 object-cover rounded-lg @sm:row-span-2"
           />
         ) : (
-          <div className="w-16 h-16 md:w-20 md:h-20 bg-slate-200 rounded-lg flex-shrink-0 flex items-center justify-center">
+          <div className="w-16 h-16 md:w-20 md:h-20 bg-slate-200 rounded-lg @sm:row-span-2 flex items-center justify-center">
             <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
           </div>
         )}
 
-        {/* Product Info */}
-        <div className="flex-1 min-w-0">
+        <div>
           {/* Never cut off: the variant, at the end, is what tells two products apart. */}
           <h3 className="font-semibold text-slate-900">{title}</h3>
           <p className="text-sm text-slate-600">{detail}</p>
+        </div>
+
+        {/* Actions: 32 px targets, 8 px apart, so Delete is hard to hit by
+            accident; named for screen readers (title alone is not shown on
+            touch or keyboard focus). */}
+        <div className="flex flex-col gap-2 @sm:row-span-2">
+          <button
+            type="button"
+            onClick={() => onEdit(holding)}
+            className="rounded p-2 text-slate-500 hover:bg-blue-50 hover:text-[var(--pf-pokeblue)]"
+            title="Edit"
+            aria-label={`Edit ${holdingName}`}
+          >
+            <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(holding)}
+            className="rounded p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+            title="Delete"
+            aria-label={`Delete ${holdingName}`}
+          >
+            <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="col-span-3 @sm:col-span-1 @sm:col-start-2">
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
             <span>
               Qty: <span className="font-medium text-slate-900">{holding.quantity}</span>
@@ -71,34 +103,6 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
             </span>
           </div>
           {holding.notes && <HoldingNote text={holding.notes} />}
-        </div>
-
-        {/* Actions: 32 px targets, 8 px apart, so Delete is hard to hit by
-            accident; named for screen readers (title alone is not shown on
-            touch or keyboard focus). */}
-        <div className="flex flex-col gap-2">
-          <button
-            type="button"
-            onClick={() => onEdit(holding)}
-            className="rounded p-2 text-slate-500 hover:bg-blue-50 hover:text-[var(--pf-pokeblue)]"
-            title="Edit"
-            aria-label={`Edit ${holdingName}`}
-          >
-            <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => onDelete(holding)}
-            className="rounded p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-700"
-            title="Delete"
-            aria-label={`Delete ${holdingName}`}
-          >
-            <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-          </button>
         </div>
       </div>
 
