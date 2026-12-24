@@ -113,6 +113,20 @@ it.each([39.99, 100, 149.99, 199.99])("gives back the typed %p after a look in U
   expect(retail()).toHaveValue(typed);
 });
 
+it.each([
+  ["8", "Discount", "-C$2.00 (20.0%)"],
+  ["10", "Discount", "C$0.00 (0.0%)"],
+  ["12.5", "Premium", "+C$2.50 (25.0%)"],
+])("shows a retail price of %s as %s %s", (retail, label, amount) => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1) });
+  openSavedAndLoad();
+  fireEvent.change(screen.getByLabelText(/Retail/), { target: { value: retail } });
+  const row = screen.getByRole("cell", { name: label }).closest("tr") as HTMLElement;
+  expect(within(row).getAllByRole("cell")[1]).toHaveTextContent(amount);
+  // The sign and the amount stay on one line.
+  expect(within(row).getByText(amount.split(" ")[0])).toHaveClass("whitespace-nowrap");
+});
+
 it("saves the price as typed after a look in USD, and keeps an edit made there", async () => {
   hook.savedRecipes = [{ ...SAVED, retailPrice: 149.99, promoValue: 5 }];
   hook.saveRecipe.mockResolvedValue(SAVED);

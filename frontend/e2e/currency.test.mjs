@@ -106,17 +106,33 @@ test("the portfolio opens in the same currency", async () => {
   assert.deepEqual((await amounts(page)).filter((a) => !a.startsWith("US$")), []);
 });
 
-/** Amounts and percentages that are wider than the box they are in. */
+/** Amounts and percentages that are wider than the box they are in, broken over two lines, or cut off in a field. */
 const cutOff = (page) =>
   page.evaluate(() => {
     const found = [];
-    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    // The page behind an open dialog is inert.
+    const root = document.querySelector("dialog[open]") ?? document.body;
+    for (const field of root.querySelectorAll('input[type="number"]')) {
+      const over = field.scrollWidth - field.clientWidth;
+      if (over > 0) found.push(`${field.value} by ${over} px in its field`);
+    }
+    const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let text; (text = texts.nextNode()); ) {
       if (!/\$\d|\d%/.test(text.data) || text.parentElement.closest("svg")) continue;
       const range = document.createRange();
       range.selectNodeContents(text);
       const { right, width } = range.getBoundingClientRect();
       if (width === 0) continue;
+      // The sign can be a text of its own, right before the amount.
+      const before = text.previousSibling;
+      const signed = before?.nodeType === Node.TEXT_NODE && /[+-]$/.test(before.data);
+      for (const amount of text.data.matchAll(/[+-]?[A-Z]+\$[\d,.]*\d/g)) {
+        range.setStart(text, amount.index);
+        range.setEnd(text, amount.index + amount[0].length);
+        if (signed && amount.index === 0) range.setStart(before, before.data.length - 1);
+        const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
+        if (lines.size > 1) found.push(`${range} on ${lines.size} lines`);
+      }
       let box = text.parentElement;
       while (getComputedStyle(box).display === "inline") box = box.parentElement;
       for (; box !== document.body; box = box.parentElement) {
@@ -132,11 +148,19 @@ const cutOff = (page) =>
     return found;
   });
 
+/** Fails when an amount does not fit at one of these widths. */
+async function fits(page, widths, where) {
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 640 });
+    assert.deepEqual(await cutOff(page), [], `${where} at ${width} px`);
+  }
+}
+
 test("large amounts fit on narrow phones, in both currencies", async () => {
   const user = await app.createUser();
   app.stack.sql(
     `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
-     select id, 3, 3, 4000, current_date - 30 from public.portfolios where user_id = '${user.id}'`
+     select id, 3, 3, 12500.5, current_date - 30 from public.portfolios where user_id = '${user.id}'`
   );
   const page = await app.newPage({ viewport: { width: 320, height: 640 } });
   await page.signIn(user.email);
@@ -149,9 +173,52 @@ test("large amounts fit on narrow phones, in both currencies", async () => {
       await page.goto(path);
       await choose(page, new RegExp(currency));
       await visible(page.getByText(amount).first());
-      for (const width of [320, 360, 390, 1024]) {
-        await page.setViewportSize({ width, height: 640 });
-        assert.deepEqual(await cutOff(page), [], `${path} at ${width} px in ${currency}`);
+      await fits(page, [320, 360, 390, 1024], `${path} in ${currency}`);
+    }
+  }
+
+  await page.getByRole("button", { name: /^Edit/ }).first().click();
+  const price = page.getByLabel(/^Purchase Price/);
+  assert.equal(await price.inputValue(), "12500.50");
+  await fits(page, [320, 340, 360, 390, 640], "the edit dialog");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Add Holding" }).first().click();
+  await price.fill("99999.99");
+  await fits(page, [320, 340, 360, 390, 640], "the add dialog");
+});
+
+test("large amounts fit on the product cards at every screen width", async () => {
+  const page = await app.newPage();
+  for (const [currency, amount] of [["CAD", "C$16,353.00"], ["USD", "US$11,850.00"]]) {
+    for (const view of ["grouped", "type_grouped", "flat"]) {
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.goto(`/prices?view=${view}`);
+      await choose(page, new RegExp(currency));
+      await visible(page.getByText(amount).first());
+      await fits(page, [320, 390, 640, 768, 1024, 1056, 1280], `${view} in ${currency}`);
+    }
+  }
+});
+
+test("the box calculator's results fit on narrow phones", async () => {
+  const page = await app.newPage({ viewport: { width: 320, height: 640 } });
+  await page.goto("/box-calculator");
+  await page.getByLabel("Booster pack set").selectOption({ index: 1 });
+  await page.getByLabel("Qty:").fill("99");
+  await page.getByRole("button", { name: "Add Packs" }).click();
+  // 99 packs at 10, so every length of discount and premium up to five digits.
+  for (const currency of ["USD", "CAD"]) {
+    await choose(page, new RegExp(currency));
+    for (const retail of ["1.00", "477.67", "989.00", "1500.00", "9999.99", "12345.67"]) {
+      await page.getByLabel(/^Retail/).fill(retail);
+      const where = `retail ${retail} in ${currency}`;
+      for (const width of [320, 340, 360, 390]) {
+        await fits(page, [width], where);
+        // A table that scrolls sideways hides the last digits.
+        const hidden = await page
+          .getByRole("table")
+          .evaluate((table) => table.parentElement.scrollWidth - table.parentElement.clientWidth);
+        assert.equal(hidden, 0, `${where} at ${width} px`);
       }
     }
   }
