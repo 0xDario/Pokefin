@@ -62,6 +62,19 @@ test("a holding can be added, edited and deleted", async () => {
   assert.equal(holdingsOf(user.id), "");
 });
 
+test("a product with no variant is found by its set and type, and typos are forgiven", async () => {
+  const { page } = await openPortfolio();
+  await page.getByRole("button", { name: "Add Holding" }).first().click();
+  const search = page.getByPlaceholder("Search for a product...");
+  const boosterBox = page.getByRole("button", { name: /Destined Rivals - Booster Box/ });
+  for (const query of ["destined rivals booster box", "DRI box", "destind rivals box"]) {
+    await search.fill(query);
+    await visible(boosterBox);
+  }
+  await search.fill("no such product");
+  await visible(page.getByText(/No products found/));
+});
+
 test("retrying an add whose response was lost saves it once", async () => {
   const { page, user } = await openPortfolio();
   // The request reaches the server and is saved; only the answer is lost.

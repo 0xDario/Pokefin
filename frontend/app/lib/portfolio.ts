@@ -26,6 +26,7 @@ import {
   type ProductWithPrice,
 } from "./priceFreshness";
 import { logCaughtError, logSupabaseError } from "./logger";
+import { rankBySearch, type SearchableProduct } from "./productSearch";
 import type {
   HoldingWithProduct,
   PortfolioSummary,
@@ -414,80 +415,52 @@ export async function getPortfolioHistory(
 // Product Search
 // ============================================
 
+const SEARCH_RESULTS_MAX = 50;
+
+type CatalogEntry = SearchableProduct & Omit<ProductSearchResult, "sets" | "product_types">;
+
 /**
- * Escape Postgres LIKE/ILIKE special characters so user-supplied
- * input cannot be used to enumerate via wildcards (e.g. "%" matching
- * everything when a single character was intended).
+ * Every active product a visitor can add. The market summaries carry prices
+ * that passed the freshness check; if they cannot be loaded the products are
+ * still listed, with no price, because a holding needs none.
  */
-function escapeLike(input: string): string {
-  return input.replace(/[%_\\]/g, "\\$&");
+async function loadSearchCatalog(): Promise<CatalogEntry[]> {
+  try {
+    const products = await fetchMarketProductsClient();
+    if (products.length > 0) {
+      return products.map((product) => ({
+        ...product,
+        image_url: product.image_url ?? null,
+        variant: product.variant ?? null,
+      }));
+    }
+  } catch (error) {
+    logCaughtError("product_search_prices_failed", error);
+  }
+
+  const { data, error } = await supabase
+    .from("products")
+    .select(`
+      id, image_url, variant,
+      sets ( name, code, era_number, release_date, generations ( name ) ),
+      product_types ( name, label )
+    `)
+    .eq("active", true);
+  if (error) {
+    logSupabaseError("product_search_failed", error);
+    throw new Error("Could not load the product list. Please try again.");
+  }
+  const rows = (data ?? []) as unknown as Omit<CatalogEntry, "usd_price">[];
+  return rows.map((row) => ({ ...row, usd_price: null }));
 }
 
 /**
- * Search products for adding to portfolio
+ * Products matching what someone typed, best match first. Rejects when the
+ * catalogue cannot be loaded, so the caller can say that instead of "none".
  */
 export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
-  if (!query || query.length < 2) return [];
-
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("products")
-      .select(`
-        id, usd_price, image_url, variant,
-        sets ( name, code ),
-        product_types ( name, label )
-      `)
-      .ilike("variant", `%${escapeLike(query)}%`)
-      .limit(20),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    console.error("product_search_failed", { code: error.code });
-    return [];
-  }
-
-  const products = (data || []) as unknown as ProductSearchResult[];
-  return await applyFreshPricesToSearchResults(products, productsById);
-}
-
-/**
- * Search products by set name
- */
-export async function searchProductsBySet(setName: string): Promise<ProductSearchResult[]> {
-  // First, find sets matching the name
-  const { data: setsData, error: setsError } = await supabase
-    .from("sets")
-    .select("id")
-    .ilike("name", `%${escapeLike(setName)}%`);
-
-  if (setsError || !setsData || setsData.length === 0) {
-    if (setsError) logSupabaseError("sets_search_failed", setsError);
-    return [];
-  }
-
-  const setIds = setsData.map((s) => s.id);
-
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("products")
-      .select(`
-        id, usd_price, image_url, variant,
-        sets ( name, code ),
-        product_types ( name, label )
-      `)
-      .in("set_id", setIds)
-      .limit(50),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    logSupabaseError("products_by_set_search_failed", error);
-    return [];
-  }
-
-  const products = (data || []) as unknown as ProductSearchResult[];
-  return await applyFreshPricesToSearchResults(products, productsById);
+  if (query.trim().length < 2) return [];
+  return rankBySearch(await loadSearchCatalog(), query).slice(0, SEARCH_RESULTS_MAX) as ProductSearchResult[];
 }
 
 /**

@@ -1,5 +1,5 @@
 import { Product } from "../types";
-import { eraNumberMatches } from "../../../lib/eraNumber";
+import { filterBySearch } from "../../../lib/productSearch";
 
 function getProductTypeLabel(product: Product): string {
   return product.product_types?.label || product.product_types?.name || "Unknown Type";
@@ -22,7 +22,7 @@ export function filterProducts(
 ): Product[] {
   const { selectedGeneration, selectedProductType, searchTerm } = filters;
 
-  return products.filter((product) => {
+  const inCategory = products.filter((product) => {
     // Generation filter
     const matchesGeneration =
       selectedGeneration === "all" ||
@@ -33,19 +33,10 @@ export function filterProducts(
     const matchesProductType =
       selectedProductType === "all" || productTypeLabel === selectedProductType;
 
-    // Search filter
-    const searchLower = searchTerm.toLowerCase();
-    const matchesSearch =
-      !searchTerm ||
-      product.sets?.name?.toLowerCase().includes(searchLower) ||
-      product.sets?.code?.toLowerCase().includes(searchLower) ||
-      eraNumberMatches(product.sets?.era_number, searchTerm) ||
-      productTypeLabel.toLowerCase().includes(searchLower) ||
-      product.product_types?.name?.toLowerCase().includes(searchLower) ||
-      product.variant?.toLowerCase().includes(searchLower);
-
-    return matchesGeneration && matchesProductType && matchesSearch;
+    return matchesGeneration && matchesProductType;
   });
+
+  return filterBySearch(inCategory, searchTerm);
 }
 
 /**
