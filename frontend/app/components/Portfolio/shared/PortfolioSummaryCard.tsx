@@ -88,8 +88,8 @@ export default function PortfolioSummaryCard({
               summary.total_gain_loss === null
                 ? "text-slate-500"
                 : isPositive
-                  ? "text-emerald-600"
-                  : "text-rose-600"
+                  ? "text-[var(--pf-gain-text)]"
+                  : "text-[var(--pf-loss-text)]"
             }`}
           >
             {formatCurrency(summary.total_gain_loss, true)}
@@ -106,8 +106,8 @@ export default function PortfolioSummaryCard({
               summary.total_gain_loss_percent === null
                 ? "text-slate-500"
                 : isPositive
-                  ? "text-emerald-600"
-                  : "text-rose-600"
+                  ? "text-[var(--pf-gain-text)]"
+                  : "text-[var(--pf-loss-text)]"
             }`}
           >
             {formatPercent(summary.total_gain_loss_percent)}

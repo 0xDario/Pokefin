@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { SortBy, SortDirection, ViewMode } from "../types";
 
 interface SortControlsProps {
@@ -27,6 +28,8 @@ export default function SortControls({
   onSortChange,
   onViewModeChange,
 }: SortControlsProps) {
+  const baseId = useId();
+
   const handleSortClick = (key: SortBy) => {
     if (sortKey === key) {
       onSortChange(key, sortDirection === "asc" ? "desc" : "asc");
@@ -39,10 +42,14 @@ export default function SortControls({
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       {/* Sort */}
       <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        <span id={`${baseId}-sort`} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
           Sort by
         </span>
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+        <div
+          role="group"
+          aria-labelledby={`${baseId}-sort`}
+          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
+        >
           {SORT_KEYS.map(({ key, label }) => {
             const active = sortKey === key;
             return (
@@ -71,10 +78,14 @@ export default function SortControls({
 
       {/* View */}
       <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        <span id={`${baseId}-view`} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
           View
         </span>
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+        <div
+          role="group"
+          aria-labelledby={`${baseId}-view`}
+          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
+        >
           {VIEW_MODES.map(({ key, label }) => {
             const active = viewMode === key;
             return (

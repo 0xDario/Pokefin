@@ -1,30 +1,69 @@
-import { render, screen } from "@testing-library/react";
-import ProductSearchSelect from "../shared/ProductSearchSelect";
+import { useState } from "react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ProductSearchResult } from "../types";
 
-jest.mock("../hooks", () => ({
-  useProductSearch: () => ({
-    searchQuery: "",
-    setSearchQuery: jest.fn(),
-    results: [],
-    loading: false,
-    error: null,
-  }),
-}));
+const mockResults: ProductSearchResult[] = [
+  { id: 1, usd_price: 100, image_url: null, variant: null, sets: { name: "151", code: "MEW" }, product_types: { name: "booster_box", label: "Booster Box" } },
+  { id: 2, usd_price: null, image_url: null, variant: null, sets: { name: "Obsidian Flames", code: "OBF" }, product_types: { name: "etb", label: "Elite Trainer Box" } },
+];
 
-function renderSelected(usd_price: number | null) {
-  const product: ProductSearchResult = {
-    id: 1,
-    usd_price,
-    image_url: null,
-    variant: null,
-    sets: { name: "Test Set", code: "TST" },
-    product_types: { name: "booster_box", label: "Booster Box" },
+// The factory runs lazily; it may reference mock-prefixed bindings only.
+// jest.requireActual, not require(): @typescript-eslint/no-require-imports is
+// an error in this repo and test files are linted.
+jest.mock("../hooks", () => {
+  const React = jest.requireActual<typeof import("react")>("react");
+  return {
+    usePortfolioData: jest.fn(),
+    useProductSearch: () => {
+      const [searchQuery, setSearchQuery] = React.useState("");
+      return {
+        searchQuery,
+        setSearchQuery,
+        results: searchQuery.length >= 2 ? mockResults : [],
+        loading: false,
+        error: null,
+      };
+    },
   };
-  render(<ProductSearchSelect onSelect={jest.fn()} selectedProduct={product} />);
+});
+
+import ProductSearchSelect from "../shared/ProductSearchSelect";
+
+function Harness({ onSelectSpy, onSubmit }: { onSelectSpy: jest.Mock; onSubmit: jest.Mock }) {
+  const [selected, setSelected] = useState<ProductSearchResult | null>(null);
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
+      <label id="lbl" htmlFor="inp">Product</label>
+      <ProductSearchSelect
+        inputId="inp"
+        labelId="lbl"
+        selectedProduct={selected}
+        onSelect={(p) => { onSelectSpy(p); setSelected(p); }}
+      />
+    </form>
+  );
+}
+
+const combobox = () => screen.getByRole<HTMLInputElement>("combobox", { name: "Product" });
+const press = (key: string) => fireEvent.keyDown(combobox(), { key });
+/** The option the input points at, as a screen reader would find it. */
+const highlighted = () => {
+  const id = combobox().getAttribute("aria-activedescendant");
+  return id === null ? null : document.getElementById(id);
+};
+
+function setup(query?: string) {
+  const onSelectSpy = jest.fn();
+  const onSubmit = jest.fn();
+  render(<Harness onSelectSpy={onSelectSpy} onSubmit={onSubmit} />);
+  if (query !== undefined) fireEvent.change(combobox(), { target: { value: query } });
+  return { onSelectSpy, onSubmit };
 }
 
 describe("ProductSearchSelect price", () => {
+  const renderSelected = (usd_price: number | null) =>
+    render(<ProductSearchSelect onSelect={jest.fn()} selectedProduct={{ ...mockResults[0], usd_price }} />);
+
   it("groups thousands", () => {
     renderSelected(1649.99);
     expect(screen.getByText("Current: $1,649.99")).toBeInTheDocument();
@@ -33,5 +72,80 @@ describe("ProductSearchSelect price", () => {
   it("does not put a dollar sign in front of a missing price", () => {
     renderSelected(null);
     expect(screen.getByText("Current: N/A")).toBeInTheDocument();
+  });
+});
+
+describe("ProductSearchSelect combobox", () => {
+  it("is a named, collapsed combobox and does not open on focus", () => {
+    setup();
+    combobox().focus();
+    expect(combobox()).toHaveAttribute("aria-expanded", "false");
+    expect(combobox()).toHaveAttribute("aria-autocomplete", "list");
+    expect(combobox()).toHaveAttribute("aria-controls");
+    expect(screen.queryByText("Type at least 2 characters to search.")).toBeNull();
+  });
+
+  it("lists and announces the results without choosing one", () => {
+    setup("ob");
+    const listbox = screen.getByRole("listbox");
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    expect(combobox()).toHaveAttribute("aria-expanded", "true");
+    expect(combobox().getAttribute("aria-controls")).toBe(listbox.id);
+    expect(highlighted()).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/^2 products found/);
+  });
+
+  it("moves through the results with the arrow keys and wraps", () => {
+    setup("ob");
+    const [first, second] = screen.getAllByRole("option");
+    press("ArrowDown");
+    expect(highlighted()).toBe(first);
+    expect(first).toHaveAttribute("aria-selected", "true");
+    press("ArrowDown");
+    expect(highlighted()).toBe(second);
+    expect(first).toHaveAttribute("aria-selected", "false");
+    press("ArrowDown");
+    expect(highlighted()).toBe(first);
+    press("ArrowUp");
+    expect(highlighted()).toBe(second);
+  });
+
+  it("starts without a highlight again when the text changes", () => {
+    setup("ob");
+    press("ArrowDown");
+    fireEvent.change(combobox(), { target: { value: "obs" } });
+    expect(highlighted()).toBeNull();
+  });
+
+  it("picks with Enter without submitting, and hands focus to the control that replaced it", () => {
+    const { onSelectSpy, onSubmit } = setup("ob");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(press("Enter")).toBe(false);
+    expect(onSelectSpy).toHaveBeenCalledWith(mockResults[1]);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "Product" })).toBeInTheDocument();
+
+    const clear = screen.getByRole("button", { name: /^Clear selected product/ });
+    expect(clear).toHaveFocus();
+    fireEvent.click(clear);
+    expect(onSelectSpy).toHaveBeenLastCalledWith(null);
+    expect(combobox()).toHaveFocus();
+  });
+
+  it("uses Escape for the list, then the text, and only then leaves it to the dialog", () => {
+    setup("ob");
+    expect(press("Escape")).toBe(false);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(combobox()).toHaveValue("ob");
+    expect(press("Escape")).toBe(false);
+    expect(combobox()).toHaveValue("");
+    expect(press("Escape")).toBe(true);
+  });
+
+  it("picks with the mouse", () => {
+    const { onSelectSpy } = setup("ob");
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    expect(onSelectSpy).toHaveBeenCalledWith(mockResults[0]);
   });
 });

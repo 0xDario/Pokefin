@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import Dialog from "../../ui/Dialog";
 import { updateHolding } from "../../../lib/portfolioApi";
 import { formatInteger } from "../../../lib/format";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
@@ -17,7 +18,7 @@ import {
 } from "../../../lib/validation";
 
 interface EditHoldingModalProps {
-  holding: HoldingWithProduct | null;
+  holding: HoldingWithProduct;
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (holding: HoldingWithProduct) => void;
@@ -40,28 +41,33 @@ export default function EditHoldingModal({
   onClose,
   onSuccess,
 }: EditHoldingModalProps) {
-  const [quantity, setQuantity] = useState("");
-  const [purchasePrice, setPurchasePrice] = useState("");
-  const [purchaseDate, setPurchaseDate] = useState("");
-  const [notes, setNotes] = useState("");
+  // Mounted fresh (keyed by holding id) for every edit, so state is seeded
+  // once from the holding instead of copied in by an effect.
+  const [quantity, setQuantity] = useState(() => holding.quantity.toString());
+  const [purchasePrice, setPurchasePrice] = useState(() => holding.purchase_price_usd.toFixed(2));
+  const [purchaseDate, setPurchaseDate] = useState(() => holding.purchase_date);
+  const [notes, setNotes] = useState(() => holding.notes || "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fieldId = useId();
+  const quantityId = `${fieldId}-quantity`;
+  const priceId = `${fieldId}-price`;
+  const dateId = `${fieldId}-date`;
+  const notesId = `${fieldId}-notes`;
+  const quantityRef = useRef<HTMLInputElement>(null);
 
-  // Populate form when holding changes
+  // Closing the dialog unmounts it, also while a save is still running. The
+  // answer to that save must not close a dialog opened in the meantime.
+  const mountedRef = useRef(false);
   useEffect(() => {
-    if (holding && isOpen) {
-      setQuantity(holding.quantity.toString());
-      setPurchasePrice(holding.purchase_price_usd.toFixed(2));
-      setPurchaseDate(holding.purchase_date);
-      setNotes(holding.notes || "");
-      setError(null);
-    }
-  }, [holding, isOpen]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holding) return;
-
     setError(null);
 
     const qty = parseInt(quantity, 10);
@@ -95,13 +101,13 @@ export default function EditHoldingModal({
 
     if (result.ok) {
       onSuccess(result.holding);
-      onClose();
+      if (mountedRef.current) onClose();
     } else {
       setError(result.message);
     }
   };
 
-  if (!isOpen || !holding) return null;
+  if (!isOpen) return null;
 
   const product = holding.products;
   const setName = product?.sets?.name || "Unknown Set";
@@ -109,141 +115,119 @@ export default function EditHoldingModal({
   const variant = product?.variant ? ` (${product.variant})` : "";
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/50 transition-opacity"
-        onClick={onClose}
-      ></div>
-
-      {/* Modal */}
-      <div className="flex min-h-full items-center justify-center p-4">
-        <div className="relative bg-white rounded-lg shadow-xl w-full max-w-lg">
-          {/* Header */}
-          <div className="flex items-center justify-between p-4 border-b border-slate-200">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Edit Holding
-            </h2>
-            <button
-              onClick={onClose}
-              className="text-slate-400 hover:text-slate-600"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
+    <Dialog open={isOpen} onClose={onClose} title="Edit Holding" initialFocusRef={quantityRef}>
+      <form onSubmit={handleSubmit} className="p-4 space-y-4">
+        {/* Product Display (read-only) */}
+        <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
+          {product?.image_url ? (
+            <img
+              src={product.image_url}
+              alt=""
+              className="w-12 h-12 object-cover rounded"
+            />
+          ) : (
+            <div className="w-12 h-12 bg-slate-200 rounded"></div>
+          )}
+          <div>
+            <p className="font-medium text-slate-900">
+              {setName}
+            </p>
+            <p className="text-sm text-slate-500">
+              {productType}{variant}
+            </p>
           </div>
+        </div>
 
-          {/* Body */}
-          <form onSubmit={handleSubmit} className="p-4 space-y-4">
-            {/* Product Display (read-only) */}
-            <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
-              {product?.image_url ? (
-                <img
-                  src={product.image_url}
-                  alt=""
-                  className="w-12 h-12 object-cover rounded"
-                />
-              ) : (
-                <div className="w-12 h-12 bg-slate-200 rounded"></div>
-              )}
-              <div>
-                <p className="font-medium text-slate-900">
-                  {setName}
-                </p>
-                <p className="text-sm text-slate-500">
-                  {productType}{variant}
-                </p>
-              </div>
-            </div>
-
-            {/* Quantity and Price Row */}
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  Quantity
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  Purchase Price (USD)
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-2.5 text-slate-500">$</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={purchasePrice}
-                    onChange={(e) => setPurchasePrice(e.target.value)}
-                    className="w-full pl-7 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Purchase Date */}
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                Purchase Date
-              </label>
+        {/* Quantity and Price Row */}
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label htmlFor={quantityId} className="block text-sm font-medium text-slate-700 mb-1">
+              Quantity
+            </label>
+            <input
+              ref={quantityRef}
+              id={quantityId}
+              type="number"
+              min="1"
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value)}
+              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor={priceId} className="block text-sm font-medium text-slate-700 mb-1">
+              Purchase Price (USD)
+            </label>
+            <div className="relative">
+              <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">$</span>
               <input
-                type="date"
-                value={purchaseDate}
-                max={editMaxDate(holding.purchase_date)}
-                onChange={(e) => setPurchaseDate(e.target.value)}
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
+                id={priceId}
+                type="number"
+                step="0.01"
+                min="0"
+                value={purchasePrice}
+                onChange={(e) => setPurchasePrice(e.target.value)}
+                className="w-full pl-7 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
               />
             </div>
-
-            {/* Notes */}
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                Notes (optional)
-              </label>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={2}
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 resize-none"
-                placeholder="e.g., Purchased from local game store"
-              ></textarea>
-            </div>
-
-            {/* Error */}
-            {error && (
-              <div className="text-rose-600 text-sm">
-                {error}
-              </div>
-            )}
-
-            {/* Footer */}
-            <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={loading}
-                className="px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium rounded-lg transition-colors disabled:opacity-50"
-              >
-                {loading ? "Saving..." : "Save Changes"}
-              </button>
-            </div>
-          </form>
+          </div>
         </div>
-      </div>
-    </div>
+
+        {/* Purchase Date */}
+        <div>
+          <label htmlFor={dateId} className="block text-sm font-medium text-slate-700 mb-1">
+            Purchase Date
+          </label>
+          <input
+            id={dateId}
+            type="date"
+            value={purchaseDate}
+            max={editMaxDate(holding.purchase_date)}
+            onChange={(e) => setPurchaseDate(e.target.value)}
+            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
+          />
+        </div>
+
+        {/* Notes */}
+        <div>
+          <label htmlFor={notesId} className="block text-sm font-medium text-slate-700 mb-1">
+            Notes (optional)
+          </label>
+          <textarea
+            id={notesId}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            rows={2}
+            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 resize-none placeholder:text-slate-500"
+            placeholder="e.g., Purchased from local game store"
+          ></textarea>
+        </div>
+
+        {/* Error */}
+        {error && (
+          <div role="alert" className="text-rose-600 text-sm">
+            {error}
+          </div>
+        )}
+
+        {/* Footer */}
+        <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={loading}
+            className="px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium rounded-lg transition-colors disabled:opacity-50"
+          >
+            {loading ? "Saving..." : "Save Changes"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

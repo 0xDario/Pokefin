@@ -23,12 +23,15 @@
   --pf-border: #e2e8f0;          /* dividers, inputs */
   --pf-ink: #0f172a;             /* primary text */
   --pf-ink-soft: #475569;        /* secondary text */
-  --pf-muted: #94a3b8;           /* tertiary hints, dashes */
+  --pf-muted: #94a3b8;           /* decorative only: disabled states, icons beside a text label. 2.6:1 on white: never for information */
 
   /* Data semantics — finance convention, distinct from brand red */
+  /* --pf-gain/--pf-loss are for fills, strokes and borders: #059669 is 3.77:1 on white and fails AA as text. All gain/loss TEXT uses the -text variants. */
   --pf-gain: #059669;            /* emerald-600 */
+  --pf-gain-text: #047857;       /* emerald-700: gain TEXT. 5.48:1 on white, 5.24:1 on slate-50 */
   --pf-gain-soft: #d1fae5;       /* emerald-100 — subtle row tints */
   --pf-loss: #e11d48;            /* rose-600 — distinct from brand */
+  --pf-loss-text: #be123c;       /* rose-700: loss TEXT. 6.29:1 on white, 6.01:1 on slate-50 */
   --pf-loss-soft: #ffe4e6;       /* rose-100 */
 
   /* Legacy aliases consumed elsewhere */
@@ -178,4 +181,13 @@ table {
 }
 .pf-loading-screen {
   animation: pf-appear 0s 120ms backwards;
+}
+
+/* A modal <dialog> makes the page inert but does not stop it scrolling
+   under the backdrop. Lock the root scroller while any dialog is open. The
+   gutter keeps the space of a classic scroll bar, so the page behind does not
+   jump sideways. */
+html:has(dialog[open]) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }

@@ -306,7 +306,7 @@ const ProductCard = memo(function ProductCard({
             View on TCGPlayer →
           </a>
 
-          <p className="text-[10px] md:text-xs text-slate-400 mt-2">
+          <p className="text-xs text-slate-500 mt-2">
             Updated: {lastUpdated}
           </p>
         </div>

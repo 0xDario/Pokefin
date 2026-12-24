@@ -567,7 +567,7 @@ export default function CompareDashboard({
               </div>
             </div>
             <div className="flex flex-col gap-2">
-              <label className="flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600 transition hover:border-slate-400">
+              <label className="relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600 transition hover:border-slate-400 focus-within:ring-2 focus-within:ring-[var(--pf-pokeblue)]">
                 <span className="font-semibold text-slate-700">
                   Upload Shopify CSV
                 </span>
@@ -577,7 +577,7 @@ export default function CompareDashboard({
                 <input
                   type="file"
                   accept=".csv"
-                  className="hidden"
+                  className="sr-only"
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (file) handleCsvUpload(file);
@@ -649,10 +649,11 @@ export default function CompareDashboard({
             </div>
             <input
               type="text"
+              aria-label="Search by SKU or title"
               placeholder="Search SKU or title"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-none md:w-64"
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] md:w-64"
             />
           </div>
 

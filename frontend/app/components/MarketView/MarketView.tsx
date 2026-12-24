@@ -116,15 +116,15 @@ const EMPTY_PRODUCTS: Product[] = [];
 
 function renderReturnValue(value: number | null) {
   if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-400">--</span>;
+    return <span className="text-slate-500">--</span>;
   }
 
   const sign = value > 0 ? "+" : "";
   const colorClass =
     value > 0
-      ? "text-emerald-600"
+      ? "text-[var(--pf-gain-text)]"
       : value < 0
-      ? "text-rose-600"
+      ? "text-[var(--pf-loss-text)]"
       : "text-slate-500";
 
   return (
@@ -477,7 +477,7 @@ export default function MarketView({
           return (
             <Fragment key={product.id}>
               <tr className="group border-t border-slate-100 hover:bg-slate-50">
-                <td className="sticky left-0 z-10 w-14 bg-white px-3 py-4 text-slate-400 group-hover:bg-slate-50">
+                <td className="sticky left-0 z-10 w-14 bg-white px-3 py-4 text-slate-500 group-hover:bg-slate-50">
                   {index + 1}
                 </td>
                 <td className="sticky left-14 z-10 bg-white px-3 py-4 group-hover:bg-slate-50">
@@ -535,7 +535,7 @@ export default function MarketView({
                       {unitsSold30d}
                     </span>
                   ) : (
-                    <span className="text-slate-400">--</span>
+                    <span className="text-slate-500">--</span>
                   )}
                 </td>
                 <td className="px-3 py-4 text-right">
@@ -547,9 +547,9 @@ export default function MarketView({
                       {history && history.length > 1 ? (
                         <MiniSparkline history={history} />
                       ) : loadingProductIds.includes(product.id) ? (
-                        <span className="text-xs text-slate-400">Loading...</span>
+                        <span className="text-xs text-slate-500">Loading...</span>
                       ) : (
-                        <span className="text-xs text-slate-400">Open chart</span>
+                        <span className="text-xs text-slate-500">Open chart</span>
                       )}
                     </div>
                   </td>

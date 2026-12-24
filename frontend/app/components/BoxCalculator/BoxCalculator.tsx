@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback, useId, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
 import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
@@ -142,6 +142,7 @@ export default function BoxCalculator({
   const [shareStatus, setShareStatus] = useState<ShareStatus>("idle");
   const [sharedLinkMissing, setSharedLinkMissing] = useState(false);
   const [showSavedRecipes, setShowSavedRecipes] = useState(false);
+  const fieldId = useId();
 
   // Saved recipes are fetched inside useBoxRecipes, once per signed-in user.
 
@@ -409,6 +410,7 @@ export default function BoxCalculator({
             value={recipeName}
             onChange={(e) => setRecipeName(e.target.value)}
             className="flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-gray-300 focus:border-blue-500 outline-none py-1 text-gray-900 transition-colors"
+            aria-label="Recipe name"
             placeholder="Recipe name..."
           />
           <div className="flex items-center gap-2">
@@ -531,7 +533,7 @@ export default function BoxCalculator({
                       <span className="text-sm font-medium text-gray-900">
                         {r.name}
                       </span>
-                      <span className="text-xs text-gray-500 ml-2">
+                      <span className="text-xs text-gray-600 ml-2">
                         {r.packs.length} pack type{r.packs.length !== 1 ? "s" : ""} &middot; {formatInCurrency(r.retailPrice, r.currency)}
                         {r.shareCode ? " · Shared" : ""}
                       </span>
@@ -541,10 +543,11 @@ export default function BoxCalculator({
                         e.stopPropagation();
                         handleDeleteRecipe(r.id!);
                       }}
-                      className="text-gray-400 hover:text-red-500 p-1"
+                      className="text-gray-500 hover:text-red-500 p-1.5 rounded"
                       title="Delete recipe"
+                      aria-label={`Delete recipe ${r.name}`}
                     >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                       </svg>
                     </button>
@@ -564,7 +567,11 @@ export default function BoxCalculator({
 
         {/* Add pack form */}
         <div className="flex flex-col sm:flex-row gap-3 mb-4">
+          <label htmlFor={`${fieldId}-set`} className="sr-only">
+            Booster pack set
+          </label>
           <select
+            id={`${fieldId}-set`}
             value={selectedSetId}
             onChange={(e) => setSelectedSetId(e.target.value ? Number(e.target.value) : "")}
             className="flex-1 px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
@@ -582,8 +589,9 @@ export default function BoxCalculator({
           </select>
 
           <div className="flex items-center gap-2">
-            <label className="text-sm text-gray-600 whitespace-nowrap">Qty:</label>
+            <label htmlFor={`${fieldId}-qty`} className="text-sm text-gray-600 whitespace-nowrap">Qty:</label>
             <input
+              id={`${fieldId}-qty`}
               type="number"
               min={1}
               max={99}
@@ -629,13 +637,14 @@ export default function BoxCalculator({
                         {formatPrice(packPrice)}/pack
                       </span>
                     ) : (
-                      <span className="text-xs text-rose-500 ml-2">No price data</span>
+                      <span className="text-xs text-rose-700 ml-2">No price data</span>
                     )}
                   </div>
                   <div className="flex items-center gap-3">
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity - 1)}
+                        aria-label={`Decrease ${pack.setName} quantity`}
                         disabled={pack.quantity <= 1}
                         className="w-7 h-7 flex items-center justify-center rounded bg-gray-200 hover:bg-gray-300 disabled:opacity-40 text-sm font-bold text-gray-700 transition-colors"
                       >
@@ -646,6 +655,7 @@ export default function BoxCalculator({
                       </span>
                       <button
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity + 1)}
+                        aria-label={`Increase ${pack.setName} quantity`}
                         className="w-7 h-7 flex items-center justify-center rounded bg-gray-200 hover:bg-gray-300 text-sm font-bold text-gray-700 transition-colors"
                       >
                         +
@@ -656,10 +666,11 @@ export default function BoxCalculator({
                     </span>
                     <button
                       onClick={() => handleRemovePack(pack.id)}
-                      className="text-gray-400 hover:text-red-500 p-1 transition-colors"
+                      className="text-gray-500 hover:text-red-500 p-1.5 rounded transition-colors"
                       title="Remove"
+                      aria-label={`Remove ${pack.setName}`}
                     >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                       </svg>
                     </button>
@@ -674,15 +685,17 @@ export default function BoxCalculator({
       {/* Promo Value + Retail Price */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl shadow-sm p-5">
-          <label className="block text-sm font-medium text-gray-700 mb-2">
+          <label htmlFor={`${fieldId}-promo`} className="block text-sm font-medium text-gray-700 mb-2">
             Promo / Extras Value ({selectedCurrency})
           </label>
-          <p className="text-xs text-gray-500 mb-3">
+          <p id={`${fieldId}-promo-hint`} className="text-xs text-gray-500 mb-3">
             Estimated value of promos, coins, stickers, etc.
           </p>
           <div className="relative">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">{currencySymbol}</span>
+            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">{currencySymbol}</span>
             <input
+              id={`${fieldId}-promo`}
+              aria-describedby={`${fieldId}-promo-hint`}
               type="number"
               min={0}
               step={0.01}
@@ -695,15 +708,17 @@ export default function BoxCalculator({
         </div>
 
         <div className="bg-white rounded-xl shadow-sm p-5">
-          <label className="block text-sm font-medium text-gray-700 mb-2">
+          <label htmlFor={`${fieldId}-retail`} className="block text-sm font-medium text-gray-700 mb-2">
             Retail / Sticker Price ({selectedCurrency})
           </label>
-          <p className="text-xs text-gray-500 mb-3">
+          <p id={`${fieldId}-retail-hint`} className="text-xs text-gray-500 mb-3">
             The price you&apos;d pay for this collection box.
           </p>
           <div className="relative">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">{currencySymbol}</span>
+            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">{currencySymbol}</span>
             <input
+              id={`${fieldId}-retail`}
+              aria-describedby={`${fieldId}-retail-hint`}
               type="number"
               min={0}
               step={0.01}
@@ -882,8 +897,8 @@ export default function BoxCalculator({
                     <td
                       className={`pt-1 text-right font-bold text-base ${
                         navResult.premiumDiscount > 0
-                          ? "text-rose-600"
-                          : "text-emerald-600"
+                          ? "text-[var(--pf-loss-text)]"
+                          : "text-[var(--pf-gain-text)]"
                       }`}
                     >
                       {navResult.premiumDiscount > 0 ? "+" : "-"}

@@ -1,3 +1,5 @@
+import { useId } from "react";
+
 interface GenerationFilterProps {
   selectedGeneration: string;
   availableGenerations: string[];
@@ -9,12 +11,14 @@ export default function GenerationFilter({
   availableGenerations,
   onChange,
 }: GenerationFilterProps) {
+  const selectId = useId();
   return (
     <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2 w-full sm:w-auto">
-      <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <label htmlFor={selectId} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
         Generation
       </label>
       <select
+        id={selectId}
         data-url-key="gen"
         value={selectedGeneration}
         onChange={(e) => onChange(e.target.value)}

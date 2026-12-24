@@ -1,0 +1,263 @@
+// Keyboard and focus behaviour that only a real browser has: the modal top
+// layer, the tab order, scrolling behind a dialog and layout.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { startApp, visible } from "./app.mjs";
+
+// A result list longer than its box. Product 1 keeps no variant, as the CSV
+// import expects.
+const LONG_LIST = `
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant)
+  SELECT 1, 3, 20 + n, 'https://example.com/stamped-' || n, 'Stamped ' || n FROM generate_series(1, 12) n;`;
+
+let app;
+before(async () => {
+  app = await startApp({ seed: readFileSync(new URL("./seed.sql", import.meta.url), "utf8") + LONG_LIST });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+/** A signed-in visitor on /portfolio with `holdings` holdings of product 1. */
+async function openPortfolio({ holdings = 0, ...contextOptions } = {}) {
+  const user = await app.createUser();
+  if (holdings > 0) {
+    app.stack.sql(
+      `insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_date)
+       select p.id, 1, n, 100, current_date - n from public.portfolios p, generate_series(1, ${holdings}) n
+       where p.user_id = '${user.id}'`
+    );
+  }
+  const page = await app.newPage(contextOptions);
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await page.goto("/portfolio");
+  await visible(page.getByText(holdings ? `Holdings (${holdings})` : "No holdings yet"));
+  return { page, user };
+}
+
+const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+const waitForFocus = async (page, locator, what) => {
+  for (let i = 0; i < 50; i += 1) {
+    if (await focused(locator)) return;
+    await page.waitForTimeout(20);
+  }
+  assert.fail(`${what} does not have focus`);
+};
+
+test("a holding can be added with the keyboard alone", async () => {
+  const { page, user } = await openPortfolio();
+  const opener = page.getByRole("button", { name: "Add Holding" });
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Add Holding" });
+  const product = dialog.getByRole("combobox", { name: "Product" });
+  await waitForFocus(page, product, "the product field");
+
+  // Tab never reaches the page behind. It may leave for the browser's own
+  // controls, where document.activeElement is <body>.
+  for (let i = 0; i < 12; i += 1) {
+    await page.keyboard.press("Tab");
+    const outside = await page.evaluate(() => {
+      const el = document.activeElement;
+      return el === document.body || el.closest("dialog") ? null : el.outerHTML.slice(0, 200);
+    });
+    assert.equal(outside, null);
+  }
+
+  await product.focus();
+  await page.keyboard.type("kanga");
+  await visible(dialog.getByRole("option", { name: /Kangaskhan/ }));
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await waitForFocus(page, dialog.getByRole("button", { name: /^Clear selected product/ }), "the clear button");
+  assert.equal(await dialog.getByLabel("Purchase Price (USD)").inputValue(), "60.00");
+  await dialog.getByLabel("Quantity").focus();
+  await page.keyboard.press("Enter");
+  await visible(page.getByText("Holdings (1)"));
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(
+    app.stack.sql(`select product_id || ':' || quantity from public.portfolio_holdings h
+                   join public.portfolios p on p.id = h.portfolio_id where p.user_id = '${user.id}'`),
+    "3:1"
+  );
+});
+
+test("Escape closes the product list first, then the dialog, and focus returns to the opener", async () => {
+  const { page } = await openPortfolio({ holdings: 1 });
+  const dialog = page.getByRole("dialog");
+
+  await page.getByRole("button", { name: "Add Holding" }).press("Enter");
+  await waitForFocus(page, dialog.getByRole("combobox"), "the product field");
+  await page.keyboard.type("stamped");
+  await visible(dialog.getByRole("listbox"));
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("listbox").waitFor({ state: "detached" });
+  await visible(dialog);
+  await page.keyboard.press("Escape"); // clears the text
+  assert.equal(await dialog.getByRole("combobox").inputValue(), "");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
+
+  const edit = page.getByRole("button", { name: /^Edit Destined Rivals/ });
+  await edit.press("Enter");
+  await waitForFocus(page, dialog.getByLabel("Quantity"), "the quantity field");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await waitForFocus(page, edit, "the card's Edit button");
+
+  const importButton = page.getByRole("button", { name: "Import", exact: true });
+  await importButton.press("Enter");
+  await waitForFocus(page, dialog.getByRole("button", { name: "Click to upload CSV file" }), "the upload button");
+  await dialog.getByLabel("Collectr CSV content").fill("a,b");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await waitForFocus(page, importButton, "Import");
+  await importButton.press("Enter");
+  assert.equal(await dialog.getByLabel("Collectr CSV content").inputValue(), "");
+});
+
+test("the page behind a dialog cannot scroll, and only a click on the backdrop itself closes it", async () => {
+  const { page } = await openPortfolio({ holdings: 8 });
+  await page.getByRole("button", { name: "Add Holding" }).click();
+  const dialog = page.getByRole("dialog");
+  await visible(dialog);
+  const box = await dialog.boundingBox();
+  const view = page.viewportSize();
+  // The page keeps the width of its scroll bar while a dialog is open.
+  const width = await page.evaluate(() => document.documentElement.getBoundingClientRect().width);
+  assert.ok(Math.abs(box.x + box.width / 2 - width / 2) < 2, "centred horizontally");
+  assert.ok(Math.abs(box.y + box.height / 2 - view.height / 2) < 2, "centred vertically");
+
+  await page.mouse.move(20, view.height / 2);
+  await page.mouse.wheel(0, 600);
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+
+  // Selecting text and letting go outside the panel keeps the form.
+  const notes = dialog.getByLabel("Notes (optional)");
+  await notes.fill("from a local store");
+  const field = await notes.boundingBox();
+  await page.mouse.move(field.x + 60, field.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(10, field.y + 12, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await notes.inputValue(), "from a local store");
+
+  await page.mouse.click(10, 10);
+  await dialog.waitFor({ state: "detached" });
+  await page.mouse.wheel(0, 600);
+  await page.waitForFunction(() => window.scrollY > 0);
+});
+
+test("an import closed with Escape instead of Done still shows the new holdings", async () => {
+  const { page } = await openPortfolio();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await page.getByLabel("Collectr CSV content").fill(
+    [
+      "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes",
+      "Sealed Product,Pokemon,Destined Rivals,Destined Rivals Booster Box ,,,Normal,Ungraded,Near Mint,352.0680,10,538.64,0,false,2025-06-08,",
+    ].join("\n")
+  );
+  await page.getByRole("button", { name: "Process CSV" }).click();
+  await visible(page.getByRole("checkbox", { name: "Destined Rivals - Booster Box" }));
+  await page.getByRole("button", { name: "Import 1 Items" }).click();
+  await visible(page.getByText("Import Complete!"));
+  await page.keyboard.press("Escape");
+  await visible(page.getByText("Holdings (1)"));
+});
+
+test("on a phone the dialogs fit and every search result can be reached", async () => {
+  const { page } = await openPortfolio({ holdings: 1, viewport: { width: 375, height: 500 }, isMobile: true, hasTouch: true });
+  const dialog = page.getByRole("dialog");
+  const close = dialog.getByRole("button", { name: "Close" });
+  for (const open of [
+    page.getByRole("button", { name: "Add Holding" }),
+    page.getByRole("button", { name: /^Edit / }),
+    page.getByRole("button", { name: "Import", exact: true }),
+  ]) {
+    await open.click();
+    const box = await dialog.boundingBox();
+    assert.deepEqual([box.x, box.width], [16, 343]);
+    assert.ok(box.y >= 16 && box.y + box.height <= 500 - 16, `dialog fits: ${JSON.stringify(box)}`);
+    const x = await close.boundingBox();
+    assert.ok(x.width >= 24 && x.height >= 24, "the close button is large enough");
+    await close.click();
+    await dialog.waitFor({ state: "detached" });
+  }
+
+  await page.getByRole("button", { name: "Add Holding" }).click();
+  await dialog.getByRole("combobox").fill("stamped");
+  await visible(dialog.getByRole("option").first());
+  assert.equal(await dialog.getByRole("option").count(), 12);
+  const last = dialog.getByRole("option").last();
+  await last.scrollIntoViewIfNeeded();
+  await last.click(); // Playwright refuses if something covers or clips it
+  await visible(dialog.getByRole("button", { name: /^Clear selected product/ }));
+
+  const [edit, del] = await Promise.all(
+    [/^Edit /, /^Delete /].map((name) => page.getByRole("button", { name, includeHidden: true }).boundingBox())
+  );
+  assert.deepEqual([edit.width, edit.height, del.width, del.height], [32, 32, 32, 32]);
+  assert.equal(del.y - (edit.y + edit.height), 8);
+});
+
+test("every visible form field on the site has a label", async () => {
+  const { page } = await openPortfolio();
+  for (const path of ["/", "/prices", "/market", "/box-calculator", "/compare", "/account", "/portfolio", "/nope"]) {
+    await page.goto(path);
+    await page.waitForLoadState("networkidle");
+    const unnamed = await page.evaluate(() =>
+      [...document.querySelectorAll("input, select, textarea")]
+        .filter((el) => el.checkVisibility({ visibilityProperty: true }))
+        .filter((el) => !el.labels?.length && !el.getAttribute("aria-label") && !el.getAttribute("aria-labelledby"))
+        .map((el) => el.outerHTML.slice(0, 200))
+    );
+    assert.deepEqual(unnamed, [], path);
+  }
+  await page.goto("/prices");
+  await page.getByText("Generation", { exact: true }).click();
+  await waitForFocus(page, page.getByRole("combobox", { name: "Generation" }), "the generation filter");
+});
+
+test("Tab never lands on the hidden scroll-to-top button", async () => {
+  const page = await app.newPage();
+  await page.goto("/prices");
+  const top = page.getByRole("button", { name: "Scroll to top", includeHidden: true });
+  await top.evaluate((el) => el.focus());
+  assert.equal(await focused(top), false);
+});
+
+test("the analytics column definitions open without a mouse", async () => {
+  const page = await app.newPage();
+  await page.goto("/analytics");
+  const summary = page.getByText("What do these columns mean?");
+  const definition = page.getByRole("definition").filter({ hasText: "Average 30-day return across products." });
+  assert.equal(await definition.isVisible(), false);
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await visible(definition);
+  assert.equal(await page.getByRole("definition").count(), 19);
+  assert.equal(await page.locator("thead [tabindex]").count(), 0);
+
+  // Most columns are off screen on a phone; the arrow keys bring them in.
+  await page.setViewportSize({ width: 375, height: 700 });
+  const table = page.getByRole("region", { name: "All Set Metrics" });
+  await table.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction((el) => el.scrollLeft > 0, await table.elementHandle());
+});
+
+test("the Shopify upload can be reached with the keyboard", async () => {
+  const page = await app.newPage();
+  // Asked for before the page loads: the browser is told to report file
+  // choosers in the background, and a key press right after can overtake that.
+  const chooser = page.waitForEvent("filechooser");
+  await page.goto("/compare", { waitUntil: "networkidle" });
+  const upload = page.getByLabel(/^Upload Shopify CSV/);
+  await upload.focus();
+  assert.equal(await focused(upload), true);
+  await page.keyboard.press("Enter");
+  assert.equal((await chooser).isMultiple(), false);
+});

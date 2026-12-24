@@ -82,7 +82,7 @@ export default function CardRinkPromo({ variant }: CardRinkPromoProps) {
           type="button"
           onClick={handleDismissBanner}
           aria-label="Dismiss promotion"
-          className="absolute top-2 right-2 p-1.5 rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)]"
+          className="absolute top-2 right-2 p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)]"
         >
           <svg
             className="w-4 h-4"
@@ -193,7 +193,7 @@ export default function CardRinkPromo({ variant }: CardRinkPromoProps) {
               </Link>
             </div>
 
-            <p className="mt-6 text-center text-xs text-slate-400">
+            <p className="mt-6 text-center text-xs text-slate-500">
               Powered by pokefin.ca — Track prices, shop smart.
             </p>
           </div>

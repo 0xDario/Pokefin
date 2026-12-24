@@ -1,24 +1,59 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import { formatMoney } from "../../../lib/format";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { useProductSearch } from "../hooks";
+import { formatMoney } from "../../../lib/format";
 import type { ProductSearchResult } from "../types";
 
 interface ProductSearchSelectProps {
   onSelect: (product: ProductSearchResult | null) => void;
   selectedProduct: ProductSearchResult | null;
   placeholder?: string;
+  /** id for the text input, so the parent's <label htmlFor> names it. */
+  inputId?: string;
+  /** id of the parent's visible label; names the selected-product group. */
+  labelId?: string;
+  /** Lets the parent dialog put initial focus on the input. */
+  inputRef?: RefObject<HTMLInputElement | null>;
 }
 
+type PendingFocus = "input" | "clear" | null;
+
+function getProductDisplayName(product: ProductSearchResult) {
+  const setName = product.sets?.name || "Unknown Set";
+  const productType = product.product_types?.label || product.product_types?.name || "";
+  const variant = product.variant ? ` (${product.variant})` : "";
+  return `${setName} - ${productType}${variant}`;
+}
+
+/**
+ * Editable combobox with a listbox popup (WAI-ARIA APG "combobox with list
+ * autocomplete"). DOM focus stays on the input; the highlighted option is
+ * exposed with aria-activedescendant. ArrowDown/ArrowUp move (wrapping),
+ * Enter picks, Escape closes the popup first, then clears the text, and only
+ * then lets the dialog close.
+ */
 export default function ProductSearchSelect({
   onSelect,
   selectedProduct,
   placeholder = "Search for a product...",
+  inputId,
+  labelId,
+  inputRef,
 }: ProductSearchSelectProps) {
   const { searchQuery, setSearchQuery, results, loading } = useProductSearch();
   const [isOpen, setIsOpen] = useState(false);
+  // The highlight remembers which query it belongs to, so new results for a
+  // new query start unhighlighted without a setState-in-effect reset.
+  const [active, setActive] = useState<{ query: string; index: number }>({ query: "", index: -1 });
   const containerRef = useRef<HTMLDivElement>(null);
+  const ownInputRef = useRef<HTMLInputElement>(null);
+  const clearButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusRef = useRef<PendingFocus>(null);
+  const textInputRef = inputRef ?? ownInputRef;
+  const baseId = useId();
+  const listboxId = `${baseId}-listbox`;
+  const optionId = (productId: number) => `${baseId}-option-${productId}`;
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -32,110 +67,192 @@ export default function ProductSearchSelect({
   }, []);
 
   const displayProducts = searchQuery.length >= 2 ? results : [];
+  const listboxOpen = isOpen && !loading && displayProducts.length > 0;
+  const activeIndex =
+    listboxOpen && active.query === searchQuery && active.index < displayProducts.length
+      ? active.index
+      : -1;
+  const activeProduct = activeIndex >= 0 ? displayProducts[activeIndex] : null;
+  const activeOptionId = activeProduct ? optionId(activeProduct.id) : undefined;
 
-  const getProductDisplayName = (product: ProductSearchResult) => {
-    const setName = product.sets?.name || "Unknown Set";
-    const productType = product.product_types?.label || product.product_types?.name || "";
-    const variant = product.variant ? ` (${product.variant})` : "";
-    return `${setName} - ${productType}${variant}`;
-  };
+  // Selecting swaps the input for the selected-product card and clearing
+  // swaps it back; either way the focused element unmounts. Put focus on the
+  // control that replaced it instead of letting it fall to <body>.
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (target === null) return;
+    pendingFocusRef.current = null;
+    if (target === "clear") clearButtonRef.current?.focus();
+    else textInputRef.current?.focus();
+  }, [selectedProduct, textInputRef]);
+
+  // Keep the highlighted option visible in the scrolling popup.
+  useEffect(() => {
+    if (!activeOptionId) return;
+    // scrollIntoView is missing in jsdom, hence the optional call.
+    document.getElementById(activeOptionId)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeOptionId]);
 
   const handleSelect = (product: ProductSearchResult) => {
+    pendingFocusRef.current = "clear";
     onSelect(product);
     setSearchQuery("");
     setIsOpen(false);
+    setActive({ query: "", index: -1 });
   };
+
+  const handleClear = () => {
+    pendingFocusRef.current = "input";
+    onSelect(null);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp": {
+        event.preventDefault();
+        setIsOpen(true);
+        const count = displayProducts.length;
+        if (loading || count === 0) return;
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const from = activeIndex === -1 ? (step === 1 ? -1 : count) : activeIndex;
+        setActive({ query: searchQuery, index: (from + step + count) % count });
+        return;
+      }
+      case "Enter":
+        // With the popup closed, Enter keeps its normal meaning (submit).
+        if (!listboxOpen) return;
+        event.preventDefault();
+        if (activeProduct) handleSelect(activeProduct);
+        return;
+      case "Escape":
+        if (isOpen) {
+          event.preventDefault(); // the Dialog sees this and stays open
+          setIsOpen(false);
+        } else if (searchQuery) {
+          event.preventDefault();
+          setSearchQuery("");
+        }
+        return;
+      case "Tab":
+        setIsOpen(false);
+        return;
+    }
+  };
+
+  const statusMessage =
+    !isOpen || searchQuery.length < 2
+      ? ""
+      : loading
+        ? "Searching..."
+        : displayProducts.length === 0
+          ? "No products found"
+          : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. Use the up and down arrow keys to choose one.`;
 
   return (
     <div className="relative" ref={containerRef}>
-      {/* Selected product display */}
       {selectedProduct ? (
-        <div className="flex items-center gap-3 p-3 border border-slate-300 rounded-lg bg-slate-50">
+        <div
+          role="group"
+          aria-labelledby={labelId}
+          className="flex items-center gap-3 p-3 border border-slate-300 rounded-lg bg-slate-50"
+        >
           {selectedProduct.image_url && (
-            <img
-              src={selectedProduct.image_url}
-              alt=""
-              className="w-12 h-12 object-cover rounded"
-            />
+            <img src={selectedProduct.image_url} alt="" className="w-12 h-12 object-cover rounded" />
           )}
           <div className="flex-1 min-w-0">
             <p className="font-medium text-slate-900 truncate">
               {getProductDisplayName(selectedProduct)}
             </p>
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-slate-600">
               Current: {formatMoney(selectedProduct.usd_price, "USD", { missing: "N/A" })}
             </p>
           </div>
           <button
+            ref={clearButtonRef}
             type="button"
-            onClick={() => onSelect(null)}
-            className="text-slate-400 hover:text-slate-600"
+            onClick={handleClear}
+            aria-label={`Clear selected product: ${getProductDisplayName(selectedProduct)}`}
+            className="-m-1.5 rounded-md p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]"
           >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg aria-hidden="true" className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
         </div>
       ) : (
         <>
-          {/* Search input */}
           <input
+            ref={textInputRef}
+            id={inputId}
             type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={listboxOpen}
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
+            autoComplete="off"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onFocus={() => setIsOpen(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setIsOpen(true);
+            }}
+            onClick={() => setIsOpen(true)}
+            onKeyDown={handleKeyDown}
             placeholder={placeholder}
-            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
+            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 placeholder:text-slate-500"
           />
 
-          {/* Dropdown */}
           {isOpen && (
             <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-72 overflow-y-auto">
               {loading ? (
                 <div className="p-4 text-center text-slate-500">
-                  <div className="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full mx-auto"></div>
+                  <div aria-hidden="true" className="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full mx-auto"></div>
                 </div>
               ) : displayProducts.length === 0 ? (
                 <div className="p-4 text-center text-slate-500">
-                  {searchQuery.length >= 2
-                    ? "No products found"
-                    : "Type at least 2 characters to search."}
+                  {searchQuery.length >= 2 ? "No products found" : "Type at least 2 characters to search."}
                 </div>
               ) : (
-                <ul>
-                  {displayProducts.map((product) => (
-                    <li key={product.id}>
-                      <button
-                        type="button"
+                <ul id={listboxId} role="listbox" aria-label="Matching products">
+                  {displayProducts.map((product, index) => {
+                    const highlighted = index === activeIndex;
+                    return (
+                      <li
+                        key={product.id}
+                        id={optionId(product.id)}
+                        role="option"
+                        aria-selected={highlighted}
+                        // Keep DOM focus on the input while clicking an option.
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => handleSelect(product)}
-                        className="w-full flex items-center gap-3 p-3 hover:bg-slate-100 text-left"
+                        className={`flex w-full cursor-pointer items-center gap-3 p-3 text-left ${
+                          highlighted ? "bg-slate-100" : "hover:bg-slate-100"
+                        }`}
                       >
                         {product.image_url ? (
-                          <img
-                            src={product.image_url}
-                            alt=""
-                            className="w-10 h-10 object-cover rounded flex-shrink-0"
-                          />
+                          <img src={product.image_url} alt="" className="w-10 h-10 object-cover rounded flex-shrink-0" />
                         ) : (
                           <div className="w-10 h-10 bg-slate-200 rounded flex-shrink-0"></div>
                         )}
                         <div className="flex-1 min-w-0">
-                          <p className="font-medium text-slate-900 truncate">
-                            {getProductDisplayName(product)}
-                          </p>
-                          <p className="text-sm text-slate-500">
+                          <p className="font-medium text-slate-900 truncate">{getProductDisplayName(product)}</p>
+                          <p className="text-sm text-slate-600">
                             {formatMoney(product.usd_price, "USD", { missing: "N/A" })}
                           </p>
                         </div>
-                      </button>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
           )}
         </>
       )}
+      <div role="status" aria-live="polite" className="sr-only">
+        {statusMessage}
+      </div>
     </div>
   );
 }

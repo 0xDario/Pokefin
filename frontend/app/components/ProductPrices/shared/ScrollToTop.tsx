@@ -37,7 +37,7 @@ export default function ScrollToTop() {
         isVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-16 pointer-events-none'
       }`}
       aria-label="Scroll to top"
-      aria-hidden={!isVisible}
+      inert={!isVisible}
     >
       <svg
         className="w-5 h-5 md:w-6 md:h-6"

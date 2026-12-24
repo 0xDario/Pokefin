@@ -69,10 +69,10 @@ function MoverCard({ product }: { product: Product }) {
         <span
           className={`text-xs font-bold tabular-nums ${
             change === null
-              ? "text-slate-400"
+              ? "text-slate-500"
               : isUp
-              ? "text-[var(--pf-gain)]"
-              : "text-[var(--pf-loss)]"
+              ? "text-[var(--pf-gain-text)]"
+              : "text-[var(--pf-loss-text)]"
           }`}
         >
           {change === null
@@ -215,7 +215,7 @@ export default async function Home() {
               name="q"
               placeholder="Search sealed products…"
               aria-label="Search sealed products"
-              className="flex-1 min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
+              className="flex-1 min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
             />
             <button
               type="submit"
@@ -248,7 +248,7 @@ export default async function Home() {
           <div className="mb-3 flex items-baseline justify-between">
             <h2 className="text-lg font-bold tracking-tight text-slate-900">
               Top Movers
-              <span className="ml-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <span className="ml-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
                 7-Day
               </span>
             </h2>

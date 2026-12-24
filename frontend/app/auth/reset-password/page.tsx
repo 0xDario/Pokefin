@@ -20,7 +20,7 @@ function PokeballGlyph({ className = "w-8 h-8" }: { className?: string }) {
 }
 
 const fieldClass =
-  "w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors";
+  "w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors";
 
 const labelClass =
   "block text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5";
@@ -91,7 +91,7 @@ export default function ResetPasswordPage() {
       <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
         <div className="w-full max-w-md">
           <div className="bg-white rounded-2xl shadow-sm ring-1 ring-slate-200 p-8 text-center">
-            <div className="mx-auto w-12 h-12 rounded-full bg-rose-100 text-[var(--pf-loss)] flex items-center justify-center text-2xl font-bold mb-4">
+            <div className="mx-auto w-12 h-12 rounded-full bg-rose-100 text-[var(--pf-loss-text)] flex items-center justify-center text-2xl font-bold mb-4">
               !
             </div>
             <h1 className="text-2xl font-bold mb-3 text-slate-900">Link invalid or expired</h1>

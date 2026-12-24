@@ -163,7 +163,7 @@ describe("PortfolioSummaryCard", () => {
 
       // Find the gain/loss value element - it should have green text class
       const gainLossValue = screen.getByText("+$100.00");
-      expect(gainLossValue).toHaveClass("text-emerald-600");
+      expect(gainLossValue).toHaveClass("text-[var(--pf-gain-text)]");
     });
   });
 
@@ -207,7 +207,7 @@ describe("PortfolioSummaryCard", () => {
 
       // Find the gain/loss value element - it should have red text class
       const lossValue = screen.getByText("-$100.00");
-      expect(lossValue).toHaveClass("text-rose-600");
+      expect(lossValue).toHaveClass("text-[var(--pf-loss-text)]");
     });
   });
 
@@ -234,7 +234,7 @@ describe("PortfolioSummaryCard", () => {
       );
 
       const zeroGain = screen.getByText("+$0.00");
-      expect(zeroGain).toHaveClass("text-emerald-600");
+      expect(zeroGain).toHaveClass("text-[var(--pf-gain-text)]");
     });
   });
 

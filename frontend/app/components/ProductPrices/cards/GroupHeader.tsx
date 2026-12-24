@@ -32,7 +32,7 @@ export default function GroupHeader({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
           {generation}
         </span>
-        <span className="text-[11px] font-mono text-slate-400">{setCode}</span>
+        <span className="text-[11px] font-mono text-slate-600">{setCode}</span>
         {expansionType && <ExpansionTypeBadge type={expansionType} />}
       </div>
 

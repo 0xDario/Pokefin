@@ -32,7 +32,7 @@ async function fillAddForm(page, { quantity = "2" } = {}) {
   await page.getByRole("button", { name: "Add Holding" }).first().click();
   const form = page.locator("form").filter({ hasText: "Purchase Price (USD)" });
   await form.getByPlaceholder("Search for a product...").fill("kanga");
-  await form.getByRole("button", { name: /Destined Rivals - Premium Collection \(Kangaskhan\)/ }).click();
+  await form.getByRole("option", { name: /Destined Rivals - Premium Collection \(Kangaskhan\)/ }).click();
   // The form pre-fills the guarded market price.
   await page.waitForFunction(() => document.querySelectorAll('form input[type="number"]')[1]?.value === "60.00");
   await form.locator('input[type="number"]').first().fill(quantity);

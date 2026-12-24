@@ -143,8 +143,8 @@ export default function AllocationChartImpl({
           </ResponsiveContainer>
         </div>
 
-        {/* Legend */}
-        <div className="w-full overflow-y-auto max-h-24">
+        {/* Legend. Focusable, so it can be scrolled with the keyboard. */}
+        <div role="region" aria-label="Allocation legend" tabIndex={0} className="w-full overflow-y-auto max-h-24">
           <ul className="space-y-1">
             {allocationData.slice(0, 6).map((item) => (
               <li key={item.name} className="flex items-center justify-between text-xs">
@@ -163,7 +163,7 @@ export default function AllocationChartImpl({
               </li>
             ))}
             {allocationData.length > 6 && (
-              <li className="text-xs text-slate-400">
+              <li className="text-xs text-slate-500">
                 +{allocationData.length - 6} more
               </li>
             )}

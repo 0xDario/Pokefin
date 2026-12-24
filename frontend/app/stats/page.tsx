@@ -27,13 +27,15 @@ const STAT_TOOLTIPS = {
 };
 
 function InfoIcon({ text }: { text: string }) {
+  // Decorative. The same definitions are listed under "What do these columns
+  // mean?" below the table, which works on touch and for screen readers; the
+  // title stays as a hover hint for mouse users. Not focusable, so it is not
+  // a tap target (the old 16 px focusable span failed WCAG 2.5.8).
   return (
     <span
-      className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold text-slate-500"
+      aria-hidden="true"
       title={text}
-      aria-label={text}
-      role="img"
-      tabIndex={0}
+      className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold text-slate-500"
     >
       i
     </span>
@@ -46,6 +48,46 @@ function StatHeader({ label, tooltip }: { label: string; tooltip: string }) {
       <span>{label}</span>
       <InfoIcon text={tooltip} />
     </span>
+  );
+}
+
+const METRIC_DEFINITIONS: ReadonlyArray<{ label: string; key: keyof typeof STAT_TOOLTIPS }> = [
+  { label: "Rank", key: "rank" },
+  { label: "Release", key: "release" },
+  { label: "Days Since", key: "days_since" },
+  { label: "Products", key: "products" },
+  { label: "Avg 30D", key: "avg30" },
+  { label: "Avg 90D", key: "avg90" },
+  { label: "Avg 1Y", key: "avg365" },
+  { label: "Med 30D", key: "median30" },
+  { label: "Med 90D", key: "median90" },
+  { label: "Med 1Y", key: "median365" },
+  { label: "Consistency 90D", key: "consistency90" },
+  { label: "Consistency 1Y", key: "consistency365" },
+  { label: "Volatility 90D", key: "volatility90" },
+  { label: "Max Drawdown 1Y", key: "maxDrawdown365" },
+  { label: "Trend 90D", key: "trend90" },
+  { label: "Trend 1Y", key: "trend365" },
+  { label: "Price/Day", key: "pricePerDay" },
+  { label: "Momentum", key: "momentum" },
+  { label: "Invest Score", key: "investScore" },
+];
+
+function MetricDefinitions() {
+  return (
+    <details className="border-t border-slate-200 px-4 py-3 text-sm">
+      <summary className="cursor-pointer py-1 font-semibold text-slate-700 hover:text-slate-900">
+        What do these columns mean?
+      </summary>
+      <dl className="mt-3 grid gap-x-6 gap-y-2 sm:grid-cols-2">
+        {METRIC_DEFINITIONS.map(({ label, key }) => (
+          <div key={key}>
+            <dt className="font-semibold text-slate-900">{label}</dt>
+            <dd className="text-slate-600">{STAT_TOOLTIPS[key]}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   );
 }
 
@@ -62,15 +104,15 @@ function ReturnCell({
   signed?: boolean;
 }) {
   if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-400">--</span>;
+    return <span className="text-slate-500">--</span>;
   }
   const sign = signed && value > 0 ? "+" : "";
   const colorClass = !signed
     ? "text-slate-700"
     : value > 0
-    ? "text-[var(--pf-gain)]"
+    ? "text-[var(--pf-gain-text)]"
     : value < 0
-    ? "text-[var(--pf-loss)]"
+    ? "text-[var(--pf-loss-text)]"
     : "text-slate-500";
   return (
     <span className={`font-semibold tabular-nums ${colorClass}`}>
@@ -82,13 +124,13 @@ function ReturnCell({
 
 function ScoreCell({ value }: { value: number | null }) {
   if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-400">--</span>;
+    return <span className="text-slate-500">--</span>;
   }
   const tone =
     value >= 1
-      ? "text-[var(--pf-gain)]"
+      ? "text-[var(--pf-gain-text)]"
       : value <= -1
-      ? "text-[var(--pf-loss)]"
+      ? "text-[var(--pf-loss-text)]"
       : "text-slate-900";
   return (
     <span className={`font-bold tabular-nums ${tone}`}>{value.toFixed(2)}</span>
@@ -129,11 +171,11 @@ export default async function StatsPage() {
               <h2 className="text-sm font-semibold text-slate-900">
                 Top Sets by Composite Score
               </h2>
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Top 10
               </span>
             </div>
-            <StickyHeaderTable>
+            <StickyHeaderTable label="Top Sets by Composite Score">
               <table className="min-w-[960px] w-full text-sm">
                 <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
                   <tr>
@@ -167,7 +209,7 @@ export default async function StatsPage() {
                 <tbody>
                   {topRanked.map((set) => (
                     <tr key={`top-${set.key}`} className="border-t border-slate-100 hover:bg-slate-50">
-                      <td className="px-3 py-3 text-slate-400 tabular-nums">{set.rank ?? "--"}</td>
+                      <td className="px-3 py-3 text-slate-500 tabular-nums">{set.rank ?? "--"}</td>
                       <td className="px-3 py-3">
                         <div className="text-sm font-semibold text-slate-900">{set.name}</div>
                         <div className="text-xs text-slate-500">
@@ -197,7 +239,7 @@ export default async function StatsPage() {
                 Returns and trends use USD price history. Composite score is z-score weighted with drawdown and volatility penalties.
               </p>
             </div>
-            <StickyHeaderTable>
+            <StickyHeaderTable label="All Set Metrics">
               <table className="min-w-[1680px] w-full text-sm">
                 <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
                   <tr>
@@ -226,7 +268,7 @@ export default async function StatsPage() {
                 <tbody>
                   {stats.map((set) => (
                     <tr key={set.key} className="border-t border-slate-100 hover:bg-slate-50">
-                      <td className="px-3 py-3 text-slate-400 tabular-nums">{set.rank ?? "--"}</td>
+                      <td className="px-3 py-3 text-slate-500 tabular-nums">{set.rank ?? "--"}</td>
                       <td className="px-3 py-3">
                         <div className="text-sm font-semibold text-slate-900">{set.name}</div>
                         <div className="text-xs text-slate-500">
@@ -256,6 +298,7 @@ export default async function StatsPage() {
                 </tbody>
               </table>
             </StickyHeaderTable>
+            <MetricDefinitions />
           </section>
         </div>
       )}

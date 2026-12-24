@@ -253,7 +253,7 @@ describe("HoldingCard", () => {
       expect(screen.getByText("Gain/Loss")).toBeInTheDocument();
       // Cost: 100, Value: 200, Gain: 100
       const gainElement = screen.getByText("+$100.00");
-      expect(gainElement).toHaveClass("text-emerald-600");
+      expect(gainElement).toHaveClass("text-[var(--pf-gain-text)]");
     });
 
     it("should display negative gain/loss with red styling", () => {
@@ -272,7 +272,7 @@ describe("HoldingCard", () => {
       // Cost: 200, Value: 100, Loss: -100
       // Negative values print the sign before the symbol.
       const lossElement = screen.getByText("-$100.00");
-      expect(lossElement).toHaveClass("text-rose-600");
+      expect(lossElement).toHaveClass("text-[var(--pf-loss-text)]");
     });
 
     it("should display gain/loss percentage", () => {
@@ -294,6 +294,19 @@ describe("HoldingCard", () => {
   });
 
   describe("User interactions", () => {
+    it("names the icon buttons after the holding they act on", () => {
+      render(
+        <HoldingCard
+          holding={createMockHolding({ set_name: "Prismatic Evolutions" })}
+          onEdit={mockOnEdit}
+          onDelete={mockOnDelete}
+        />
+      );
+
+      expect(screen.getByRole("button", { name: /^Edit Prismatic Evolutions/ })).toBe(screen.getByTitle("Edit"));
+      expect(screen.getByRole("button", { name: /^Delete Prismatic Evolutions/ })).toBe(screen.getByTitle("Delete"));
+    });
+
     it("should call onEdit with holding when edit button is clicked", () => {
       const holding = createMockHolding({ id: 42 });
       render(

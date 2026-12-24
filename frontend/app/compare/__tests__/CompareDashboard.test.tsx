@@ -45,3 +45,10 @@ it("loads only the rate when that is all that is missing", async () => {
   expect(await screen.findByText(/1 USD = 1\.3333 CAD/)).toBeInTheDocument();
   expect(productsMock).not.toHaveBeenCalled();
 });
+
+it("names the search and the file field, and keeps the file field reachable by keyboard (F031)", () => {
+  render(<CompareDashboard initialMarketProducts={PRODUCTS} initialExchangeRate={RATE} />);
+  expect(screen.getByRole("textbox", { name: "Search by SKU or title" })).toBeInTheDocument();
+  // display:none would take it out of the tab order.
+  expect(screen.getByLabelText(/^Upload Shopify CSV/)).toHaveClass("sr-only");
+});

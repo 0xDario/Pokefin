@@ -82,15 +82,15 @@ function ReturnValue({
   signed?: boolean;
 }) {
   if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-400">--</span>;
+    return <span className="text-slate-500">--</span>;
   }
   const sign = signed && value > 0 ? "+" : "";
   const tone = !signed
     ? "text-slate-900"
     : value > 0
-    ? "text-[var(--pf-gain)]"
+    ? "text-[var(--pf-gain-text)]"
     : value < 0
-    ? "text-[var(--pf-loss)]"
+    ? "text-[var(--pf-loss-text)]"
     : "text-slate-500";
   return (
     <span className={`font-bold tabular-nums ${tone}`}>
@@ -109,7 +109,7 @@ const PULSE_TONE_CLASSES: Record<PulseTone, string> = {
 
 function formatCount(value: number | null): React.ReactNode {
   if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-400">--</span>;
+    return <span className="text-slate-500">--</span>;
   }
   return (
     <span className="font-semibold text-slate-900 tabular-nums">{value}</span>
@@ -260,7 +260,7 @@ export default async function ProductPage({
           </h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
             <span className="text-sm font-medium text-slate-700">{setName}</span>
-            <span className="text-xs font-mono text-slate-400">{setCode}</span>
+            <span className="text-xs font-mono text-slate-600">{setCode}</span>
             <EraNumberBadge eraNumber={product.sets?.era_number} />
             <ExpansionTypeBadge type={product.sets?.expansion_type} />
             {product.variant && <VariantBadge variant={product.variant} />}
@@ -270,7 +270,7 @@ export default async function ProductPage({
             <span className="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900 tabular-nums">
               {formatMoney(product.usd_price, "USD")}
             </span>
-            <span className="ml-1.5 text-sm font-semibold text-slate-400">USD</span>
+            <span className="ml-1.5 text-sm font-semibold text-slate-600">USD</span>
           </div>
           {/* A withheld price leaves a bare "--", which reads as a rendering
               fault. Say why, and when the product was last priced — the same
@@ -392,7 +392,7 @@ export default async function ProductPage({
                 {daysOfSupply.toFixed(1)}
               </span>
             ) : (
-              <span className="text-slate-400">--</span>
+              <span className="text-slate-500">--</span>
             )}
           </MetricTile>
         </div>

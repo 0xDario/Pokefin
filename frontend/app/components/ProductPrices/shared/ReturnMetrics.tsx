@@ -118,9 +118,9 @@ export default function ReturnMetrics({
       const percentSign = value > 0 ? "+" : "";
       const colorClass =
         value > 0
-          ? "text-green-600"
+          ? "text-[var(--pf-gain-text)]"
           : value < 0
-          ? "text-red-600"
+          ? "text-[var(--pf-loss-text)]"
           : "text-slate-500";
 
       return (

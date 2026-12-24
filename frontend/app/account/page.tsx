@@ -262,7 +262,7 @@ export default function AccountPage() {
             )}
 
             {usernameSuccess && (
-              <div className="text-emerald-600 text-sm">
+              <div className="text-emerald-700 text-sm">
                 Username updated successfully!
               </div>
             )}
@@ -361,7 +361,7 @@ export default function AccountPage() {
             )}
 
             {passwordSuccess && (
-              <div className="text-emerald-600 text-sm">
+              <div className="text-emerald-700 text-sm">
                 Password updated successfully!
               </div>
             )}

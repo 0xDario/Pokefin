@@ -96,7 +96,7 @@ export default function PortfolioDashboard({
               d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
             />
           </svg>
-          <p className="text-rose-600 mb-4">{error}</p>
+          <p className="text-rose-700 mb-4">{error}</p>
           <button
             onClick={refresh}
             className="px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white rounded-lg"
@@ -193,13 +193,17 @@ export default function PortfolioDashboard({
         />
       )}
 
-      {/* Edit Modal */}
-      <EditHoldingModal
-        holding={editingHolding}
-        isOpen={!!editingHolding}
-        onClose={() => setEditingHolding(null)}
-        onSuccess={applyHoldingSaved}
-      />
+      {/* Edit Modal: mounted per edit and keyed by holding, so the form is
+          seeded from the holding on mount (no populate effect). */}
+      {editingHolding && (
+        <EditHoldingModal
+          key={editingHolding.id}
+          holding={editingHolding}
+          isOpen
+          onClose={() => setEditingHolding(null)}
+          onSuccess={applyHoldingSaved}
+        />
+      )}
 
       {/* Import Modal */}
       {portfolio && (

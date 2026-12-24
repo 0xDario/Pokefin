@@ -234,3 +234,19 @@ it("runs one save or sharing change at a time", async () => {
   fireEvent.click(screen.getByText("Saved CAD box"));
   expect(screen.getByRole("button", { name: "Saved!" })).toBeDisabled();
 });
+
+it("gives every field and icon button a name (F031)", () => {
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  expect(screen.getByRole("textbox", { name: "Recipe name" })).toHaveValue("Saved CAD box");
+  expect(screen.getByRole("combobox", { name: "Booster pack set" })).toBeInTheDocument();
+  expect(screen.getByRole("spinbutton", { name: "Qty:" })).toHaveValue(1);
+  expect(screen.getByLabelText("Promo / Extras Value (CAD)")).toHaveAccessibleDescription(/^Estimated value/);
+  expect(screen.getByLabelText("Retail / Sticker Price (CAD)")).toHaveAccessibleDescription(/^The price/);
+  expect(screen.getByRole("button", { name: "Delete recipe Saved CAD box" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove Surging Sparks" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Increase Surging Sparks quantity" }));
+  fireEvent.click(screen.getByRole("button", { name: "Increase Surging Sparks quantity" }));
+  fireEvent.click(screen.getByRole("button", { name: "Decrease Surging Sparks quantity" }));
+  expect(screen.getByText("3", { selector: "span" })).toBeInTheDocument();
+});
