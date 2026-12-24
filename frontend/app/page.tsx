@@ -97,11 +97,12 @@ function StatCard({
   dateTime?: string;
 }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="@container rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
         {label}
       </div>
-      <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums">
+      {/* Shrinks with the card, so "US$11,850.00" fits on a 320 px phone. */}
+      <div className="mt-1 text-[clamp(0.875rem,12.5cqi,1.5rem)] leading-8 font-extrabold text-slate-900 tabular-nums">
         {dateTime ? <time dateTime={dateTime}>{value}</time> : value}
       </div>
       {sub && <div className="mt-0.5 text-xs text-slate-500 truncate">{sub}</div>}

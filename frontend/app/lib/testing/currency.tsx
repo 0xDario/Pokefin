@@ -6,7 +6,7 @@ import {
 } from "../../context/CurrencyContext";
 import type { Currency } from "../currency";
 
-export const TEST_RATE_DATE = "2026-09-25T04:00:00";
+export const TEST_RATE_DATE = "2026-09-25";
 
 /**
  * For tests: `render(ui, { wrapper: currencyWrapper("CAD", 1.5) })` renders as

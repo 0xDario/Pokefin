@@ -66,7 +66,7 @@ export type CurrencyContextValue = {
   setCurrency: (currency: Currency) => void;
   /** CAD for one USD, or null when no real rate could be read. */
   exchangeRate: number | null;
-  /** recorded_at of that rate. */
+  /** The day that rate is for, YYYY-MM-DD. Print it with formatDateOnly. */
   exchangeRateDate: string | null;
   /** "unavailable": the server and the browser both failed to read a rate. */
   exchangeRateStatus: "ready" | "loading" | "unavailable";

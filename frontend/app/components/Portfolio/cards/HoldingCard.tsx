@@ -99,29 +99,31 @@ export default function HoldingCard({
       </div>
 
       {/* Performance Bar */}
-      <div className="px-4 py-3 bg-slate-50 border-t border-slate-200">
-        <div className="flex items-center justify-between">
-          <div>
+      {/* A card narrower than about 20rem has no room for two large amounts
+          side by side: each gets its own line, with its label. */}
+      <div className="@container px-4 py-3 bg-slate-50 border-t border-slate-200">
+        <div className="flex flex-col gap-1 @2xs:flex-row @2xs:justify-between @2xs:gap-4">
+          <div className="flex items-baseline justify-between gap-3 @2xs:block">
             <p className="text-xs text-slate-500">Market Value</p>
             <p className="font-semibold text-slate-900">
               {formatPrice(performance.current_value)}
             </p>
           </div>
-          <div className="text-right">
+          <div className="flex items-baseline justify-between gap-3 @2xs:block @2xs:text-right">
             <p className="text-xs text-slate-500">Gain/Loss</p>
-            <p className={`font-semibold ${
+            <p className={`text-right font-semibold ${
               performance.gain_loss === null
                 ? "text-slate-500"
                 : isPositive
                   ? "text-[var(--pf-gain-text)]"
                   : "text-[var(--pf-loss-text)]"
             }`}>
-              {formatPrice(performance.gain_loss, { signed: true })}
-              <span className="text-xs ml-1">
-                {performance.gain_loss_percent === null
-                  ? ""
-                  : `(${formatPercent(performance.gain_loss_percent)})`}
-              </span>
+              {formatPrice(performance.gain_loss, { signed: true })}{" "}
+              {performance.gain_loss_percent !== null && (
+                <span className="whitespace-nowrap text-xs">
+                  {`(${formatPercent(performance.gain_loss_percent)})`}
+                </span>
+              )}
             </p>
           </div>
         </div>

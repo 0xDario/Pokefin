@@ -288,7 +288,7 @@ describe("failed reads", () => {
     expect(await getCachedExchangeRate()).toBeNull();
     expect(nextCache.__reads).toContain(RETRY);
     fromMock.mockImplementation(() => query({ data: RATE, error: null }));
-    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
   });
 
   it.each([null, 0, -1, "1.4", Number.NaN])("rejects a rate of %p", async (usd_to_cad) => {
@@ -303,7 +303,7 @@ describe("failed reads", () => {
 
     nextCache.__stale.add("exchange-rate");
     fromMock.mockImplementation(() => query(TIMEOUT));
-    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
     expect(nextCache.__reads).toContain(RETRY);
   });
 

@@ -104,6 +104,36 @@ it("converts the typed amounts when the currency changes, and keeps the verdict"
   expect(promo()).toHaveValue(15);
 });
 
+it.each([39.99, 100, 149.99, 199.99])("gives back the typed %p after a look in USD", (typed) => {
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.4377) });
+  fireEvent.change(retail(), { target: { value: String(typed) } });
+  choose(/USD/);
+  expect(retail()).toHaveValue(Math.round((typed / 1.4377) * 100) / 100);
+  choose(/CAD/);
+  expect(retail()).toHaveValue(typed);
+});
+
+it("saves the price as typed after a look in USD, and keeps an edit made there", async () => {
+  hook.savedRecipes = [{ ...SAVED, retailPrice: 149.99, promoValue: 5 }];
+  hook.saveRecipe.mockResolvedValue(SAVED);
+  render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.4377) });
+  openSavedAndLoad();
+  choose(/USD/);
+  expect(retail()).toHaveValue(104.33);
+  fireEvent.change(promo(), { target: { value: "10" } });
+  // The edit does not turn the other amount into a converted one.
+  choose(/CAD/);
+  expect(promo()).toHaveValue(14.38);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  });
+  expect(hook.saveRecipe.mock.calls[0][0]).toMatchObject({
+    retailPrice: 149.99,
+    promoValue: 14.38,
+    currency: "CAD",
+  });
+});
+
 it("follows the site currency, but not under amounts that are already typed", () => {
   render(<BoxCalculator />, { wrapper: currencyWrapper("USD", 1.5) });
   expect(screen.getByText("Retail / Sticker Price (USD)")).toBeInTheDocument();

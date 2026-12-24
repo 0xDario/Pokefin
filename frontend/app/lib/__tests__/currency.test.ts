@@ -1,10 +1,12 @@
 import {
   businessDaysBetween,
+  convertAmount,
   convertUsd,
   formatUsd,
   isExchangeRateStale,
   toExchangeRateSnapshot,
 } from "../currency";
+import { formatDateOnly } from "../format";
 
 describe("convertUsd and formatUsd", () => {
   it("converts to CAD with the rate, and leaves USD alone", () => {
@@ -31,6 +33,20 @@ describe("convertUsd and formatUsd", () => {
   });
 });
 
+describe("convertAmount", () => {
+  it("converts a typed amount to cents, both ways", () => {
+    expect(convertAmount(39.99, "CAD", "USD", 1.4377)).toBe(27.82);
+    expect(convertAmount(39.99, "USD", "CAD", 1.4377)).toBe(57.49);
+    expect(convertAmount(39.99, "CAD", "CAD", 1.4377)).toBe(39.99);
+  });
+
+  it("does not guess without a rate", () => {
+    expect(convertAmount(39.99, "CAD", "USD", null)).toBeNull();
+    expect(convertAmount(39.99, "USD", "USD", null)).toBe(39.99);
+    expect(convertAmount(0, "CAD", "USD", null)).toBe(0);
+  });
+});
+
 describe("toExchangeRateSnapshot", () => {
   it("needs a positive rate and its date", () => {
     expect(toExchangeRateSnapshot({ usd_to_cad: 1.4, recorded_at: "2026-09-25" })).toEqual({
@@ -41,7 +57,17 @@ describe("toExchangeRateSnapshot", () => {
       expect(() => toExchangeRateSnapshot({ usd_to_cad, recorded_at: "2026-09-25" })).toThrow();
     }
     expect(() => toExchangeRateSnapshot({ usd_to_cad: 1.4, recorded_at: null })).toThrow();
+    expect(() => toExchangeRateSnapshot({ usd_to_cad: 1.4, recorded_at: "soon" })).toThrow();
     expect(() => toExchangeRateSnapshot(null)).toThrow();
+  });
+
+  it("keeps the bank's day, which is stored as midnight without a zone", () => {
+    // Read as an instant, both are Dec 20 in Toronto.
+    for (const recorded_at of ["2026-12-21T00:00:00", "2026-12-21 00:00:00+00"]) {
+      const { date } = toExchangeRateSnapshot({ usd_to_cad: 1.4377, recorded_at });
+      expect(date).toBe("2026-12-21");
+      expect(formatDateOnly(date)).toBe("Dec 21, 2026");
+    }
   });
 });
 

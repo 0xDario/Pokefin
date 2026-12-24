@@ -17,7 +17,7 @@ jest.mock("../../lib/exchangeRate", () => ({
 }));
 jest.mock("../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
-const RATE = { rate: 1.4, date: "2026-09-25T16:00:00" };
+const RATE = { rate: 1.4, date: "2026-09-25" };
 const NOTICE = /could not get the exchange rate/;
 
 function page(initialRate: typeof RATE | null = RATE) {
@@ -129,7 +129,7 @@ it("looks for a newer rate in a tab that stays open, and keeps the old one if th
     expect(price()).toBe("C$140.00");
     expect(screen.queryByText(NOTICE)).toBeNull();
 
-    mockFetchRate.mockResolvedValue({ rate: 1.5, date: "2026-09-26T16:00:00" });
+    mockFetchRate.mockResolvedValue({ rate: 1.5, date: "2026-09-26" });
     await act(async () => jest.advanceTimersByTime(RATE_REFRESH_MS));
     expect(price()).toBe("C$150.00");
     expect(screen.getByText("(Sep 26, 2026)")).toBeInTheDocument();
