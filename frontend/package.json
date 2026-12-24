@@ -12,7 +12,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
-    "test:scripts": "node --test scripts/*.test.mjs"
+    "test:scripts": "node --test scripts/*.test.mjs",
+    "test:e2e": "node --test --test-concurrency=1 e2e/*.test.mjs"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.4",
@@ -40,6 +41,7 @@
     "eslint-config-next": "^16.5.0",
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
+    "playwright": "1.63.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3"
   }

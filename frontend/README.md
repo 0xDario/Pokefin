@@ -32,6 +32,23 @@ It starts `scripts/supabase-stub.mjs` (answers every Supabase REST call with an 
 
 `pnpm test:scripts` runs the stub's own tests (`node --test`; Jest ignores `scripts/`).
 
+## Browser tests for signed-in features
+
+`pnpm test:e2e` builds the app and drives it in Chromium against a throwaway
+local Supabase: real Postgres, the real auth server and real PostgREST, with
+the schema built from `schema.sql` and `migrations/`. No secrets, Docker or
+hosted project are involved.
+
+- Needs Linux x86-64 and Postgres 15+ server binaries (`apt install postgresql`,
+  or set `PG_BIN_DIR`), and once: `pnpm exec playwright install chromium`.
+- `E2E_VERBOSE=1` prints every service's log. `E2E_CHROMIUM` uses another browser binary.
+- A production object that no file in `migrations/` creates goes in
+  `e2e/production-only.sql`.
+
+Unit tests mock the Supabase client, so they cannot see a request that runs
+without a session. If you change auth, cookies, row level security or a route
+under `app/api/`, this is the suite that tells you whether it still works.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

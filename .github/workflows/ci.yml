@@ -57,6 +57,32 @@ jobs:
       - name: Production build (Supabase stub)
         run: pnpm build:stub
 
+  e2e:
+    # Signed-in features in a real browser against a throwaway local Supabase
+    # (frontend/e2e/stack.mjs). Needs no secrets and no hosted project. The
+    # Postgres server binaries come with the ubuntu runner image.
+    name: Signed-in features (browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+
   audit:
     name: pnpm audit (high+ severity)
     runs-on: ubuntu-latest
