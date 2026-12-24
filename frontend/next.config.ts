@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
+import { PAGE_EXPIRE_SECONDS } from "./app/lib/cachePeriod";
 
 const csp = [
   "default-src 'self'",
@@ -50,12 +51,8 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  experimental: {
-    // Client router cache for prefetched static pages: 30 minutes instead of
-    // the default 5 (research/performance-excellence.md §8). It only extends a
-    // TTL; delete this key to roll back.
-    staleTimes: { static: 1800 },
-  },
+  // The oldest copy of a cached page anyone can get. Next's default is a year.
+  expireTime: PAGE_EXPIRE_SECONDS,
   // The Next image optimizer is disabled on purpose (commit bd29639 marked
   // the only next/image use unoptimized). With unoptimized: true Vercel
   // provisions no /_next/image endpoint, so nobody can make us fetch and

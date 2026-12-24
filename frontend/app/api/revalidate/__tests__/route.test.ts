@@ -49,14 +49,17 @@ it.each([
   expect(revalidateTagMock).not.toHaveBeenCalled();
 });
 
-it("marks every scrape tag stale with the max profile", async () => {
+it("marks the data stale but keeps it, and drops the pages", async () => {
   const res = await post({ "x-revalidate-secret": SECRET });
   expect(res.status).toBe(200);
   expect(res.headers.get("cache-control")).toBe("no-store");
-  expect(revalidateTagMock).toHaveBeenCalledTimes(SCRAPE_REVALIDATED_TAGS.length);
-  for (const tag of ["market-products", "set-analytics", "exchange-rate"]) {
-    expect(revalidateTagMock).toHaveBeenCalledWith(tag, "max");
-  }
+  expect(revalidateTagMock.mock.calls).toEqual([
+    ["market-products", "max"],
+    ["set-analytics", "max"],
+    ["exchange-rate", "max"],
+    // Stale would not do: Next serves a stale page to every prefetch.
+    ["market-pages", { expire: 0 }],
+  ]);
   const body = await res.json();
   expect(body.revalidated).toEqual([...SCRAPE_REVALIDATED_TAGS]);
 });

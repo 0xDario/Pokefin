@@ -141,6 +141,7 @@ const failingRpc = (failing: string) => async (name: string) =>
     : { data: name === "get_market_product_summaries" ? [summaryRow(1), summaryRow(2)] : [], error: null };
 
 const RETRY = "market-read-retry";
+const PAGE = "market-page";
 const HISTORY_ROW = { product_id: 1, usd_price: 10, recorded_at: "2026-09-24T09:00:00" };
 const HISTORY = [{ usd_price: 10, recorded_at: "2026-09-24T09:00:00" }];
 const SALES_ROW = {
@@ -168,7 +169,7 @@ describe("how long entries live", () => {
       else process.env.REVALIDATE_SECRET = before;
     }
     const added = nextCache.__registry.slice(known);
-    return added.filter(({ keyParts }) => keyParts[0] !== RETRY);
+    return added.filter(({ keyParts }) => keyParts[0] !== RETRY && keyParts[0] !== PAGE);
   }
 
   it("is a day when the scraper hook is configured", () => {
@@ -189,6 +190,26 @@ describe("how long entries live", () => {
     const keys = caches.flatMap(({ keyParts }) => keyParts);
     expect(keys).toContain("product-detail-rows");
     expect(keys).not.toContain("product-detail");
+  });
+});
+
+describe("the tag that lets the scraper hook drop a page", () => {
+  it.each([
+    ["the exchange rate", getCachedExchangeRate],
+    ["the catalog", getCachedMarketProductSummaries],
+    ["volume metrics", getCachedVolumeMetrics],
+    ["set analytics", getCachedSetAnalytics],
+    ["a product", () => getCachedProductDetail(1)],
+    ["an unknown product", () => getCachedProductDetail(999)],
+  ])("is on every page that reads %s", async (_name, read) => {
+    await read();
+    expect(nextCache.__reads).toContain(PAGE);
+    expect(nextCache.__nested).toEqual([]);
+  });
+
+  it("is on no market data, which must outlive the page for when the database fails", () => {
+    const tagged = nextCache.__registry.filter(({ options }) => options.tags?.includes("market-pages"));
+    expect(new Set(tagged.map(({ keyParts }) => keyParts.join()))).toEqual(new Set([PAGE]));
   });
 });
 

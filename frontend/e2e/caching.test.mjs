@@ -38,15 +38,6 @@ function scrape(id, price) {
       WHERE product_id = ${id} AND recorded_at::date = (now() AT TIME ZONE 'utc')::date;`);
 }
 
-/** Load a page until it shows `expected`: the first visit after a scrape still gets the old copy. */
-async function eventually(path, expected) {
-  for (let i = 0; i < 40; i++) {
-    if ((await text(path)).includes(expected)) return;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  assert.fail(`${path} never showed ${expected}`);
-}
-
 test("a second visit to a product page asks the database for nothing", async () => {
   await fetch(`${BASE_URL}/product/5`);
   app.stack.requests.length = 0;
@@ -75,7 +66,65 @@ test("new prices appear everywhere once the scraper reports, and not before", as
   const accepted = await hook({ "x-revalidate-secret": SECRET });
   assert.equal(accepted.status, 200);
   assert.deepEqual((await accepted.json()).revalidated, ["market-products", "set-analytics", "exchange-rate"]);
-  for (const [path, price] of [...pages, ["/box-calculator", "12.34"]]) await eventually(path, price);
+  // The very first request for each page, not the one after it.
+  for (const [path, price] of [...pages, ["/box-calculator", "12.34"]]) assert.ok((await text(path)).includes(price), path);
+});
+
+/** Open a product the way visitors do: search the catalog, point at the card, click it. */
+async function clickThrough(page, name, href) {
+  await page.goto("/prices");
+  await page.getByPlaceholder(/^Search by name/).fill(name);
+  const link = page.locator(`a[href="${href}"]`).first();
+  await link.hover();
+  await page.waitForTimeout(600); // the prefetch: the click below then asks for nothing
+  await link.click();
+  await page.waitForURL(`**${href}`);
+  await visible(page.getByRole("heading", { name: "Return Metrics" }));
+}
+const heroPrice = (page) => page.locator("main span", { hasText: /^\$[\d,.]+$/ }).first().textContent();
+
+test("after a scrape, a visitor who clicks through sees the new price at once, without anyone loading the page directly", async () => {
+  await fetch(`${BASE_URL}/product/8`);
+  await fetch(`${BASE_URL}/box-calculator`);
+  scrape(8, 444.44);
+  scrape(4, 56.78);
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+
+  const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
+  await clickThrough(page, "Variant 4", "/product/8");
+  assert.equal(await heroPrice(page), "$444.44");
+
+  const other = await app.newPage({ viewport: { width: 1440, height: 900 } });
+  await other.goto("/", { waitUntil: "networkidle" });
+  await other.getByRole("banner").getByRole("link", { name: "Box Calculator" }).click();
+  await other.waitForURL("**/box-calculator");
+  // The option shows the price in CAD: 56.78 at 1.38.
+  await other.locator("option", { hasText: "78.36" }).first().waitFor({ state: "attached", timeout: 5_000 });
+});
+
+test("a tab that already showed a product picks up its new price within minutes", async () => {
+  await fetch(`${BASE_URL}/product/9`);
+  const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.clock.install();
+  await clickThrough(page, "Variant 5", "/product/9");
+  assert.equal(await heroPrice(page), "$105.00");
+
+  scrape(9, 99.99);
+  await hook({ "x-revalidate-secret": SECRET });
+  await page.goBack();
+  await page.clock.fastForward("06:00");
+  const link = page.locator('a[href="/product/9"]').first();
+  await link.click();
+  await page.waitForURL("**/product/9");
+  await visible(page.getByText("$99.99").first());
+});
+
+test("no page outlives two refresh periods, so a price cannot stay up for weeks", async () => {
+  for (const path of ["/", "/prices", "/market", "/stats", "/box-calculator", "/compare", "/product/10"]) {
+    const cacheControl = (await fetch(`${BASE_URL}${path}`)).headers.get("cache-control");
+    const [, fresh, stale] = /s-maxage=(\d+), stale-while-revalidate=(\d+)/.exec(cacheControl) ?? [];
+    assert.equal(Number(fresh) + Number(stale), 2 * 86400, `${path}: ${cacheControl}`);
+  }
 });
 
 test("a failing database leaves the last good page up, and is tried again within minutes", async () => {
