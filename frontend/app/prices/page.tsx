@@ -24,7 +24,7 @@ export default async function PricesPage() {
           Sealed Product Price Catalog
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          {products.length} products tracked · prices refreshed hourly from TCGPlayer.
+          {products.length} products tracked · prices updated daily from TCGplayer.
         </p>
       </div>
       {/* Suspense required because ProductPrices uses useSearchParams */}

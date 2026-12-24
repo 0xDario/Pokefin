@@ -1,21 +1,29 @@
 "use client";
 
-import { useState, useCallback } from "react";
-import { supabase } from "../../../lib/supabase";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
-import { BoxRecipe, PackEntry } from "../types";
+import { logCaughtError } from "../../../lib/logger";
+import type {
+  BoxRecipeRow,
+  RecipeWriteBody,
+  SharedRecipeRow,
+} from "../../../lib/boxRecipes";
+import { fetchSharedRecipe } from "../sharedRecipe";
+import type { BoxRecipe, PackEntry } from "../types";
 
-function generateShareCode(): string {
-  // 16 bytes = 128 bits of entropy. crypto.getRandomValues is a CSPRNG,
-  // unlike Math.random which is predictable.
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
+// Box recipes live behind cookie-backed route handlers. The browser Supabase
+// client cannot see the HttpOnly session, so it runs as anon and RLS rejects
+// it on box_recipes (review F001). eslint.config.mjs forbids importing
+// app/lib/supabase in this file.
+const API = "/api/box-recipes";
+const READ_HEADERS = { "x-pokefin-request": "1" } as const;
+const WRITE_HEADERS = {
+  "Content-Type": "application/json",
+  "x-pokefin-request": "1",
+} as const;
 
-function toDbPacks(packs: PackEntry[]): { set_id: number; quantity: number }[] {
-  return packs.map((p) => ({ set_id: p.setId, quantity: p.quantity }));
-}
+// Module-level so "no rows" keeps one identity and the useMemo below holds.
+const NO_ROWS: BoxRecipeRow[] = [];
 
 function fromDbPacks(
   dbPacks: unknown,
@@ -52,179 +60,234 @@ function fromDbPacks(
   return out;
 }
 
+export function rowToRecipe(
+  row: BoxRecipeRow,
+  setNameMap: Map<number, string>
+): BoxRecipe {
+  return {
+    id: row.id,
+    name: row.name,
+    retailPrice: row.retail_price,
+    promoValue: row.promo_value,
+    packs: fromDbPacks(row.packs, setNameMap),
+    currency: row.currency === "CAD" ? "CAD" : "USD",
+    shareCode: row.share_code,
+    isPublic: row.is_public,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * A shared recipe becomes an unsaved copy: no id (so "Save" creates the
+ * viewer's own row instead of trying to update the owner's) and no share code.
+ */
+export function sharedRowToRecipe(
+  row: SharedRecipeRow,
+  setNameMap: Map<number, string>
+): BoxRecipe {
+  return {
+    name: row.name,
+    retailPrice: row.retail_price,
+    promoValue: row.promo_value,
+    packs: fromDbPacks(row.packs, setNameMap),
+    currency: row.currency === "CAD" ? "CAD" : "USD",
+  };
+}
+
+/** The body for POST/PATCH. Never includes isPublic: see setRecipeSharing. */
+function toWriteBody(recipe: BoxRecipe): RecipeWriteBody {
+  return {
+    name: recipe.name,
+    retailPrice: recipe.retailPrice,
+    promoValue: recipe.promoValue,
+    packs: recipe.packs.map((p) => ({ setId: p.setId, quantity: p.quantity })),
+    currency: recipe.currency,
+  };
+}
+
+async function readRecipe(res: Response): Promise<BoxRecipeRow | null> {
+  if (!res.ok) {
+    console.error("recipe_request_failed", { status: res.status });
+    return null;
+  }
+  const body = (await res.json()) as { recipe?: BoxRecipeRow };
+  return body.recipe ?? null;
+}
+
+interface RecipeStore {
+  /** Whose rows these are; rows for any other user id are never shown. */
+  ownerId: string | null;
+  rows: BoxRecipeRow[];
+  failed: boolean;
+}
+
 export function useBoxRecipes(setNameMap: Map<number, string>) {
-  const { user } = useAuth();
-  const [savedRecipes, setSavedRecipes] = useState<BoxRecipe[]>([]);
-  const [recipesLoading, setRecipesLoading] = useState(false);
+  const { user, sessionStatus } = useAuth();
+  const userId = sessionStatus === "authenticated" && user ? user.id : null;
 
-  const loadMyRecipes = useCallback(async () => {
-    if (!user) return;
-    setRecipesLoading(true);
+  const [store, setStore] = useState<RecipeStore>({
+    ownerId: null,
+    rows: NO_ROWS,
+    failed: false,
+  });
+  const [reloadKey, setReloadKey] = useState(0);
+  const loadInFlight = useRef(false);
+  // A save that answers after its recipe was deleted must not restore it.
+  const deletedIds = useRef(new Set<number>());
 
-    const { data, error } = await supabase
-      .from("box_recipes")
-      .select("*")
-      .eq("user_id", user.id)
-      .order("updated_at", { ascending: false });
-
-    if (error) {
-      console.error("recipes_load_failed", { code: error.code });
-      setRecipesLoading(false);
-      return;
-    }
-
-    if (data) {
-      setSavedRecipes(
-        data.map((r: any) => ({
-          id: r.id,
-          name: r.name,
-          retailPrice: r.retail_price,
-          promoValue: r.promo_value,
-          packs: fromDbPacks(r.packs || [], setNameMap),
-          shareCode: r.share_code,
-          isPublic: r.is_public,
-          userId: r.user_id,
-          createdAt: r.created_at,
-          updatedAt: r.updated_at,
-        }))
+  // One GET per signed-in user id (and per explicit retry). It depends on the
+  // id, not on the user object or setNameMap, so the set list arriving does
+  // not trigger a second fetch (review F149).
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    loadInFlight.current = true;
+    (async () => {
+      let loaded: BoxRecipeRow[] | null = null;
+      try {
+        const res = await fetch(API, { headers: READ_HEADERS, cache: "no-store" });
+        if (res.ok) {
+          const body = (await res.json()) as { recipes?: BoxRecipeRow[] };
+          loaded = body.recipes ?? [];
+        } else {
+          console.error("recipes_load_failed", { status: res.status });
+        }
+      } catch (error) {
+        logCaughtError("recipes_load_failed", error);
+      }
+      if (cancelled) return;
+      loadInFlight.current = false;
+      const rows = loaded;
+      setStore((prev) =>
+        rows
+          ? { ownerId: userId, rows, failed: false }
+          : {
+              ownerId: userId,
+              rows: prev.ownerId === userId ? prev.rows : NO_ROWS,
+              failed: true,
+            }
       );
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, reloadKey]);
 
-    setRecipesLoading(false);
-  }, [user, setNameMap]);
+  const ownRows =
+    userId !== null && store.ownerId === userId ? store.rows : NO_ROWS;
+
+  // Set names are applied at render time, so the list shows real names as
+  // soon as the set list arrives, with no refetch and no "Set #123" flash.
+  const savedRecipes = useMemo(
+    () => ownRows.map((row) => rowToRecipe(row, setNameMap)),
+    [ownRows, setNameMap]
+  );
+  const recipesLoading = userId !== null && store.ownerId !== userId;
+  const recipesError =
+    userId !== null && store.ownerId === userId && store.failed;
+
+  const reloadRecipes = useCallback(() => setReloadKey((k) => k + 1), []);
+
+  // A list request still running may have read the database before this
+  // change, and its answer would undo it on screen. Start it again: the
+  // effect cleanup drops the old answer.
+  const restartPendingLoad = useCallback(() => {
+    if (loadInFlight.current) setReloadKey((k) => k + 1);
+  }, []);
+
+  const upsertRow = useCallback(
+    (row: BoxRecipeRow) => {
+      if (deletedIds.current.has(row.id)) return;
+      setStore((prev) =>
+        prev.ownerId === userId
+          ? { ...prev, rows: [row, ...prev.rows.filter((r) => r.id !== row.id)] }
+          : prev
+      );
+      restartPendingLoad();
+    },
+    [userId, restartPendingLoad]
+  );
 
   const saveRecipe = useCallback(
     async (recipe: BoxRecipe): Promise<BoxRecipe | null> => {
-      if (!user) return null;
-
-      // Only generate / persist a share code when the user explicitly
-      // makes the recipe public. Never auto-share on save.
-      const isPublic = recipe.isPublic === true;
-      const shareCode = isPublic
-        ? recipe.shareCode || generateShareCode()
-        : null;
-
-      if (recipe.id) {
-        // Update existing
-        const { data, error } = await supabase
-          .from("box_recipes")
-          .update({
-            name: recipe.name,
-            retail_price: recipe.retailPrice,
-            promo_value: recipe.promoValue,
-            packs: toDbPacks(recipe.packs),
-            share_code: shareCode,
-            is_public: isPublic,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", recipe.id)
-          .eq("user_id", user.id)
-          .select()
-          .single();
-
-        if (error) {
-          console.error("recipe_update_failed", { code: error.code });
-          return null;
-        }
-
-        const updated: BoxRecipe = {
-          ...recipe,
-          shareCode: data.share_code,
-          isPublic: data.is_public,
-          updatedAt: data.updated_at,
-        };
-
-        setSavedRecipes((prev) =>
-          prev.map((r) => (r.id === recipe.id ? updated : r))
-        );
-
-        return updated;
-      } else {
-        // Insert new
-        const { data, error } = await supabase
-          .from("box_recipes")
-          .insert({
-            user_id: user.id,
-            name: recipe.name,
-            retail_price: recipe.retailPrice,
-            promo_value: recipe.promoValue,
-            packs: toDbPacks(recipe.packs),
-            share_code: shareCode,
-            is_public: isPublic,
-          })
-          .select()
-          .single();
-
-        if (error) {
-          console.error("recipe_insert_failed", { code: error.code });
-          return null;
-        }
-
-        const saved: BoxRecipe = {
-          ...recipe,
-          id: data.id,
-          shareCode: data.share_code,
-          isPublic: data.is_public,
-          userId: data.user_id,
-          createdAt: data.created_at,
-          updatedAt: data.updated_at,
-        };
-
-        setSavedRecipes((prev) => [saved, ...prev]);
-        return saved;
+      if (!userId) return null;
+      try {
+        const res = await fetch(recipe.id ? `${API}/${recipe.id}` : API, {
+          method: recipe.id ? "PATCH" : "POST",
+          headers: WRITE_HEADERS,
+          body: JSON.stringify(toWriteBody(recipe)),
+        });
+        const row = await readRecipe(res);
+        if (!row) return null;
+        upsertRow(row);
+        return rowToRecipe(row, setNameMap);
+      } catch (error) {
+        logCaughtError("recipe_save_failed", error);
+        return null;
       }
     },
-    [user]
+    [userId, upsertRow, setNameMap]
+  );
+
+  /**
+   * Share or stop sharing a saved recipe. Sends only { isPublic }; the
+   * database trigger mints or clears the share code (review F055, F131).
+   */
+  const setRecipeSharing = useCallback(
+    async (recipeId: number, isPublic: boolean): Promise<BoxRecipe | null> => {
+      if (!userId) return null;
+      try {
+        const res = await fetch(`${API}/${recipeId}`, {
+          method: "PATCH",
+          headers: WRITE_HEADERS,
+          body: JSON.stringify({ isPublic } satisfies RecipeWriteBody),
+        });
+        const row = await readRecipe(res);
+        if (!row) return null;
+        upsertRow(row);
+        return rowToRecipe(row, setNameMap);
+      } catch (error) {
+        logCaughtError("recipe_sharing_failed", error);
+        return null;
+      }
+    },
+    [userId, upsertRow, setNameMap]
   );
 
   const deleteRecipe = useCallback(
-    async (recipeId: number) => {
-      if (!user) return;
-
-      const { error } = await supabase
-        .from("box_recipes")
-        .delete()
-        .eq("id", recipeId)
-        .eq("user_id", user.id);
-
-      if (error) {
-        console.error("recipe_delete_failed", { code: error.code });
-        return;
+    async (recipeId: number): Promise<boolean> => {
+      if (!userId) return false;
+      try {
+        const res = await fetch(`${API}/${recipeId}`, {
+          method: "DELETE",
+          headers: READ_HEADERS,
+        });
+        // 404 means it is already gone; drop it from the list either way.
+        if (!res.ok && res.status !== 404) {
+          console.error("recipe_delete_failed", { status: res.status });
+          return false;
+        }
+        deletedIds.current.add(recipeId);
+        setStore((prev) =>
+          prev.ownerId === userId
+            ? { ...prev, rows: prev.rows.filter((r) => r.id !== recipeId) }
+            : prev
+        );
+        restartPendingLoad();
+        return true;
+      } catch (error) {
+        logCaughtError("recipe_delete_failed", error);
+        return false;
       }
-
-      setSavedRecipes((prev) => prev.filter((r) => r.id !== recipeId));
     },
-    [user]
+    [userId, restartPendingLoad]
   );
 
   const loadSharedRecipe = useCallback(
     async (shareCode: string): Promise<BoxRecipe | null> => {
-      // The get_shared_recipe RPC returns at most one row matched
-      // by exact share_code AND is_public=true. The anon role
-      // cannot enumerate via PostgREST filters because direct table
-      // SELECT for non-owners is denied by RLS.
-      const { data, error } = await supabase.rpc("get_shared_recipe", {
-        p_share_code: shareCode,
-      });
-
-      if (error || !data || data.length === 0) {
-        if (error) console.error("shared_recipe_fetch_failed", { code: error.code });
-        return null;
-      }
-
-      const row = Array.isArray(data) ? data[0] : data;
-      return {
-        id: row.id,
-        name: row.name,
-        retailPrice: row.retail_price,
-        promoValue: row.promo_value,
-        packs: fromDbPacks(row.packs || [], setNameMap),
-        shareCode: row.share_code,
-        isPublic: row.is_public,
-        userId: row.user_id,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      };
+      const row = await fetchSharedRecipe(shareCode);
+      return row ? sharedRowToRecipe(row, setNameMap) : null;
     },
     [setNameMap]
   );
@@ -232,8 +295,10 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
   return {
     savedRecipes,
     recipesLoading,
-    loadMyRecipes,
+    recipesError,
+    reloadRecipes,
     saveRecipe,
+    setRecipeSharing,
     deleteRecipe,
     loadSharedRecipe,
   };

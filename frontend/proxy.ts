@@ -6,6 +6,7 @@ import {
   classifyRoute,
   clientIp,
   rateLimit,
+  rateLimitKey,
 } from "./app/lib/rateLimit";
 
 const PROTECTED_PATTERNS: RegExp[] = [
@@ -26,12 +27,13 @@ function tooManyRequests(resetSeconds: number) {
 export async function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname;
 
-  // 1) Rate limit /api/* and /auth/* before any auth work.
+  // 1) Rate limit credential endpoints, /api/* and /auth/callback before
+  //    any auth work. Static /auth/* pages are not limited (F077).
   const routeClass = classifyRoute(path);
   if (routeClass) {
     const { limit, windowMs } = RATE_LIMITS[routeClass];
     const ip = clientIp(req);
-    const result = rateLimit(`${routeClass}:${ip}`, limit, windowMs);
+    const result = rateLimit(rateLimitKey(routeClass, path, ip), limit, windowMs);
     if (!result.success) return tooManyRequests(result.resetSeconds);
   }
 

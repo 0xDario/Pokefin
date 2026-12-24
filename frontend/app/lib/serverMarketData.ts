@@ -167,6 +167,28 @@ async function fetchNewestPricedAt(
 }
 
 /**
+ * fetchNewestPricedAt for callers outside this module (the portfolio route
+ * handlers), scoped to a few product ids. Reference data, so it uses the same
+ * anonymous client as the rest of this file. Fails closed: on any error it
+ * returns an empty map, which withholds those products' prices instead of
+ * trusting products.usd_price.
+ */
+export async function fetchNewestPricedAtForProducts(
+  productIds: number[]
+): Promise<Map<number, { recordedAt: string; usdPrice: number | null }>> {
+  if (productIds.length === 0) return new Map();
+  try {
+    return await fetchNewestPricedAt(createMarketDataSupabaseClient(), productIds);
+  } catch (error) {
+    logSupabaseError(
+      "server_price_freshness_failed",
+      error as { code?: unknown; message?: unknown }
+    );
+    return new Map();
+  }
+}
+
+/**
  * The price to publish for a product, or null.
  *
  * Mirrors the gate in migration 0023: the value must be recent AND must still

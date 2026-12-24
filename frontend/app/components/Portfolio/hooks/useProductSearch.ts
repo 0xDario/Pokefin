@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { searchProducts } from "../../../lib/portfolio";
 import type { ProductSearchResult } from "../types";
 
@@ -12,40 +12,59 @@ interface UseProductSearchReturn {
   error: string | null;
 }
 
+type SearchResponse = {
+  query: string;
+  results: ProductSearchResult[];
+  error: string | null;
+};
+
+const NO_RESULTS: ProductSearchResult[] = [];
+
+/**
+ * Debounced product search. A response is stored with the query it answers,
+ * and only a response for the CURRENT query is shown, so a slower earlier
+ * request can neither overwrite newer results nor clear the spinner early
+ * (F110). The cleanup also drops any response that arrives after the query
+ * changed. Everything else is derived during render: no setState runs
+ * synchronously in the effect.
+ */
 export function useProductSearch(): UseProductSearchReturn {
   const [searchQuery, setSearchQuery] = useState("");
-  const [results, setResults] = useState<ProductSearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [response, setResponse] = useState<SearchResponse | null>(null);
 
-  // Debounced search
   useEffect(() => {
-    if (!searchQuery || searchQuery.length < 2) {
-      setResults([]);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const searchResults = await searchProducts(searchQuery);
-        setResults(searchResults);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Search failed");
-      } finally {
-        setLoading(false);
-      }
+    if (searchQuery.length < 2) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      searchProducts(searchQuery).then(
+        (results) => {
+          if (!cancelled) setResponse({ query: searchQuery, results, error: null });
+        },
+        (err: unknown) => {
+          if (!cancelled) {
+            setResponse({
+              query: searchQuery,
+              results: [],
+              error: err instanceof Error ? err.message : "Search failed",
+            });
+          }
+        }
+      );
     }, 300);
-
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [searchQuery]);
+
+  const active = searchQuery.length >= 2;
+  const current = active && response?.query === searchQuery ? response : null;
 
   return {
     searchQuery,
     setSearchQuery,
-    results,
-    loading,
-    error,
+    results: current?.results ?? NO_RESULTS,
+    loading: active && current === null,
+    error: current?.error ?? null,
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
 import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
@@ -8,12 +8,26 @@ import { useBoxRecipes } from "./hooks/useBoxRecipes";
 import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import { PackEntry, BoxRecipe, NavResult } from "./types";
+import type { Currency } from "../ProductPrices/types";
+import { logCaughtError } from "../../lib/logger";
+import { BOX_RECIPES_LIST_LIMIT } from "../../lib/boxRecipes";
 import {
   PRICE_MAX,
   RECIPE_NAME_MAX_LEN,
   RECIPE_PACKS_MAX,
   isFiniteInRange,
 } from "../../lib/validation";
+
+type ShareStatus = "idle" | "working" | "error";
+
+/** Clear a sharing error, but not a request that is still running. */
+const keepWorking = (status: ShareStatus): ShareStatus =>
+  status === "working" ? status : "idle";
+
+/** Format a value already expressed in `currency`; never converts. */
+function formatInCurrency(value: number, currency: Currency): string {
+  return `${currency === "CAD" ? "C$" : "$"}${value.toFixed(2)}`;
+}
 
 /**
  * Calculate NAV in the user's display currency.
@@ -90,8 +104,10 @@ export default function BoxCalculator() {
   const {
     savedRecipes,
     recipesLoading,
-    loadMyRecipes,
+    recipesError,
+    reloadRecipes,
     saveRecipe,
+    setRecipeSharing,
     deleteRecipe,
     loadSharedRecipe,
   } = useBoxRecipes(setNameMap);
@@ -110,32 +126,67 @@ export default function BoxCalculator() {
 
   // UI state
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [shareStatus, setShareStatus] = useState<ShareStatus>("idle");
+  const [sharedLinkMissing, setSharedLinkMissing] = useState(false);
   const [showSavedRecipes, setShowSavedRecipes] = useState(false);
 
-  // Load user's saved recipes on mount
-  useEffect(() => {
-    if (user) loadMyRecipes();
-  }, [user, loadMyRecipes]);
+  // Saved recipes are fetched inside useBoxRecipes, once per signed-in user.
 
-  // Load shared recipe from URL param
+  // Bumped whenever the form switches to another recipe. A save or sharing
+  // request that answers after that must not touch the new form.
+  const formGeneration = useRef(0);
+  // The open recipe's id, readable after an await.
+  const openRecipeId = useRef(currentRecipeId);
   useEffect(() => {
-    const shareCode = searchParams.get("recipe");
-    if (shareCode && sets.length > 0) {
-      loadSharedRecipe(shareCode).then((recipe) => {
-        if (recipe) loadRecipeIntoState(recipe);
-      });
-    }
-  }, [searchParams, sets]);
+    openRecipeId.current = currentRecipeId;
+  }, [currentRecipeId]);
 
-  function loadRecipeIntoState(recipe: BoxRecipe) {
-    setRecipeName(recipe.name);
-    setPacks(recipe.packs);
-    setPromoValue(recipe.promoValue);
-    setRetailPrice(recipe.retailPrice);
-    setCurrentRecipeId(recipe.id);
-    setCurrentShareCode(recipe.shareCode || null);
-  }
+  const loadRecipeIntoState = useCallback(
+    (recipe: BoxRecipe) => {
+      formGeneration.current += 1;
+      setRecipeName(recipe.name);
+      setPacks(recipe.packs);
+      setPromoValue(recipe.promoValue);
+      setRetailPrice(recipe.retailPrice);
+      setCurrentRecipeId(recipe.id);
+      setCurrentShareCode(recipe.shareCode ?? null);
+      setCopyState("idle");
+      setShareStatus(keepWorking);
+      // Retail and promo were typed in the recipe's currency. Show them in
+      // it rather than reinterpreting them in the current one (review F059).
+      setSelectedCurrency(recipe.currency);
+    },
+    [setSelectedCurrency]
+  );
+
+  // Latest pack count, readable from the async shared-recipe callback.
+  const packsCountRef = useRef(0);
+  useEffect(() => {
+    packsCountRef.current = packs.length;
+  }, [packs]);
+
+  // Load a shared recipe from ?recipe=<code> once the set names are known.
+  const sharedCode = searchParams.get("recipe");
+  const setsReady = setNameMap.size > 0;
+  useEffect(() => {
+    if (!sharedCode || !setsReady) return;
+    let cancelled = false;
+    loadSharedRecipe(sharedCode).then((recipe) => {
+      if (cancelled) return;
+      if (!recipe) {
+        setSharedLinkMissing(true);
+        return;
+      }
+      // Do not overwrite a recipe the visitor already started while the
+      // RPC was in flight (review F116).
+      if (packsCountRef.current > 0) return;
+      loadRecipeIntoState(recipe);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sharedCode, setsReady, loadSharedRecipe, loadRecipeIntoState]);
 
   const handleAddPack = useCallback(() => {
     if (selectedSetId === "" || packQuantity < 1) return;
@@ -177,6 +228,10 @@ export default function BoxCalculator() {
     setPacks((prev) => prev.map((p) => (p.id === id ? { ...p, quantity } : p)));
   }, []);
 
+  // One save or sharing change at a time: overlapping answers for the same
+  // recipe could replace a new share code with an old one.
+  const busy = saveStatus === "saving" || shareStatus === "working";
+
   const handleSave = async () => {
     if (!user) return;
 
@@ -204,19 +259,26 @@ export default function BoxCalculator() {
 
     setSaveStatus("saving");
 
+    // No isPublic here: saving never changes whether a recipe is shared
+    // (review F055). Sharing has its own control below.
     const recipe: BoxRecipe = {
       id: currentRecipeId,
       name: trimmedName,
       retailPrice,
       promoValue,
       packs,
-      shareCode: currentShareCode,
+      currency: selectedCurrency,
     };
 
+    const generation = formGeneration.current;
     const saved = await saveRecipe(recipe);
+    if (generation !== formGeneration.current) {
+      setSaveStatus("idle");
+      return;
+    }
     if (saved) {
       setCurrentRecipeId(saved.id);
-      setCurrentShareCode(saved.shareCode || null);
+      setCurrentShareCode(saved.shareCode ?? null);
       setSaveStatus("saved");
     } else {
       setSaveStatus("error");
@@ -225,26 +287,66 @@ export default function BoxCalculator() {
     setTimeout(() => setSaveStatus("idle"), 2000);
   };
 
-  const handleCopyShareLink = () => {
-    if (!currentShareCode) return;
-    const url = `${window.location.origin}/box-calculator?recipe=${currentShareCode}`;
-    navigator.clipboard.writeText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const shareUrl = currentShareCode
+    ? `${typeof window === "undefined" ? "" : window.location.origin}/box-calculator?recipe=${currentShareCode}`
+    : null;
+
+  const handleCopyShareLink = async () => {
+    if (!shareUrl) return;
+    try {
+      // navigator.clipboard is undefined outside secure contexts; that
+      // TypeError lands in the catch too.
+      await navigator.clipboard.writeText(shareUrl);
+      setCopyState("copied");
+      setTimeout(() => setCopyState("idle"), 2000);
+    } catch (error) {
+      // Report failure and show the link for manual copying (review F116).
+      logCaughtError("share_link_copy_failed", error);
+      setCopyState("failed");
+    }
+  };
+
+  const handleSetSharing = async (makePublic: boolean) => {
+    if (currentRecipeId === undefined) return;
+    if (
+      !makePublic &&
+      !window.confirm(
+        "Stop sharing? Anyone with the current link will no longer be able to open this recipe."
+      )
+    ) {
+      return;
+    }
+    setShareStatus("working");
+    const generation = formGeneration.current;
+    const updated = await setRecipeSharing(currentRecipeId, makePublic);
+    if (generation !== formGeneration.current) {
+      setShareStatus("idle");
+      return;
+    }
+    if (updated) {
+      setCurrentShareCode(updated.shareCode ?? null);
+      setCopyState("idle");
+      setShareStatus("idle");
+    } else {
+      setShareStatus("error");
+    }
   };
 
   const handleNewRecipe = () => {
+    formGeneration.current += 1;
     setRecipeName("My Collection Box");
     setPacks([]);
     setPromoValue(0);
     setRetailPrice(0);
     setCurrentRecipeId(undefined);
     setCurrentShareCode(null);
+    setCopyState("idle");
+    setShareStatus(keepWorking);
   };
 
   const handleDeleteRecipe = async (recipeId: number) => {
-    await deleteRecipe(recipeId);
-    if (currentRecipeId === recipeId) handleNewRecipe();
+    const deleted = await deleteRecipe(recipeId);
+    if (deleted && openRecipeId.current === recipeId) handleNewRecipe();
   };
 
   const navResult = useMemo(
@@ -275,7 +377,7 @@ export default function BoxCalculator() {
   const currencySymbol = selectedCurrency === "CAD" ? "C$" : "$";
 
   // Format a value that is already in the display currency (no conversion needed)
-  const fmtPrice = (value: number) => `${currencySymbol}${value.toFixed(2)}`;
+  const fmtPrice = (value: number) => formatInCurrency(value, selectedCurrency);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -301,7 +403,7 @@ export default function BoxCalculator() {
             {user && (
               <button
                 onClick={handleSave}
-                disabled={saveStatus === "saving" || packs.length === 0}
+                disabled={busy || packs.length === 0}
                 className="px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white rounded-lg transition-colors"
               >
                 {saveStatus === "saving"
@@ -315,13 +417,32 @@ export default function BoxCalculator() {
                   : "Save"}
               </button>
             )}
-            {currentShareCode && (
+            {user && currentRecipeId !== undefined && !currentShareCode && (
               <button
-                onClick={handleCopyShareLink}
-                className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-colors"
+                onClick={() => handleSetSharing(true)}
+                disabled={busy}
+                title="Anyone with the link can view the last saved version of this recipe"
+                className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 rounded-lg transition-colors"
               >
-                {copied ? "Copied!" : "Share Link"}
+                {shareStatus === "working" ? "Sharing..." : "Make shareable"}
               </button>
+            )}
+            {user && currentShareCode && (
+              <>
+                <button
+                  onClick={handleCopyShareLink}
+                  className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-colors"
+                >
+                  {copyState === "copied" ? "Copied!" : "Copy share link"}
+                </button>
+                <button
+                  onClick={() => handleSetSharing(false)}
+                  disabled={busy}
+                  className="px-4 py-2 text-sm font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 rounded-lg transition-colors"
+                >
+                  Stop sharing
+                </button>
+              </>
             )}
             <button
               onClick={handleNewRecipe}
@@ -331,6 +452,47 @@ export default function BoxCalculator() {
             </button>
           </div>
         </div>
+
+        {shareStatus === "error" && (
+          <p role="alert" className="text-sm text-rose-600 mb-2">
+            Could not update sharing. Please try again.
+          </p>
+        )}
+        {copyState === "failed" && shareUrl && (
+          <div className="mb-2">
+            <label htmlFor="box-share-url" className="block text-sm text-gray-600 mb-1">
+              Copying failed. Copy the link manually:
+            </label>
+            <input
+              id="box-share-url"
+              readOnly
+              value={shareUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-gray-50 text-gray-900 text-sm"
+            />
+          </div>
+        )}
+        {sharedLinkMissing && (
+          <p role="status" className="text-sm text-gray-600 mb-2">
+            This shared recipe link is invalid or is no longer shared.
+          </p>
+        )}
+        {user && recipesLoading && (
+          <p className="text-sm text-gray-500 mb-2">Loading saved recipes...</p>
+        )}
+        {user && recipesError && (
+          <p role="alert" className="text-sm text-rose-600 mb-2">
+            Could not load your saved recipes.{" "}
+            <button onClick={reloadRecipes} className="underline">
+              Try again
+            </button>
+          </p>
+        )}
+        {user && savedRecipes.length >= BOX_RECIPES_LIST_LIMIT && (
+          <p role="status" className="text-sm text-gray-500 mb-2">
+            Showing your {BOX_RECIPES_LIST_LIMIT} most recently updated recipes.
+          </p>
+        )}
 
         {/* Saved Recipes Toggle */}
         {user && savedRecipes.length > 0 && (
@@ -358,7 +520,8 @@ export default function BoxCalculator() {
                         {r.name}
                       </span>
                       <span className="text-xs text-gray-500 ml-2">
-                        {r.packs.length} pack type{r.packs.length !== 1 ? "s" : ""} &middot; {formatPrice(r.retailPrice)}
+                        {r.packs.length} pack type{r.packs.length !== 1 ? "s" : ""} &middot; {formatInCurrency(r.retailPrice, r.currency)}
+                        {r.shareCode ? " · Shared" : ""}
                       </span>
                     </div>
                     <button

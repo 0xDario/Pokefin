@@ -59,3 +59,17 @@ export function rejectIfBodyTooLarge(
   }
   return null;
 }
+
+/**
+ * Gate for read-only routes that return the caller's private data. Checks the
+ * custom header only: browsers omit Origin on same-origin GET requests, so the
+ * Origin check in rejectIfCsrfFails would refuse every legitimate load. A
+ * cross-site page cannot add this header without a CORS preflight, which this
+ * app never approves.
+ */
+export function rejectIfNotAppRequest(req: NextRequest): NextResponse | null {
+  if (req.headers.get("x-pokefin-request") !== "1") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  return null;
+}

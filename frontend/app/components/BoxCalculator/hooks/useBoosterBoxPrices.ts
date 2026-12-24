@@ -5,6 +5,22 @@ import { fetchMarketProductsClient } from "../../../lib/clientMarketData";
 import { logCaughtError } from "../../../lib/logger";
 import { BoosterPackPrice, SetOption } from "../types";
 
+/**
+ * Newest release first; sets with no release date last; ties by name.
+ * Compares the YYYY-MM-DD strings directly: new Date("") is NaN, and a
+ * comparator that returns NaN makes the order engine-dependent (review F117).
+ */
+export function compareSetsNewestFirst(a: SetOption, b: SetOption): number {
+  const aDate = a.releaseDate || "";
+  const bDate = b.releaseDate || "";
+  if (aDate !== bDate) {
+    if (!aDate) return 1;
+    if (!bDate) return -1;
+    return bDate.localeCompare(aDate);
+  }
+  return a.name.localeCompare(b.name);
+}
+
 export function useBoosterPackPrices() {
   const [boosterPackPrices, setBoosterPackPrices] = useState<BoosterPackPrice[]>([]);
   const [sets, setSets] = useState<SetOption[]>([]);
@@ -53,12 +69,7 @@ export function useBoosterPackPrices() {
         }
 
         setBoosterPackPrices(prices);
-        // Sort sets by release date descending (newest first)
-        setSets(
-          Array.from(setMap.values()).sort(
-            (a, b) => new Date(b.releaseDate).getTime() - new Date(a.releaseDate).getTime()
-          )
-        );
+        setSets(Array.from(setMap.values()).sort(compareSetsNewestFirst));
       } catch (error) {
         logCaughtError("booster_pack_prices_failed", error);
       } finally {

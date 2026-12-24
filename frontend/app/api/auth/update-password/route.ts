@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
+import { authMessage, mapAuthError } from "../../../lib/authErrors";
+import { passwordProblem } from "../../../lib/validation";
 
 /**
  * Server-side password update. Requires an active session cookie.
@@ -14,10 +16,15 @@ export async function POST(req: NextRequest) {
   const tooLarge = rejectIfBodyTooLarge(req, 2048);
   if (tooLarge) return tooLarge;
 
-  let body: { password?: unknown };
+  let body: { password?: unknown; currentPassword?: unknown } | null;
   try {
     body = await req.json();
   } catch {
+    return NextResponse.json({ error: "Invalid body" }, { status: 400 });
+  }
+  // A JSON body of `null` parses fine; without this guard `body.password`
+  // throws and the route answers a bare 500.
+  if (!body || typeof body !== "object") {
     return NextResponse.json({ error: "Invalid body" }, { status: 400 });
   }
 
@@ -25,6 +32,16 @@ export async function POST(req: NextRequest) {
   if (!password) {
     return NextResponse.json({ error: "Password is required" }, { status: 400 });
   }
+  if (passwordProblem(password)) {
+    const m = authMessage("weakPassword", 400);
+    return NextResponse.json(m.body, { status: m.status });
+  }
+  // F078: /account sends the current password; the recovery flow
+  // (/auth/reset-password) does not. GoTrue verifies it when "require
+  // current password" is enabled and skips the check for recovery
+  // sessions itself, so the route only forwards it.
+  const currentPassword =
+    typeof body.currentPassword === "string" ? body.currentPassword : "";
 
   const supabase = await createRouteSupabaseClient();
   const {
@@ -32,16 +49,17 @@ export async function POST(req: NextRequest) {
     error: userError,
   } = await supabase.auth.getUser();
   if (userError || !user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const m = authMessage("sessionExpired", 401);
+    return NextResponse.json(m.body, { status: m.status });
   }
 
-  const { error } = await supabase.auth.updateUser({ password });
+  const { error } = await supabase.auth.updateUser(
+    currentPassword ? { password, current_password: currentPassword } : { password }
+  );
   if (error) {
     logSupabaseError("update_password_failed", error);
-    return NextResponse.json(
-      { error: error.message },
-      { status: error.status ?? 400 }
-    );
+    const mapped = mapAuthError(error, "update_password");
+    return NextResponse.json(mapped.body, { status: mapped.status });
   }
 
   return NextResponse.json({ ok: true });

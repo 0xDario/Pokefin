@@ -63,7 +63,7 @@ describe("Supabase Client", () => {
       expect(mockCreateClient).toHaveBeenCalledWith(
         "https://test-project.supabase.co",
         "test-anon-key-12345",
-        { auth: { flowType: "pkce" } }
+        { auth: { flowType: "pkce", detectSessionInUrl: false } }
       );
       expect(supabase).toBeDefined();
     });

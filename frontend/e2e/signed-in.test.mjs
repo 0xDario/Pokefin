@@ -1,0 +1,87 @@
+// Signed-in features through a real browser, the real app, the real Supabase
+// auth server and the real row level security policies.
+//
+// Why this exists: on 2026-05-27 session cookies became HttpOnly and every
+// signed-in query from the browser started running as `anon`. All 142 unit
+// tests stayed green because they mocked the Supabase client, and the
+// portfolio, saved recipes and profile were broken in production for months.
+
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { PASSWORD, startApp, visible } from "./app.mjs";
+
+let app;
+before(async () => {
+  app = await startApp();
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+async function signedInPage() {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  return { page, user };
+}
+
+test("the header shows the username after signing in, and after a reload", async () => {
+  const { page, user } = await signedInPage();
+  const avatar = page.getByRole("button", { name: user.username, exact: false });
+  await visible(avatar.getByText(user.username, { exact: true }));
+  await page.reload();
+  await visible(avatar.getByText(user.username, { exact: true }));
+  const me = await page.request.get("/api/auth/me");
+  assert.equal((await me.json()).profile?.username, user.username);
+});
+
+test("the username can be changed on the account page", async () => {
+  const { page, user } = await signedInPage();
+  await page.goto("/account");
+  const field = page.getByLabel("Username");
+  await page.waitForFunction((v) => document.querySelector("#username")?.value === v, user.username);
+  await field.fill(`${user.username}_new`);
+  await page.getByRole("button", { name: "Update Username" }).click();
+  await visible(page.getByText("Username updated successfully!"));
+  assert.equal(app.stack.sql(`select username from public.profiles where id = '${user.id}'`), `${user.username}_new`);
+});
+
+test("a taken username is refused with a clear message", async () => {
+  const other = await app.createUser();
+  const { page, user } = await signedInPage();
+  await page.goto("/account");
+  await page.waitForFunction((v) => document.querySelector("#username")?.value === v, user.username);
+  await page.getByLabel("Username").fill(other.username);
+  await page.getByRole("button", { name: "Update Username" }).click();
+  await visible(page.getByText("Username is taken"));
+});
+
+test("a wrong password can be corrected without reloading the page", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  const tokens = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/auth/sign-in")) tokens.push(r.postDataJSON().captchaToken);
+  });
+  await page.signIn(user.email, "Wrong-password-12");
+  await visible(page.getByText("Incorrect email or password."));
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/");
+  assert.equal(tokens.length, 2);
+  assert.notEqual(tokens[0], tokens[1], "a captcha token must never be sent twice");
+});
+
+test("signing out ends the session on the server", async () => {
+  const { page, user } = await signedInPage();
+  await page.getByRole("button", { name: user.username, exact: false }).click();
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  // The footer has a "Sign In" link too; the header's appears once the server answered.
+  await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
+  await page.goto("/account");
+  assert.equal(new URL(page.url()).pathname, "/auth/login");
+});
+
+// Runs last: covers everything the tests above did.
+test("the browser never queried a user table directly", () => {
+  assert.deepEqual(app.browserUserTableRequests(), []);
+});

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
+import { authMessage, mapAuthError } from "../../../lib/authErrors";
 
 /**
  * Server-side sign-in. Replaces the previous browser-side
@@ -17,23 +18,37 @@ export async function POST(req: NextRequest) {
   const tooLarge = rejectIfBodyTooLarge(req, 4096);
   if (tooLarge) return tooLarge;
 
-  let body: { email?: unknown; password?: unknown; captchaToken?: unknown };
+  let body: { email?: unknown; password?: unknown; captchaToken?: unknown } | null;
   try {
     body = await req.json();
   } catch {
+    return NextResponse.json({ error: "Invalid body" }, { status: 400 });
+  }
+  // A JSON body of `null` parses fine; without this guard `body.email`
+  // throws and the route answers a bare 500.
+  if (!body || typeof body !== "object") {
     return NextResponse.json({ error: "Invalid body" }, { status: 400 });
   }
 
   const email = typeof body.email === "string" ? body.email : "";
   const password = typeof body.password === "string" ? body.password : "";
   const captchaToken =
-    typeof body.captchaToken === "string" ? body.captchaToken : undefined;
+    typeof body.captchaToken === "string" ? body.captchaToken : "";
 
   if (!email || !password) {
     return NextResponse.json(
       { error: "Email and password are required" },
       { status: 400 }
     );
+  }
+
+  // Fail closed. Supabase verifies the token (Auth > Attack Protection),
+  // but a request without one must never reach it, so the gate does not
+  // depend on a dashboard toggle. Do NOT call Turnstile siteverify here:
+  // tokens are single use and Supabase's own check would then fail.
+  if (!captchaToken) {
+    const m = authMessage("captchaRequired", 400);
+    return NextResponse.json(m.body, { status: m.status });
   }
 
   const supabase = await createRouteSupabaseClient();
@@ -45,10 +60,8 @@ export async function POST(req: NextRequest) {
 
   if (error) {
     logSupabaseError("sign_in_failed", error);
-    return NextResponse.json(
-      { error: error.message },
-      { status: error.status ?? 401 }
-    );
+    const mapped = mapAuthError(error, "sign_in");
+    return NextResponse.json(mapped.body, { status: mapped.status });
   }
 
   return NextResponse.json({ user: data.user });

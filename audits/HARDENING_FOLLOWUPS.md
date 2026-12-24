@@ -71,10 +71,11 @@ These are configured in the project dashboard (not in code):
 | Setting | Where | Required value | Status | Audit ref |
 |---|---|---|---|---|
 | Site URL | Auth → URL Configuration | `https://pokefin.ca` | Done | M-3 |
-| Redirect URLs allowlist | Auth → URL Configuration | `https://pokefin.ca/auth/callback`, `https://pokefin.ca/auth/reset-password` (+ localhost for dev) | Done | M-3, L-1 |
-| Captcha protection | Auth → Configuration → Attack Protection → Bot and Abuse Protection | Enable Turnstile, paste secret | Done | H-5, L-3 |
+| Redirect URLs allowlist | Auth → URL Configuration | `https://pokefin.ca/auth/callback**`, `https://www.pokefin.ca/auth/callback**` (+ `http://localhost:3000/auth/callback**` for dev) | Pending (WP02 owner action 2) | M-3, L-1 |
+| Captcha protection | Auth → Configuration → Attack Protection → Bot and Abuse Protection | Enable Turnstile, paste secret. App requires a token on sign-in, sign-up and forgot-password (WP02; closes the forgot-password part of audits/authentication-flow.md F-12); Supabase is the only verifier | Done | H-5, L-3 |
 | Leaked password protection | Auth → Configuration → Attack Protection | Enable HIBP check | Deferred (Supabase Pro+ only) | L-2 |
-| Minimum password length | Auth → Configuration → Password Security | 12 (current code allows 8) | Done | L-2 |
+| Minimum password length and requirements | Auth → Configuration → Password Security | 12, with lowercase, uppercase, digits and symbols (app enforces the same rule since WP02: `app/lib/validation.ts` `passwordProblem`; change both together) | Done | L-2 |
+| Require current password on password change | Auth → Providers → Email (or Sign In / Providers → Email) | On; fallback: "Secure password change" | Pending (WP02 owner action 6) | F078 |
 | Rate limits | Auth → Rate Limits | Defaults are conservative — verify | Done | H-5 |
 | Email templates / confirmation | Auth → Email Templates / Providers | PKCE-compatible links and email confirmation enabled | Done | M-2 |
 
@@ -98,10 +99,14 @@ All six headers should appear.
 ## 4. Rate limiting (shipped: in-memory limiter)
 
 Implemented in `frontend/app/lib/rateLimit.ts` and wired into
-`frontend/middleware.ts`. 60 req/min general, 5 req/min for
-`/api/account/*` and `/auth/*`. Limit state is per-instance (not
-durable across serverless cold starts) — that's the known tradeoff
-for shipping without an external account.
+`frontend/proxy.ts`. 60 req/min per IP for `/api/*` and `/auth/callback`;
+10 req/min per IP per endpoint for `/api/auth/sign-in`, `/api/auth/sign-up`,
+`/api/auth/update-password`, `/api/auth/forgot-password` and `/api/account/*`.
+The static auth pages (`/auth/login`, `/auth/signup`, `/auth/forgot-password`,
+`/auth/reset-password`) are deliberately not limited: their page loads and
+link prefetches must never lock a visitor out (review finding F077). Limit
+state is per-instance (not durable across serverless cold starts), which is
+the known tradeoff for shipping without an external account.
 
 Upgrade path: when scale or attacker volume justifies it, swap to
 Upstash Redis:
@@ -141,6 +146,23 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
+- **Signed-in data ran as anon (review 2026-09-25, F001), fixed.**
+  After fec21dc made every session cookie HttpOnly, the browser Supabase
+  client (app/lib/supabase.ts) could no longer see the session, so its
+  profiles/portfolios/box_recipes queries ran as anon and RLS rejected them
+  (401/42501 in edge logs). The profile read now happens in GET /api/auth/me
+  and the username write in PATCH /api/profile, both on the cookie-backed
+  route client. Portfolio reads and writes now go through /api/portfolio,
+  /api/portfolio/holdings, /api/portfolio/holdings/[id] and
+  /api/portfolio/import (WP05); history still reads product_price_history on
+  the anonymous client until WP10. Box recipes go through /api/box-recipes
+  and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
+  stays on the anonymous client. The earlier "web app verified end-to-end in
+  incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migration 0026_box_recipes_sharing_and_currency: applied to production
+  2026-12-24** (WP06), ahead of the code that needs it. It shares its number with 0026_sets_era_number.sql, which is
+  already applied; the two are independent. Input for WP21's baseline: the
+  `currency` column, three CHECK constraints and the share code trigger.
 - **Migrations 0008–0014 applied** (2026-05-27, via Supabase MCP).
   Advisor re-run confirms all critical issues resolved; remaining
   warnings are intentional (reference-table anon SELECT, definer

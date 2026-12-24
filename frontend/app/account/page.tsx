@@ -3,20 +3,43 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
-import { supabase } from "../lib/supabase";
+import SessionUnavailable from "../components/SessionUnavailable";
+import { AUTH_MESSAGES } from "../lib/authErrors";
+import {
+  PASSWORD_HINT,
+  PASSWORD_MIN_LENGTH,
+  USERNAME_FORMAT_MESSAGE,
+  USERNAME_HINT,
+  USERNAME_MAX_LENGTH,
+  USERNAME_RE,
+  passwordProblem,
+} from "../lib/validation";
 
 export default function AccountPage() {
-  const { user, profile, loading, updatePassword, signOut } = useAuth();
+  const {
+    user,
+    profile,
+    loading,
+    sessionStatus,
+    refreshSession,
+    updatePassword,
+    updateUsername,
+    signOut,
+  } = useAuth();
   const router = useRouter();
 
   // Username update
-  const [username, setUsername] = useState("");
+  // null = untouched: show the saved username (updates when the profile loads).
+  // A string = the user's edit, which a background session refresh never overwrites.
+  const [usernameDraft, setUsernameDraft] = useState<string | null>(null);
+  const username = usernameDraft ?? profile?.username ?? "";
   const [usernameLoading, setUsernameLoading] = useState(false);
   const [usernameSuccess, setUsernameSuccess] = useState(false);
   const [usernameError, setUsernameError] = useState<string | null>(null);
 
   // Password update
   const [newPassword, setNewPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
@@ -30,55 +53,42 @@ export default function AccountPage() {
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  // proxy.ts already redirects anonymous requests for /account server-side.
+  // This only handles a session that ends while the page is open, and only
+  // on an authoritative answer: never on a network error, 429 or 5xx.
   useEffect(() => {
-    if (profile?.username) {
-      setUsername(profile.username);
-    }
-  }, [profile]);
-
-  // Redirect if not logged in
-  useEffect(() => {
-    if (!loading && !user) {
+    if (sessionStatus === "anonymous") {
       router.push("/auth/login");
     }
-  }, [loading, user, router]);
+  }, [sessionStatus, router]);
 
   const handleUsernameUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setUsernameError(null);
     setUsernameSuccess(false);
 
-    if (username.length < 3) {
-      setUsernameError("Username must be at least 3 characters long");
+    const candidate = username.trim();
+    if (!USERNAME_RE.test(candidate)) {
+      setUsernameError(USERNAME_FORMAT_MESSAGE);
       return;
     }
-
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      setUsernameError(
-        "Username can only contain letters, numbers, and underscores"
-      );
+    if (candidate === profile?.username) {
+      setUsernameDraft(null);
       return;
     }
 
     setUsernameLoading(true);
-
-    const { error } = await supabase
-      .from("profiles")
-      .update({ username })
-      .eq("id", user!.id);
+    const { error } = await updateUsername(candidate);
+    setUsernameLoading(false);
 
     if (error) {
-      if (error.code === "23505") {
-        setUsernameError("This username is already taken");
-      } else {
-        setUsernameError(error.message);
-      }
-    } else {
-      setUsernameSuccess(true);
-      setTimeout(() => setUsernameSuccess(false), 3000);
+      setUsernameError(error);
+      return;
     }
-
-    setUsernameLoading(false);
+    // Keep anything typed while the save was running.
+    setUsernameDraft((draft) => (draft?.trim() === candidate ? null : draft));
+    setUsernameSuccess(true);
+    setTimeout(() => setUsernameSuccess(false), 3000);
   };
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
@@ -91,20 +101,27 @@ export default function AccountPage() {
       return;
     }
 
-    if (newPassword.length < 8) {
-      setPasswordError("Password must be at least 8 characters long");
+    const problem = passwordProblem(newPassword);
+    if (problem) {
+      setPasswordError(problem);
+      return;
+    }
+
+    if (!currentPassword) {
+      setPasswordError(AUTH_MESSAGES.currentPasswordRequired);
       return;
     }
 
     setPasswordLoading(true);
 
-    const { error } = await updatePassword(newPassword);
+    const { error } = await updatePassword(newPassword, currentPassword);
 
     if (error) {
       setPasswordError(error.message);
     } else {
       setPasswordSuccess(true);
       setNewPassword("");
+      setCurrentPassword("");
       setConfirmPassword("");
       setTimeout(() => setPasswordSuccess(false), 3000);
     }
@@ -169,15 +186,18 @@ export default function AccountPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-      </div>
-    );
+  if (sessionStatus === "unknown") {
+    if (loading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
+        </div>
+      );
+    }
+    return <SessionUnavailable onRetry={refreshSession} />;
   }
 
-  if (!user) {
+  if (sessionStatus === "anonymous" || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
@@ -221,18 +241,21 @@ export default function AccountPage() {
               </label>
               <input
                 id="username"
+                name="nickname"
                 type="text"
+                autoComplete="nickname"
+                maxLength={USERNAME_MAX_LENGTH}
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => setUsernameDraft(e.target.value)}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
               />
               <p className="text-xs text-slate-500 mt-1">
-                Letters, numbers, and underscores only
+                {USERNAME_HINT}
               </p>
             </div>
 
             {usernameError && (
-              <div className="text-rose-600 text-sm">
+              <div role="alert" className="text-rose-600 text-sm">
                 {usernameError}
               </div>
             )}
@@ -260,6 +283,35 @@ export default function AccountPage() {
           </h2>
 
           <form onSubmit={handlePasswordUpdate} className="space-y-4">
+            <input
+              type="email"
+              name="username"
+              autoComplete="username"
+              value={user.email ?? ""}
+              readOnly
+              hidden
+            />
+
+            <div>
+              <label
+                htmlFor="currentPassword"
+                className="block text-sm font-medium mb-1"
+              >
+                Current Password
+              </label>
+              <input
+                id="currentPassword"
+                name="current-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                required
+                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                placeholder="••••••••"
+              />
+            </div>
+
             <div>
               <label
                 htmlFor="newPassword"
@@ -270,13 +322,15 @@ export default function AccountPage() {
               <input
                 id="newPassword"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
-              <p className="text-xs text-slate-500 mt-1">At least 8 characters</p>
+              <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
             </div>
 
             <div>
@@ -289,6 +343,8 @@ export default function AccountPage() {
               <input
                 id="confirmPassword"
                 type="password"
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
@@ -298,7 +354,7 @@ export default function AccountPage() {
             </div>
 
             {passwordError && (
-              <div className="text-rose-600 text-sm">
+              <div role="alert" className="text-rose-600 text-sm">
                 {passwordError}
               </div>
             )}
@@ -329,7 +385,7 @@ export default function AccountPage() {
             portfolios, holdings, lots, and box recipes - as a JSON file.
           </p>
           {exportError && (
-            <div className="text-rose-600 text-sm mb-4">{exportError}</div>
+            <div role="alert" className="text-rose-600 text-sm mb-4">{exportError}</div>
           )}
           <button
             onClick={handleExportData}
@@ -350,7 +406,7 @@ export default function AccountPage() {
             cannot be undone.
           </p>
           {deleteError && (
-            <div className="text-rose-600 text-sm mb-4">
+            <div role="alert" className="text-rose-600 text-sm mb-4">
               {deleteError}
             </div>
           )}
