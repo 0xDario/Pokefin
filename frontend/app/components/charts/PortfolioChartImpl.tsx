@@ -11,6 +11,7 @@ import {
   Line,
   ComposedChart,
 } from "recharts";
+import { useCurrency } from "../../context/CurrencyContext";
 import { CURRENCY_SYMBOL, formatMoney, formatMonthDay } from "../../lib/format";
 import type {
   PortfolioHistoryPoint,
@@ -22,8 +23,6 @@ export interface PortfolioChartImplProps {
   data: PortfolioHistoryPoint[];
   timeframe: PortfolioTimeframe;
   onTimeframeChange: (timeframe: PortfolioTimeframe) => void;
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
   height?: number;
 }
 
@@ -45,7 +44,9 @@ export function PortfolioTooltip({
       <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-lg font-bold">
         <span className="text-emerald-400">{formatMoney(value, currency)}</span>
-        <span className="text-xs text-slate-400 ml-1">{currency}</span>
+        {currency === "CAD" && (
+          <span className="text-xs text-slate-400 ml-1">at today&apos;s rate</span>
+        )}
       </p>
       {point?.isPartial && (
         <p className="text-xs text-amber-300 mt-1">
@@ -66,21 +67,15 @@ export default function PortfolioChartImpl({
   data,
   timeframe,
   onTimeframeChange,
-  currency = "USD",
-  exchangeRate = 1.36,
   height = 250,
 }: PortfolioChartImplProps) {
+  const { currency, convertPrice } = useCurrency();
   const currencySymbol = CURRENCY_SYMBOL[currency];
 
   const chartData = useMemo(() => {
     return data.map((point) => ({
       date: formatMonthDay(point.date),
-      value:
-        point.value === null
-          ? null
-          : currency === "CAD"
-            ? point.value * exchangeRate
-            : point.value,
+      value: convertPrice(point.value),
       timestamp: point.date,
       pricedProducts: point.priced_products,
       heldProducts: point.held_products,
@@ -95,7 +90,7 @@ export default function PortfolioChartImpl({
         point.held_products !== undefined &&
         point.priced_products < point.held_products,
     }));
-  }, [data, currency, exchangeRate]);
+  }, [data, convertPrice]);
 
   const partialDays = useMemo(
     () => chartData.filter((point) => point.isPartial).length,

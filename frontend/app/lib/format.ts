@@ -13,7 +13,7 @@
  *   day as well as the time (formatRecordedDate, not formatDateOnly), with its
  *   abbreviation next to a time, assembled from formatToParts so ICU punctuation changes
  *   between Node and browser versions cannot leak into the text.
- * - Money uses the site's symbols ($ for USD, C$ for CAD) and en-US digit
+ * - Money is always labelled (US$ for USD, C$ for CAD, never a bare $) and en-US digit
  *   grouping.
  *
  * Every Intl object here is built once at module scope (F072). Do not build
@@ -23,7 +23,7 @@
 export type CurrencyCode = "USD" | "CAD";
 
 export const CURRENCY_SYMBOL: Readonly<Record<CurrencyCode, string>> = {
-  USD: "$",
+  USD: "US$",
   CAD: "C$",
 };
 
@@ -215,7 +215,7 @@ export interface FormatMoneyOptions {
 
 /**
  * A value ALREADY in `currency` (this does not convert):
- * formatMoney(1649.99, "CAD") -> "C$1,649.99"; formatMoney(-100) -> "-$100.00".
+ * formatMoney(1649.99, "CAD") -> "C$1,649.99"; formatMoney(-100) -> "-US$100.00".
  */
 export function formatMoney(
   value: number | null | undefined,
@@ -224,7 +224,7 @@ export function formatMoney(
 ): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return missing;
   const digits = MONEY_FORMATTERS[decimals].format(Math.abs(value));
-  // -0.001 must print "$0.00", not "-$0.00".
+  // -0.001 must print "US$0.00", not "-US$0.00".
   const roundsToZero = !/[1-9]/.test(digits);
   const negative = value < 0 && !roundsToZero;
   const sign = negative ? "-" : signed ? "+" : "";

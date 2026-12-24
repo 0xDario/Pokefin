@@ -32,7 +32,7 @@ it("gives two filters on one page different ids", () => {
 });
 
 it("names the currency buttons as a group", () => {
-  render(<CurrencySelector selectedCurrency="USD" exchangeRate={1.36} exchangeRateLoading={false} onChange={noop} />);
+  render(<CurrencySelector />);
   const group = screen.getByRole("group", { name: "Currency" });
   expect(within(group).getByRole("button", { name: /USD/ })).toBeInTheDocument();
   expect(within(group).getByRole("button", { name: /CAD/ })).toBeInTheDocument();

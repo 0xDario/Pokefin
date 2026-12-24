@@ -1,4 +1,5 @@
-import type { ChartTimeframe, Currency, SortBy, SortDirection, ViewMode } from "../types";
+import { isCurrency, type Currency } from "../../../lib/currency";
+import type { ChartTimeframe, SortBy, SortDirection, ViewMode } from "../types";
 
 /** The /prices filter and view state that is mirrored in the query string. */
 export interface PricesUrlState {
@@ -9,7 +10,6 @@ export interface PricesUrlState {
   dir: SortDirection;
   view: ViewMode;
   chart: ChartTimeframe;
-  currency: Currency;
 }
 
 /** Values equal to these are omitted from the URL to keep it clean. */
@@ -21,7 +21,6 @@ export const PRICES_URL_DEFAULTS: PricesUrlState = {
   dir: "desc",
   view: "grouped",
   chart: "3M",
-  currency: "CAD",
 };
 
 /** Query keys owned by /prices, in serialization order. Other keys in the URL are preserved. */
@@ -33,14 +32,12 @@ export const PRICES_URL_KEYS = [
   "dir",
   "view",
   "chart",
-  "currency",
 ] as const satisfies readonly (keyof PricesUrlState)[];
 
 const SORT_KEYS: readonly SortBy[] = ["release_date", "price", "volume"];
 const SORT_DIRS: readonly SortDirection[] = ["asc", "desc"];
 const VIEW_MODES: readonly ViewMode[] = ["flat", "grouped", "type_grouped"];
 const CHART_TIMEFRAMES: readonly ChartTimeframe[] = ["7D", "1M", "3M", "6M", "1Y"];
-const CURRENCIES: readonly Currency[] = ["USD", "CAD"];
 
 function pickEnum<T extends string>(value: string | null, allowed: readonly T[], fallback: T): T {
   return value !== null && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
@@ -62,7 +59,6 @@ export function parsePricesQuery(search: string): PricesUrlState {
     dir: pickEnum(params.get("dir"), SORT_DIRS, d.dir),
     view: pickEnum(params.get("view"), VIEW_MODES, d.view),
     chart: pickEnum(params.get("chart"), CHART_TIMEFRAMES, d.chart),
-    currency: pickEnum(params.get("currency"), CURRENCIES, d.currency),
   };
 }
 
@@ -85,4 +81,16 @@ export function serializePricesState(state: PricesUrlState): string {
 export function hasPricesQuery(search: string): boolean {
   const params = new URLSearchParams(search);
   return PRICES_URL_KEYS.some((key) => params.has(key));
+}
+
+/**
+ * The query key /prices used for the display currency before it became one
+ * preference for the whole site (context/CurrencyContext.tsx).
+ */
+export const LEGACY_CURRENCY_KEY = "currency";
+
+/** "USD" or "CAD" from an old link's ?currency= value, else null. */
+export function legacyCurrencyParam(search: string): Currency | null {
+  const value = new URLSearchParams(search).get(LEGACY_CURRENCY_KEY);
+  return isCurrency(value) ? value : null;
 }

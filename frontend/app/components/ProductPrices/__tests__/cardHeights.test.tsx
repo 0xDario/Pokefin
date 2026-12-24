@@ -74,9 +74,6 @@ it("gives a card the height of its own layout", () => {
       <ProductCard
         product={product}
         chartTimeframe="3M"
-        selectedCurrency="USD"
-        exchangeRate={1.36}
-        formatPrice={String}
         onLoadChart={() => {}}
         {...props}
       />

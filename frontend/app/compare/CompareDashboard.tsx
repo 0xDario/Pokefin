@@ -1,12 +1,11 @@
 "use client";
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
+import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
+import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { logCaughtError } from "../lib/logger";
 import { utcMidnightMs } from "../lib/marketPulse";
-import { formatRecordedDate } from "../lib/format";
-import type { ExchangeRateSnapshot } from "../lib/marketData";
 import SortableTable, { type SortState } from "../components/SortableTable/SortableTable";
 import { buildMarketProductMap, type MarketProduct } from "./marketProducts";
 import { parseShopifyCsv, type ShopifyProduct } from "./shopifyCsv";
@@ -16,12 +15,13 @@ import {
   summarizeComparison,
 } from "./compareMath";
 import {
-  SHOPIFY_MARGIN_COLUMNS,
   buildCompareColumns,
   buildMarketMarginColumns,
+  buildShopifyMarginColumns,
   compareTitles,
   comparisonRowKey,
   comparisonSortValue,
+  createFormatCad,
   type CompareSortKey,
   type MarketMarginSortKey,
   type ShopifyMarginSortKey,
@@ -36,8 +36,6 @@ import CompareTabs, {
 const MARKET_DATA_UNAVAILABLE =
   "We couldn't load current market prices. Refresh the page to try again.";
 
-const DEFAULT_EXCHANGE_RATE = 1.35;
-
 type CompareDashboardProps = {
   /**
    * sku map built on the server (buildMarketProductMap). Absent when the
@@ -46,14 +44,12 @@ type CompareDashboardProps = {
    * a browser fetch would not change.
    */
   initialMarketProducts?: Record<string, MarketProduct>;
-  /** Server-cached rate. Absent when the server only had the hard-coded fallback: fetched in the browser. */
-  initialExchangeRate?: ExchangeRateSnapshot;
 };
 
-export default function CompareDashboard({
-  initialMarketProducts,
-  initialExchangeRate,
-}: CompareDashboardProps) {
+export default function CompareDashboard({ initialMarketProducts }: CompareDashboardProps) {
+  const { currency, exchangeRate, exchangeRateStatus } = useCurrency();
+  // The store's prices are CAD, so without a rate that is what they stay in.
+  const displayCurrency = exchangeRate === null ? "CAD" : currency;
   const [shopifyProducts, setShopifyProducts] = useState<
     Record<string, ShopifyProduct>
   >({});
@@ -62,22 +58,15 @@ export default function CompareDashboard({
   // gate on the map being empty: a catalog with no sku products legitimately
   // builds {}, and refetching it in every browser would bring back F143.
   const needsProducts = initialMarketProducts === undefined;
-  const needsRate = initialExchangeRate === undefined;
 
   const [marketProducts, setMarketProducts] = useState<
     Record<string, MarketProduct>
   >(() => initialMarketProducts ?? {});
-  const [exchangeRate, setExchangeRate] = useState<number | null>(
-    initialExchangeRate?.rate ?? null
-  );
-  const [exchangeRateDate, setExchangeRateDate] = useState<string | null>(
-    initialExchangeRate?.date ?? null
-  );
   const [loadingMarket, setLoadingMarket] = useState(needsProducts);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
-  const [showUsd, setShowUsd] = useState(false);
+  const [usdColumnOn, setUsdColumnOn] = useState(false);
   const [thresholdPct, setThresholdPct] = useState(5);
   const [activeTab, setActiveTab] = useState<CompareTabId>("comparison");
 
@@ -93,25 +82,15 @@ export default function CompareDashboard({
   >({ key: "marketMargin", direction: "asc" });
 
   useEffect(() => {
-    if (!needsProducts && !needsRate) return;
+    if (!needsProducts) return;
 
     let cancelled = false;
 
     const fetchMarketData = async () => {
       try {
-        const [rateSnapshot, productData] = await Promise.all([
-          needsRate ? fetchLatestExchangeRateClient() : Promise.resolve(null),
-          needsProducts ? fetchMarketProductsClient() : Promise.resolve(null),
-        ]);
+        const productData = await fetchMarketProductsClient();
         if (cancelled) return;
-
-        if (rateSnapshot) {
-          setExchangeRate(rateSnapshot.rate ?? DEFAULT_EXCHANGE_RATE);
-          setExchangeRateDate(rateSnapshot.date ?? null);
-        }
-        if (productData) {
-          setMarketProducts(buildMarketProductMap(productData));
-        }
+        setMarketProducts(buildMarketProductMap(productData));
       } catch (err: unknown) {
         if (cancelled) return;
         // Never show err.message: it carries PostgREST / fetch wording.
@@ -127,19 +106,17 @@ export default function CompareDashboard({
     return () => {
       cancelled = true;
     };
-  }, [needsProducts, needsRate]);
-
-  const exchangeRateValue = exchangeRate ?? DEFAULT_EXCHANGE_RATE;
+  }, [needsProducts]);
 
   const comparisonRows = useMemo(
     () =>
       buildComparisonRows(
         shopifyProducts,
         marketProducts,
-        exchangeRateValue,
+        exchangeRate,
         utcMidnightMs()
       ),
-    [shopifyProducts, marketProducts, exchangeRateValue]
+    [shopifyProducts, marketProducts, exchangeRate]
   );
 
   // The input renders `searchTerm` (urgent), the tables key off the deferred
@@ -158,13 +135,24 @@ export default function CompareDashboard({
     [comparisonRows, thresholdPct]
   );
 
+  // The extra column repeats the market price in USD next to CAD. Without a
+  // rate it is the only market price there is.
+  const showUsd = exchangeRate === null || (displayCurrency === "CAD" && usdColumnOn);
+  const formatCad = useMemo(
+    () => createFormatCad(displayCurrency, exchangeRate),
+    [displayCurrency, exchangeRate]
+  );
   const compareColumns = useMemo(
-    () => buildCompareColumns({ showUsd, thresholdPct }),
-    [showUsd, thresholdPct]
+    () => buildCompareColumns({ formatCad, showUsd, thresholdPct }),
+    [formatCad, showUsd, thresholdPct]
+  );
+  const shopifyMarginColumns = useMemo(
+    () => buildShopifyMarginColumns({ formatCad }),
+    [formatCad]
   );
   const marketMarginColumns = useMemo(
-    () => buildMarketMarginColumns({ showUsd }),
-    [showUsd]
+    () => buildMarketMarginColumns({ formatCad, showUsd }),
+    [formatCad, showUsd]
   );
 
   const activeTabMeta =
@@ -207,23 +195,20 @@ export default function CompareDashboard({
             Seller Tools
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Upload your Shopify export and compare your store prices against the market. Pricing and margin insights surface in sortable tables. All prices are CAD unless noted.
+            Upload your Shopify export and compare your store prices against the market. Pricing and margin insights surface in sortable tables. The prices and costs in the export are read as Canadian dollars.
           </p>
         </div>
         <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
           <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
             <div>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                <span className="tabular-nums">
-                  Exchange rate: 1 USD = {exchangeRateValue.toFixed(4)} CAD
-                </span>
-                {exchangeRateDate && (
-                  <span>
-                    Updated: {formatRecordedDate(exchangeRateDate)}
-                  </span>
-                )}
-                {loadingMarket && <span>Loading market data…</span>}
-              </div>
+              <CurrencySelector value={displayCurrency} />
+              {exchangeRateStatus === "unavailable" && (
+                <p role="status" className="mt-2 text-xs font-medium text-amber-800">
+                  We could not get the exchange rate, so market prices are in US dollars and cannot
+                  be compared with your CAD prices for now.
+                </p>
+              )}
+              {loadingMarket && <p className="mt-2 text-xs text-slate-500">Loading market data…</p>}
             </div>
             <div className="flex flex-col gap-2">
               <label className="relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600 transition hover:border-slate-400 focus-within:ring-2 focus-within:ring-[var(--pf-pokeblue)]">
@@ -246,12 +231,16 @@ export default function CompareDashboard({
                 />
               </label>
               <div className="flex items-center justify-between gap-3">
+                {/* Hidden, not removed, when it adds nothing: a USD visitor's page
+                    must not move when it switches from the shared CAD one. */}
                 <button
                   type="button"
-                  onClick={() => setShowUsd((prev) => !prev)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300"
+                  onClick={() => setUsdColumnOn((prev) => !prev)}
+                  className={`rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 ${
+                    exchangeRate === null || displayCurrency === "USD" ? "invisible" : ""
+                  }`}
                 >
-                  {showUsd ? "Hide USD" : "Show USD"}
+                  {usdColumnOn ? "Hide USD column" : "Show USD column"}
                 </button>
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
                   Threshold %
@@ -343,7 +332,7 @@ export default function CompareDashboard({
                 <SortableTable
                   caption="Shopify margin by product"
                   rows={filteredRows}
-                  columns={SHOPIFY_MARGIN_COLUMNS}
+                  columns={shopifyMarginColumns}
                   sort={shopifyMarginSort}
                   onSortChange={setShopifyMarginSort}
                   sortValue={comparisonSortValue}

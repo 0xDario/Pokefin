@@ -6,8 +6,6 @@ import type { HoldingWithProduct } from "../types";
 interface AllocationChartProps {
   holdings: HoldingWithProduct[];
   groupBy?: "set" | "product_type";
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
 }
 
 // Mirrors the impl's card shell (heading + pie block + legend block) so
@@ -47,8 +45,6 @@ const AllocationChartImpl = dynamic(
 export default function AllocationChart({
   holdings,
   groupBy = "set",
-  currency = "USD",
-  exchangeRate = 1.36,
 }: AllocationChartProps) {
   // Answer the empty case here rather than inside the dynamic impl: a brand
   // new portfolio would otherwise download the ~109 KB Recharts chunk and show
@@ -67,12 +63,5 @@ export default function AllocationChart({
     );
   }
 
-  return (
-    <AllocationChartImpl
-      holdings={holdings}
-      groupBy={groupBy}
-      currency={currency}
-      exchangeRate={exchangeRate}
-    />
-  );
+  return <AllocationChartImpl holdings={holdings} groupBy={groupBy} />;
 }

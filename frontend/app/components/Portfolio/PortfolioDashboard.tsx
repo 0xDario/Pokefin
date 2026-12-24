@@ -13,11 +13,6 @@ import ImportHoldingsModal from "./cards/ImportHoldingsModal";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
 
-interface PortfolioDashboardProps {
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
-}
-
 /** "Surging Sparks Booster Box (Pokemon Center)", the same parts HoldingCard shows. */
 function holdingLabel(holding: HoldingWithProduct): string {
   const product = holding.products;
@@ -27,10 +22,7 @@ function holdingLabel(holding: HoldingWithProduct): string {
   return `${setName}${productType ? ` ${productType}` : ""}${variant}`;
 }
 
-export default function PortfolioDashboard({
-  currency = "USD",
-  exchangeRate = 1.36,
-}: PortfolioDashboardProps) {
+export default function PortfolioDashboard() {
   const {
     portfolio,
     holdings,
@@ -156,19 +148,10 @@ export default function PortfolioDashboard({
       {/* Summary + Allocation Row */}
       <div className="flex flex-col lg:flex-row gap-6">
         <div className="lg:w-2/3">
-          <PortfolioSummaryCard
-            summary={summary}
-            currency={currency}
-            exchangeRate={exchangeRate}
-          />
+          <PortfolioSummaryCard summary={summary} />
         </div>
         <div className="lg:w-1/3">
-          <AllocationChart
-            holdings={holdings}
-            groupBy="set"
-            currency={currency}
-            exchangeRate={exchangeRate}
-          />
+          <AllocationChart holdings={holdings} groupBy="set" />
         </div>
       </div>
 
@@ -177,21 +160,13 @@ export default function PortfolioDashboard({
         data={history}
         timeframe={timeframe}
         onTimeframeChange={setTimeframe}
-        currency={currency}
-        exchangeRate={exchangeRate}
         loading={historyLoading}
         error={historyError}
         onRetry={retryHistory}
       />
 
       {/* Holdings Table */}
-      <HoldingsTable
-        holdings={holdings}
-        currency={currency}
-        exchangeRate={exchangeRate}
-        onEdit={handleEdit}
-        onDelete={handleDelete}
-      />
+      <HoldingsTable holdings={holdings} onEdit={handleEdit} onDelete={handleDelete} />
 
       {/* Add Modal: mounted only while open, so every open starts with a
           fresh form, a fresh idempotency key and today's date computed in

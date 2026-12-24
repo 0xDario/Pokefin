@@ -2,6 +2,8 @@
 
 import React, { useMemo, memo } from "react";
 import { resolvePrice } from "../lib/priceGuard";
+import { useCurrency } from "../context/CurrencyContext";
+import { convertUsd, type Currency } from "../lib/currency";
 import { formatMoney, formatMonthDay, parseRecordedAt } from "../lib/format";
 import {
   DAY_MS,
@@ -31,8 +33,6 @@ type PriceHistoryEntry = {
   usd_price: number;
   recorded_at: string;
 };
-
-type Currency = "USD" | "CAD";
 
 type ChartPoint = {
   date: string;
@@ -110,7 +110,9 @@ export function PriceTooltip({
       <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-lg font-bold">
         <span className="text-blue-400">{formatMoney(priceEntry.value, currency)}</span>
-        <span className="text-xs text-slate-400 ml-1">{currency}</span>
+        {currency === "CAD" && (
+          <span className="text-xs text-slate-400 ml-1">at today&apos;s rate</span>
+        )}
       </p>
       {showVolume && (
         <p className="text-xs text-slate-300 mt-1 tabular-nums">
@@ -145,13 +147,12 @@ export function PriceDot({
 }
 
 /**
- * Memoized PriceChart component - only re-renders when props change
+ * Memoized PriceChart component - only re-renders when its props or the
+ * display currency change
  */
 const PriceChart = memo(function PriceChart({
   data,
   range,
-  currency = "USD",
-  exchangeRate = 1.36,
   height = 200,
   heightClassName,
   releaseDate,
@@ -159,8 +160,6 @@ const PriceChart = memo(function PriceChart({
 }: {
   data: PriceHistoryEntry[];
   range: "7D" | "1M" | "3M" | "6M" | "1Y";
-  currency?: Currency;
-  exchangeRate?: number;
   height?: number;
   /**
    * Responsive plot height as CSS classes, e.g. "h-[150px] md:h-[200px]".
@@ -171,6 +170,8 @@ const PriceChart = memo(function PriceChart({
   releaseDate?: string;
   salesHistory?: SalesHistoryEntry[];
 }) {
+  const { currency, exchangeRate } = useCurrency();
+
   // Everything from here to chartDataWithTrend is in USD and does not depend on
   // the currency, so a USD/CAD toggle does not parse and bucket the history
   // again (F073). displayData applies the rate once.
@@ -421,8 +422,8 @@ const PriceChart = memo(function PriceChart({
     if (currency !== "CAD") return chartDataWithTrend;
     return chartDataWithTrend.map((point) => ({
       ...point,
-      price: point.price === null ? null : point.price * exchangeRate,
-      trend: point.trend === null ? null : point.trend * exchangeRate,
+      price: convertUsd(point.price, currency, exchangeRate),
+      trend: convertUsd(point.trend, currency, exchangeRate),
     }));
   }, [chartDataWithTrend, currency, exchangeRate]);
 

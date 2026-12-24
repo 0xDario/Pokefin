@@ -1,35 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
 import PortfolioDashboard from "../components/Portfolio/PortfolioDashboard";
-import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
+import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
 
 export default function PortfolioPage() {
   const { user, loading: authLoading, sessionStatus, refreshSession } = useAuth();
-
-  // Currency state
-  const [currency, setCurrency] = useState<"USD" | "CAD">("USD");
-  const [exchangeRate, setExchangeRate] = useState(1.36);
-
-  // Fetch exchange rate
-  useEffect(() => {
-    let cancelled = false;
-
-    async function fetchExchangeRate() {
-      const data = await fetchLatestExchangeRateClient();
-      if (!cancelled) {
-        setExchangeRate(data.rate);
-      }
-    }
-    fetchExchangeRate();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useSessionGate("/portfolio");
 
@@ -71,31 +49,13 @@ export default function PortfolioPage() {
             </p>
           </div>
 
-          {/* Currency Toggle */}
-          <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 self-start sm:self-auto">
-            {(["USD", "CAD"] as const).map((c) => {
-              const active = currency === c;
-              return (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setCurrency(c)}
-                  aria-pressed={active}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
-                    active
-                      ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
-                      : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                  }`}
-                >
-                  {c === "USD" ? "🇺🇸 USD" : "🇨🇦 CAD"}
-                </button>
-              );
-            })}
+          <div className="self-start sm:self-auto">
+            <CurrencySelector />
           </div>
         </div>
 
         {/* Dashboard */}
-        <PortfolioDashboard currency={currency} exchangeRate={exchangeRate} />
+        <PortfolioDashboard />
       </div>
     </div>
   );

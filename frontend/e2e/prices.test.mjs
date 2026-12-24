@@ -431,7 +431,7 @@ test("a filter picked the moment the page becomes usable reaches the URL", async
 test("what a visitor enters before the JavaScript has loaded is kept", async () => {
   const page = await app.newPage();
   const release = await holdScripts(page);
-  await page.goto("/prices?q=nothing&currency=USD", { waitUntil: "commit" });
+  await page.goto("/prices?q=nothing&chart=1Y", { waitUntil: "commit" });
   const search = page.getByPlaceholder(/^Search by name/);
   await search.pressSequentially("evolving");
   await page.getByRole("combobox").first().selectOption("Sword & Shield");
@@ -439,7 +439,7 @@ test("what a visitor enters before the JavaScript has loaded is kept", async () 
   await page.locator("main button", { hasText: "Flat" }).click();
   release();
   await visible(page.getByText("Found 2 products", { exact: true }));
-  await urlStays(page, "/prices?gen=Sword+%26+Shield&q=evolving&sort=price&view=flat&currency=USD");
+  await urlStays(page, "/prices?gen=Sword+%26+Shield&q=evolving&sort=price&view=flat&chart=1Y");
   assert.equal(await search.inputValue(), "evolving");
   await visible(page.getByRole("button", { name: "Flat", pressed: true }));
   await visible(page.getByRole("button", { name: "Price ↓", pressed: true }));

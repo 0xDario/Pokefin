@@ -9,8 +9,6 @@ interface PortfolioChartProps {
   data: PortfolioHistoryPoint[];
   timeframe: PortfolioTimeframe;
   onTimeframeChange: (timeframe: PortfolioTimeframe) => void;
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
   height?: number;
   loading?: boolean;
   error?: PortfolioHistoryError | null;
@@ -103,8 +101,6 @@ export default function PortfolioChart({
   data,
   timeframe,
   onTimeframeChange,
-  currency = "USD",
-  exchangeRate = 1.36,
   height = DEFAULT_HEIGHT,
   loading = false,
   error = null,
@@ -151,8 +147,6 @@ export default function PortfolioChart({
         data={data}
         timeframe={timeframe}
         onTimeframeChange={onTimeframeChange}
-        currency={currency}
-        exchangeRate={exchangeRate}
         height={height}
       />
     </div>

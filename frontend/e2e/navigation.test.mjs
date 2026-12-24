@@ -111,7 +111,7 @@ test("a product tells search engines what TCGplayer sellers ask, and shows visit
     offerCount: 1200,
     url: "https://www.tcgplayer.com/product/1",
   });
-  await visible(page.getByText("Cheapest TCGplayer listing once shipping is counted: $1,512.50 plus any shipping, across 1,200 listings."));
+  await visible(page.getByText("Cheapest TCGplayer listing once shipping is counted: C$2,087.25 (US$1,512.50) plus any shipping, across 1,200 listings."));
 
   // The listings of product 2 are 10 days old: neither may show them.
   await page.goto("/product/2");
@@ -146,12 +146,12 @@ test("a wrong address gets a page that says so and offers a search", async () =>
 
 test("a search without results offers a way back to every product", async () => {
   const page = await app.newPage();
-  await page.goto("/prices?gen=Scarlet+%26+Violet&q=zzzz&currency=USD");
+  await page.goto("/prices?gen=Scarlet+%26+Violet&q=zzzz&chart=1Y");
   await visible(page.getByText("No products match “zzzz”"));
   await page.getByRole("button", { name: "Clear filters" }).click();
   await visible(page.getByText("Found 4 products", { exact: true }));
   assert.equal(await page.getByPlaceholder(/^Search by name/).inputValue(), "");
-  await page.waitForURL("**/prices?currency=USD");
+  await page.waitForURL("**/prices?chart=1Y");
 
   await page.goto("/market");
   await page.getByPlaceholder(/^Search by name/).fill("zzzz");

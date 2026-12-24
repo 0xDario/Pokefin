@@ -1,6 +1,5 @@
 import { render, screen } from "@testing-library/react";
 import ProductCard from "../cards/ProductCard";
-import { formatMoney } from "../../../lib/format";
 import type { Product } from "../types";
 
 jest.mock("next/navigation", () => ({
@@ -40,9 +39,6 @@ function makeProduct(overrides: Partial<Product> = {}): Product {
 
 const baseProps = {
   chartTimeframe: "3M" as const,
-  selectedCurrency: "USD" as const,
-  exchangeRate: 1.36,
-  formatPrice: (price: number | null | undefined) => formatMoney(price, "USD"),
   onLoadChart: jest.fn(),
 };
 
@@ -51,7 +47,7 @@ describe("ProductCard formatting", () => {
     render(<ProductCard {...baseProps} product={makeProduct()} viewMode="flat" />);
     expect(screen.getByText("Release: Sep 26, 2026")).toBeInTheDocument();
     expect(screen.getByText("Updated: Sep 25, 2026, 12:12 AM EDT")).toBeInTheDocument();
-    expect(screen.getByText("$1,649.99")).toBeInTheDocument();
+    expect(screen.getByText("US$1,649.99")).toBeInTheDocument();
   });
 
   it("grouped with set as primary: release date in the meta line", () => {

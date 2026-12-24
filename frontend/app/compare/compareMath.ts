@@ -5,8 +5,10 @@
  * (compare/__tests__/compareMath.test.ts) without rendering the page.
  *
  * Money: Shopify prices and costs are CAD. The market price arrives in USD
- * and is converted with the page's exchange rate; every derived figure is CAD.
+ * and is converted with the exchange rate; every derived figure is CAD. Without
+ * a rate, everything that compares the two is null.
  */
+import { convertUsd } from "../lib/currency";
 import { daysSinceUtcMs, perDay, releaseDateUtcMs } from "../lib/marketMath";
 import type { MarketProduct } from "./marketProducts";
 import type { ShopifyProduct } from "./shopifyCsv";
@@ -61,7 +63,7 @@ export function calculateMargin(price: number | null, cost: number | null): numb
 export function buildComparisonRows(
   shopifyProducts: Record<string, ShopifyProduct>,
   marketProducts: Record<string, MarketProduct>,
-  exchangeRate: number,
+  exchangeRate: number | null,
   todayUtcMs: number
 ): ComparisonRow[] {
   const rows: ComparisonRow[] = [];
@@ -70,11 +72,13 @@ export function buildComparisonRows(
     const marketItem = marketProducts[shopifyItem.sku];
     if (!marketItem || marketItem.marketPriceUsd === null) continue;
 
-    const marketCad = marketItem.marketPriceUsd * exchangeRate;
+    const marketCad = convertUsd(marketItem.marketPriceUsd, "CAD", exchangeRate);
     const difference =
-      shopifyItem.shopifyPrice !== null ? shopifyItem.shopifyPrice - marketCad : null;
+      shopifyItem.shopifyPrice !== null && marketCad !== null
+        ? shopifyItem.shopifyPrice - marketCad
+        : null;
     const differencePct =
-      difference !== null && marketCad > 0 ? (difference / marketCad) * 100 : null;
+      difference !== null && marketCad !== null && marketCad > 0 ? (difference / marketCad) * 100 : null;
     const marketProfit = calculateProfit(marketCad, shopifyItem.shopifyCost);
     const releaseDate = marketItem.releaseDate ?? null;
     const releaseDateMs = releaseDateUtcMs(releaseDate);

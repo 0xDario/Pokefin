@@ -14,7 +14,7 @@ export const COMPARE_TABS: ReadonlyArray<{
     id: "comparison",
     label: "Price comparison",
     title: "Shopify vs Market Comparison",
-    description: "Prices in CAD. Sort any column to explore.",
+    description: "Your prices against the market. Sort any column to explore.",
   },
   {
     id: "shopify-margin",

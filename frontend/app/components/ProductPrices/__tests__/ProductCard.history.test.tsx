@@ -74,9 +74,6 @@ const HISTORY: PriceHistoryEntry[] = [1, 2, 3].map((day) => ({
 
 const baseProps = {
   chartTimeframe: "3M" as const,
-  selectedCurrency: "USD" as const,
-  exchangeRate: 1.36,
-  formatPrice: (price: number | null | undefined) => String(price),
   onLoadChart,
 };
 

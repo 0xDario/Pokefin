@@ -3,16 +3,16 @@
 import { useState, useEffect, useMemo, useCallback, useId, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
+import { useCurrency } from "../../context/CurrencyContext";
 import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useBoxRecipes } from "./hooks/useBoxRecipes";
-import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import { useFocusAfterBusy } from "../ui/useFocusAfterBusy";
 import type { BoosterPackData } from "./boosterPackData";
 import { PackEntry, BoxRecipe } from "./types";
 import { calculateNav } from "./nav";
-import type { Currency } from "../ProductPrices/types";
+import { convertAmount, convertUsd, formatUsd, type Currency } from "../../lib/currency";
 import { CURRENCY_SYMBOL, formatInteger, formatMoney } from "../../lib/format";
 import { logCaughtError } from "../../lib/logger";
 import { BOX_RECIPES_LIST_LIMIT } from "../../lib/boxRecipes";
@@ -36,28 +36,21 @@ function formatInCurrency(value: number, currency: Currency): string {
   return formatMoney(value, currency);
 }
 
+/** An amount as the visitor typed it, or as the recipe was saved. */
+type TypedAmount = { amount: number; currency: Currency };
+
+const NO_AMOUNT: TypedAmount = { amount: 0, currency: "CAD" };
+
 type BoxCalculatorProps = {
   /** Built on the server by box-calculator/page.tsx. Absent: fetched in the browser. */
   initialPackData?: BoosterPackData;
-  /** Server-cached USD to CAD rate. Absent when the server only had the fallback. */
-  initialExchangeRate?: number;
 };
 
-export default function BoxCalculator({
-  initialPackData,
-  initialExchangeRate,
-}: BoxCalculatorProps = {}) {
+export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = {}) {
   const { user } = useAuth();
   const searchParams = useSearchParams();
   const { sets, loading: pricesLoading, getPackPrice } = useBoosterPackPrices(initialPackData);
-  const {
-    selectedCurrency,
-    exchangeRate,
-    exchangeRateLoading,
-    setSelectedCurrency,
-    convertPrice,
-    formatPrice,
-  } = useCurrencyConversion(initialExchangeRate);
+  const { currency: displayCurrency, setCurrency, exchangeRate } = useCurrency();
 
   const setNameMap = useMemo(
     () => new Map(sets.map((s) => [s.id, s.name])),
@@ -78,8 +71,24 @@ export default function BoxCalculator({
   // Recipe state
   const [recipeName, setRecipeName] = useState("My Collection Box");
   const [packs, setPacks] = useState<PackEntry[]>([]);
-  const [promoValue, setPromoValue] = useState(0);
-  const [retailPrice, setRetailPrice] = useState(0);
+  // Kept as typed. A switch only changes what is shown, so switching back
+  // gives the typed amount again and not one that was rounded twice.
+  const [typedPromo, setTypedPromo] = useState(NO_AMOUNT);
+  const [typedRetail, setTypedRetail] = useState(NO_AMOUNT);
+  // The currency the two amounts are shown in, whatever the site currency
+  // becomes. null, until there are amounts: the page follows the site currency.
+  const [amountsCurrency, setAmountsCurrency] = useState<Currency | null>(null);
+  const selectedCurrency = amountsCurrency ?? displayCurrency;
+  // Never null here: handleCurrencyChange does not switch without a rate.
+  const shown = ({ amount, currency }: TypedAmount) =>
+    convertAmount(amount, currency, selectedCurrency, exchangeRate) ?? 0;
+  const promoValue = shown(typedPromo);
+  const retailPrice = shown(typedRetail);
+  const convertPrice = useCallback(
+    (usd: number) => convertUsd(usd, selectedCurrency, exchangeRate),
+    [selectedCurrency, exchangeRate]
+  );
+  const formatPrice = (usd: number | null) => formatUsd(usd, selectedCurrency, exchangeRate);
   const [currentRecipeId, setCurrentRecipeId] = useState<number | undefined>();
   const [currentShareCode, setCurrentShareCode] = useState<string | null>(null);
 
@@ -115,8 +124,8 @@ export default function BoxCalculator({
       formGeneration.current += 1;
       setRecipeName(recipe.name);
       setPacks(recipe.packs);
-      setPromoValue(recipe.promoValue);
-      setRetailPrice(recipe.retailPrice);
+      setTypedPromo({ amount: recipe.promoValue, currency: recipe.currency });
+      setTypedRetail({ amount: recipe.retailPrice, currency: recipe.currency });
       setCurrentRecipeId(recipe.id);
       setCurrentShareCode(recipe.shareCode ?? null);
       setCopyState("idle");
@@ -124,9 +133,9 @@ export default function BoxCalculator({
       setSaveError(null);
       // Retail and promo were typed in the recipe's currency. Show them in
       // it rather than reinterpreting them in the current one (review F059).
-      setSelectedCurrency(recipe.currency);
+      setAmountsCurrency(recipe.currency);
     },
-    [setSelectedCurrency]
+    []
   );
 
   // Latest pack count, readable from the async shared-recipe callback.
@@ -156,6 +165,27 @@ export default function BoxCalculator({
       cancelled = true;
     };
   }, [sharedCode, setsReady, loadSharedRecipe, loadRecipeIntoState]);
+
+  const handleRetailPriceChange = (value: number) => {
+    setTypedRetail({ amount: value, currency: selectedCurrency });
+    setAmountsCurrency(selectedCurrency);
+  };
+
+  const handlePromoValueChange = (value: number) => {
+    setTypedPromo({ amount: value, currency: selectedCurrency });
+    setAmountsCurrency(selectedCurrency);
+  };
+
+  // Typed amounts are shown converted, not relabelled: 50 US$ is not 50 C$.
+  // Without a rate they stay as they are, which is said below the switch.
+  const handleCurrencyChange = (next: Currency) => {
+    setCurrency(next);
+    if (typedRetail.amount === 0 && typedPromo.amount === 0) {
+      setAmountsCurrency(null);
+    } else if (next !== selectedCurrency && exchangeRate !== null) {
+      setAmountsCurrency(next);
+    }
+  };
 
   const handleAddPack = useCallback(() => {
     if (selectedSetId === "" || packQuantity < 1) return;
@@ -302,8 +332,9 @@ export default function BoxCalculator({
     formGeneration.current += 1;
     setRecipeName("My Collection Box");
     setPacks([]);
-    setPromoValue(0);
-    setRetailPrice(0);
+    setTypedPromo(NO_AMOUNT);
+    setTypedRetail(NO_AMOUNT);
+    setAmountsCurrency(null);
     setCurrentRecipeId(undefined);
     setCurrentShareCode(null);
     setCopyState("idle");
@@ -349,12 +380,15 @@ export default function BoxCalculator({
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Currency Selector */}
-      <CurrencySelector
-        selectedCurrency={selectedCurrency}
-        exchangeRate={exchangeRate}
-        exchangeRateLoading={exchangeRateLoading}
-        onChange={setSelectedCurrency}
-      />
+      <div>
+        <CurrencySelector value={selectedCurrency} onChange={handleCurrencyChange} />
+        {selectedCurrency === "CAD" && exchangeRate === null && (
+          <p role="status" className="mt-2 text-xs font-medium text-amber-800">
+            We could not get the exchange rate. The amounts below are in CAD, so pack prices and
+            the result will show when the rate is back.
+          </p>
+        )}
+      </div>
 
       {/* Recipe Name + Actions */}
       <div className="bg-white rounded-xl shadow-sm p-5">
@@ -603,7 +637,7 @@ export default function BoxCalculator({
                       <span className="text-xs text-rose-700 ml-2">No price data</span>
                     )}
                   </div>
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2 sm:gap-3">
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() => handleUpdatePackQuantity(pack.id, pack.quantity - 1)}
@@ -624,12 +658,12 @@ export default function BoxCalculator({
                         +
                       </button>
                     </div>
-                    <span className="text-sm font-semibold text-slate-900 w-20 text-right">
+                    <span className="shrink-0 text-sm font-semibold text-slate-900 min-w-20 text-right">
                       {formatPrice(totalValue)}
                     </span>
                     <button
                       onClick={() => handleRemovePack(pack.id)}
-                      className="text-slate-500 hover:text-[var(--pf-loss)] p-1.5 rounded transition-colors"
+                      className="text-slate-500 hover:text-[var(--pf-loss)] -mr-1.5 sm:mr-0 p-1.5 rounded transition-colors"
                       title="Remove"
                       aria-label={`Remove ${pack.setName}`}
                     >
@@ -663,9 +697,9 @@ export default function BoxCalculator({
               min={0}
               step={0.01}
               value={promoValue || ""}
-              onChange={(e) => setPromoValue(Math.max(0, parseFloat(e.target.value) || 0))}
+              onChange={(e) => handlePromoValueChange(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className={`w-full ${currencySymbol.length > 1 ? "pl-9" : "pl-7"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
+              className={`w-full ${currencySymbol.length > 2 ? "pl-12" : "pl-9"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
             />
           </div>
         </div>
@@ -686,9 +720,9 @@ export default function BoxCalculator({
               min={0}
               step={0.01}
               value={retailPrice || ""}
-              onChange={(e) => setRetailPrice(Math.max(0, parseFloat(e.target.value) || 0))}
+              onChange={(e) => handleRetailPriceChange(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className={`w-full ${currencySymbol.length > 1 ? "pl-9" : "pl-7"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
+              className={`w-full ${currencySymbol.length > 2 ? "pl-12" : "pl-9"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
             />
           </div>
         </div>
@@ -701,7 +735,7 @@ export default function BoxCalculator({
           </span>{" "}
           — no current price for{" "}
           {unpricedPacks.map((pack) => pack.setName).join(", ")}. Valuing{" "}
-          {unpricedPacks.length === 1 ? "it" : "them"} at $0 would understate
+          {unpricedPacks.length === 1 ? "it" : "them"} at zero would understate
           the box.
         </div>
       )}
@@ -711,7 +745,7 @@ export default function BoxCalculator({
         <div className="bg-white rounded-xl shadow-sm overflow-hidden">
           {/* Signal Banner */}
           <div
-            className={`px-5 py-4 ${
+            className={`px-4 min-[375px]:px-5 py-4 ${
               navResult.signal === "buy"
                 ? "bg-emerald-50 border-b-2 border-emerald-400"
                 : navResult.signal === "hold"
@@ -756,13 +790,13 @@ export default function BoxCalculator({
           </div>
 
           {/* Breakdown */}
-          <div className="p-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+          <div className="p-4 min-[375px]:p-5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-2 gap-y-4 sm:gap-4 mb-6">
               <div>
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Pack Value
                 </span>
-                <span className="text-lg font-bold text-slate-900">
+                <span className="text-base min-[375px]:text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.totalPackValue)}
                 </span>
               </div>
@@ -770,7 +804,7 @@ export default function BoxCalculator({
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Promo Value
                 </span>
-                <span className="text-lg font-bold text-slate-900">
+                <span className="text-base min-[375px]:text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.promoValue)}
                 </span>
               </div>
@@ -778,7 +812,7 @@ export default function BoxCalculator({
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   NAV
                 </span>
-                <span className="text-lg font-bold text-[var(--pf-pokeblue)]">
+                <span className="text-base min-[375px]:text-lg font-bold text-[var(--pf-pokeblue)]">
                   {fmtPrice(navResult.nav)}
                 </span>
               </div>
@@ -786,7 +820,7 @@ export default function BoxCalculator({
                 <span className="block text-xs text-slate-500 uppercase tracking-wide mb-1">
                   Retail Price
                 </span>
-                <span className="text-lg font-bold text-slate-900">
+                <span className="text-base min-[375px]:text-lg font-bold text-slate-900">
                   {fmtPrice(navResult.retailPrice)}
                 </span>
               </div>
@@ -797,25 +831,25 @@ export default function BoxCalculator({
               Pack-by-Pack Breakdown
             </h3>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full text-xs min-[375px]:text-sm">
                 <thead>
                   <tr className="text-left text-xs text-slate-500 uppercase tracking-wide">
-                    <th className="pb-2 pr-4">Set</th>
-                    <th className="pb-2 pr-4 text-right">Per Pack</th>
-                    <th className="pb-2 pr-4 text-right">Qty</th>
+                    <th className="pb-2 pr-1.5 sm:pr-4">Set</th>
+                    <th className="pb-2 pr-1.5 sm:pr-4 text-right">Per Pack</th>
+                    <th className="pb-2 pr-1.5 sm:pr-4 text-right">Qty</th>
                     <th className="pb-2 text-right">Value</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {navResult.packBreakdown.map((row, i) => (
                     <tr key={i}>
-                      <td className="py-2 pr-4 font-medium text-slate-900">
+                      <td className="py-2 pr-1.5 sm:pr-4 font-medium text-slate-900">
                         {row.setName}
                       </td>
-                      <td className="py-2 pr-4 text-right text-slate-600">
+                      <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
                         {row.perPackPrice > 0 ? fmtPrice(row.perPackPrice) : "—"}
                       </td>
-                      <td className="py-2 pr-4 text-right text-slate-600">
+                      <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
                         {row.quantity}
                       </td>
                       <td className="py-2 text-right font-semibold text-slate-900">
@@ -825,48 +859,55 @@ export default function BoxCalculator({
                   ))}
                   {navResult.promoValue > 0 && (
                     <tr>
-                      <td className="py-2 pr-4 font-medium text-slate-900">
+                      <td className="py-2 pr-1.5 sm:pr-4 font-medium text-slate-900">
                         Promos / Extras
                       </td>
-                      <td className="py-2 pr-4 text-right text-slate-600">—</td>
-                      <td className="py-2 pr-4 text-right text-slate-600">—</td>
+                      <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">—</td>
+                      <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">—</td>
                       <td className="py-2 text-right font-semibold text-slate-900">
                         {fmtPrice(navResult.promoValue)}
                       </td>
                     </tr>
                   )}
                 </tbody>
+                {/* A total also uses the Qty column: beside three label columns, a
+                    large amount would widen the table past a phone's screen. */}
                 <tfoot>
                   <tr className="border-t-2 border-slate-200">
-                    <td className="pt-3 pr-4 font-semibold text-slate-900" colSpan={3}>
+                    <td className="pt-3 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                       Total NAV
                     </td>
-                    <td className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-base">
+                    <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[375px]:text-base">
                       {fmtPrice(navResult.nav)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="pt-1 pr-4 font-semibold text-slate-900" colSpan={3}>
+                    <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                       Retail Price
                     </td>
-                    <td className="pt-1 text-right font-bold text-slate-900 text-base">
+                    <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[375px]:text-base">
                       {fmtPrice(navResult.retailPrice)}
                     </td>
                   </tr>
                   <tr>
-                    <td className="pt-1 pr-4 font-semibold text-slate-900" colSpan={3}>
+                    <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                       {navResult.premiumDiscount > 0 ? "Premium" : "Discount"}
                     </td>
                     <td
-                      className={`pt-1 text-right font-bold text-base ${
+                      colSpan={2}
+                      className={`pt-1 text-right font-bold text-sm min-[375px]:text-base ${
                         navResult.premiumDiscount > 0
                           ? "text-[var(--pf-loss-text)]"
                           : "text-[var(--pf-gain-text)]"
                       }`}
                     >
-                      {navResult.premiumDiscount > 0 ? "+" : "-"}
-                      {formatMoney(Math.abs(navResult.premiumDiscount), selectedCurrency)} (
-                      {Math.abs(navResult.premiumDiscountPercent).toFixed(1)}%)
+                      {/* A browser may break a line after a minus sign. */}
+                      <span className="whitespace-nowrap">
+                        {formatMoney(navResult.premiumDiscount, selectedCurrency, {
+                          signed: navResult.premiumDiscount > 0,
+                        })}
+                      </span>{" "}
+                      ({Math.abs(navResult.premiumDiscountPercent).toFixed(1)}%)
                     </td>
                   </tr>
                 </tfoot>

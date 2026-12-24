@@ -1,7 +1,9 @@
 import CardRinkPromo from "../components/CardRinkPromo";
+import Price from "../components/Price";
+import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
 import StickyHeaderTable from "../components/StickyHeaderTable";
 import { getCachedSetAnalytics } from "../lib/serverMarketData";
-import { formatDateOnly, formatMoney } from "../lib/format";
+import { formatDateOnly } from "../lib/format";
 
 const STAT_TOOLTIPS = {
   rank: "Rank based on composite Invest Score (higher is better).",
@@ -142,16 +144,19 @@ export default async function StatsPage() {
 
   return (
     <main className="p-3 md:p-6">
-      <div className="mb-5 md:mb-6">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
-          Pokéfin Analytics
-        </p>
-        <h1 className="mt-1 text-2xl md:text-3xl font-extrabold tracking-tight text-slate-900">
-          Set Analytics
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Deep set analytics derived from price history and release dates.
-        </p>
+      <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between md:mb-6">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
+            Pokéfin Analytics
+          </p>
+          <h1 className="mt-1 text-2xl md:text-3xl font-extrabold tracking-tight text-slate-900">
+            Set Analytics
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Deep set analytics derived from price history and release dates.
+          </p>
+        </div>
+        <CurrencySelector />
       </div>
 
       {stats.length === 0 ? (
@@ -284,7 +289,7 @@ export default async function StatsPage() {
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.maxDrawdown365} signed={false} /></td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.trend90} /></td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.trend365} /></td>
-                      <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{formatMoney(set.pricePerDay, "USD")}</td>
+                      <td className="px-3 py-3 text-right text-slate-700 tabular-nums"><Price usd={set.pricePerDay} /></td>
                       <td className="px-3 py-3 text-right"><ReturnCell value={set.momentumScore} /></td>
                       <td className="px-3 py-3 text-right"><ScoreCell value={set.investScore} /></td>
                     </tr>

@@ -141,8 +141,9 @@ export default function EditHoldingModal({
           </div>
         </div>
 
-        {/* Quantity and Price Row */}
-        <div className="grid grid-cols-2 gap-4">
+        {/* Quantity and Price Row. On a phone the price gets the wider part, and
+            on the narrowest ones its own line, so that "US$ 12500.50" fits. */}
+        <div className="grid gap-4 min-[360px]:grid-cols-[2fr_3fr] sm:grid-cols-2">
           <div>
             <label htmlFor={quantityId} className="block text-sm font-medium text-slate-700 mb-1">
               Quantity
@@ -162,7 +163,7 @@ export default function EditHoldingModal({
               Purchase Price (USD)
             </label>
             <div className="relative">
-              <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">$</span>
+              <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">US$</span>
               <input
                 id={priceId}
                 type="number"
@@ -170,7 +171,7 @@ export default function EditHoldingModal({
                 min="0"
                 value={purchasePrice}
                 onChange={(e) => setPurchasePrice(e.target.value)}
-                className="w-full pl-7 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
+                className="w-full pl-12 pr-2 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
               />
             </div>
           </div>

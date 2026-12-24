@@ -4,29 +4,22 @@ import { useMemo } from "react";
 import GroupHeader from "../ProductPrices/cards/GroupHeader";
 import ProductCard from "../ProductPrices/cards/ProductCard";
 import { useProductData } from "../ProductPrices/hooks/useProductData";
-import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import { groupProductsBySet } from "../ProductPrices/utils/filtering";
 import { Product, VolumeMetricsSummary } from "../ProductPrices/types";
 
 interface RecentlyReleasedProps {
   initialProducts: Product[];
-  initialExchangeRate: number;
   initialVolumeMetrics?: Record<number, VolumeMetricsSummary> | null;
 }
 
 export default function RecentlyReleased({
   initialProducts,
-  initialExchangeRate,
   initialVolumeMetrics,
 }: RecentlyReleasedProps) {
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
   const { priceHistory, historyLoadingStore, ensureHistoryLoaded } =
     useProductData({ initialProducts });
-  const { selectedCurrency, exchangeRate, formatPrice } = useCurrencyConversion(
-    initialExchangeRate,
-    "USD"
-  );
 
   const grouped = useMemo(
     () => groupProductsBySet(initialProducts),
@@ -54,9 +47,6 @@ export default function RecentlyReleased({
                   chartTimeframe="3M"
                   history={priceHistory[product.id]}
                   historyLoadingStore={historyLoadingStore}
-                  selectedCurrency={selectedCurrency}
-                  exchangeRate={exchangeRate}
-                  formatPrice={formatPrice}
                   onLoadChart={ensureHistoryLoaded}
                   unitsSold30d={
                     volumeMetrics[product.id]?.units_sold_30d ?? null

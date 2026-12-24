@@ -3,10 +3,7 @@ import { Suspense } from "react";
 import BoxCalculator from "../components/BoxCalculator/BoxCalculator";
 import { buildBoosterPackData } from "../components/BoxCalculator/boosterPackData";
 import CardRinkPromo from "../components/CardRinkPromo";
-import {
-  getCachedExchangeRate,
-  getCachedMarketProductSummaries,
-} from "../lib/serverMarketData";
+import { getCachedMarketProductSummaries } from "../lib/serverMarketData";
 import { logCaughtError } from "../lib/logger";
 
 export const metadata: Metadata = {
@@ -18,13 +15,10 @@ export const metadata: Metadata = {
 export default async function BoxCalculatorPage() {
   // Server-fed like /market (review F143). Caught so a failed read degrades
   // to the browser fetch instead of failing the build or the regeneration.
-  const [products, exchangeRate] = await Promise.all([
-    getCachedMarketProductSummaries().catch((error: unknown) => {
-      logCaughtError("box_calculator_initial_products_failed", error);
-      return null;
-    }),
-    getCachedExchangeRate(),
-  ]);
+  const products = await getCachedMarketProductSummaries().catch((error: unknown) => {
+    logCaughtError("box_calculator_initial_products_failed", error);
+    return null;
+  });
 
   return (
     <main className="p-3 md:p-6">
@@ -41,11 +35,7 @@ export default async function BoxCalculatorPage() {
       </div>
       {/* Suspense stays: BoxCalculator reads useSearchParams (?recipe=). */}
       <Suspense fallback={<div className="max-w-4xl mx-auto"><div className="h-64 bg-slate-100 rounded-xl animate-pulse" /></div>}>
-        <BoxCalculator
-          initialPackData={products ? buildBoosterPackData(products) : undefined}
-          // date === null is the hard-coded fallback; let the browser try instead.
-          initialExchangeRate={exchangeRate.date !== null ? exchangeRate.rate : undefined}
-        />
+        <BoxCalculator initialPackData={products ? buildBoosterPackData(products) : undefined} />
       </Suspense>
       <CardRinkPromo />
     </main>

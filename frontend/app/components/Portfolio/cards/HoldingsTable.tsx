@@ -46,16 +46,12 @@ const SORT_FIELDS: ReadonlyArray<{ field: HoldingSortBy; label: string }> = [
 
 interface HoldingsTableProps {
   holdings: HoldingWithProduct[];
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
   onEdit: (holding: HoldingWithProduct) => void;
   onDelete: (holdingId: number) => void;
 }
 
 export default function HoldingsTable({
   holdings,
-  currency = "USD",
-  exchangeRate = 1.36,
   onEdit,
   onDelete,
 }: HoldingsTableProps) {
@@ -170,8 +166,6 @@ export default function HoldingsTable({
           <HoldingCard
             key={holding.id}
             holding={holding}
-            currency={currency}
-            exchangeRate={exchangeRate}
             onEdit={onEdit}
             onDelete={onDelete}
           />

@@ -3,15 +3,15 @@ import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
 import IntentLink from "./components/IntentLink";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
+import CurrencySelector from "./components/ProductPrices/controls/CurrencySelector";
+import Price from "./components/Price";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
-  getCachedExchangeRate,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "./lib/serverMarketData";
 import {
   formatInteger,
-  formatMoney,
   formatRecordedDate,
   formatRecordedTime,
   parseRecordedAt,
@@ -64,7 +64,7 @@ function MoverCard({ product }: { product: Product }) {
       <div className="text-[11px] text-slate-500 truncate">{setName}</div>
       <div className="mt-1.5 flex items-center justify-between">
         <span className="text-sm font-bold text-slate-900 tabular-nums">
-          {formatMoney(product.usd_price, "USD")}
+          <Price usd={product.usd_price} />
         </span>
         <span
           className={`text-xs font-bold tabular-nums ${
@@ -91,17 +91,18 @@ function StatCard({
   dateTime,
 }: {
   label: string;
-  value: string;
+  value: React.ReactNode;
   sub?: string;
   /** ISO instant behind `value`, for a machine-readable <time>. */
   dateTime?: string;
 }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="@container rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
         {label}
       </div>
-      <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums">
+      {/* Shrinks with the card, so "US$11,850.00" fits on a 320 px phone. */}
+      <div className="mt-1 text-[clamp(0.875rem,12.5cqi,1.5rem)] leading-8 font-extrabold text-slate-900 tabular-nums">
         {dateTime ? <time dateTime={dateTime}>{value}</time> : value}
       </div>
       {sub && <div className="mt-0.5 text-xs text-slate-500 truncate">{sub}</div>}
@@ -110,9 +111,8 @@ function StatCard({
 }
 
 export default async function Home() {
-  const [products, exchangeRate, volumeMetrics] = await Promise.all([
+  const [products, volumeMetrics] = await Promise.all([
     getCachedMarketProductSummaries(),
-    getCachedExchangeRate(),
     getCachedVolumeMetrics(),
   ]);
 
@@ -239,6 +239,11 @@ export default async function Home() {
               Market View
             </Link>
           </div>
+
+          {/* Applies to every price below, and to the rest of the site. */}
+          <div className="mt-5">
+            <CurrencySelector />
+          </div>
         </div>
       </section>
 
@@ -278,7 +283,6 @@ export default async function Home() {
           </h2>
           <RecentlyReleased
             initialProducts={recentProducts}
-            initialExchangeRate={exchangeRate.rate}
             initialVolumeMetrics={recentVolumeMetrics}
           />
         </section>
@@ -304,7 +308,7 @@ export default async function Home() {
           />
           <StatCard
             label="Most Expensive"
-            value={formatMoney(mostExpensive?.usd_price, "USD")}
+            value={<Price usd={mostExpensive?.usd_price} />}
             sub={
               mostExpensive
                 ? `${mostExpensive.sets?.name ?? ""} ${getProductLabel(

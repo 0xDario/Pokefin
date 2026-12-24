@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 async function cellsAfterOpeningChart(returns: Product["returns"]) {
-  render(<MarketView initialProducts={[product(returns)]} initialExchangeRate={1} initialVolumeMetrics={{}} />);
+  render(<MarketView initialProducts={[product(returns)]} initialVolumeMetrics={{}} />);
   const row = screen.getByText("Booster Box").closest("tr")!;
   const before = within(row).getAllByRole("cell").map((cell) => cell.textContent);
   fireEvent.click(within(row).getByRole("button", { name: /show/i }));
@@ -75,7 +75,7 @@ it.each([
     variant,
     historyMetrics: { cagr: value, maxDrawdown: value, volatility30d: value },
   }));
-  render(<MarketView initialProducts={products} initialExchangeRate={1} initialVolumeMetrics={{}} />);
+  render(<MarketView initialProducts={products} initialVolumeMetrics={{}} />);
   fireEvent.click(screen.getByRole("button", { name: "Show all columns" }));
   const order = () => screen.getAllByText(/^(High|Low|None)$/).map((badge) => badge.textContent);
   const sort = () => fireEvent.click(screen.getByRole("button", { name: (name) => name.startsWith(header) }));

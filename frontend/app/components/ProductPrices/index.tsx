@@ -22,7 +22,7 @@ import NoResults from "../NoResults";
 import LocationSearchSignal from "../LocationSearchSignal";
 import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
-import { useCurrencyConversion } from "./hooks/useCurrencyConversion";
+import { useLegacyCurrencyParam } from "./hooks/useLegacyCurrencyParam";
 import { useVolumeMetrics } from "./hooks/useVolumeMetrics";
 import {
   filterProducts,
@@ -59,7 +59,6 @@ import {
 
 interface ProductPricesProps {
   initialProducts?: Product[];
-  initialExchangeRate?: number;
   /**
    * Server-rendered sales-volume metrics keyed by product_id. When supplied the
    * volume chips are correct on first paint and no client fetch happens.
@@ -135,7 +134,6 @@ function readEnteredValues(
  */
 export default function ProductPrices({
   initialProducts = [],
-  initialExchangeRate,
   initialVolumeMetrics,
 }: ProductPricesProps) {
   // "" on the server and during hydration, the real query string afterwards.
@@ -166,13 +164,7 @@ export default function ProductPrices({
     historyLoadingStore,
     ensureHistoryLoaded,
   } = useProductData({ initialProducts });
-  const {
-    selectedCurrency,
-    exchangeRate,
-    exchangeRateLoading,
-    setSelectedCurrency,
-    formatPrice,
-  } = useCurrencyConversion(initialExchangeRate, initialUrlState.currency);
+  useLegacyCurrencyParam(locationSearch);
   // Resolved once here rather than per card: ~300 cards would otherwise each own
   // a useState/useEffect whose resolution re-renders through ProductCard's memo.
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
@@ -195,7 +187,6 @@ export default function ProductPrices({
     dir: sortDirection,
     view: viewMode,
     chart: chartTimeframe,
-    currency: selectedCurrency,
   };
 
   // Whether the search text comes from the keyboard. If not (it came from the
@@ -223,7 +214,6 @@ export default function ProductPrices({
       setSortDirection(fromUrl.dir);
       setViewMode(fromUrl.view);
       setChartTimeframe(fromUrl.chart);
-      setSelectedCurrency(fromUrl.currency);
     }
   }
 
@@ -247,7 +237,6 @@ export default function ProductPrices({
     if (patch.dir !== undefined) setSortDirection(patch.dir);
     if (patch.view !== undefined) setViewMode(patch.view);
     if (patch.chart !== undefined) setChartTimeframe(patch.chart);
-    if (patch.currency !== undefined) setSelectedCurrency(patch.currency);
     urlWriter.schedule(serializePricesState({ ...urlState, ...patch }));
   };
 
@@ -355,9 +344,6 @@ export default function ProductPrices({
               history={priceHistory[product.id]}
               historyLoadingStore={historyLoadingStore}
               unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
-              selectedCurrency={selectedCurrency}
-              exchangeRate={exchangeRate}
-              formatPrice={formatPrice}
               onLoadChart={ensureHistoryLoaded}
               cardHeights={cardHeights}
             />
@@ -390,9 +376,6 @@ export default function ProductPrices({
                     history={priceHistory[product.id]}
                     historyLoadingStore={historyLoadingStore}
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
-                    selectedCurrency={selectedCurrency}
-                    exchangeRate={exchangeRate}
-                    formatPrice={formatPrice}
                     onLoadChart={ensureHistoryLoaded}
                     cardHeights={cardHeights}
                   />
@@ -426,9 +409,6 @@ export default function ProductPrices({
                     history={priceHistory[product.id]}
                     historyLoadingStore={historyLoadingStore}
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
-                    selectedCurrency={selectedCurrency}
-                    exchangeRate={exchangeRate}
-                    formatPrice={formatPrice}
                     onLoadChart={ensureHistoryLoaded}
                     cardHeights={cardHeights}
                   />
@@ -449,9 +429,6 @@ export default function ProductPrices({
     priceHistory,
     historyLoadingStore,
     volumeMetrics,
-    selectedCurrency,
-    exchangeRate,
-    formatPrice,
     ensureHistoryLoaded,
     cardHeights,
   ]);
@@ -480,10 +457,6 @@ export default function ProductPrices({
           onSearchChange={(q) => updateUrlState({ q })}
           chartTimeframe={chartTimeframe}
           onChartTimeframeChange={(chart) => updateUrlState({ chart })}
-          selectedCurrency={selectedCurrency}
-          exchangeRate={exchangeRate}
-          exchangeRateLoading={exchangeRateLoading}
-          onCurrencyChange={(currency) => updateUrlState({ currency })}
         />
 
         {/* Sort Controls */}

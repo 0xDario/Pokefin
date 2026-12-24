@@ -285,15 +285,15 @@ describe("failed reads", () => {
 
   it("does not cache a failed exchange-rate read", async () => {
     fromMock.mockImplementation(() => query({ data: null, error: { code: "PGRST116" } }));
-    expect(await getCachedExchangeRate()).toEqual({ rate: 1.36, date: null });
+    expect(await getCachedExchangeRate()).toBeNull();
     expect(nextCache.__reads).toContain(RETRY);
     fromMock.mockImplementation(() => query({ data: RATE, error: null }));
-    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
   });
 
   it.each([null, 0, -1, "1.4", Number.NaN])("rejects a rate of %p", async (usd_to_cad) => {
-    fromMock.mockImplementation(() => query({ data: { usd_to_cad, recorded_at: null }, error: null }));
-    expect(await getCachedExchangeRate()).toEqual({ rate: 1.36, date: null });
+    fromMock.mockImplementation(() => query({ data: { ...RATE, usd_to_cad }, error: null }));
+    expect(await getCachedExchangeRate()).toBeNull();
   });
 
   it("keeps the last good rate when a refresh fails, and has the page retry soon", async () => {
@@ -303,7 +303,7 @@ describe("failed reads", () => {
 
     nextCache.__stale.add("exchange-rate");
     fromMock.mockImplementation(() => query(TIMEOUT));
-    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
     expect(nextCache.__reads).toContain(RETRY);
   });
 

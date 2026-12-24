@@ -20,7 +20,6 @@ function answer(...results: Result[]) {
   }
 }
 
-const FALLBACK = { rate: 1.36, date: null };
 let now = 0;
 
 async function load() {
@@ -38,36 +37,37 @@ afterEach(() => jest.restoreAllMocks());
 it("makes one query for two calls inside the time limit", async () => {
   const { fetchLatestExchangeRateClient: rate } = await load();
   answer(row(1.41));
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
+  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
   expect(fromMock).toHaveBeenCalledTimes(1);
 });
 
 it("asks again after the time limit", async () => {
   const { fetchLatestExchangeRateClient: rate, EXCHANGE_RATE_TTL_MS } = await load();
-  answer(row(1.41), row(1.42, "2026-09-25T04:00:00"));
+  answer(row(1.41), row(1.42, "2026-09-28T00:00:00"));
   await rate();
   now += EXCHANGE_RATE_TTL_MS;
-  expect(await rate()).toEqual({ rate: 1.42, date: "2026-09-25T04:00:00" });
+  expect(await rate()).toEqual({ rate: 1.42, date: "2026-09-28" });
 });
 
 it.each([
   ["a failed query", DOWN],
   ["a row without a rate", row(null)],
   ["a rate of zero", row(0)],
-])("does not remember the fallback after %s", async (_label, bad) => {
+  ["a rate without a date", { data: { usd_to_cad: 1.4, recorded_at: null }, error: null }],
+])("knows no rate after %s, and asks again", async (_label, bad) => {
   const { fetchLatestExchangeRateClient: rate } = await load();
   answer(bad, row(1.41));
-  expect(await rate()).toEqual(FALLBACK);
-  expect((await rate()).rate).toBe(1.41);
+  expect(await rate()).toBeNull();
+  expect((await rate())?.rate).toBe(1.41);
 });
 
-it("prefers an expired real rate to the fallback", async () => {
+it("keeps an expired real rate, with its date, when a refresh fails", async () => {
   const { fetchLatestExchangeRateClient: rate, EXCHANGE_RATE_TTL_MS } = await load();
   answer(row(1.41), DOWN);
   await rate();
   now += EXCHANGE_RATE_TTL_MS;
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25T00:00:00" });
+  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
 });
 
 it("shares one query between concurrent calls, and remembers its answer", async () => {
@@ -77,4 +77,16 @@ it("shares one query between concurrent calls, and remembers its answer", async 
   expect(a).toBe(b);
   await rate();
   expect(fromMock).toHaveBeenCalledTimes(1);
+});
+
+it("reports an old rate once, and still uses it", async () => {
+  const { fetchLatestExchangeRateClient: rate, EXCHANGE_RATE_TTL_MS } = await load();
+  const { logCaughtError } = await import("../logger");
+  (logCaughtError as jest.Mock).mockClear();
+  answer(row(1.41, "2020-01-01T00:00:00"), row(1.41, "2020-01-01T00:00:00"));
+  expect((await rate())?.rate).toBe(1.41);
+  now += EXCHANGE_RATE_TTL_MS;
+  await rate();
+  expect(logCaughtError).toHaveBeenCalledTimes(1);
+  expect(logCaughtError).toHaveBeenCalledWith("client_exchange_rate_stale", expect.any(Error));
 });

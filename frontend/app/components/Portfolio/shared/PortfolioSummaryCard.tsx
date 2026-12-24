@@ -1,25 +1,41 @@
 "use client";
 
-import { formatMoney } from "../../../lib/format";
+import { useCurrency } from "../../../context/CurrencyContext";
 import type { PortfolioSummary } from "../types";
 
 interface PortfolioSummaryCardProps {
   summary: PortfolioSummary;
-  currency?: "USD" | "CAD";
-  exchangeRate?: number;
 }
 
-export default function PortfolioSummaryCard({
-  summary,
-  currency = "USD",
-  exchangeRate = 1.36,
-}: PortfolioSummaryCardProps) {
-  const formatCurrency = (value: number | null, signed = false) =>
-    formatMoney(
-      value === null ? null : currency === "CAD" ? value * exchangeRate : value,
-      currency,
-      { signed }
-    );
+/**
+ * One figure. In a card narrower than 28rem (a phone) the label and the figure
+ * share a line that is as wide as the card, or take two when even that is too
+ * narrow, so a large amount is never cut off.
+ */
+function SummaryTile({
+  label,
+  value,
+  note,
+  color = "text-slate-900",
+}: {
+  label: string;
+  value: string;
+  note?: string;
+  color?: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-lg bg-slate-50 p-3 @md:block">
+      <p className="text-xs uppercase tracking-wider text-slate-500 @md:mb-1">{label}</p>
+      <div className="ml-auto text-right @md:text-left">
+        <p className={`text-xl font-bold ${color}`}>{value}</p>
+        {note && <p className="mt-1 text-xs text-slate-500">{note}</p>}
+      </div>
+    </div>
+  );
+}
+
+export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardProps) {
+  const { formatPrice } = useCurrency();
 
   const formatPercent = (value: number | null) => {
     if (value === null) return "--";
@@ -29,90 +45,56 @@ export default function PortfolioSummaryCard({
 
   const isPositive =
     summary.total_gain_loss !== null && summary.total_gain_loss >= 0;
+  const returnColor = (value: number | null) => {
+    if (value === null) return "text-slate-500";
+    return isPositive ? "text-[var(--pf-gain-text)]" : "text-[var(--pf-loss-text)]";
+  };
 
   return (
-    <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full">
+    <div className="@container bg-white rounded-lg shadow-lg p-4 md:p-6 h-full">
       <h2 className="text-lg font-semibold text-slate-900 mb-4">
         Portfolio Summary
       </h2>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {/* Total Value */}
-        <div className="bg-slate-50 rounded-lg p-3">
-          <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">
-            Total Value
-          </p>
-          <p className="text-xl font-bold text-slate-900">
-            {formatCurrency(summary.total_current_value)}
-          </p>
-          {/* The valuation covers only part of the portfolio, so it says so
-              rather than passing a partial sum off as the total. */}
-          {summary.unpriced_holdings_count > 0 && (
-            <p className="mt-1 text-xs text-slate-500">
-              {summary.holdings_count - summary.unpriced_holdings_count} of{" "}
-              {summary.holdings_count} priced
-            </p>
+      <div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @md:gap-4 @min-[52rem]:grid-cols-4">
+        <SummaryTile
+          label="Total Value"
+          value={formatPrice(summary.total_current_value)}
+          // The valuation covers only part of the portfolio, so it says so
+          // rather than passing a partial sum off as the total.
+          note={
+            summary.unpriced_holdings_count > 0
+              ? `${summary.holdings_count - summary.unpriced_holdings_count} of ${summary.holdings_count} priced`
+              : undefined
+          }
+        />
+        {/* The priced subset, not every holding: Total Value, Unrealized G/L
+            and ROI beside it are all scoped that way, and mixing the two
+            made the four tiles impossible to reconcile — value minus a
+            larger basis does not equal the G/L shown next to it. */}
+        <SummaryTile
+          label="Cost Basis"
+          value={formatPrice(
+            summary.unpriced_holdings_count > 0
+              ? summary.priced_cost_basis
+              : summary.total_cost_basis
           )}
-        </div>
-
-        {/* Cost Basis */}
-        <div className="bg-slate-50 rounded-lg p-3">
-          <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">
-            Cost Basis
-          </p>
-          {/* The priced subset, not every holding: Total Value, Unrealized G/L
-              and ROI beside it are all scoped that way, and mixing the two
-              made the four tiles impossible to reconcile — value minus a
-              larger basis does not equal the G/L shown next to it. */}
-          <p className="text-xl font-bold text-slate-900">
-            {formatCurrency(
-              summary.unpriced_holdings_count > 0
-                ? summary.priced_cost_basis
-                : summary.total_cost_basis
-            )}
-          </p>
-          {summary.unpriced_holdings_count > 0 && (
-            <p className="mt-1 text-xs text-slate-500">
-              of {formatCurrency(summary.total_cost_basis)} total
-            </p>
-          )}
-        </div>
-
-        {/* Gain/Loss */}
-        <div className="bg-slate-50 rounded-lg p-3">
-          <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">
-            Unrealized G/L
-          </p>
-          <p
-            className={`text-xl font-bold ${
-              summary.total_gain_loss === null
-                ? "text-slate-500"
-                : isPositive
-                  ? "text-[var(--pf-gain-text)]"
-                  : "text-[var(--pf-loss-text)]"
-            }`}
-          >
-            {formatCurrency(summary.total_gain_loss, true)}
-          </p>
-        </div>
-
-        {/* ROI */}
-        <div className="bg-slate-50 rounded-lg p-3">
-          <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">
-            ROI
-          </p>
-          <p
-            className={`text-xl font-bold ${
-              summary.total_gain_loss_percent === null
-                ? "text-slate-500"
-                : isPositive
-                  ? "text-[var(--pf-gain-text)]"
-                  : "text-[var(--pf-loss-text)]"
-            }`}
-          >
-            {formatPercent(summary.total_gain_loss_percent)}
-          </p>
-        </div>
+          note={
+            summary.unpriced_holdings_count > 0
+              ? `of ${formatPrice(summary.total_cost_basis)} total`
+              : undefined
+          }
+        />
+        <SummaryTile
+          label="Unrealized G/L"
+          value={formatPrice(summary.total_gain_loss, { signed: true })}
+          color={returnColor(summary.total_gain_loss)}
+        />
+        <SummaryTile
+          label="ROI"
+          value={formatPercent(summary.total_gain_loss_percent)}
+          color={returnColor(summary.total_gain_loss_percent)}
+        />
       </div>
 
       {/* Additional stats */}

@@ -3,7 +3,6 @@
  * browser Supabase client until they query, and a failed load degrades the
  * same way a failed query does.
  */
-import { DEFAULT_EXCHANGE_RATE } from "../marketData";
 
 const mockRpc = jest.fn();
 const mockFrom = jest.fn();
@@ -86,10 +85,7 @@ describe("a failed load degrades exactly like a failed query", () => {
       "../../components/BoxCalculator/sharedRecipe"
     );
 
-    await expect(fetchLatestExchangeRateClient()).resolves.toEqual({
-      rate: DEFAULT_EXCHANGE_RATE,
-      date: null,
-    });
+    await expect(fetchLatestExchangeRateClient()).resolves.toBeNull();
     await expect(fetchVolumeMetrics()).resolves.toEqual({});
     await expect(fetchSalesHistory(1, 30)).resolves.toEqual([]);
     const newest = await fetchNewestPricedAtClient([1]);

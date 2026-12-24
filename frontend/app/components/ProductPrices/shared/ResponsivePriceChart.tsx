@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { PriceHistoryEntry, Currency, ChartTimeframe } from "../types";
+import { PriceHistoryEntry, ChartTimeframe } from "../types";
 
 // One height for the skeleton and the chart, set by CSS breakpoints, so the
 // first paint on a phone is already 150 px, with nothing to measure (F073).
@@ -25,8 +25,6 @@ const PriceChart = dynamic(
 interface ResponsivePriceChartProps {
   data: PriceHistoryEntry[];
   range: ChartTimeframe;
-  currency?: Currency;
-  exchangeRate?: number;
   className?: string;
   releaseDate?: string;
 }
@@ -37,8 +35,6 @@ interface ResponsivePriceChartProps {
 export default function ResponsivePriceChart({
   data,
   range,
-  currency = "USD",
-  exchangeRate = 1.36,
   className = "",
   releaseDate,
 }: ResponsivePriceChartProps) {
@@ -47,8 +43,6 @@ export default function ResponsivePriceChart({
       <PriceChart
         data={data}
         range={range}
-        currency={currency}
-        exchangeRate={exchangeRate}
         heightClassName={CHART_HEIGHT_CLASSES}
         releaseDate={releaseDate}
       />

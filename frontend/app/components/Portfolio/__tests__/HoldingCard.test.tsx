@@ -12,6 +12,7 @@ import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import HoldingCard from "../cards/HoldingCard";
 import type { HoldingWithProduct } from "../types";
+import { currencyWrapper } from "../../../lib/testing/currency";
 
 // Mock the portfolio library to control performance calculations
 jest.mock("../../../lib/portfolio", () => ({
@@ -201,18 +202,17 @@ describe("HoldingCard", () => {
       );
 
       expect(screen.getByText("Avg:")).toBeInTheDocument();
-      expect(screen.getByText("$125.50")).toBeInTheDocument();
+      expect(screen.getByText("US$125.50")).toBeInTheDocument();
     });
 
     it("should display the average purchase price in CAD", () => {
       render(
         <HoldingCard
           holding={createMockHolding({ purchase_price_usd: 100 })}
-          currency="CAD"
-          exchangeRate={1.36}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
-        />
+        />,
+        { wrapper: currencyWrapper("CAD") }
       );
 
       expect(screen.getByText("C$136.00")).toBeInTheDocument();
@@ -234,7 +234,7 @@ describe("HoldingCard", () => {
 
       expect(screen.getByText("Market Value")).toBeInTheDocument();
       // 2 * 150 = 300
-      expect(screen.getByText("$300.00")).toBeInTheDocument();
+      expect(screen.getByText("US$300.00")).toBeInTheDocument();
     });
 
     it("should display positive gain/loss with green styling", () => {
@@ -252,7 +252,7 @@ describe("HoldingCard", () => {
 
       expect(screen.getByText("Gain/Loss")).toBeInTheDocument();
       // Cost: 100, Value: 200, Gain: 100
-      const gainElement = screen.getByText("+$100.00");
+      const gainElement = screen.getByText("+US$100.00");
       expect(gainElement).toHaveClass("text-[var(--pf-gain-text)]");
     });
 
@@ -271,7 +271,7 @@ describe("HoldingCard", () => {
 
       // Cost: 200, Value: 100, Loss: -100
       // Negative values print the sign before the symbol.
-      const lossElement = screen.getByText("-$100.00");
+      const lossElement = screen.getByText("-US$100.00");
       expect(lossElement).toHaveClass("text-[var(--pf-loss-text)]");
     });
 
@@ -381,11 +381,10 @@ describe("HoldingCard", () => {
             quantity: 1,
             current_price: 100,
           })}
-          currency="CAD"
-          exchangeRate={1.36}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
-        />
+        />,
+        { wrapper: currencyWrapper("CAD") }
       );
 
       // 100 * 1.36 = 136
@@ -399,10 +398,10 @@ describe("HoldingCard", () => {
             quantity: 1,
             current_price: 100,
           })}
-          currency="CAD"
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
-        />
+        />,
+        { wrapper: currencyWrapper("CAD") }
       );
 
       // Default rate is 1.36, so 100 * 1.36 = 136
@@ -425,8 +424,8 @@ describe("HoldingCard", () => {
       );
 
       expect(screen.getAllByText("--")).toHaveLength(2);
-      expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
-      expect(screen.queryByText("-$200.00")).not.toBeInTheDocument();
+      expect(screen.queryByText("US$0.00")).not.toBeInTheDocument();
+      expect(screen.queryByText("-US$200.00")).not.toBeInTheDocument();
     });
 
     it("should handle missing set name gracefully", () => {

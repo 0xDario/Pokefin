@@ -1,11 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import CompareDashboard from "../CompareDashboard";
 import type { MarketProduct } from "../marketProducts";
+import { currencyWrapper } from "../../lib/testing/currency";
 
-// The server supplies both, so the browser fetchers must not run. Mocked so
+// The server supplies the catalog, so the browser must not fetch it. Mocked so
 // the Supabase client is never constructed under jsdom.
 jest.mock("../../lib/exchangeRate", () => ({
-  fetchLatestExchangeRateClient: jest.fn(),
+  fetchLatestExchangeRateClient: jest.fn().mockResolvedValue(null),
 }));
 jest.mock("../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
@@ -23,13 +24,8 @@ const CSV = [
   "c,Not in catalog,SKU-Z,10,5",
 ].join("\n");
 
-async function upload(csv: string) {
-  const { container } = render(
-    <CompareDashboard
-      initialMarketProducts={MARKET}
-      initialExchangeRate={{ rate: 1.5, date: "2026-09-25T00:00:00" }}
-    />
-  );
+async function upload(csv: string, wrapper = currencyWrapper("CAD", 1.5)) {
+  const { container } = render(<CompareDashboard initialMarketProducts={MARKET} />, { wrapper });
   const input = container.querySelector('input[type="file"]') as HTMLInputElement;
   const file = new File([csv], "products_export.csv", { type: "text/csv" });
   // jsdom's File may lack text(); the component awaits it.
@@ -53,6 +49,27 @@ describe("CompareDashboard tables", () => {
     expect(within(table).queryByText("SKU-Z")).toBeNull();
     // Market CAD = 100 * 1.5.
     expect(within(table).getByText("C$150.00")).toBeInTheDocument();
+  });
+
+  it("shows every amount in US dollars for a visitor who chose USD", async () => {
+    await upload(CSV, currencyWrapper("USD", 1.5));
+    const table = await screen.findByRole("table");
+    // Store price 160 CAD, market 100 USD.
+    expect(within(table).getByText("US$106.67")).toBeInTheDocument();
+    expect(within(table).getByText("US$100.00")).toBeInTheDocument();
+    expect(within(table).getByText("+US$6.67")).toBeInTheDocument();
+    expect(table.textContent).not.toContain("C$");
+    // jsdom has no Tailwind, so the class stands for "hidden".
+    expect(screen.getByRole("button", { name: /USD column/ })).toHaveClass("invisible");
+  });
+
+  it("compares nothing without an exchange rate, and says so", async () => {
+    await upload(CSV, currencyWrapper("CAD", null));
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("C$160.00")).toBeInTheDocument();
+    expect(within(table).getByText("US$100.00")).toBeInTheDocument();
+    expect(within(table).getAllByText("N/A")).toHaveLength(2);
+    expect(screen.getByRole("status")).toHaveTextContent(/could not get the exchange rate/);
   });
 
   it("switches tables with the tabs and the arrow keys", async () => {
@@ -93,12 +110,7 @@ describe("CompareDashboard tables", () => {
   });
 
   it("says why the table is empty", async () => {
-    render(
-      <CompareDashboard
-        initialMarketProducts={MARKET}
-        initialExchangeRate={{ rate: 1.5, date: "2026-09-25T00:00:00" }}
-      />
-    );
+    render(<CompareDashboard initialMarketProducts={MARKET} />);
     expect(screen.getByText("Upload a Shopify CSV to see matched products.")).toBeInTheDocument();
     cleanup();
 

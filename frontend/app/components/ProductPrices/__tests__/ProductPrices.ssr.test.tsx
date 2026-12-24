@@ -31,7 +31,7 @@ const PRODUCTS = ["Alpha Set", "Beta Set"].map((name, index): Product => ({
 }));
 
 it("has the controls and every card", () => {
-  const html = renderToString(<ProductPrices initialProducts={PRODUCTS} initialExchangeRate={1.36} />);
+  const html = renderToString(<ProductPrices initialProducts={PRODUCTS} />);
   expect(html).toContain("All Generations");
   expect(html).toContain('href="/product/1"');
   expect(html).toContain('href="/product/2"');
@@ -39,7 +39,7 @@ it("has the controls and every card", () => {
 });
 
 it("hides the unfiltered results before they are painted when the URL has filters", () => {
-  const html = renderToString(<ProductPrices initialProducts={PRODUCTS} initialExchangeRate={1.36} />);
+  const html = renderToString(<ProductPrices initialProducts={PRODUCTS} />);
   const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g));
   const script = scripts.find(([, code]) => code.includes("data-url-pending"))?.[1] ?? "";
   expect(html.indexOf(script)).toBeLessThan(html.indexOf("Found"));
@@ -53,7 +53,7 @@ it("hides the unfiltered results before they are painted when the URL has filter
     return setAttribute.mock.calls.length > 0;
   };
   expect(hides("?q=evolving")).toBe(true);
-  expect(hides("?utm_source=news&currency=USD")).toBe(true);
+  expect(hides("?utm_source=news&sort=price")).toBe(true);
   expect(hides("")).toBe(false);
   expect(hides("?utm_source=news")).toBe(false);
 });

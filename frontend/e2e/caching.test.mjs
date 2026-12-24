@@ -51,8 +51,8 @@ test("a second visit to a product page asks the database for nothing", async () 
 });
 
 test("new prices appear everywhere once the scraper reports, and not before", async () => {
-  // The box calculator and seller tools get the plain number, not "$1,234.56".
-  const pages = [["/", "$1,234.56"], ["/prices", "1234.56"], ["/market", "1234.56"], ["/product/1", "$1,234.56"], ["/compare", "1234.56"]];
+  // "/" and the product page print the price, 1234.56 at 1.38; the others get the plain number.
+  const pages = [["/", "C$1,703.69"], ["/prices", "1234.56"], ["/market", "1234.56"], ["/product/1", "C$1,703.69"], ["/compare", "1234.56"]];
   for (const [path] of pages) await fetch(`${BASE_URL}${path}`);
   scrape(1, 1234.56);
   scrape(4, 12.34);
@@ -81,7 +81,7 @@ async function clickThrough(page, name, href) {
   await page.waitForURL(`**${href}`);
   await visible(page.getByRole("heading", { name: "Return Metrics" }));
 }
-const heroPrice = (page) => page.locator("main span", { hasText: /^\$[\d,.]+$/ }).first().textContent();
+const heroPrice = (page) => page.locator("main span", { hasText: /^C\$[\d,.]+$/ }).first().textContent();
 
 test("after a scrape, a visitor who clicks through sees the new price at once, without anyone loading the page directly", async () => {
   await fetch(`${BASE_URL}/product/8`);
@@ -92,7 +92,7 @@ test("after a scrape, a visitor who clicks through sees the new price at once, w
 
   const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
   await clickThrough(page, "Variant 4", "/product/8");
-  assert.equal(await heroPrice(page), "$444.44");
+  assert.equal(await heroPrice(page), "C$613.33");
 
   const other = await app.newPage({ viewport: { width: 1440, height: 900 } });
   await other.goto("/", { waitUntil: "networkidle" });
@@ -107,7 +107,7 @@ test("a tab that already showed a product picks up its new price within minutes"
   const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
   await page.clock.install();
   await clickThrough(page, "Variant 5", "/product/9");
-  assert.equal(await heroPrice(page), "$105.00");
+  assert.equal(await heroPrice(page), "C$144.90");
 
   scrape(9, 99.99);
   await hook({ "x-revalidate-secret": SECRET });
@@ -116,7 +116,7 @@ test("a tab that already showed a product picks up its new price within minutes"
   const link = page.locator('a[href="/product/9"]').first();
   await link.click();
   await page.waitForURL("**/product/9");
-  await visible(page.getByText("$99.99").first());
+  await visible(page.getByText("C$137.99").first());
 });
 
 test("no page outlives two refresh periods, so a price cannot stay up for weeks", async () => {
@@ -130,7 +130,7 @@ test("no page outlives two refresh periods, so a price cannot stay up for weeks"
 test("a failing database leaves the last good page up, and is tried again within minutes", async () => {
   const path = "/product/6";
   const before = await text(path);
-  assert.ok(before.includes("$102.00"));
+  assert.ok(before.includes("C$140.76"));
   assert.ok(before.includes("recorded_at"), "the page carries its price history");
 
   // As good as down for this page: the price history and sales queries fail.
@@ -145,7 +145,7 @@ test("a failing database leaves the last good page up, and is tried again within
     }
     assert.match(page.headers.get("cache-control"), /s-maxage=300\b/);
     const html = await page.text();
-    assert.ok(html.includes("$102.00"));
+    assert.ok(html.includes("C$140.76"));
     assert.ok(html.includes("recorded_at"), "still has its price history");
     assert.ok(html.includes("quantity_sold"), "still has its sales");
   } finally {

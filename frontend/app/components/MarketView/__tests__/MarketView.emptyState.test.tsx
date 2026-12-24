@@ -29,7 +29,7 @@ function product(id: number, setName: string): Product {
 
 const VOLUME = { 1: { units_sold_30d: 4, units_sold_prior_30d: 3 } };
 const view = (products: Product[]) => (
-  <MarketView initialProducts={products} initialExchangeRate={1.36} initialVolumeMetrics={VOLUME} />
+  <MarketView initialProducts={products} initialVolumeMetrics={VOLUME} />
 );
 const searchBox = () => screen.getByPlaceholderText(/^Search by name/);
 

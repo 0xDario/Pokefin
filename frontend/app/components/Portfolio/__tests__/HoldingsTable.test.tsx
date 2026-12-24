@@ -11,6 +11,7 @@ import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import HoldingsTable from "../cards/HoldingsTable";
 import type { HoldingWithProduct } from "../types";
+import { currencyWrapper } from "../../../lib/testing/currency";
 
 // Mock the portfolio library
 jest.mock("../../../lib/portfolio", () => ({
@@ -464,11 +465,10 @@ describe("HoldingsTable", () => {
       render(
         <HoldingsTable
           holdings={[testHoldings[0]]}
-          currency="CAD"
-          exchangeRate={1.36}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
-        />
+        />,
+        { wrapper: currencyWrapper("CAD") }
       );
 
       // Check that CAD formatting is applied (there will be multiple elements)

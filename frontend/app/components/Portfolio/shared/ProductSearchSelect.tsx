@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { useProductSearch } from "../hooks";
-import { formatMoney } from "../../../lib/format";
+import { useCurrency } from "../../../context/CurrencyContext";
+import Price from "../../Price";
 import type { ProductSearchResult } from "../types";
 
 interface ProductSearchSelectProps {
@@ -41,6 +42,7 @@ export default function ProductSearchSelect({
   labelId,
   inputRef,
 }: ProductSearchSelectProps) {
+  const { formatPrice } = useCurrency();
   const { searchQuery, setSearchQuery, results, loading, error, retry } = useProductSearch();
   const [isOpen, setIsOpen] = useState(false);
   // The highlight remembers which query it belongs to, so new results for a
@@ -172,9 +174,13 @@ export default function ProductSearchSelect({
               {getProductDisplayName(selectedProduct)}
             </p>
             <p className="text-sm text-slate-600">
-              {selectedProduct.usd_price === null
-                ? "No current price"
-                : `Current: ${formatMoney(selectedProduct.usd_price, "USD")}`}
+              {selectedProduct.usd_price === null ? (
+                "No current price"
+              ) : (
+                <>
+                  Current: <Price usd={selectedProduct.usd_price} showUsd />
+                </>
+              )}
             </p>
           </div>
           <button
@@ -263,7 +269,7 @@ export default function ProductSearchSelect({
                         <div className="flex-1 min-w-0">
                           <p className="font-medium text-slate-900 truncate">{getProductDisplayName(product)}</p>
                           <p className="text-sm text-slate-600">
-                            {formatMoney(product.usd_price, "USD", { missing: "No current price" })}
+                            {formatPrice(product.usd_price, { missing: "No current price" })}
                           </p>
                         </div>
                       </li>

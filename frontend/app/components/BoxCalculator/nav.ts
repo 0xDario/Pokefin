@@ -2,7 +2,8 @@ import type { NavResult, PackEntry } from "./types";
 
 /**
  * Calculate NAV in the user's display currency.
- * Pack prices come from the DB in USD and are converted via `convertPackPrice`.
+ * Pack prices come from the DB in USD and are converted via `convertPackPrice`,
+ * which gives null when the exchange rate it needs is unknown.
  * `promoValue` and `retailPrice` are already in the display currency (user typed them).
  */
 export function calculateNav(
@@ -10,7 +11,7 @@ export function calculateNav(
   promoValue: number,
   retailPrice: number,
   getPackPrice: (setId: number) => number | null,
-  convertPackPrice: (usd: number) => number
+  convertPackPrice: (usd: number) => number | null
 ): NavResult | null {
   if (packs.length === 0 || retailPrice <= 0) return null;
 
@@ -19,18 +20,18 @@ export function calculateNav(
   // the exact "$0.00 reads as a real price" failure the freshness guard
   // exists to prevent. Saved recipes can reference a set whose pack went
   // stale, so this is reachable without touching the picker.
-  if (packs.some((pack) => getPackPrice(pack.setId) === null)) return null;
-
-  const packBreakdown = packs.map((pack) => {
-    const usdPrice = getPackPrice(pack.setId) ?? 0;
-    const perPackPrice = convertPackPrice(usdPrice);
-    return {
+  const packBreakdown: NavResult["packBreakdown"] = [];
+  for (const pack of packs) {
+    const usdPrice = getPackPrice(pack.setId);
+    const perPackPrice = usdPrice === null ? null : convertPackPrice(usdPrice);
+    if (perPackPrice === null) return null;
+    packBreakdown.push({
       setName: pack.setName,
       quantity: pack.quantity,
       perPackPrice,
       totalValue: perPackPrice * pack.quantity,
-    };
-  });
+    });
+  }
 
   const totalPackValue = packBreakdown.reduce((sum, p) => sum + p.totalValue, 0);
   const nav = totalPackValue + promoValue;

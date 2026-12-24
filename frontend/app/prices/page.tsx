@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import ProductPrices from "../components/ProductPrices/index";
 import CardRinkPromo from "../components/CardRinkPromo";
 import {
-  getCachedExchangeRate,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
@@ -15,9 +14,8 @@ export const metadata: Metadata = {
 };
 
 export default async function PricesPage() {
-  const [products, exchangeRate, volumeMetrics] = await Promise.all([
+  const [products, volumeMetrics] = await Promise.all([
     getCachedMarketProductSummaries(),
-    getCachedExchangeRate(),
     getCachedVolumeMetrics(),
   ]);
 
@@ -40,7 +38,6 @@ export default async function PricesPage() {
       </div>
       <ProductPrices
         initialProducts={catalogProducts}
-        initialExchangeRate={exchangeRate.rate}
         initialVolumeMetrics={catalogVolumeMetrics}
       />
 

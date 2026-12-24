@@ -40,7 +40,7 @@ describe("PortfolioTooltip", () => {
       />
     );
     expect(screen.getByText("Sep 25")).toBeInTheDocument();
-    expect(screen.getByText("$1,500.00")).toBeInTheDocument();
+    expect(screen.getByText("US$1,500.00")).toBeInTheDocument();
     expect(screen.getByText(/2 of 3/)).toBeInTheDocument();
   });
 
@@ -58,13 +58,13 @@ describe("PriceTooltip", () => {
 
   it("shows the price, not the first entry, and the sales", () => {
     render(<PriceTooltip active payload={payload} currency="USD" hasVolume />);
-    expect(screen.getByText("$12.50")).toBeInTheDocument();
+    expect(screen.getByText("US$12.50")).toBeInTheDocument();
     expect(screen.getByText("7 sold (week)")).toBeInTheDocument();
   });
 
   it("leaves the sales out when the chart has no bars", () => {
     render(<PriceTooltip active payload={payload} currency="USD" hasVolume={false} />);
-    expect(screen.getByText("$12.50")).toBeInTheDocument();
+    expect(screen.getByText("US$12.50")).toBeInTheDocument();
     expect(screen.queryByText(/sold/)).not.toBeInTheDocument();
   });
 
