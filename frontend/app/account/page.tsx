@@ -70,6 +70,7 @@ export default function AccountPage() {
 function AccountSettings({ user }: { user: User }) {
   const {
     profile,
+    profileUnavailable,
     refreshSession,
     accountChanged,
     updatePassword,
@@ -83,6 +84,7 @@ function AccountSettings({ user }: { user: User }) {
   // A string = the user's edit, which a background session refresh never overwrites.
   const [usernameDraft, setUsernameDraft] = useState<string | null>(null);
   const username = usernameDraft ?? profile?.username ?? "";
+  const [profileRetrying, setProfileRetrying] = useState(false);
   const [usernameLoading, setUsernameLoading] = useState(false);
   const [usernameSuccess, setUsernameSuccess] = useState(false);
   const [usernameError, setUsernameError] = useState<string | null>(null);
@@ -109,6 +111,12 @@ function AccountSettings({ user }: { user: User }) {
   // Data export (GDPR Art. 15 / 20)
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleProfileRetry = async () => {
+    setProfileRetrying(true);
+    await refreshSession();
+    setProfileRetrying(false);
+  };
 
   const handleUsernameUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -267,52 +275,67 @@ function AccountSettings({ user }: { user: User }) {
 
           <div className="mb-4">
             <p className="text-sm text-slate-500">Email</p>
-            <p className="text-slate-900">{user.email}</p>
+            <p className="break-words text-slate-900">{user.email}</p>
           </div>
 
-          <form onSubmit={handleUsernameUpdate} className="space-y-4">
-            <div>
-              <label
-                htmlFor="username"
-                className="block text-sm font-medium mb-1"
+          {profileUnavailable ? (
+            // An empty field would say that there is no username.
+            <div role="alert" className="text-sm text-slate-700">
+              <p>We couldn&apos;t load your username. The rest of this page works.</p>
+              <button
+                type="button"
+                onClick={handleProfileRetry}
+                disabled={profileRetrying}
+                className="mt-2 font-semibold underline disabled:opacity-50"
               >
-                Username
-              </label>
-              <input
-                id="username"
-                name="nickname"
-                type="text"
-                autoComplete="nickname"
-                maxLength={USERNAME_MAX_LENGTH}
-                value={username}
-                onChange={(e) => setUsernameDraft(e.target.value)}
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
-              />
-              <p className="text-xs text-slate-500 mt-1">
-                {USERNAME_HINT}
-              </p>
+                {profileRetrying ? "Loading…" : "Try again"}
+              </button>
             </div>
-
-            {usernameError && (
-              <div role="alert" className="text-rose-600 text-sm">
-                {usernameError}
+          ) : (
+            <form onSubmit={handleUsernameUpdate} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="username"
+                  className="block text-sm font-medium mb-1"
+                >
+                  Username
+                </label>
+                <input
+                  id="username"
+                  name="nickname"
+                  type="text"
+                  autoComplete="nickname"
+                  maxLength={USERNAME_MAX_LENGTH}
+                  value={username}
+                  onChange={(e) => setUsernameDraft(e.target.value)}
+                  className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                />
+                <p className="text-xs text-slate-500 mt-1">
+                  {USERNAME_HINT}
+                </p>
               </div>
-            )}
 
-            {usernameSuccess && (
-              <div role="status" className="text-emerald-700 text-sm">
-                Username updated.
-              </div>
-            )}
+              {usernameError && (
+                <div role="alert" className="text-rose-600 text-sm">
+                  {usernameError}
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={usernameLoading}
-              className="bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
-            >
-              {usernameLoading ? "Saving…" : "Update Username"}
-            </button>
-          </form>
+              {usernameSuccess && (
+                <div role="status" className="text-emerald-700 text-sm">
+                  Username updated.
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={usernameLoading}
+                className="bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {usernameLoading ? "Saving…" : "Update Username"}
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Password Section */}

@@ -295,10 +295,10 @@ export default function Header() {
             {signedIn && user ? (
               <div className="space-y-1">
                 <div className="flex items-center px-3 mb-3">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold">
+                  <div className="w-10 h-10 shrink-0 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold">
                     {displayName.charAt(0).toUpperCase()}
                   </div>
-                  <div className="ml-3">
+                  <div className="ml-3 min-w-0 break-words">
                     <div className="text-base font-semibold text-slate-900">{displayName}</div>
                     <div className="text-sm text-slate-500 mt-0.5">{user.email}</div>
                   </div>

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
 type Props = {
+  options?: { size?: string };
   onSuccess: (t: string) => void;
   onError: () => void;
   onBeforeInteractive: () => void;
@@ -30,6 +31,17 @@ beforeEach(() => {
 afterEach(() => jest.useRealTimers());
 
 const wait = (ms: number) => act(() => { jest.advanceTimersByTime(ms); });
+
+it.each([
+  [224, "compact"],
+  [299, "compact"],
+  [300, undefined],
+])("asks for a box that fits a space of %i px", (width, size) => {
+  const space = jest.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width);
+  render(<CaptchaCheck onToken={onToken} />);
+  expect(widget.options?.size).toBe(size);
+  space.mockRestore();
+});
 
 it("says nothing when the check passes at once", () => {
   render(<CaptchaCheck onToken={onToken} />);

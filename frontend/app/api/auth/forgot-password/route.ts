@@ -59,7 +59,9 @@ export async function POST(req: NextRequest) {
   if (error) {
     logSupabaseError("forgot_password_failed", error);
     // Only an address with an account can hit the limit on emails, so saying
-    // so would give the account away. Its last link still works.
+    // so would give the account away. The page says what to do for everyone. The
+    // last link still works, unless it was used or comes from Supabase's default
+    // template: this request then replaced the verifier that link needs.
     if (error.code === "over_email_send_rate_limit") return NextResponse.json({ ok: true });
     const mapped = mapAuthError(error, "forgot_password");
     return NextResponse.json(mapped.body, { status: mapped.status });

@@ -32,6 +32,8 @@ export interface UserProfile {
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
+  /** Signed in, but the profile could not be read yet. The check repeats by itself. */
+  profileUnavailable: boolean;
   sessionStatus: SessionStatus;
   /** "anonymous" because the visitor signed out or deleted the account, not because the session ended by itself. */
   signedOutHere: boolean;
@@ -62,14 +64,25 @@ export const FOCUS_REFRESH_MIN_INTERVAL_MS = 30_000;
 /** After a failed check, focus and "online" events retry at most this often (bounds a flapping connection). */
 export const FAILED_RETRY_MIN_INTERVAL_MS = 2_000;
 /**
- * While no check has succeeded yet, try again after these delays (the last one
- * repeats). Until then a signed-in visitor looks signed out in the header.
+ * While no check has succeeded yet, or none could read the profile, try again
+ * after these delays (the last one repeats). Until then a signed-in visitor
+ * looks signed out in the header, or has no username.
  */
 export const UNKNOWN_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 60_000];
 
 const USERNAME_UPDATE_FAILED = "Could not update username. Please try again.";
 const SIGN_OUT_FAILED =
   "We couldn't sign you out, so you are still signed in. Check your connection and try again.";
+/** Shown when a password change got no answer: it may have been saved. */
+export const PASSWORD_ANSWER_LOST =
+  "We lost the connection before we got an answer. Your password may already be changed: when you are asked for it, try the new one first.";
+/** Said on the next try, instead of a text that hides that the change was saved. */
+const AFTER_LOST_PASSWORD_ANSWER: Record<string, string> = {
+  currentPasswordIncorrect:
+    "Your current password is incorrect. Your earlier change may have been saved before the connection was lost: try the new password you chose then.",
+  samePassword:
+    "This is already your password. Your earlier change was probably saved before the connection was lost, so you can sign in with it.",
+};
 const ACCOUNT_DELETED = "Your account and everything saved in it have been deleted.";
 
 /** Tells the other tabs which account this tab found itself signed in to. */
@@ -86,11 +99,19 @@ type AuthSnapshot = {
   status: SessionStatus;
   signedOutHere: boolean;
   user: User | null;
-  profile: UserProfile | null;
+  /** `undefined`: not read yet. `null`: read, and there is none. */
+  profile: UserProfile | null | undefined;
+  /** A check ended while the profile was still not read. */
+  profileUnavailable: boolean;
 };
 
 /** `profile: undefined` means "not known in this update": keep the current one for the same user. */
-type IncomingAuth = { user: User | null; profile?: UserProfile | null; signedOutHere?: boolean };
+type IncomingAuth = {
+  user: User | null;
+  profile?: UserProfile | null;
+  profileUnavailable?: boolean;
+  signedOutHere?: boolean;
+};
 
 type MeResponse = {
   user?: User | null;
@@ -104,14 +125,16 @@ const INITIAL_SNAPSHOT: AuthSnapshot = {
   signedOutHere: false,
   user: null,
   profile: null,
+  profileUnavailable: false,
 };
 
 /**
  * Coerce a message into the shape the UI expects (`AuthError | null`).
- * `code` is a key of AUTH_MESSAGES when the server sent one.
+ * `code` is a key of AUTH_MESSAGES when the server sent one. `status` is 0
+ * when there was no answer.
  */
-function asAuthError(message: string, code?: string): AuthError {
-  return { name: "AuthError", message, status: 0, code } as AuthError;
+function asAuthError(message: string, status = 0, code?: string): AuthError {
+  return { name: "AuthError", message, status, code } as AuthError;
 }
 
 type Failure = { message: string; code?: string };
@@ -149,19 +172,26 @@ function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot 
       signedOutHere: incoming.signedOutHere ?? false,
       user: null,
       profile: null,
+      profileUnavailable: false,
     };
   }
   const user = sameJson(prev.user, incoming.user) ? (prev.user as User) : incoming.user;
-  let profile: UserProfile | null;
+  let profile: UserProfile | null | undefined;
   if (incoming.profile === undefined) {
-    profile = prev.profile && prev.profile.id === user.id ? prev.profile : null;
+    profile = prev.user?.id === user.id ? prev.profile : undefined;
   } else {
     profile = sameJson(prev.profile, incoming.profile) ? prev.profile : incoming.profile;
   }
-  if (prev.status === "authenticated" && prev.user === user && prev.profile === profile) {
+  const profileUnavailable = profile === undefined && incoming.profileUnavailable === true;
+  if (
+    prev.status === "authenticated" &&
+    prev.user === user &&
+    prev.profile === profile &&
+    prev.profileUnavailable === profileUnavailable
+  ) {
     return prev;
   }
-  return { status: "authenticated", signedOutHere: false, user, profile };
+  return { status: "authenticated", signedOutHere: false, user, profile, profileUnavailable };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -185,6 +215,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const channel = useRef<BroadcastChannel | null>(null);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const failedChecks = useRef(0);
+  // The account whose last password change may have been saved without our
+  // hearing of it.
+  const passwordChangeUnclear = useRef<string | null>(null);
   const [notice, setNotice] = useState<AuthNoticeContent | null>(null);
 
   const apply = useCallback((incoming: IncomingAuth) => {
@@ -226,7 +259,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // This tab may still show an account that another tab signed out of.
       const isContradicted =
         heard.current !== undefined && heard.current.id !== (shown.current.user?.id ?? null);
-      if (shown.current.status !== "unknown" && !isContradicted) return;
+      const { status, user, profile } = shown.current;
+      const isIncomplete = user !== null && profile === undefined;
+      if (isIncomplete) apply({ user, profileUnavailable: true });
+      if (status !== "unknown" && !isContradicted && !isIncomplete) return;
       const delays = UNKNOWN_RETRY_DELAYS_MS;
       const delay = delays[Math.min(failedChecks.current, delays.length - 1)];
       failedChecks.current += 1;
@@ -268,15 +304,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (gen !== generation.current) return;
       if (isOutdated(body.user?.id ?? null)) return start();
+      if (body.user && body.profileError) {
+        apply({ user: body.user, profileUnavailable: true });
+        heard.current = undefined;
+        if (shown.current.profile === undefined) failed();
+        else answered();
+        return;
+      }
       answered();
       if (body.accountGone) {
         showAccountDeleted();
         return;
       }
-      apply({
-        user: body.user ?? null,
-        profile: body.profileError ? undefined : (body.profile ?? null),
-      });
+      apply({ user: body.user ?? null, profile: body.profile ?? null });
     })();
     inFlight.current = request;
     void request.finally(() => {
@@ -369,7 +409,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (res.ok) return { res, error: null };
       const { message, code } = await readFailure(res, fallback);
-      return { res: null, error: asAuthError(message, code) };
+      return { res: null, error: asAuthError(message, res.status, code) };
     },
     []
   );
@@ -475,15 +515,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // the reset-password page, opened by an email link, sends neither.
   const updatePassword = useCallback(
     async (newPassword: string, currentPassword?: string, captchaToken?: string) => {
+      const account = shown.current.user?.id ?? null;
       const { error } = await post(
         "/api/auth/update-password",
         { password: newPassword, currentPassword, captchaToken },
         "We couldn't change your password. Please try again.",
         accountHeaders()
       );
-      if (error?.code === ACCOUNT_CHANGED_CODE) accountChanged();
-      else if (error?.code === "sessionExpired") void startRefresh();
-      return { error };
+      if (!error) {
+        passwordChangeUnclear.current = null;
+        return { error: null };
+      }
+      if (error.code === ACCOUNT_CHANGED_CODE) accountChanged();
+      else if (error.code === "sessionExpired") void startRefresh();
+      if (error.status === 0 || error.status! >= 500) {
+        passwordChangeUnclear.current = account;
+        return { error: error.status === 0 ? asAuthError(PASSWORD_ANSWER_LOST) : error };
+      }
+      const explained =
+        passwordChangeUnclear.current === account && AFTER_LOST_PASSWORD_ANSWER[error.code ?? ""];
+      return { error: explained ? asAuthError(explained, error.status, error.code) : error };
     },
     [post, accountHeaders, accountChanged, startRefresh]
   );
@@ -533,7 +584,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextType>(
     () => ({
       user: snapshot.user,
-      profile: snapshot.profile,
+      profile: snapshot.profile ?? null,
+      profileUnavailable: snapshot.profileUnavailable,
       sessionStatus: snapshot.status,
       signedOutHere: snapshot.signedOutHere,
       loading: !initialCheckDone,

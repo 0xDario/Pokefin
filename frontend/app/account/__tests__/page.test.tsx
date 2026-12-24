@@ -23,6 +23,7 @@ const makeAuth = () => ({
   loading: false,
   user: { id: "u1", email: "ash@example.com" } as { id: string; email: string } | null,
   profile: PROFILE as typeof PROFILE | null,
+  profileUnavailable: false,
   updateUsername: jest.fn().mockResolvedValue({ error: null }),
   refreshSession: jest.fn().mockResolvedValue(undefined),
   accountChanged: jest.fn(),
@@ -65,6 +66,20 @@ it("fills the field when the profile arrives late", () => {
   const { rerender } = render(<AccountPage />);
   expect(field()).toHaveValue("");
   mockAuth = { ...mockAuth, profile: PROFILE };
+  rerender(<AccountPage />);
+  expect(field()).toHaveValue("ash");
+});
+
+it("says that the username could not be loaded, instead of showing an empty field", async () => {
+  mockAuth = { ...mockAuth, profile: null, profileUnavailable: true };
+  const { rerender } = render(<AccountPage />);
+  expect(screen.queryByLabelText("Username")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("We couldn't load your username.");
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  });
+  expect(mockAuth.refreshSession).toHaveBeenCalledTimes(1);
+  mockAuth = { ...mockAuth, profile: PROFILE, profileUnavailable: false };
   rerender(<AccountPage />);
   expect(field()).toHaveValue("ash");
 });
