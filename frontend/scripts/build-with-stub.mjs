@@ -40,14 +40,18 @@ async function main() {
   // second build cannot collide. Override with SUPABASE_STUB_PORT if needed.
   const port = process.env.SUPABASE_STUB_PORT ? Number(process.env.SUPABASE_STUB_PORT) : 0;
   const requestCounts = new Map();
+  const fixture = process.env.SUPABASE_STUB_FIXTURE || undefined;
   const stub = await startSupabaseStub({
     port,
+    fixture,
     onRequest: (method, url) => {
       const key = `${method} ${url.split("?")[0]}`;
       requestCounts.set(key, (requestCounts.get(key) ?? 0) + 1);
     },
   });
-  console.log(`[build:stub] Supabase stub listening on ${stub.url}`);
+  console.log(
+    `[build:stub] Supabase stub listening on ${stub.url}${fixture ? ` (fixture: ${fixture})` : ""}`
+  );
 
   let exitCode = 1;
   try {

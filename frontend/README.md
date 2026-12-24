@@ -30,6 +30,8 @@ pnpm build:stub
 
 It starts `scripts/supabase-stub.mjs` (answers every Supabase REST call with an empty result) on a free local port, runs `next build` against it, stops it, and prints which Supabase endpoints the build called. No Supabase project, secrets or `.env.local` are needed, but the build still downloads the Geist fonts from Google Fonts (`next/font/google`), so it needs internet access. The resulting `.next/` has empty pages: never deploy it, and do not expect market data from `next start` after it. The script wipes `.next/cache/fetch-cache` before and after so stub results cannot leak into a later real build.
 
+`SUPABASE_STUB_FIXTURE=catalog pnpm build:stub` serves two made-up products instead of an empty catalog. Use it to check that a prerendered page contains real markup, for example that `.next/server/app/prices.html` has product cards outside its `<script>` tags. Never deploy that build either.
+
 `pnpm test:scripts` runs the stub's own tests (`node --test`; Jest ignores `scripts/`).
 
 ## Browser tests for signed-in features
@@ -48,6 +50,14 @@ hosted project are involved.
 Unit tests mock the Supabase client, so they cannot see a request that runs
 without a session. If you change auth, cookies, row level security or a route
 under `app/api/`, this is the suite that tells you whether it still works.
+
+## Filters in the URL
+
+A static page that calls `useSearchParams()` loses everything up to the nearest
+`<Suspense>` from its HTML. To keep filters in the address bar, use
+`app/lib/locationSearch.ts` instead, as `/prices` does: it reads the query after
+hydration, writes it without a page download, and follows Back, Forward and
+links to the same page.
 
 ## Dates, times and money
 

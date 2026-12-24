@@ -1,4 +1,3 @@
-import { Suspense } from "react";
 import ProductPrices from "../components/ProductPrices/index";
 import CardRinkPromo from "../components/CardRinkPromo";
 import {
@@ -27,14 +26,11 @@ export default async function PricesPage() {
           {products.length} products tracked · prices updated daily from TCGplayer.
         </p>
       </div>
-      {/* Suspense required because ProductPrices uses useSearchParams */}
-      <Suspense fallback={<div className="text-slate-500">Loading…</div>}>
-        <ProductPrices
-          initialProducts={products}
-          initialExchangeRate={exchangeRate.rate}
-          initialVolumeMetrics={volumeMetrics}
-        />
-      </Suspense>
+      <ProductPrices
+        initialProducts={products}
+        initialExchangeRate={exchangeRate.rate}
+        initialVolumeMetrics={volumeMetrics}
+      />
 
       <CardRinkPromo variant="footer" />
     </main>

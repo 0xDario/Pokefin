@@ -55,3 +55,41 @@ test("supabase-js sees empty data, and single() takes its error path", async () 
   assert.equal(single.data, null);
   assert.equal(single.error?.code, "PGRST116");
 });
+
+test('fixture "catalog" serves two product summaries and nothing else', async () => {
+  const fx = await startSupabaseStub({ port: 0, fixture: "catalog" });
+  try {
+    const res = await fetch(`${fx.url}/rest/v1/rpc/get_market_product_summaries`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-range"), "0-1/2");
+    const rows = await res.json();
+    assert.deepEqual(
+      rows.map((row) => row.set_name),
+      ["Stubfixture Alpha", "Stubfixture Beta"]
+    );
+
+    const other = await fetch(`${fx.url}/rest/v1/rpc/get_set_analytics`, {
+      method: "POST",
+      body: "{}",
+    });
+    assert.deepEqual(await other.json(), []);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("an unknown fixture name is rejected", async () => {
+  await assert.rejects(startSupabaseStub({ port: 0, fixture: "nope" }), /Unknown SUPABASE_STUB_FIXTURE/);
+});
+
+test("the default stub stays empty for the summaries RPC", async () => {
+  const res = await fetch(`${stub.url}/rest/v1/rpc/get_market_product_summaries`, {
+    method: "POST",
+    body: "{}",
+  });
+  assert.deepEqual(await res.json(), []);
+});
