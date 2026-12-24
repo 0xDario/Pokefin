@@ -220,14 +220,20 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
-- **Migration 0030: pending apply** (WP16, review finding F083). Adds
+- **Migration 0031_user_table_write_limits: pending apply** (WP21, review
+  finding F133). A signed-in user can only change their own username, cannot
+  write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
+  recipes. Requests sent straight to PostgREST are covered too. Unlike WP21's
+  text, the caps raise 54000 instead of 23514, so that
+  `app/lib/rowLimits.ts` can say what is wrong, and an advisory lock makes them
+  exact under parallel requests. Tested in `frontend/e2e/write-limits.test.mjs`.
+- **Migration 0030: applied (2026-12-24, via Supabase MCP)** (WP16, review finding F083). Adds
   `products_usd_price_sane` and `product_price_history_usd_price_sane`
   (usd_price below 1000000, products also above 0) and the scraper-only
   table `product_price_pending` (RLS on, no policies, no anon or
-  authenticated privileges). Owner: run block 1 of
-  `audits/remediation/sql/pipeline-owner-checks.sql` first, then replace
-  "pending apply" with "applied (YYYY-MM-DD, via Supabase MCP)" or "(...,
-  via SQL editor)". The scraper runs with or without it.
+  authenticated privileges). Block 1 of
+  `audits/remediation/sql/pipeline-owner-checks.sql` returned no rows before. The
+  scraper runs with or without it.
 - **WP16 and WP38 step 16 as built.** Where WP16's text and the December 2026
   bug list differ, the code follows the bug list: a price older than 14 days
   is not recorded, a refused request never falls back to a weekly price,

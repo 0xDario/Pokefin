@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 
 /** How long the check may take before we offer a way out. */
 export const CAPTCHA_PATIENCE_MS = 10_000;
 /** The check usually finishes sooner, and then needs no words. */
 const EXPLAIN_AFTER_MS = 1_500;
+
+/** Cloudflare's box is this wide, or 150 px in its compact form. */
+const FULL_WIDTH_PX = 300;
+const COMPACT = { size: "compact" } as const;
 
 const SCRIPT_ID = "cf-turnstile-script";
 
@@ -32,6 +36,11 @@ export default function CaptchaCheck({
 }) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [attempt, setAttempt] = useState(0);
+  // Measured before Cloudflare draws its box. Null: not measured yet.
+  const [isNarrow, setIsNarrow] = useState<boolean | null>(null);
+  const measure = useCallback((el: HTMLDivElement | null) => {
+    if (el) setIsNarrow(el.clientWidth < FULL_WIDTH_PX);
+  }, []);
   const widget = useRef<TurnstileInstance | undefined>(undefined);
 
   useEffect(() => {
@@ -64,25 +73,28 @@ export default function CaptchaCheck({
   };
 
   return (
-    <div>
-      <Turnstile
-        key={attempt}
-        ref={widget}
-        siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY!}
-        scriptOptions={{ id: SCRIPT_ID, onError: fail }}
-        onSuccess={(token) => {
-          onToken(token);
-          setPhase("passed");
-        }}
-        onExpire={() => {
-          // Cloudflare starts a new check by itself.
-          onToken(undefined);
-          setPhase("checking");
-        }}
-        onBeforeInteractive={() => setPhase("waiting_for_visitor")}
-        onError={fail}
-        onUnsupported={fail}
-      />
+    <div ref={measure}>
+      {isNarrow !== null && (
+        <Turnstile
+          key={attempt}
+          ref={widget}
+          siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY!}
+          options={isNarrow ? COMPACT : undefined}
+          scriptOptions={{ id: SCRIPT_ID, onError: fail }}
+          onSuccess={(token) => {
+            onToken(token);
+            setPhase("passed");
+          }}
+          onExpire={() => {
+            // Cloudflare starts a new check by itself.
+            onToken(undefined);
+            setPhase("checking");
+          }}
+          onBeforeInteractive={() => setPhase("waiting_for_visitor")}
+          onError={fail}
+          onUnsupported={fail}
+        />
+      )}
       {phase === "slow" && (
         <p role="status" className="mt-2 text-sm text-slate-500">
           Checking that you&apos;re not a bot…

@@ -29,6 +29,8 @@ it("lets a reset link be asked for again after a minute", async () => {
   await passes(0);
   expect(screen.getByRole("heading", { name: "Check your email" })).toBeVisible();
   expect(screen.getByText(/at most one email a minute/)).toBeVisible();
+  // Right after a link was used, the newest one is no use and none is sent.
+  expect(screen.getByText(/If you already used it, wait a minute and ask again/)).toBeVisible();
   expect(screen.getByRole("button", { name: "You can ask again in a minute" })).toBeDisabled();
   await passes(59_000);
   expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
