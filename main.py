@@ -1,24 +1,28 @@
 import ipaddress
 import logging
+import math
 import os
 import platform
 import random
 import shutil
+import signal
 import socket
 import sys
 import tempfile
 import time
-import uuid
 import warnings
 import re
 
 import requests
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from supabase import create_client
+from typing import NamedTuple
 from urllib.parse import urlparse, parse_qs
 from urllib3.exceptions import NotOpenSSLWarning
 from webdriver_manager.chrome import ChromeDriverManager
@@ -32,8 +36,10 @@ if sys.version_info < (3, 11):
         "Recreate the venv with a newer Python and run: pip install -r requirements.txt"
     )
 
-from secrets_loader import load_supabase_credentials
+from browser_env import chrome_needs_no_sandbox, scrubbed_browser_env
 from revalidate_hook import should_revalidate_site, trigger_site_revalidation
+from secrets_loader import load_supabase_credentials
+from tcgplayer_api import select_api_result
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 
@@ -107,6 +113,11 @@ IMAGE_CACHE_CONTROL_SECONDS = "604800"  # 7 days
 # and lands around 8x smaller than the 743x1000 originals.
 THUMBNAIL_MAX_EDGE = 256
 THUMBNAIL_QUALITY = 78
+# A thumbnail source whose header declares more pixels than this is refused
+# before it is decoded (review F136). The download cap and the magic-byte
+# check bound the bytes fetched, not the decoded size. Real TCGplayer product
+# images are about 1000 x 1000.
+THUMBNAIL_MAX_SOURCE_PIXELS = 20_000_000
 
 # Pillow decoders build_thumbnail may use. Image.open otherwise sniffs every
 # format Pillow knows (TIFF, GIF, EPS via Ghostscript, MSP, XBM, ...), and
@@ -140,6 +151,15 @@ def build_thumbnail(image_bytes: bytes):
 
     try:
         with PILImage.open(io.BytesIO(image_bytes), formats=THUMBNAIL_SOURCE_FORMATS) as img:
+            # PILImage.open reads only the header, so the size is known
+            # before any pixel is decoded.
+            width, height = img.size
+            if width * height > THUMBNAIL_MAX_SOURCE_PIXELS:
+                logger.warning(
+                    "Thumbnail source declares %dx%d pixels; refusing to decode",
+                    width, height,
+                )
+                return None
             # PNG and WebP are accepted sources and may carry alpha. Going
             # straight to RGB drops the alpha channel and leaves fully
             # transparent pixels black, which would paint black boxes and
@@ -212,26 +232,6 @@ def _detect_image_format(buf: bytes) -> str | None:
 warnings.simplefilter("ignore", NotOpenSSLWarning)
 
 
-def normalize_hyphens(text):
-    """
-    Normalize various Unicode hyphen/dash characters to regular ASCII hyphen.
-    Handles: non-breaking hyphen, hyphen, figure dash, en dash, em dash,
-    horizontal bar, and minus sign.
-    """
-    hyphen_chars = [
-        '\u2010',  # Hyphen
-        '\u2011',  # Non-breaking hyphen
-        '\u2012',  # Figure dash
-        '\u2013',  # En dash
-        '\u2014',  # Em dash
-        '\u2015',  # Horizontal bar
-        '\u2212',  # Minus sign
-    ]
-    for char in hyphen_chars:
-        text = text.replace(char, '-')
-    return text
-
-
 def extract_tcgplayer_product_id(url):
     """Extract the TCGPlayer product ID from the product URL."""
     if not url:
@@ -254,40 +254,117 @@ def extract_preferred_language(url):
     return None
 
 
-def _select_api_result(data, preferred_variant=None, preferred_language=None):
-    results = data.get("result") or []
-    if not results:
+# TCGplayer's price-history ranges, finest first, with the length of one
+# bucket in days. "month" carries the 30 daily buckets sales volume needs.
+RANGE_BUCKET_DAYS = {"month": 1, "quarter": 3, "semi-annual": 7, "annual": 7}
+# Days covered by "month", today included.
+SALES_WINDOW_DAYS = 30
+
+# A price whose newest TCGplayer bucket is older than this is not today's
+# price and is never recorded as one: the site dates a price by its history
+# row, so recording it would present a months-old number as fresh every day.
+# Keep in sync with PRICE_STALENESS_TOLERANCE_DAYS in
+# frontend/app/lib/marketPulse.ts and with migrations/0023.
+PRICE_STALENESS_TOLERANCE_DAYS = 14
+
+# Pause before the one retry of a request that failed for a passing reason.
+API_RETRY_DELAY_SECONDS = 2
+
+
+def _request_price_range(session, product_id, range_key, headers):
+    """
+    One price-history request, retried once on a timeout, a 429 or a 5xx.
+
+    Returns (data, None) for an answer, or (None, reason) when TCGplayer
+    refused or failed. The two must stay apart: an empty answer means "nothing
+    sold", a refusal means "we do not know".
+    """
+    url = f"https://infinite-api.tcgplayer.com/price/history/{product_id}/detailed?range={range_key}"
+    reason = None
+    for attempt in (1, 2):
+        if attempt > 1:
+            time.sleep(API_RETRY_DELAY_SECONDS)
+        try:
+            response = session.get(url, headers=headers, timeout=15)
+        except Exception as e:
+            reason = type(e).__name__
+            continue
+        if response.status_code != 200:
+            reason = f"HTTP {response.status_code}"
+            if response.status_code in (408, 429) or response.status_code >= 500:
+                continue
+            return None, reason
+        try:
+            data = response.json()
+        except Exception:
+            reason = "invalid JSON"
+            continue
+        if not isinstance(data, dict) or "result" not in data:
+            return None, "unexpected answer"
+        return data, None
+    return None, reason
+
+
+def _bucket_start(bucket):
+    """The start date of a bucket, or None when it is missing or malformed."""
+    if not isinstance(bucket, dict):
+        return None
+    try:
+        return datetime.strptime(str(bucket.get("bucketStartDate")), "%Y-%m-%d").date()
+    except ValueError:
         return None
 
-    filtered = results
-    if preferred_language:
-        lang_matches = [r for r in filtered if r.get("language") == preferred_language]
-        if lang_matches:
-            filtered = lang_matches
 
-    if preferred_variant:
-        variant_matches = [r for r in filtered if r.get("variant") == preferred_variant]
-        if variant_matches:
-            filtered = variant_matches
-
-    return filtered[0] if filtered else None
+def _newest_priced_bucket(buckets):
+    """(price, start date) of the newest bucket with a usable price, or (None, None)."""
+    newest_price, newest_start = None, None
+    for bucket in buckets:
+        start = _bucket_start(bucket)
+        if start is None or (newest_start is not None and start <= newest_start):
+            continue
+        price = _parse_bucket_price(bucket.get("marketPrice"))
+        if price is not None:
+            newest_price, newest_start = price, start
+    return newest_price, newest_start
 
 
 def fetch_latest_market_data_from_api(session, product_id, referer=None,
-                                      preferred_variant=None, preferred_language=None):
+                                      preferred_variant=None, preferred_language=None,
+                                      today=None):
     """
     Fetch latest market data from TCGPlayer's infinite-api endpoint.
     Returns a dict with:
-      - "price": float latest market price, or None if no range yielded one.
-      - "daily_buckets": the raw buckets list ONLY when the range that
-        produced the price was "month" (the only range with daily buckets;
-        quarter is 3-day, semi-annual/annual are weekly and must never be
-        stored as daily), else an empty list.
-    """
-    empty = {"price": None, "daily_buckets": []}
-    if not product_id:
-        return empty
+      - "status": "ok"       a price recent enough to record as today's
+                  "stale"    the newest price is older than
+                             PRICE_STALENESS_TOLERANCE_DAYS
+                  "none"     every range answered and none has a price
+                  "refused"  a request failed, so the price is unknown
+      - "price": the price to record, or None unless status is "ok".
+      - "price_date": last day covered by the newest priced bucket, or None.
+      - "daily_buckets": raw daily buckets of the "month" range that can be
+        stored as daily sales (quarter is 3-day, semi-annual/annual are weekly
+        and must never be stored as daily), else an empty list.
+      - "no_sales_last_month": True when TCGplayer answered that nothing sold
+        in the last 30 days for a product it does report on. False for a
+        product it has no data for at all, and whenever that is unknown.
+      - "reason": why the request failed, for status "refused".
 
+    A coarser range is asked only after every finer one ANSWERED without a
+    price. After a refusal the visit stops: a weekly bucket is not today's
+    price, the product stays due, and the next run asks again.
+    """
+    result = {
+        "status": "none",
+        "price": None,
+        "price_date": None,
+        "daily_buckets": [],
+        "no_sales_last_month": False,
+        "reason": None,
+    }
+    if not product_id:
+        return result
+
+    today = today or datetime.now(timezone.utc).date()
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
@@ -296,57 +373,78 @@ def fetch_latest_market_data_from_api(session, product_id, referer=None,
     if referer:
         headers["Referer"] = referer
 
-    # "month" first: it carries the 30 daily buckets we need for sales
-    # volume, and its latest price is identical to the other ranges.
-    range_keys = ["month", "quarter", "semi-annual", "annual"]
+    month_is_empty = False
 
-    for key in range_keys:
-        url = f"https://infinite-api.tcgplayer.com/price/history/{product_id}/detailed?range={key}"
-        try:
-            response = session.get(url, headers=headers, timeout=15)
-            if response.status_code != 200:
-                continue
-            data = response.json()
-        except Exception:
-            continue
+    for key, bucket_days in RANGE_BUCKET_DAYS.items():
+        data, reason = _request_price_range(session, product_id, key, headers)
+        if data is None:
+            result["status"] = "refused"
+            result["reason"] = f"{reason} for range={key}"
+            result["no_sales_last_month"] = False
+            return result
 
-        result = _select_api_result(
+        selected = select_api_result(
             data,
             preferred_variant=preferred_variant,
             preferred_language=preferred_language,
         )
-        if not result:
-            continue
+        if selected is None and data.get("result"):
+            logger.info(
+                f"   TCGplayer has no {preferred_language} data for range={key}; "
+                f"other languages are ignored"
+            )
+        buckets = (selected or {}).get("buckets") or []
+        price, start = _newest_priced_bucket(buckets)
 
-        buckets = result.get("buckets") or []
-        latest_price = None
-        latest_date = None
-        for bucket in buckets:
-            date_str = bucket.get("bucketStartDate")
-            price_str = bucket.get("marketPrice")
-            if not date_str or price_str is None:
-                continue
-            try:
-                price = float(str(price_str).replace(",", ""))
-            except ValueError:
-                continue
-            if price <= 0:
-                continue
-            try:
-                date_obj = datetime.strptime(date_str, "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if latest_date is None or date_obj > latest_date:
-                latest_date = date_obj
-                latest_price = price
+        if key == "month":
+            month_is_empty = not buckets
+            result["daily_buckets"] = buckets if price is not None else [
+                b for b in buckets
+                if _bucket_start(b) and _parse_bucket_count(b.get("quantitySold")) is not None
+            ]
+        elif buckets and month_is_empty:
+            # TCGplayer reports on this product, so its empty month means zero
+            # sales, unless this range has a sale that may fall inside the same
+            # 30 days. A bucket counts when any of its days does: the sale can
+            # be on any of them.
+            window_start = today - timedelta(days=SALES_WINDOW_DAYS - 1)
+            contradicted = any(
+                _bucket_start(b) is not None
+                and _bucket_start(b) + timedelta(days=bucket_days - 1) >= window_start
+                and _parse_bucket_count(b.get("quantitySold")) != 0
+                for b in buckets
+            )
+            result["no_sales_last_month"] = not contradicted
+            month_is_empty = not contradicted  # a coarser range cannot undo that
 
-        if latest_price is not None:
-            return {
-                "price": latest_price,
-                "daily_buckets": buckets if key == "month" else [],
-            }
+        if price is not None:
+            last_day = min(start + timedelta(days=bucket_days - 1), today)
+            result["price_date"] = last_day
+            if (today - last_day).days > PRICE_STALENESS_TOLERANCE_DAYS:
+                result["status"] = "stale"
+            else:
+                result["status"] = "ok"
+                result["price"] = price
+            return result
 
-    return empty
+    return result
+
+
+def zero_sales_rows(product_id, today):
+    """
+    One zero row per complete day of the last 30 for a product TCGplayer says
+    sold nothing. Today is left out: it is not over yet.
+    """
+    return [
+        {
+            "product_id": product_id,
+            "bucket_date": (today - timedelta(days=age)).isoformat(),
+            "granularity": "day",
+            "quantity_sold": 0,
+            "transaction_count": 0,
+        }
+        for age in range(SALES_WINDOW_DAYS - 1, 0, -1)
+    ]
 
 
 def _parse_bucket_count(value):
@@ -355,7 +453,7 @@ def _parse_bucket_count(value):
         return None
     try:
         count = int(float(str(value).replace(",", "")))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if count < 0:
         return None
@@ -363,14 +461,14 @@ def _parse_bucket_count(value):
 
 
 def _parse_bucket_price(value):
-    """Parse a price field ('147.24', '1,499.99') to a positive float or None."""
+    """Parse a price field ('147.24', '1,499.99') to a positive finite float or None."""
     if value is None:
         return None
     try:
         price = float(str(value).replace(",", ""))
     except (TypeError, ValueError):
         return None
-    if price <= 0:
+    if price <= 0 or not math.isfinite(price):
         return None
     return price
 
@@ -412,7 +510,7 @@ def parse_daily_sales_buckets(buckets, product_id):
 
 
 def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
-                                  language_filter=None):
+                                  language_filter=None, refusals=None):
     """
     Issue one mp-search-api listings request. Returns a dict with
     active_listings (int|None), total_quantity_available (int|None) and
@@ -422,6 +520,7 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
     """
     if not tcgplayer_product_id:
         return None
+    refusals = [] if refusals is None else refusals
 
     url = f"https://mp-search-api.tcgplayer.com/v1/product/{tcgplayer_product_id}/listings"
     headers = {
@@ -457,11 +556,14 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
     try:
         response = session.post(url, headers=headers, json=payload, timeout=15)
         if response.status_code != 200:
-            logger.debug(f"Listings API response {response.status_code} for TCGPlayer product {tcgplayer_product_id}")
+            refusals.append(f"HTTP {response.status_code}")
             return None
         data = response.json()
+        if not isinstance(data, dict) or "results" not in data:
+            refusals.append("unexpected answer")
+            return None
 
-        results = data.get("results") or []
+        results = data["results"] or []
         if not results or not isinstance(results[0], dict):
             logger.debug(f"Listings API returned no results for TCGPlayer product {tcgplayer_product_id}")
             return None
@@ -476,6 +578,8 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
                     active_listings = candidate
         except (TypeError, ValueError):
             active_listings = None
+        if active_listings is None:
+            refusals.append("no listings count in the answer")
 
         # total available quantity = sum over the quantity aggregation of
         # round(value) * round(count). Defensive: missing/invalid agg -> None.
@@ -495,6 +599,11 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
                     continue
             if parsed_any and total >= 0:
                 total_quantity_available = total
+
+        # Zero listings hold zero units; the quantity aggregation is simply
+        # empty then, which on its own would read as "unknown".
+        if active_listings == 0:
+            total_quantity_available = 0
 
         lowest_listing_price = None
         listings = top.get("results") or []
@@ -530,13 +639,18 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
         }
     except Exception as e:
         logger.debug(f"Listings snapshot fetch failed for TCGPlayer product {tcgplayer_product_id}: {e}")
+        refusals.append(type(e).__name__)
         return None
 
 
 def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
-                            preferred_language=None):
+                            preferred_language=None, refusals=None):
     """
     Snapshot live listings depth for a product.
+
+    None means the depth is unknown. When that is because a request failed or
+    its answer could not be read, the reason is appended to `refusals` (a list),
+    so the run can tell a blocked endpoint from a product without data.
 
     preferred_language scopes the snapshot to one language when the product URL
     pins one (?Language=...), so multi-language product ids don't mix markets.
@@ -571,54 +685,59 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
 
     snapshot = _fetch_listings_snapshot_once(
         session, tcgplayer_product_id, referer=referer,
-        language_filter=language_filter or None,
+        language_filter=language_filter or None, refusals=refusals,
     )
 
     if language_filter and snapshot is not None and snapshot.get("active_listings") == 0:
         unfiltered = _fetch_listings_snapshot_once(
             session, tcgplayer_product_id, referer=referer, language_filter=None,
+            refusals=refusals,
         )
-        if unfiltered is not None:
-            present = unfiltered.get("_languages_present") or {}
-            key = language_filter.lower()
-            scoped_listings = present.get(key, 0)
+        if unfiltered is None:
+            # The zero could not be told apart from a filter the API ignored.
+            # No snapshot today beats a made-up sell-out.
+            return None
 
-            if scoped_listings <= 0:
-                # Our language simply has no live listings. The scoped zero is
-                # the honest answer; the unfiltered counts describe a market
-                # this listing's buyer cannot purchase from.
-                logger.debug(
-                    f"TCGPlayer product {tcgplayer_product_id} has no live "
-                    f"{language_filter!r} listings (available: "
-                    f"{sorted(present) or 'none'}); recording a scoped zero"
-                )
-            elif set(present) == {key}:
-                # Every live listing is already in our language, so the
-                # unfiltered snapshot IS the scoped snapshot.
-                logger.debug(
-                    f"Listings filter language={language_filter!r} returned 0 for "
-                    f"TCGPlayer product {tcgplayer_product_id} but it is the only "
-                    f"language present ({scoped_listings} listings); using the "
-                    f"unfiltered snapshot"
-                )
-                snapshot = unfiltered
-            else:
-                # Mixed languages. The aggregation gives an exact scoped listing
-                # COUNT, but quantity depth and the cheapest price are computed
-                # across every language and cannot be attributed — reporting them
-                # would mix markets. Take the count, leave the rest unknown.
-                logger.debug(
-                    f"Listings filter language={language_filter!r} returned 0 for "
-                    f"TCGPlayer product {tcgplayer_product_id}, but the catalogue "
-                    f"reports {scoped_listings} in it alongside "
-                    f"{sorted(set(present) - {key})}; recording the scoped count "
-                    f"only, with depth and price unknown"
-                )
-                snapshot = {
-                    "active_listings": scoped_listings,
-                    "total_quantity_available": None,
-                    "lowest_listing_price": None,
-                }
+        present = unfiltered.get("_languages_present") or {}
+        key = language_filter.lower()
+        scoped_listings = present.get(key, 0)
+
+        if scoped_listings <= 0:
+            # Our language simply has no live listings. The scoped zero is
+            # the honest answer; the unfiltered counts describe a market
+            # this listing's buyer cannot purchase from.
+            logger.debug(
+                f"TCGPlayer product {tcgplayer_product_id} has no live "
+                f"{language_filter!r} listings (available: "
+                f"{sorted(present) or 'none'}); recording a scoped zero"
+            )
+        elif set(present) == {key}:
+            # Every live listing is already in our language, so the
+            # unfiltered snapshot IS the scoped snapshot.
+            logger.debug(
+                f"Listings filter language={language_filter!r} returned 0 for "
+                f"TCGPlayer product {tcgplayer_product_id} but it is the only "
+                f"language present ({scoped_listings} listings); using the "
+                f"unfiltered snapshot"
+            )
+            snapshot = unfiltered
+        else:
+            # Mixed languages. The aggregation gives an exact scoped listing
+            # COUNT, but quantity depth and the cheapest price are computed
+            # across every language and cannot be attributed — reporting them
+            # would mix markets. Take the count, leave the rest unknown.
+            logger.debug(
+                f"Listings filter language={language_filter!r} returned 0 for "
+                f"TCGPlayer product {tcgplayer_product_id}, but the catalogue "
+                f"reports {scoped_listings} in it alongside "
+                f"{sorted(set(present) - {key})}; recording the scoped count "
+                f"only, with depth and price unknown"
+            )
+            snapshot = {
+                "active_listings": scoped_listings,
+                "total_quantity_available": None,
+                "lowest_listing_price": None,
+            }
 
     if snapshot is not None:
         snapshot.pop("_languages_present", None)
@@ -637,6 +756,14 @@ logger = logging.getLogger(__name__)
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # === Selenium Driver Setup ===
+# A page that has not finished loading after this long is abandoned (review
+# F086). Without it chromedriver waits up to its W3C default of 300 s, while
+# Selenium's own HTTP client gives up after 120 s and leaves chromedriver
+# still navigating. Must stay well below 120 s so Selenium raises
+# TimeoutException before its HTTP client times out.
+PAGE_LOAD_TIMEOUT_SECONDS = 30
+
+
 def create_driver():
     """
     Create a Selenium WebDriver with bot detection evasion settings.
@@ -671,7 +798,12 @@ def create_driver():
 
     # Standard options
     options.add_argument("--disable-gpu")
-    options.add_argument("--no-sandbox")
+    if chrome_needs_no_sandbox():
+        logger.warning(
+            "Chrome is running WITHOUT its sandbox (running as root, or "
+            "POKEFIN_CHROME_NO_SANDBOX=1). Run the scraper as an unprivileged user."
+        )
+        options.add_argument("--no-sandbox")
     options.add_argument("--window-size=1920,1080")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--no-first-run")
@@ -683,10 +815,16 @@ def create_driver():
     options.add_argument(f"--user-data-dir={user_data_dir}")
     options.add_argument("--disable-background-timer-throttling")
 
-    driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
-
-    # Hide webdriver property
-    driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+    driver = None
+    try:
+        service = Service(ChromeDriverManager().install(), env=scrubbed_browser_env())
+        driver = webdriver.Chrome(service=service, options=options)
+        driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT_SECONDS)
+        # Hide webdriver property
+        driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+    except Exception:
+        cleanup_driver(driver, user_data_dir)
+        raise
 
     return driver, user_data_dir
 
@@ -707,50 +845,60 @@ def cleanup_driver(driver, user_data_dir):
         logger.warning(f"Error cleaning up temp directory: {e}")
 
 # === Image Download and Upload Logic ===
-def download_and_upload_image(image_url, product_id):
-    """
-    Download an image from an allowlisted host, validate its size and
-    magic-number signature, then upload it to Supabase Storage.
-    Returns the public URL or None.
+IMAGE_MIN_BYTES = 1000
+IMAGE_REQUEST_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+    'Accept': 'image/webp,image/apng,image/*,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Accept-Encoding': 'gzip, deflate',
+    'DNT': '1',
+    'Connection': 'keep-alive',
+}
 
-    Hardening (audit findings F-1, F-2, F-3):
-    - Scheme/host allowlist + private-IP refusal (SSRF defense).
-    - allow_redirects=False (no redirect to file:// or internal host).
-    - 8 MiB hard cap, streamed (no OOM via Content-Length lying).
-    - Magic-number validation (caller-provided extension is ignored).
+
+def fetch_validated_image(image_url, extra_allowed_hosts=(), session=None):
+    """
+    Download an image with every guard from audit findings F-1, F-2, F-3.
+    Shared by the scraper and backfill_thumbnails.py (review F136). Never
+    raises.
+
+    Returns (image_bytes, fmt) with fmt in {"jpeg", "png", "webp"}, or None.
+
+    - Scheme must be http/https. Host must pass _host_is_allowed() or match
+      an entry of extra_allowed_hosts exactly (case-insensitive).
+    - Every address the host resolves to must be public (_ip_is_safe).
+    - allow_redirects=False, and anything but a 200 is refused.
+    - A declared Content-Type must be jpeg/png/webp.
+    - 8 MiB cap, enforced while streaming (Content-Length is not trusted).
+    - At least IMAGE_MIN_BYTES, and the magic bytes must be jpeg/png/webp;
+      the URL's extension is ignored.
     """
     try:
         parsed = urlparse(image_url)
         if parsed.scheme not in {"http", "https"}:
             logger.warning("image_url has unsupported scheme: %s", parsed.scheme)
             return None
-        host = parsed.hostname or ""
-        if not _host_is_allowed(host):
+        host = (parsed.hostname or "").lower()
+        extra_hosts = {h.lower() for h in extra_allowed_hosts if h}
+        if not (_host_is_allowed(host) or host in extra_hosts):
             logger.warning("image_url host not in allowlist: %s", host)
             return None
         if not _ip_is_safe(host):
             logger.warning("image_url resolves to a private/reserved address: %s", host)
             return None
 
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-            'Accept': 'image/webp,image/apng,image/*,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Accept-Encoding': 'gzip, deflate',
-            'DNT': '1',
-            'Connection': 'keep-alive',
-        }
-
-        # Stream the response so we can stop reading once we hit the
-        # size cap, even if Content-Length lies.
-        with requests.get(
+        getter = session.get if session is not None else requests.get
+        # Stream so we can stop reading at the cap even if Content-Length lies.
+        with getter(
             image_url,
-            headers=headers,
+            headers=IMAGE_REQUEST_HEADERS,
             timeout=30,
             stream=True,
             allow_redirects=False,
         ) as response:
-            response.raise_for_status()
+            if response.status_code != 200:
+                logger.warning("Image fetch returned HTTP %s", response.status_code)
+                return None
 
             declared_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             if declared_type and declared_type not in IMAGE_ALLOWED_MIMES:
@@ -774,189 +922,281 @@ def download_and_upload_image(image_url, product_id):
                     )
                     return None
 
-        if len(buf) < 1000:
+        if len(buf) < IMAGE_MIN_BYTES:
             logger.warning("Image too small, likely not valid: %d bytes", len(buf))
             return None
 
-        # Magic-number check trumps the URL-derived extension. This
-        # prevents an attacker uploading e.g. an SVG-with-script or an
-        # HTML page disguised as foo.jpg.
+        # Magic-number check trumps the URL-derived extension. This prevents
+        # e.g. an SVG-with-script or an HTML page disguised as foo.jpg.
         fmt = _detect_image_format(bytes(buf[:32]))
         if fmt is None:
             logger.warning("Image magic bytes did not match jpeg/png/webp")
             return None
-        file_extension = "jpg" if fmt == "jpeg" else fmt
-        content_type = f"image/{'jpeg' if fmt == 'jpeg' else fmt}"
-
-        filename = f"products/{product_id}.{file_extension}"
-
-        try:
-            upload_response = supabase.storage.from_("product-images").upload(
-                filename,
-                bytes(buf),
-                {
-                    "content-type": content_type,
-                    "cache-control": IMAGE_CACHE_CONTROL_SECONDS,
-                    "upsert": "true",
-                },
-            )
-
-            # Best-effort thumbnail; never let it fail the real upload.
-            upload_thumbnail(product_id, bytes(buf))
-
-            upload_success = False
-            if hasattr(upload_response, 'data') and upload_response.data:
-                upload_success = True
-            elif hasattr(upload_response, 'path') or (hasattr(upload_response, '__dict__') and 'path' in upload_response.__dict__):
-                upload_success = True
-            elif isinstance(upload_response, dict) and ('path' in upload_response or 'Key' in upload_response):
-                upload_success = True
-
-            if not upload_success:
-                logger.error("upload_failed status=%s", getattr(upload_response, "status_code", "unknown"))
-                return None
-
-            try:
-                public_url_response = supabase.storage.from_("product-images").get_public_url(filename)
-                public_url = None
-                if hasattr(public_url_response, 'data') and public_url_response.data:
-                    public_url = public_url_response.data.get('publicUrl')
-                elif hasattr(public_url_response, 'publicUrl'):
-                    public_url = public_url_response.publicUrl
-                elif isinstance(public_url_response, dict):
-                    public_url = public_url_response.get('publicUrl')
-                elif isinstance(public_url_response, str):
-                    public_url = public_url_response
-
-                if public_url:
-                    logger.info("image_uploaded filename=%s", filename)
-                    return public_url
-                logger.error("public_url_lookup_failed filename=%s", filename)
-                return None
-            except Exception as url_error:
-                logger.error("public_url_lookup_error filename=%s err=%s", filename, type(url_error).__name__)
-                return None
-        except Exception as upload_error:
-            logger.error("upload_error filename=%s err=%s", filename, type(upload_error).__name__)
-            return None
-
+        return bytes(buf), fmt
     except Exception as e:
-        logger.error("download_and_upload_image_error product=%s err=%s", product_id, type(e).__name__)
+        logger.error("image_fetch_error err=%s", type(e).__name__)
         return None
 
-# === Enhanced scraper with image extraction ===
-def get_price_and_image_from_url(driver, url, session=None, variant=None, db_product_id=None):
+
+def upload_image(image_bytes, fmt, product_id):
     """
-    Extract market price (API-only) and image URL from TCGPlayer product page.
-    Returns dict with 'price', 'image_url', 'sales_buckets' (upsert-ready
-    product_sales_history rows when db_product_id is provided and daily
-    buckets were available) and 'tcgplayer_product_id' keys.
+    Store a validated picture (and its thumbnail) in Supabase Storage.
+    Returns the public URL or None. Never raises.
+    """
+    filename = f"products/{product_id}.{'jpg' if fmt == 'jpeg' else fmt}"
+    try:
+        upload_response = supabase.storage.from_("product-images").upload(
+            filename,
+            image_bytes,
+            {
+                "content-type": f"image/{fmt}",
+                "cache-control": IMAGE_CACHE_CONTROL_SECONDS,
+                "upsert": "true",
+            },
+        )
+
+        # Best-effort thumbnail; never let it fail the real upload.
+        upload_thumbnail(product_id, image_bytes)
+
+        upload_success = False
+        if hasattr(upload_response, 'data') and upload_response.data:
+            upload_success = True
+        elif hasattr(upload_response, 'path') or (hasattr(upload_response, '__dict__') and 'path' in upload_response.__dict__):
+            upload_success = True
+        elif isinstance(upload_response, dict) and ('path' in upload_response or 'Key' in upload_response):
+            upload_success = True
+
+        if not upload_success:
+            logger.error("upload_failed status=%s", getattr(upload_response, "status_code", "unknown"))
+            return None
+
+        public_url_response = supabase.storage.from_("product-images").get_public_url(filename)
+        public_url = None
+        if hasattr(public_url_response, 'data') and public_url_response.data:
+            public_url = public_url_response.data.get('publicUrl')
+        elif hasattr(public_url_response, 'publicUrl'):
+            public_url = public_url_response.publicUrl
+        elif isinstance(public_url_response, dict):
+            public_url = public_url_response.get('publicUrl')
+        elif isinstance(public_url_response, str):
+            public_url = public_url_response
+
+        if public_url:
+            logger.info("image_uploaded filename=%s", filename)
+            return public_url
+        logger.error("public_url_lookup_failed filename=%s", filename)
+        return None
+    except Exception as upload_error:
+        logger.error("upload_error filename=%s err=%s", filename, type(upload_error).__name__)
+        return None
+
+
+# === Product pictures ===
+# How often a stored picture is compared with TCGplayer's. Artwork almost never
+# changes, and the check used to upload nearly every picture again every day.
+PICTURE_RECHECK_INTERVAL = timedelta(days=30)
+# How often a product without a stored picture is tried again. Under 24 hours
+# for the same reason as the price gate: see update_prices.
+PICTURE_RETRY_INTERVAL = timedelta(hours=23)
+
+
+def direct_picture_url(tcgplayer_product_id):
+    """TCGplayer's CDN address of a product's own picture (what its page shows)."""
+    return f"https://tcgplayer-cdn.tcgplayer.com/product/{tcgplayer_product_id}_in_1000x1000.jpg"
+
+
+def picture_belongs_to_product(image_url, tcgplayer_product_id):
+    """
+    True when a TCGplayer picture URL names this product's id.
+
+    A product page also shows other products ("similar items"), so a picture
+    is only ever taken when the file name starts with the id we asked for, as
+    in /product/240411_in_1000x1000.jpg or /fit-in/437x437/240411.jpg.
+    """
+    if not image_url or not tcgplayer_product_id:
+        return False
+    parsed = urlparse(image_url)
+    if parsed.scheme != "https" or not _host_is_allowed(parsed.hostname or ""):
+        return False
+    filename = parsed.path.rpartition("/")[2]
+    return re.match(rf"{re.escape(str(tcgplayer_product_id))}(?!\d)", filename) is not None
+
+
+def _is_stored_picture(image_url):
+    """True when image_url points at this project's own Supabase Storage."""
+    host = (urlparse(image_url).hostname or "").lower() if image_url else ""
+    return bool(host) and host == (urlparse(SUPABASE_URL).hostname or "").lower()
+
+
+def picture_is_due(product, now):
+    """Whether this visit should look at the product's picture at all."""
+    checked_at = parse_timestamp(product.get("last_image_update"))
+    if checked_at is None:
+        return True
+    interval = (
+        PICTURE_RECHECK_INTERVAL
+        if _is_stored_picture(product.get("image_url"))
+        else PICTURE_RETRY_INTERVAL
+    )
+    return checked_at < now - interval
+
+
+def find_picture_on_page(driver, url, tcgplayer_product_id):
+    """
+    The address of the product's own picture on its TCGplayer page, or None.
+    Never raises: a page that does not load costs the picture, nothing else.
     """
     try:
-        result = {'price': None, 'image_url': None, 'sales_buckets': [], 'tcgplayer_product_id': None}
-
-        tcgplayer_product_id = extract_tcgplayer_product_id(url)
-        result['tcgplayer_product_id'] = tcgplayer_product_id
-        preferred_language = extract_preferred_language(url)
-        if session and tcgplayer_product_id:
-            api_data = fetch_latest_market_data_from_api(
-                session=session,
-                product_id=tcgplayer_product_id,
-                referer=url,
-                preferred_variant=variant,
-                preferred_language=preferred_language,
-            )
-            api_price = api_data.get('price')
-            if api_price is not None:
-                result['price'] = api_price
-
-            # Sales-volume capture must never break the price pipeline.
-            try:
-                daily_buckets = api_data.get('daily_buckets') or []
-                if daily_buckets and db_product_id is not None:
-                    result['sales_buckets'] = parse_daily_sales_buckets(daily_buckets, db_product_id)
-            except Exception as e:
-                logger.warning(f"Failed to parse daily sales buckets for {url}: {e}")
-
         driver.get(url)
-
-        # Allow client-side rendering to hydrate before image extraction
-        time.sleep(2)
-
-        # === IMAGE EXTRACTION ===
-        image_selectors = [
-            "section[data-testid='imgProductDetailsMain'] img",
-            "img[data-testid*='product-image']",
-            ".image-set__grid img",
-            ".image-set__main img",
-            ".swiper img",
-            ".swiper-slide img",
-            ".lazy-image__wrapper img",
-            "img[src*='tcgplayer-cdn.tcgplayer.com/product']",
-        ]
-
-        for selector in image_selectors:
-            try:
-                img_elements = driver.find_elements(By.CSS_SELECTOR, selector)
-
-                for img in img_elements:
-                    src = img.get_attribute('src')
-                    if not src or not src.startswith('http'):
-                        continue
-
-                    # Skip non-product images
-                    skip_keywords = ['logo', 'icon', 'avatar', 'banner', 'header', 'footer', 'nav', 'gift-card']
-                    if any(skip in src.lower() for skip in skip_keywords):
-                        continue
-
-                    # For TCGPlayer CDN images, prefer higher resolution
-                    if 'tcgplayer-cdn.tcgplayer.com/product' in src:
-                        # Try to get the highest resolution from srcset
-                        srcset = img.get_attribute('srcset')
-                        if srcset:
-                            # Parse srcset to get highest resolution
-                            srcset_entries = srcset.split(',')
-                            best_src = src
-                            best_width = 0
-
-                            for entry in srcset_entries:
-                                entry = entry.strip()
-                                if ' ' in entry:
-                                    url_part, width_part = entry.rsplit(' ', 1)
-                                    try:
-                                        width = int(width_part.replace('w', ''))
-                                        if width > best_width:
-                                            best_width = width
-                                            best_src = url_part
-                                    except ValueError:
-                                        continue
-
-                            if best_width > 0:
-                                result['image_url'] = best_src
-                                break
-
-                        # Fallback to original src if no srcset
-                        result['image_url'] = src
-                        break
-
-                    # For non-CDN images, check if they look like product images
-                    if any(keyword in src.lower() for keyword in ['product', 'card', 'item']):
-                        result['image_url'] = src
-                        break
-
-                # If we found an image, stop trying other selectors
-                if result['image_url']:
-                    break
-
-            except Exception as e:
-                logger.debug(f"Image selector '{selector}' failed: {e}")
-                continue
-
-        return result
-
+    except TimeoutException:
+        logger.warning(f"   Page load exceeded {PAGE_LOAD_TIMEOUT_SECONDS}s for {url}; skipping the picture")
+        try:
+            driver.execute_script("window.stop();")
+        except Exception:
+            pass
+        return None
     except Exception as e:
-        logger.warning(f"Exception while scraping {url}: {e}")
-        return {'price': None, 'image_url': None, 'sales_buckets': [], 'tcgplayer_product_id': None}
+        logger.warning(f"   Browser could not load {url} ({type(e).__name__}); skipping the picture")
+        return None
+
+    # Allow client-side rendering to hydrate before image extraction
+    time.sleep(2)
+
+    image_selectors = [
+        "section[data-testid='imgProductDetailsMain'] img",
+        "img[data-testid*='product-image']",
+        ".image-set__grid img",
+        ".image-set__main img",
+        ".swiper img",
+        ".lazy-image__wrapper img",
+        "img[src*='tcgplayer-cdn.tcgplayer.com/product']",
+    ]
+    for selector in image_selectors:
+        try:
+            for img in driver.find_elements(By.CSS_SELECTOR, selector):
+                # (width, address) of every size on offer; the largest wins.
+                candidates = [(0, img.get_attribute('src'))]
+                for entry in (img.get_attribute('srcset') or '').split(','):
+                    address, _, width = entry.strip().rpartition(' ')
+                    if address and width.endswith('w') and width[:-1].isdigit():
+                        candidates.append((int(width[:-1]), address))
+                own = [c for c in candidates if picture_belongs_to_product(c[1], tcgplayer_product_id)]
+                if own:
+                    return max(own, key=lambda c: c[0])[1]
+        except Exception as e:
+            logger.debug(f"Image selector '{selector}' failed: {e}")
+    return None
+
+
+class LazyBrowser:
+    """
+    Chrome, started only when a picture needs it.
+
+    Prices, sales and listings come over plain HTTP, and so do most pictures.
+    A Chrome or driver that cannot start is logged once, remembered in
+    `error`, and costs only the pictures that needed it.
+    """
+
+    def __init__(self):
+        self.error = None
+        self._driver = None
+        self._user_data_dir = None
+
+    def get(self):
+        """The running driver, or None when Chrome cannot start. Never raises."""
+        if self._driver is None and self.error is None:
+            try:
+                self._driver, self._user_data_dir = create_driver()
+            except Exception as e:
+                self.error = f"{type(e).__name__}: {e}"
+                logger.error(
+                    "Chrome could not start; prices continue, pictures that need "
+                    f"a page load are skipped this run: {self.error}"
+                )
+        return self._driver
+
+    def close(self):
+        if self._driver is not None or self._user_data_dir is not None:
+            cleanup_driver(self._driver, self._user_data_dir)
+
+
+def refresh_picture(product, tcgplayer_product_id, browser, now):
+    """
+    Make sure the product has its own, current picture in Storage.
+
+    Returns the products columns to update (possibly none). A stored picture
+    is only ever replaced by a different picture of the same product.
+    """
+    product_id = product["id"]
+    current_url = product.get("image_url")
+    has_stored_picture = _is_stored_picture(current_url)
+    checked = {"last_image_update": now.isoformat()}
+
+    if not tcgplayer_product_id:
+        logger.warning("   No TCGplayer id in the product URL; no picture to look for")
+        return checked
+
+    source_url = direct_picture_url(tcgplayer_product_id)
+    fetched = fetch_validated_image(source_url)
+    if fetched is None:
+        driver = browser.get()
+        if driver is None:
+            return {}  # not checked: try again on the next visit
+        source_url = find_picture_on_page(driver, product["url"], tcgplayer_product_id)
+        if source_url is None:
+            logger.warning("   No picture of this product found; keeping what is stored")
+            return checked
+        fetched = fetch_validated_image(source_url)
+
+    if fetched is not None:
+        image_bytes, fmt = fetched
+        if has_stored_picture:
+            stored = fetch_validated_image(
+                current_url, extra_allowed_hosts=(urlparse(SUPABASE_URL).hostname,)
+            )
+            if stored is not None and stored[0] == image_bytes:
+                logger.info("   Picture unchanged")
+                return checked
+        uploaded_url = upload_image(image_bytes, fmt, product_id)
+        if uploaded_url:
+            logger.info(f"   Updated picture: {uploaded_url}")
+            return {"image_url": uploaded_url, **checked}
+
+    if has_stored_picture:
+        logger.warning("   Picture could not be refreshed; keeping the stored one")
+        return {}
+    # Nothing stored yet: point at TCGplayer's own copy, and try to store it
+    # again tomorrow. source_url is this product's picture on an allowlisted
+    # https host in every case that reaches this line.
+    logger.warning(f"   Using the TCGplayer picture address for now: {source_url}")
+    return {"image_url": source_url, **checked}
+
+
+# === Market data for one product ===
+def fetch_product_market_data(url, session, variant=None, db_product_id=None):
+    """
+    Everything the price API knows about one product: the result of
+    fetch_latest_market_data_from_api() plus
+      - "tcgplayer_product_id": the id in the product URL, or None;
+      - "sales_buckets": upsert-ready daily product_sales_history rows.
+    """
+    tcgplayer_product_id = extract_tcgplayer_product_id(url)
+    market = fetch_latest_market_data_from_api(
+        session=session,
+        product_id=tcgplayer_product_id,
+        referer=url,
+        preferred_variant=variant,
+        preferred_language=extract_preferred_language(url),
+    )
+    market["tcgplayer_product_id"] = tcgplayer_product_id
+    market["sales_buckets"] = []
+    # Sales-volume capture must never break the price pipeline.
+    try:
+        if market.get("daily_buckets") and db_product_id is not None:
+            market["sales_buckets"] = parse_daily_sales_buckets(market["daily_buckets"], db_product_id)
+    except Exception as e:
+        logger.warning(f"Failed to parse daily sales buckets for {url}: {e}")
+    return market
 
 # === Helper function to parse timestamps safely ===
 def parse_timestamp(timestamp_str):
@@ -974,88 +1214,163 @@ def parse_timestamp(timestamp_str):
     except (ValueError, TypeError):
         return None
 
-# === Main Logic ===
+# === Exchange rate ===
+# Bank of Canada Valet API, series FXUSDCAD: the one daily USD/CAD rate the
+# bank publishes for each business day (review N05; the old code parsed the
+# HTML table of the "daily exchange rates" page, which breaks on any markup
+# change).
+BOC_VALET_FXUSDCAD_URL = "https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json"
+# Tighter than the exchange_rates CHECK from migration 0003 (0.5 to 5).
+FX_RATE_MIN, FX_RATE_MAX = 0.5, 3.0
+# The bank publishes one rate per business day, in the late afternoon Eastern.
+# Four business days covers a long weekend plus a late publication; anything
+# older means collection is broken.
+FX_MAX_AGE_BUSINESS_DAYS = 4
+
+
+def business_days_between(earlier, later):
+    """Weekdays after `earlier` up to and including `later` (0 when later <= earlier)."""
+    days = 0
+    current = earlier
+    while current < later:
+        current += timedelta(days=1)
+        if current.weekday() < 5:
+            days += 1
+    return days
+
+
+def fetch_latest_boc_usd_cad(session=None):
+    """
+    The newest (observation date, USD to CAD rate) from the Valet API.
+    Raises on an HTTP error, an unexpected payload, or no usable observation.
+    """
+    http = session or requests
+    response = http.get(BOC_VALET_FXUSDCAD_URL, params={"recent": 5}, timeout=10)
+    response.raise_for_status()
+    payload = response.json()
+    observations = payload.get("observations") if isinstance(payload, dict) else None
+    if not isinstance(observations, list):
+        raise ValueError("Valet response has no 'observations' list")
+    best = None
+    for obs in observations:
+        try:
+            day = date.fromisoformat(obs["d"])
+            rate = float(obs["FXUSDCAD"]["v"])
+        except (KeyError, TypeError, ValueError):
+            continue  # holidays and malformed entries carry no value
+        if FX_RATE_MIN < rate < FX_RATE_MAX and (best is None or day > best[0]):
+            best = (day, rate)
+    if best is None:
+        raise ValueError("Valet returned no usable FXUSDCAD observation")
+    return best
+
+
+def exchange_rate_stored_for(day):
+    """Whether exchange_rates already has a row for this observation date."""
+    result = (
+        supabase.table("exchange_rates")
+        .select("id")
+        .gte("recorded_at", day.isoformat())
+        .lt("recorded_at", (day + timedelta(days=1)).isoformat())
+        .limit(1)
+        .execute()
+    )
+    return bool(result.data)
+
+
+def newest_stored_exchange_rate_day():
+    """The date of the newest stored rate, or None when it cannot be read."""
+    try:
+        result = (
+            supabase.table("exchange_rates")
+            .select("recorded_at")
+            .order("recorded_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        return date.fromisoformat(str(result.data[0]["recorded_at"])[:10])
+    except Exception as e:
+        logger.warning(f"Could not read the newest stored exchange rate: {e}")
+        return None
+
+
+def _exchange_rate_is_stale(rate_day):
+    """Log exchange_rate_stale at ERROR and return True when rate_day is too old."""
+    if rate_day is None:
+        return False
+    age = business_days_between(rate_day, datetime.now(timezone.utc).date())
+    if age <= FX_MAX_AGE_BUSINESS_DAYS:
+        return False
+    logger.error(
+        f"exchange_rate_stale: the newest Bank of Canada rate is from {rate_day}, "
+        f"{age} business days ago (limit {FX_MAX_AGE_BUSINESS_DAYS}). "
+        "CAD prices on the site use it until a newer one arrives."
+    )
+    return True
+
+
+class RateResult(NamedTuple):
+    """
+    What fetch_and_store_exchange_rate did.
+
+    stored  a new row was written, so the site has something new to show
+    stale   the newest rate is more than FX_MAX_AGE_BUSINESS_DAYS business days
+            old, whether or not it was only stored now: someone has to look
+    """
+
+    stored: bool
+    stale: bool
+
+
 def fetch_and_store_exchange_rate():
     """
-    Fetch the latest USD→CAD exchange rate from Bank of Canada
-    and store it in Supabase (exchange_rates table).
-    Returns True when a new row was stored.
+    Store the newest Bank of Canada USD to CAD rate in exchange_rates, once
+    per observation date (the run every 4 hours used to insert the same rate
+    again each time). Never raises; a single failed attempt is not reported as
+    stale, because the next run retries.
     """
     try:
-        logger.info("Fetching USD→CAD exchange rate from Bank of Canada...")
-        boc_url = "https://www.bankofcanada.ca/rates/exchange/daily-exchange-rates/"
-        response = requests.get(boc_url, timeout=10)
-        response.raise_for_status()
-
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(response.text, "html.parser")
-
-        # Find the daily rates table
-        table = soup.find("table", id="table_daily_1")
-        if not table:
-            raise ValueError("Could not find daily exchange rates table")
-
-        # Extract column headers (dates)
-        header_cells = table.find("thead").find_all("th")
-        dates = [cell.get_text(strip=True) for cell in header_cells[1:]]  # skip "Currency" header
-
-        # Find US Dollar row
-        usd_row = table.find("th", string="US dollar").parent
-        if not usd_row:
-            raise ValueError("Could not find US Dollar row")
-
-        # Find all rate cells for USD
-        cells = usd_row.find_all("td")
-
-        # Start from the right-most cell (newest date)
-        rate = None
-        rate_date = None
-        for idx in reversed(range(len(cells))):
-            cell_text = cells[idx].get_text(strip=True)
-            if cell_text.lower() != "bank holiday" and cell_text != "":
-                rate = float(cell_text)
-                rate_date_str = dates[idx]
-                # BOC may use various Unicode hyphen characters
-                # Normalize to regular ASCII hyphen for parsing
-                normalized_date_str = normalize_hyphens(rate_date_str)
-                rate_date = datetime.strptime(normalized_date_str, "%Y-%m-%d")
-                break
-
-        if rate is None or rate_date is None:
-            raise ValueError("Could not find a valid USD→CAD rate")
-
-        logger.info(f"USD→CAD Rate: {rate} (as of {rate_date.date()})")
-
-        # Insert into Supabase
-        try:
-            result = supabase.table("exchange_rates").insert({
+        logger.info("Fetching USD→CAD exchange rate from the Bank of Canada Valet API...")
+        rate_day, rate = fetch_latest_boc_usd_cad()
+        logger.info(f"USD→CAD Rate: {rate} (as of {rate_day})")
+        already_stored = exchange_rate_stored_for(rate_day)
+        if not already_stored:
+            supabase.table("exchange_rates").insert({
                 "usd_to_cad": rate,
-                "recorded_at": rate_date.isoformat()
+                "recorded_at": datetime(rate_day.year, rate_day.month, rate_day.day).isoformat(),
             }).execute()
-            logger.info("Exchange rate stored in Supabase successfully.")
-            return True
-        except Exception as e:
-            logger.warning(f"Supabase insert failed: {e}")
-            return False
-
+            logger.info("Exchange rate stored.")
+        else:
+            logger.info(f"Exchange rate for {rate_day} is already stored; nothing to write.")
+        return RateResult(stored=not already_stored, stale=_exchange_rate_is_stale(rate_day))
     except Exception as e:
         logger.error(f"Failed to fetch or store exchange rate: {e}")
-        return False
+        return RateResult(stored=False, stale=_exchange_rate_is_stale(newest_stored_exchange_rate_day()))
 
 
-def fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago, batch_size=500):
+# === Main Logic ===
+def fetch_products_needing_update(price_interval_ago, batch_size=500):
     """
-    Fetch products that need updates using pagination.
-    Returns list of products needing price or image updates.
+    Fetch the products to visit now, using pagination: every product without a
+    price or whose price is older than price_interval_ago, plus products whose
+    picture was never looked for. A picture that is merely due for its regular
+    check waits for the product's next price visit; giving pictures their own
+    schedule used to visit almost every product twice a day.
     """
     all_products = []
     offset = 0
-    or_filter = f"last_updated.is.null,usd_price.is.null,last_updated.lt.{price_interval_ago.isoformat()},image_url.is.null,last_image_update.is.null,last_image_update.lt.{twenty_four_hours_ago.isoformat()}"
+    or_filter = (
+        f"last_updated.is.null,usd_price.is.null,last_updated.lt.{price_interval_ago.isoformat()},"
+        "and(image_url.is.null,last_image_update.is.null)"
+    )
 
     while True:
+        # Explicit order: without one, PostgREST may repeat or skip rows
+        # between pages.
         response = supabase.table("products")\
             .select("id, url, usd_price, image_url, last_updated, last_image_update, variant, set_id, product_type_id")\
             .or_(or_filter)\
+            .order("id")\
             .range(offset, offset + batch_size - 1)\
             .execute()
 
@@ -1073,11 +1388,363 @@ def fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago, bat
     return all_products
 
 
-def update_prices():
+# === Price plausibility (review F083) ===
+# A scraped price at or above this is a malformed API response and is never
+# written. The dearest tracked products are vintage sealed boxes; nothing
+# legitimate comes near it. Must stay below PRICE_DB_MAX_USD.
+PRICE_ABSOLUTE_MAX_USD = 500_000.0
+# Upper bound enforced by the CHECK constraints in
+# migrations/0030_price_plausibility_guard.sql. Keep the two in sync.
+PRICE_DB_MAX_USD = 1_000_000.0
+# A price that moved by this factor or more (up or down) against the stored
+# price is held in product_price_pending and written only when the next run
+# observes it again. A hard reject would lock in a previously wrong price
+# forever and block real jumps on new releases and thin vintage items.
+PRICE_LARGE_DELTA_RATIO = 3.0
+# The confirming observation must be within this fraction of the held one.
+PRICE_CONFIRM_TOLERANCE = 0.10
+# A held observation older than this is stale and starts a new hold.
+PRICE_PENDING_MAX_AGE = timedelta(hours=48)
+# Reads of product_price_pending before a run goes on without it.
+PENDING_READ_ATTEMPTS = 3
+
+
+def evaluate_scraped_price(new_price, current_price, pending, now):
+    """
+    Decide what to do with a freshly scraped price. Pure function.
+
+    new_price      float from the API (already known to be not None)
+    current_price  products.usd_price before this run, or None
+    pending        None, or {"usd_price": float, "observed_at": aware datetime}
+                   holding this product's unconfirmed observation from an
+                   earlier run
+    now            aware datetime of this observation
+
+    Returns one of:
+      "reject"   impossible value (non-finite, <= 0, or >= PRICE_ABSOLUTE_MAX_USD)
+      "accept"   ordinary move, or no stored price to compare with
+      "confirm"  large move that matches the held observation: write it
+      "hold"     large move seen for the first time: do not write, hold it
+    """
+    if not math.isfinite(new_price) or new_price <= 0 or new_price >= PRICE_ABSOLUTE_MAX_USD:
+        return "reject"
+    if current_price is None or current_price <= 0:
+        return "accept"
+    ratio = new_price / current_price
+    if (1.0 / PRICE_LARGE_DELTA_RATIO) < ratio < PRICE_LARGE_DELTA_RATIO:
+        return "accept"
+    if pending:
+        held = pending.get("usd_price")
+        observed_at = pending.get("observed_at")
+        if (
+            held
+            and observed_at is not None
+            and observed_at < now
+            and now - observed_at <= PRICE_PENDING_MAX_AGE
+            and abs(new_price - held) <= PRICE_CONFIRM_TOLERANCE * held
+        ):
+            return "confirm"
+    return "hold"
+
+
+def load_pending_prices():
+    """
+    Read every held observation from product_price_pending.
+
+    Returns {product_id: {"usd_price": float, "observed_at": datetime}}, or
+    None when the table does not exist (migration 0030 is not applied yet).
+    None makes update_prices accept large moves unconfirmed, which is the
+    behaviour before this guard existed, and logs an ERROR. Any other failure
+    is retried, and then reads as "nothing held": a large move is held again
+    instead of written, and the next run confirms it.
+    The table only ever holds a handful of rows, so one request is enough.
+    """
+    for attempt in range(1, PENDING_READ_ATTEMPTS + 1):
+        try:
+            response = supabase.table("product_price_pending")\
+                .select("product_id, usd_price, observed_at")\
+                .execute()
+            break
+        except Exception as e:
+            if _is_missing_table_error(e):
+                logger.error(
+                    "product_price_pending does not exist (has "
+                    "migrations/0030_price_plausibility_guard.sql been applied?); "
+                    f"large price moves will be accepted unconfirmed this run: {e}"
+                )
+                return None
+            if attempt == PENDING_READ_ATTEMPTS:
+                logger.error(
+                    f"product_price_pending could not be read; every large price "
+                    f"move waits for the next run: {e}"
+                )
+                return {}
+            time.sleep(API_RETRY_DELAY_SECONDS)
+
+    pending = {}
+    for row in response.data or []:
+        product_id = row.get("product_id")
+        price = row.get("usd_price")
+        observed_at = parse_timestamp(row.get("observed_at"))
+        if product_id is None or price is None or observed_at is None:
+            continue
+        pending[product_id] = {"usd_price": float(price), "observed_at": observed_at}
+    return pending
+
+
+def save_pending_price(product_id, price, now):
+    """Upsert this product's held observation. Never raises."""
+    try:
+        supabase.table("product_price_pending").upsert(
+            {"product_id": product_id, "usd_price": price, "observed_at": now.isoformat()},
+            on_conflict="product_id",
+        ).execute()
+        return True
+    except Exception as e:
+        logger.error(f"   Could not hold pending price for product {product_id}: {e}")
+        return False
+
+
+def clear_pending_price(product_id):
+    """Delete this product's held observation. Never raises."""
+    try:
+        supabase.table("product_price_pending").delete().eq("product_id", product_id).execute()
+        return True
+    except Exception as e:
+        logger.warning(f"   Could not clear pending price for product {product_id}: {e}")
+        return False
+
+
+# Sales and listings rows are flushed at least this often (review F084).
+HISTORY_FLUSH_EVERY = 25
+
+
+class HistoryWriter:
+    """Buffers daily sales and listings rows, and counts what was written."""
+
+    def __init__(self):
+        self._sales = {}  # keyed: an upsert fails if one batch repeats a key
+        self._listings = []
+        self.sales_written = self.sales_failed = 0
+        self.listings_written = self.listings_failed = 0
+        self.listings_refused = 0  # snapshots TCGplayer did not answer
+
+    @property
+    def rows_written(self):
+        return self.sales_written + self.listings_written
+
+    def add_sales(self, rows):
+        for row in rows:
+            key = (row.get("product_id"), row.get("bucket_date"), row.get("granularity"))
+            self._sales.setdefault(key, row)
+
+    def add_listing(self, row):
+        self._listings.append(row)
+
+    def problems(self):
+        """
+        What to report when half or more of the sales rows or listings
+        snapshots were lost: without it the site slowly turns to "--" while
+        every run looks fine.
+        """
+        found = []
+        sales = self.sales_written + self.sales_failed
+        if self.sales_failed and self.sales_failed * 2 >= sales:
+            found.append(f"{self.sales_failed} of {sales} sales rows could not be stored")
+        lost = self.listings_failed + self.listings_refused
+        listings = self.listings_written + lost
+        if lost and lost * 2 >= listings:
+            found.append(
+                f"{lost} of {listings} listings snapshots were lost "
+                f"({self.listings_refused} refused by TCGplayer, {self.listings_failed} not stored)"
+            )
+        return found
+
+    def flush(self, at_least=1):
+        """Write each buffer that holds at_least rows. Never raises."""
+        if len(self._sales) >= at_least:
+            rows, self._sales = list(self._sales.values()), {}
+            ok, failed = _flush_sales_history_batch(rows)
+            self.sales_written += ok
+            self.sales_failed += failed
+        if len(self._listings) >= at_least:
+            rows, self._listings = self._listings, []
+            ok, failed = _flush_listings_history_batch(rows)
+            self.listings_written += ok
+            self.listings_failed += failed
+
+
+class PriceRunError(RuntimeError):
+    """
+    update_prices went through but collected too little to call it a success.
+    updated_count products were still written.
+    """
+
+    def __init__(self, message, updated_count=0):
+        super().__init__(message)
+        self.updated_count = updated_count
+
+
+# After this many products in a row were refused, the run stops: TCGplayer is
+# blocking or down, and the products stay due for the next run.
+MAX_CONSECUTIVE_REFUSALS = 10
+
+
+def _update_product_row(product_id, columns):
+    """Update one products row, with one retry. Returns True when it was written."""
+    for attempt in (1, 2):
+        try:
+            supabase.table("products").update(columns).eq("id", product_id).execute()
+            return True
+        except Exception as e:
+            logger.error(f"   Database update failed for product {product_id} (attempt {attempt} of 2): {e}")
+            if attempt == 1:
+                time.sleep(1)
+    return False
+
+
+def _record_price(product, price, pending_prices, now):
+    """
+    Store a recent price: history row first, then the products row.
+
+    Returns "priced", "held", "rejected" or "write_failed". Only "priced"
+    moves usd_price and last_updated; every other outcome leaves the product
+    due, so the next run looks again.
+    """
+    product_id = product["id"]
+    current_price = product.get("usd_price")
+    decision = evaluate_scraped_price(
+        price, current_price, (pending_prices or {}).get(product_id), now
+    )
+
+    if decision == "hold" and pending_prices is None:
+        logger.error(
+            f"   Large price move {current_price} -> {price} accepted "
+            f"UNCONFIRMED: product_price_pending does not exist"
+        )
+        decision = "accept"
+
+    if decision == "reject":
+        logger.warning(
+            f"   Rejected implausible price {price!r} for product {product_id} "
+            f"(cap ${PRICE_ABSOLUTE_MAX_USD:,.0f}); keeping {current_price}"
+        )
+        return "rejected"
+
+    if decision == "hold":
+        logger.warning(
+            f"   Price for product {product_id} moved {current_price} -> {price} "
+            f"({PRICE_LARGE_DELTA_RATIO:g}x or more); holding it until the next "
+            f"run confirms it. Stored price unchanged."
+        )
+        if not save_pending_price(product_id, price, now):
+            return "write_failed"
+        pending_prices[product_id] = {"usd_price": price, "observed_at": now}
+        return "held"
+
+    # "accept" or "confirm". get_market_product_summaries withholds any price
+    # that disagrees with its latest history row, so the history row goes
+    # first and the products row follows at once.
+    if not _record_price_history(product_id, price):
+        logger.error(
+            f"   Price history insert failed; leaving usd_price unchanged for product {product_id}"
+        )
+        return "write_failed"
+    if not _update_product_row(product_id, {"usd_price": price, "last_updated": now.isoformat()}):
+        return "write_failed"
+    if decision == "confirm":
+        logger.warning(f"   Confirmed large price move for product {product_id}: {current_price} -> {price}")
+    logger.info(f"   Updated price: ${price:.2f}")
+    if pending_prices and product_id in pending_prices:
+        clear_pending_price(product_id)
+        pending_prices.pop(product_id, None)
+    return "priced"
+
+
+def _capture_listings(product, tcgplayer_product_id, session, history):
+    """Buffer today's listings-depth snapshot. Never raises."""
+    try:
+        # Extra politeness delay before hitting the listings endpoint
+        time.sleep(0.5 + random.uniform(0, 0.5))
+        refusals = []
+        snapshot = fetch_listings_snapshot(
+            session, tcgplayer_product_id, referer=product["url"],
+            preferred_language=extract_preferred_language(product["url"]),
+            refusals=refusals,
+        )
+        if refusals:
+            history.listings_refused += 1
+            logger.warning(f"   TCGplayer did not answer the listings request ({refusals[-1]})")
+            return
+        if snapshot is None:
+            return
+        history.add_listing({
+            "product_id": product["id"],
+            "snapshot_date": datetime.now(timezone.utc).date().isoformat(),
+            "active_listings": snapshot.get("active_listings"),
+            "total_quantity_available": snapshot.get("total_quantity_available"),
+            "lowest_listing_price": snapshot.get("lowest_listing_price"),
+        })
+        logger.info(f"   Captured listings snapshot ({snapshot.get('active_listings')} active listings)")
+    except Exception as e:
+        logger.warning(f"   Listings snapshot capture failed for product {product['id']}: {e}")
+
+
+def _visit_price(product, session, pending_prices, history, now):
+    """
+    Collect one product's price, daily sales and listings.
+
+    Returns the outcome: "priced", "held", "rejected", "write_failed",
+    "stale", "none" or "refused".
+    """
+    product_id = product["id"]
+    market = fetch_product_market_data(
+        product["url"], session, variant=product.get("variant"), db_product_id=product_id
+    )
+
+    outcome = market.get("status") or ("ok" if market.get("price") is not None else "none")
+    if outcome == "ok":
+        outcome = _record_price(product, market["price"], pending_prices, now)
+    elif outcome == "stale":
+        logger.warning(
+            f"   No recent price: TCGplayer's newest is from {market.get('price_date')}, more than "
+            f"{PRICE_STALENESS_TOLERANCE_DAYS} days ago. Nothing recorded."
+        )
+    elif outcome == "refused":
+        logger.warning(
+            f"   TCGplayer did not answer ({market.get('reason')}). Nothing recorded; the next run retries."
+        )
+    elif not market.get("tcgplayer_product_id"):
+        logger.warning(f"   No TCGplayer id in the product URL {product['url']!r}; cannot price it")
+    else:
+        logger.info("   TCGplayer reports no price for this product")
+
+    sales_rows = market.get("sales_buckets") or []
+    if sales_rows:
+        history.add_sales(sales_rows)
+        logger.info(f"   Captured {len(sales_rows)} daily sales-volume rows")
+    elif market.get("no_sales_last_month"):
+        added, failed = _store_zero_sales_days(product_id, now.date())
+        history.sales_written += added
+        history.sales_failed += failed
+
+    if market.get("tcgplayer_product_id"):
+        _capture_listings(product, market["tcgplayer_product_id"], session, history)
+    return outcome
+
+
+def update_prices(history=None):
     """
     Main function to update product prices and images.
-    Returns the number of products updated.
+
+    Returns the number of products whose row was updated. Raises PriceRunError
+    when TCGplayer blocked the run partway, when half or more of the products
+    visited, their sales rows or their listings could not be collected or stored,
+    or when Chrome was needed and could not start. Pass a HistoryWriter to learn how many sales and listings
+    rows were written, whichever way the run ends.
     """
+    history = history or HistoryWriter()
+
     # Calculate timestamps in UTC.
     #
     # Deliberately UNDER 24h. With a flat 24h gate a product scraped at 08:03
@@ -1105,10 +1772,9 @@ def update_prices():
     # (product_id, recorded_at::date) index from migration 0003.
     price_update_interval_hours = 23
     price_interval_ago = datetime.now(timezone.utc) - timedelta(hours=price_update_interval_hours)
-    twenty_four_hours_ago = datetime.now(timezone.utc) - timedelta(hours=24)
 
     # Get products that need updates using pagination
-    products_to_update = fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago)
+    products_to_update = fetch_products_needing_update(price_interval_ago)
 
     if not products_to_update:
         logger.info("No products requiring updates (within time windows).")
@@ -1130,202 +1796,108 @@ def update_prices():
     for key, count in products_by_type.items():
         logger.info(f"   - {key}: {count} products")
 
-    driver = None
-    user_data_dir = None
+    # Held large-move observations from earlier runs. None means the table does
+    # not exist yet and large moves are accepted unconfirmed.
+    pending_prices = load_pending_prices()
+
     api_session = requests.Session()
+    browser = LazyBrowser()
+    outcomes = Counter()  # one entry per price visit
+    not_recent = []
     updated_count = 0
-    sales_history_batch = []  # Collect daily sales-volume rows for batch upsert
-    listings_history_batch = []  # Collect listings-depth snapshots for batch upsert
-    sales_rows_written = 0
-    sales_rows_failed = 0
-    listings_rows_written = 0
-    listings_rows_failed = 0
+    refused_in_a_row = 0
+    problems = []
 
     try:
-        driver, user_data_dir = create_driver()
-
         for idx, product in enumerate(products_to_update, 1):
             product_id = product["id"]
-            url = product["url"]
-            current_image_url = product.get("image_url")
-            last_updated = product.get("last_updated")
-            last_image_update = product.get("last_image_update")
-            variant = product.get("variant")
-
-            variant_info = f" (Variant: {variant})" if variant else ""
+            variant_info = f" (Variant: {product['variant']})" if product.get("variant") else ""
             logger.info(f"[{idx}/{len(products_to_update)}] Scraping product ID {product_id}{variant_info}...")
 
-            # Get both price and image
-            scraped_data = get_price_and_image_from_url(
-                driver,
-                url,
-                session=api_session,
-                variant=variant,
-                db_product_id=product_id,
-            )
-            price = scraped_data.get('price')
-            if price is not None and price <= 0:
-                logger.warning(f"   Ignoring non-positive price from scrape: {price}")
-                price = None
-            tcg_image_url = scraped_data.get('image_url')
-
-            update_data = {}
-
-            # Handle price update
-            current_price = product.get("usd_price")
-            needs_price_update = True
-
-            # Always update if current price is NULL, otherwise check time interval
-            if current_price is not None and last_updated:
-                last_updated_dt = parse_timestamp(last_updated)
-                if last_updated_dt:
-                    needs_price_update = last_updated_dt < price_interval_ago
-
-            if price is not None and needs_price_update:
-                # Write the history row now, before products is updated, and
-                # only move products.usd_price if that row landed.
-                # get_market_product_summaries withholds any price that
-                # disagrees with its latest history row. Batching history to
-                # the end of the run left every repriced product in that state
-                # for the whole run (minutes), and the client caches the
-                # summaries for an hour, so the box calculator and price lists
-                # showed "No price" for packs scraped moments earlier.
-                if _record_price_history(product_id, price):
-                    update_data["usd_price"] = price
-                    update_data["last_updated"] = datetime.now(timezone.utc).isoformat()
-                    logger.info(f"   Updated price: ${price:.2f}")
-                else:
-                    logger.error(
-                        f"   Price history insert failed; leaving usd_price unchanged for product {product_id}"
-                    )
-
-            # === Sales volume + listings capture ===
-            # Not gated on needs_price_update: capture whenever API data is
-            # in hand. Wrapped so an exception can never break the price
-            # pipeline.
+            updated = False
             try:
-                sales_rows = scraped_data.get('sales_buckets') or []
-                if sales_rows:
-                    # Dedupe guard: PostgREST upsert fails if one batch
-                    # contains the same (product_id, bucket_date,
-                    # granularity) key twice.
-                    pending_keys = {
-                        (row.get("product_id"), row.get("bucket_date"), row.get("granularity"))
-                        for row in sales_history_batch
-                    }
-                    added = 0
-                    for row in sales_rows:
-                        key = (row.get("product_id"), row.get("bucket_date"), row.get("granularity"))
-                        if key in pending_keys:
-                            continue
-                        pending_keys.add(key)
-                        sales_history_batch.append(row)
-                        added += 1
-                    if added:
-                        logger.info(f"   Captured {added} daily sales-volume rows")
-            except Exception as e:
-                logger.warning(f"   Sales volume capture failed for product {product_id}: {e}")
+                now = datetime.now(timezone.utc)
 
-            try:
-                tcgplayer_product_id = scraped_data.get('tcgplayer_product_id')
-                if tcgplayer_product_id:
-                    # Extra politeness delay before hitting the listings endpoint
-                    time.sleep(0.5 + random.uniform(0, 0.5))
-                    snapshot = fetch_listings_snapshot(
-                        api_session, tcgplayer_product_id, referer=url,
-                        preferred_language=extract_preferred_language(url),
+                last_updated_dt = parse_timestamp(product.get("last_updated"))
+                price_due = (
+                    product.get("usd_price") is None
+                    or last_updated_dt is None
+                    or last_updated_dt < price_interval_ago
+                )
+                if price_due:
+                    outcome = _visit_price(product, api_session, pending_prices, history, now)
+                    outcomes[outcome] += 1
+                    updated = outcome == "priced"
+                    if outcome in ("stale", "none"):
+                        not_recent.append(product_id)
+                    refused_in_a_row = refused_in_a_row + 1 if outcome == "refused" else 0
+
+                if picture_is_due(product, now):
+                    columns = refresh_picture(
+                        product, extract_tcgplayer_product_id(product["url"]), browser, now
                     )
-                    if snapshot is not None:
-                        listings_history_batch.append({
-                            "product_id": product_id,
-                            "snapshot_date": datetime.now(timezone.utc).date().isoformat(),
-                            "active_listings": snapshot.get("active_listings"),
-                            "total_quantity_available": snapshot.get("total_quantity_available"),
-                            "lowest_listing_price": snapshot.get("lowest_listing_price"),
-                        })
-                        logger.info(f"   Captured listings snapshot ({snapshot.get('active_listings')} active listings)")
+                    if columns and _update_product_row(product_id, columns):
+                        updated = updated or "image_url" in columns
             except Exception as e:
-                logger.warning(f"   Listings snapshot capture failed for product {product_id}: {e}")
+                # One product must not cost the others their price.
+                outcomes["failed"] += 1
+                logger.error(f"   Visit failed for product {product_id}: {type(e).__name__}: {e}")
 
-            # Handle image update
-            needs_image_update = True
-            if current_image_url and last_image_update:
-                last_image_update_dt = parse_timestamp(last_image_update)
-                if last_image_update_dt:
-                    needs_image_update = last_image_update_dt < twenty_four_hours_ago
+            updated_count += updated
+            history.flush(at_least=HISTORY_FLUSH_EVERY)
 
-            if tcg_image_url and needs_image_update:
-                if tcg_image_url != current_image_url:
-                    # Download and upload image to Supabase Storage
-                    uploaded_image_url = download_and_upload_image(tcg_image_url, product_id)
-
-                    if uploaded_image_url:
-                        update_data["image_url"] = uploaded_image_url
-                        update_data["last_image_update"] = datetime.now(timezone.utc).isoformat()
-                        logger.info(f"   Updated image: {uploaded_image_url}")
-                    else:
-                        # If upload fails, still store the TCGPlayer URL as fallback
-                        update_data["image_url"] = tcg_image_url
-                        update_data["last_image_update"] = datetime.now(timezone.utc).isoformat()
-                        logger.warning(f"   Using direct TCGPlayer image URL: {tcg_image_url}")
-                else:
-                    # Same image URL, just update timestamp
-                    update_data["last_image_update"] = datetime.now(timezone.utc).isoformat()
-                    logger.info(f"   Image URL unchanged, updated timestamp")
-            elif needs_image_update:
-                # Update timestamp even if no image found to avoid repeated attempts
-                update_data["last_image_update"] = datetime.now(timezone.utc).isoformat()
-                logger.warning(f"   No image found, updated timestamp to avoid retry")
-
-            # Update database if we have any updates
-            if update_data:
-                try:
-                    supabase.table("products").update(update_data).eq("id", product_id).execute()
-                    updated_count += 1
-                    logger.info(f"   Database updated for product {product_id}{variant_info}")
-                except Exception as e:
-                    logger.error(f"   Database update failed for product {product_id}: {e}")
-            else:
-                logger.info(f"   No updates needed for product {product_id}{variant_info}")
-
-            # Batch upsert sales/listings history every 100 entries
-            if len(sales_history_batch) >= 100:
-                flushed_ok, flushed_failed = _flush_sales_history_batch(sales_history_batch)
-                sales_rows_written += flushed_ok
-                sales_rows_failed += flushed_failed
-                sales_history_batch = []
-
-            if len(listings_history_batch) >= 100:
-                flushed_ok, flushed_failed = _flush_listings_history_batch(listings_history_batch)
-                listings_rows_written += flushed_ok
-                listings_rows_failed += flushed_failed
-                listings_history_batch = []
+            if refused_in_a_row >= MAX_CONSECUTIVE_REFUSALS:
+                logger.error(
+                    f"TCGplayer refused {refused_in_a_row} products in a row; stopping this run. "
+                    f"The remaining products stay due."
+                )
+                # A problem whatever the share of refusals: the products never
+                # visited do not show up in the outcomes.
+                problems.append(
+                    f"TCGplayer blocked the run: {refused_in_a_row} refusals in a row, "
+                    f"{len(products_to_update) - idx} of {len(products_to_update)} products not visited"
+                )
+                break
 
             time.sleep(1)  # polite delay between requests
 
-        # Flush remaining sales/listings history entries
-        if sales_history_batch:
-            flushed_ok, flushed_failed = _flush_sales_history_batch(sales_history_batch)
-            sales_rows_written += flushed_ok
-            sales_rows_failed += flushed_failed
-
-        if listings_history_batch:
-            flushed_ok, flushed_failed = _flush_listings_history_batch(listings_history_batch)
-            listings_rows_written += flushed_ok
-            listings_rows_failed += flushed_failed
-
     finally:
-        cleanup_driver(driver, user_data_dir)
+        # Runs on every exit path: normal completion, an exception, Ctrl-C,
+        # and SIGTERM (install_sigterm_handler turns it into SystemExit).
+        history.flush()
+        browser.close()
         try:
             api_session.close()
         except Exception:
             pass
 
-    logger.info(f"Done! {updated_count} products updated out of {len(products_to_update)} checked.")
+    logger.info(f"Done! {updated_count} products updated out of {len(products_to_update)} due.")
     logger.info(
-        f"Sales history rows written: {sales_rows_written} (failed: {sales_rows_failed}); "
-        f"listings snapshots written: {listings_rows_written} (failed: {listings_rows_failed})"
+        f"Prices held for confirmation: {outcomes['held']}; "
+        f"rejected as implausible: {outcomes['rejected']}; "
+        f"refused by TCGplayer: {outcomes['refused']}; "
+        f"not stored: {outcomes['write_failed'] + outcomes['failed']}"
     )
+    if not_recent:
+        logger.info(
+            f"No price from the last {PRICE_STALENESS_TOLERANCE_DAYS} days for "
+            f"{len(not_recent)} product(s): {', '.join(map(str, not_recent))}"
+        )
+    logger.info(
+        f"Sales history rows written: {history.sales_written} (failed: {history.sales_failed}); "
+        f"listings snapshots written: {history.listings_written} (failed: {history.listings_failed}, "
+        f"refused by TCGplayer: {history.listings_refused})"
+    )
+
+    visits = sum(outcomes.values())
+    failures = outcomes["refused"] + outcomes["write_failed"] + outcomes["failed"]
+    if failures and failures * 2 >= visits:
+        problems.append(f"{failures} of {visits} products could not be collected or stored")
+    problems.extend(history.problems())
+    if browser.error:
+        problems.append(f"Chrome could not start ({browser.error})")
+    if problems:
+        raise PriceRunError("; ".join(problems), updated_count)
     return updated_count
 
 
@@ -1375,35 +1947,6 @@ def _record_price_history(product_id, price):
     return False
 
 
-def _flush_price_history_batch(batch):
-    """
-    Insert a batch of price history entries.
-    Returns tuple of (success_count, failed_count).
-    """
-    if not batch:
-        return 0, 0
-
-    success_count = 0
-    failed_count = 0
-
-    try:
-        supabase.table("product_price_history").insert(batch).execute()
-        success_count = len(batch)
-        logger.debug(f"Batch inserted {len(batch)} price history records")
-    except Exception as e:
-        logger.error(f"Batch price history insert failed: {e}")
-        # Fall back to individual inserts
-        for entry in batch:
-            try:
-                supabase.table("product_price_history").insert(entry).execute()
-                success_count += 1
-            except Exception as inner_e:
-                logger.error(f"Individual price history insert failed for product {entry.get('product_id')}: {inner_e}")
-                failed_count += 1
-
-    return success_count, failed_count
-
-
 # Set once a flush hits a missing-table error (migration 0015 not yet applied)
 # so later volume flushes in the same run skip doomed network calls. Both
 # volume tables come from the same migration, so one flag covers both.
@@ -1411,9 +1954,12 @@ _volume_tables_missing = False
 
 
 def _is_missing_table_error(exc):
-    """True when the exception indicates the target table does not exist (42P01)."""
+    """
+    True when the exception says the table does not exist: 42P01 from Postgres,
+    or PGRST205 when PostgREST does not have it in its schema cache.
+    """
     text = str(exc)
-    return "42P01" in text or "does not exist" in text.lower()
+    return "42P01" in text or "PGRST205" in text or "does not exist" in text.lower()
 
 
 def _flush_sales_history_batch(batch):
@@ -1514,72 +2060,90 @@ def _flush_listings_history_batch(batch):
     return success_count, failed_count
 
 
-# === Shopify Price Check ===
-def check_shopify_prices(threshold_pct: float = 5.0) -> None:
+def _store_zero_sales_days(product_id, today):
     """
-    Check Shopify prices against market prices and send Telegram alerts.
-
-    Uses the PriceMonitor to:
-    1. Fetch products from Shopify (via OAuth client credentials)
-    2. Compare against Pokéfin market prices
-    3. Send Telegram alert for products priced below market
-
-    Args:
-        threshold_pct: Alert if price is more than X% below market (default: 5.0)
+    Record "nothing sold" for each complete day of the last 30 that has no row
+    yet. Days already stored are left alone, so a real sale is never replaced
+    by a zero. Returns tuple of (added_count, failed_count). Never raises.
     """
+    global _volume_tables_missing
+    rows = zero_sales_rows(product_id, today)
+    if _volume_tables_missing:
+        return 0, len(rows)
     try:
-        from price_monitor import PriceMonitor
-
-        logger.info("Starting Shopify price check...")
-        monitor = PriceMonitor()
-        results = monitor.check_prices(threshold_pct=threshold_pct, send_alerts=True)
-
-        below = len(results.get('below_market', []))
-        matched = len(results.get('matched', []))
-
-        if below > 0:
-            logger.warning(f"Found {below} products priced below market!")
-        else:
-            logger.info(f"Price check complete: {matched} products matched, all prices OK")
-
-    except ImportError as e:
-        logger.error(f"Price monitor not available: {e}")
-        logger.info("Skipping Shopify price check (missing dependencies)")
-
-    except ValueError as e:
-        # Missing Shopify/Telegram credentials - log warning but don't fail
-        logger.warning(f"Shopify price check skipped: {e}")
-
+        response = supabase.table("product_sales_history").upsert(
+            rows,
+            on_conflict="product_id,bucket_date,granularity",
+            ignore_duplicates=True,
+        ).execute()
+        added = len(response.data or [])
+        logger.info(f"   No sales in the last {SALES_WINDOW_DAYS} days; {added} zero days recorded")
+        return added, 0
     except Exception as e:
-        logger.error(f"Shopify price check failed: {e}")
+        _volume_tables_missing = _is_missing_table_error(e)
+        logger.warning(f"   Could not record zero sales for product {product_id}: {e}")
+        return 0, len(rows)
 
 
 def run_jobs_once():
     """
     One scraper run: exchange rate, prices, then tell the website to refresh
-    its caches when the run wrote something. Never raises.
+    its caches when the run wrote something.
+
+    Never raises. Returns True when the run did its job, False when someone
+    should look at the log; main turns False into exit code 1.
     """
+    ok = True
+
     rate_stored = False
     try:
-        rate_stored = bool(fetch_and_store_exchange_rate())
+        rate = fetch_and_store_exchange_rate()
+        rate_stored = rate.stored
+        ok = not rate.stale
     except Exception as e:
         logger.error(f"fetch_and_store_exchange_rate failed: {e}")
+        ok = False
 
     prices_ok = False
     updated_count = 0
+    history = HistoryWriter()
     try:
-        updated_count = update_prices() or 0
+        updated_count = update_prices(history) or 0
         prices_ok = True
+    except PriceRunError as e:
+        # The run went through, so what it did write is worth showing.
+        logger.error(f"update_prices finished with problems: {e}")
+        updated_count = e.updated_count
+        prices_ok = True
+        ok = False
     except Exception as e:
         logger.error(f"update_prices failed: {e}")
+        ok = False
 
-    if should_revalidate_site(rate_stored=rate_stored, prices_ok=prices_ok, updated_count=updated_count):
+    if should_revalidate_site(rate_stored=rate_stored, prices_ok=prices_ok,
+                              updated_count=updated_count, history_rows=history.rows_written):
         try:
             trigger_site_revalidation()
         except Exception as e:  # trigger_site_revalidation never raises; belt and braces
             logger.warning(f"Site revalidation failed: {e}")
     else:
         logger.info("Site revalidation not needed: this run wrote nothing new (or update_prices failed).")
+
+    return ok
+
+
+def _exit_on_sigterm(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def install_sigterm_handler():
+    """
+    Turn SIGTERM (cron or systemd stop, `timeout`, `kill`) into SystemExit so
+    update_prices' finally block flushes buffered history rows and closes
+    Chrome (review F084). Python's default SIGTERM action ends the process
+    without running finally blocks.
+    """
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
 
 
 # === Run Script ===
@@ -1598,6 +2162,7 @@ if __name__ == "__main__":
         help="Enable debug logging"
     )
     args = parser.parse_args()
+    install_sigterm_handler()
 
     # Set logging level based on debug flag (only affects this module's logger)
     if args.debug:
@@ -1608,7 +2173,9 @@ if __name__ == "__main__":
         logger.info("Running immediately (--run-now flag detected)...")
         logger.info(f"Current UTC time: {datetime.now(timezone.utc).isoformat()}")
 
-        run_jobs_once()
+        if not run_jobs_once():
+            logger.error("Immediate run finished with errors, see the ERROR lines above. Exiting with status 1.")
+            sys.exit(1)
 
         logger.info("Immediate run complete. Exiting.")
     else:

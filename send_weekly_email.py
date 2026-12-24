@@ -72,7 +72,14 @@ def esc(value) -> str:
 
 
 def pct(value) -> str:
-    return "n/a" if value is None else f"{value:+.0f}%"
+    """
+    A return as text. Rounded before the sign is chosen, like the PDF's
+    pct_text(), so a flat category reads "0%" and not "-0%" or "+0%".
+    """
+    if value is None:
+        return "n/a"
+    rounded = round(value)
+    return f"+{rounded}%" if rounded > 0 else f"{rounded}%"
 
 
 def money(value) -> str:

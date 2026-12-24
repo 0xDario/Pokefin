@@ -227,6 +227,18 @@ describe("insertImportedHoldings", () => {
     ]);
   });
 
+  it("stops asking once the portfolio is full", async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => withKey(i));
+    // Two lookups, a full batch, its first two rows one by one: the second does not fit.
+    queue({ data: [] }, { data: [] }, { error: { code: "54000" } }, {}, { error: { code: "54000" } });
+    const outcomes = await insertImportedHoldings(supabase, 7, rows);
+    expect(outcomes[0]).toEqual({ status: "imported" });
+    expect(new Set(outcomes.slice(1).map((o) => ("error" in o ? o.error : o.status)))).toEqual(
+      new Set(["Your portfolio is full. It can hold 1,000 holdings, so delete some before you add more."])
+    );
+    expect(fromMock).toHaveBeenCalledTimes(5);
+  });
+
   it("throws when the key lookup fails, so nothing is inserted twice", async () => {
     queue({ error: { code: "57014" } });
     await expect(insertImportedHoldings(supabase, 7, [withKey(1)])).rejects.toThrow("import_key_lookup_failed");

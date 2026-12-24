@@ -22,6 +22,27 @@ cd "$PROJECT_DIR" || {
 
 log_message "Changed to directory: $PROJECT_DIR"
 
+# One scraper run at a time (review F086). cron starts a run every 4 hours; a
+# run slowed down by TCGplayer must not overlap the next one. The lock belongs
+# to file descriptor 9 of this shell, so the kernel releases it when this
+# script exits for any reason (including kill -9): there is never a stale lock
+# to clean up. main.py gets fd 9 closed (see below) so a leftover Chrome
+# process can never keep the lock alive.
+LOCK_FILE="$PROJECT_DIR/.scraper.lock"
+if command -v flock >/dev/null 2>&1; then
+    if ! exec 9>"$LOCK_FILE"; then
+        log_message "ERROR: cannot open lock file $LOCK_FILE"
+        exit 1
+    fi
+    if ! flock -n 9; then
+        log_message "Another scraper run still holds $LOCK_FILE; skipping this run"
+        exit 0
+    fi
+    log_message "Acquired run lock $LOCK_FILE"
+else
+    log_message "WARN: flock not found; running without a run lock (install util-linux)"
+fi
+
 # Load secrets from out-of-tree env file. Expected contents (KEY=VALUE,
 # no 'export', chmod 600):
 #   SUPABASE_URL=https://<ref>.supabase.co
@@ -70,7 +91,8 @@ log_message "main.py found"
 log_message "Starting TCG Player scraper execution"
 
 # Capture both stdout and stderr, display on console and log to file
-python main.py --run-now 2>&1 | while IFS= read -r line; do
+# 9>&- : main.py and the Chrome it starts do not inherit the lock descriptor.
+python main.py --run-now 9>&- 2>&1 | while IFS= read -r line; do
     echo "SCRAPER: $line" | tee -a "$LOG_FILE"
 done
 

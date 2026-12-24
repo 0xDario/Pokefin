@@ -220,6 +220,34 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migration 0031_user_table_write_limits: pending apply** (WP21, review
+  finding F133). A signed-in user can only change their own username, cannot
+  write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
+  recipes. Requests sent straight to PostgREST are covered too. Unlike WP21's
+  text, the caps raise 54000 instead of 23514, so that
+  `app/lib/rowLimits.ts` can say what is wrong, and an advisory lock makes them
+  exact under parallel requests. Tested in `frontend/e2e/write-limits.test.mjs`.
+- **Migration 0030: applied (2026-12-24, via Supabase MCP)** (WP16, review finding F083). Adds
+  `products_usd_price_sane` and `product_price_history_usd_price_sane`
+  (usd_price below 1000000, products also above 0) and the scraper-only
+  table `product_price_pending` (RLS on, no policies, no anon or
+  authenticated privileges). Block 1 of
+  `audits/remediation/sql/pipeline-owner-checks.sql` returned no rows before. The
+  scraper runs with or without it.
+- **WP16 and WP38 step 16 as built.** Where WP16's text and the December 2026
+  bug list differ, the code follows the bug list: a price older than 14 days
+  is not recorded, a refused request never falls back to a weekly price,
+  pictures come from TCGplayer's image server with Chrome as the fallback, and
+  `update_prices` raises `PriceRunError` when a run collected too little. The
+  history writer is `_record_price_history` (it also reconciles a same-day
+  retry), not WP16's `_insert_price_history_row`; WP21 step 8 should wrap that
+  one. `scraper_db.py` does not exist yet, so WP38's `pg_db` branches are left
+  for WP21.
+- **WP38 step 18 as built.** `update_shopify_skus.py` does not use the variant
+  points of step 18: they gave an Elite Trainer Box with a named variant the
+  Booster Box SKU. `match_score` compares words instead: a listing must name the
+  SKU's set and full product type, and a listing that fits no SKU, or several
+  equally well, keeps the SKU it has. Do not bring `detect_variant` back.
 - **Migration 0056 applied (2026-12-24, via Supabase MCP).** Adds
   `products_one_name_per_product_uidx`: two active products of the same set and
   type need different variants. Products 344, 358, 360 and 369 got theirs the
