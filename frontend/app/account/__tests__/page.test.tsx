@@ -5,6 +5,18 @@ const mockPush = jest.fn();
 const mockRouter = { push: mockPush };
 jest.mock("next/navigation", () => ({ useRouter: () => mockRouter }));
 
+// Passes at once: issues a token as soon as the widget is on the page.
+jest.mock("@marsidev/react-turnstile", () => {
+  const React = jest.requireActual<typeof import("react")>("react");
+  return {
+    Turnstile: function MockTurnstile({ onSuccess }: { onSuccess: (token: string) => void }) {
+      const ref = React.useRef(onSuccess);
+      React.useEffect(() => ref.current("test-token"), []);
+      return null;
+    },
+  };
+});
+
 const PROFILE = { id: "u1", username: "ash", email: "ash@example.com" };
 const makeAuth = () => ({
   sessionStatus: "authenticated" as "unknown" | "anonymous" | "authenticated",
@@ -14,7 +26,8 @@ const makeAuth = () => ({
   updateUsername: jest.fn().mockResolvedValue({ error: null }),
   refreshSession: jest.fn().mockResolvedValue(undefined),
   updatePassword: jest.fn().mockResolvedValue({ error: null }),
-  signOut: jest.fn(),
+  accountHeaders: () => ({ "x-pokefin-account": "u1" }),
+  accountDeleted: jest.fn(),
 });
 let mockAuth = makeAuth();
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
@@ -60,7 +73,7 @@ it("saves the trimmed username", async () => {
   await submit("  ash_k ");
   expect(mockAuth.updateUsername).toHaveBeenCalledTimes(1);
   expect(mockAuth.updateUsername).toHaveBeenCalledWith("ash_k");
-  expect(screen.getByText("Username updated successfully!")).toBeInTheDocument();
+  expect(screen.getByText("Username updated.")).toBeInTheDocument();
 });
 
 it("keeps what was typed while a save was running", async () => {
@@ -115,10 +128,29 @@ it("sends the current password with a new one", async () => {
   type("Current Password", "Old-password-12");
   type("New Password", "Correct-horse-battery-1");
   type("Confirm New Password", "Correct-horse-battery-1");
+  // The captcha is not loaded for visitors who only look at the page.
+  expect(screen.getByRole("button", { name: "Update Password" })).toBeDisabled();
+  fireEvent.focus(screen.getByLabelText("Current Password"));
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Update Password" }));
   });
-  expect(mockAuth.updatePassword).toHaveBeenCalledWith("Correct-horse-battery-1", "Old-password-12");
+  expect(mockAuth.updatePassword).toHaveBeenCalledWith(
+    "Correct-horse-battery-1",
+    "Old-password-12",
+    "test-token"
+  );
+});
+
+it("drops what was typed for one account when another one signs in", () => {
+  const { rerender } = render(<AccountPage />);
+  fireEvent.change(field(), { target: { value: "ash_ketchum" } });
+  mockAuth = {
+    ...mockAuth,
+    user: { id: "u2", email: "misty@example.com" },
+    profile: { id: "u2", username: "misty", email: "misty@example.com" },
+  };
+  rerender(<AccountPage />);
+  expect(field()).toHaveValue("misty");
 });
 
 describe("export and deletion (WP15)", () => {
@@ -158,7 +190,7 @@ describe("export and deletion (WP15)", () => {
     });
   }
 
-  it("deletes only after DELETE is typed, then signs out and leaves", async () => {
+  it("deletes only after DELETE is typed, then says so", async () => {
     const confirmSpy = jest.spyOn(window, "confirm").mockImplementation(() => true);
     fetchMock.mockResolvedValue({ ok: true, status: 200 });
     const dialog = openDeleteDialog();
@@ -175,13 +207,10 @@ describe("export and deletion (WP15)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith("/api/account/delete", {
       method: "DELETE",
-      headers: { "x-pokefin-request": "1" },
+      headers: { "x-pokefin-request": "1", "x-pokefin-account": "u1" },
     });
-    expect(mockAuth.signOut).toHaveBeenCalledTimes(1);
-    expect(mockPush).toHaveBeenCalledWith("/");
-    expect(mockAuth.signOut.mock.invocationCallOrder[0]).toBeLessThan(
-      mockPush.mock.invocationCallOrder[0]
-    );
+    // The context shows the notice; useSessionGate then leads to the home page.
+    expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
     expect(confirmSpy).not.toHaveBeenCalled();
     confirmSpy.mockRestore();
   });
@@ -195,7 +224,7 @@ describe("export and deletion (WP15)", () => {
     expect(dialog).toHaveAttribute("open");
     expect(within(dialog).getByRole("button", { name: "Delete account" })).toBeEnabled();
     expect(screen.queryByText(/Failed to delete account/)).toBeNull();
-    expect(mockAuth.signOut).not.toHaveBeenCalled();
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -206,6 +235,64 @@ describe("export and deletion (WP15)", () => {
       "We couldn't reach Pokéfin. Check your connection and try again."
     );
     expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
+  });
+
+  const lost = () => Promise.reject(new TypeError("Failed to fetch"));
+  const answers = (body: object) => ({ ok: true, status: 200, json: async () => body });
+  const sent = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${url}`);
+
+  it("asks whether the account is gone when only the answer was lost", async () => {
+    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(answers({ deleted: true }));
+    await confirmDeletion();
+    expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual(["DELETE /api/account/delete", "GET /api/account/deletion"]);
+  });
+
+  // Another tab can sign in to another account at that very moment.
+  it("never repeats a deletion by itself, and asks about the same account", async () => {
+    fetchMock.mockImplementationOnce(() => {
+      mockAuth.accountHeaders = () => ({ "x-pokefin-account": "u2" });
+      return lost();
+    });
+    fetchMock.mockResolvedValueOnce(answers({ deleted: null }));
+    const dialog = await confirmDeletion();
+    expect(sent()).toEqual(["DELETE /api/account/delete", "GET /api/account/deletion"]);
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ "x-pokefin-account": "u1" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't reach Pokéfin");
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
+  });
+
+  it("finds out on the second try when the connection stayed away", async () => {
+    fetchMock.mockImplementationOnce(lost).mockImplementationOnce(lost);
+    const dialog = await confirmDeletion();
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(answers({ success: true }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    });
+    expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  // The session can end before the deletion runs. Saying "deleted" then would
+  // leave someone's data in place while they believe that it is gone.
+  it("never says the account is gone just because the session is", async () => {
+    fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(answers({ deleted: null }));
+    const dialog = await confirmDeletion();
+    fetchMock.mockResolvedValueOnce(failure(401, "Unauthorized"));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't confirm that your account was deleted");
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
+  });
+
+  it("deletes nothing when another account signed in meanwhile, and shows that one", async () => {
+    fetchMock.mockResolvedValue(failure(409, "x"));
+    const dialog = await confirmDeletion();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("nothing was changed");
+    expect(mockAuth.refreshSession).toHaveBeenCalledTimes(1);
+    expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
   });
 
   it("says the session expired on a 401", async () => {

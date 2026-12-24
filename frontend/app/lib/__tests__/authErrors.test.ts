@@ -1,4 +1,4 @@
-import { AUTH_MESSAGES, authMessage, mapAuthError } from "../authErrors";
+import { AUTH_MESSAGES, authMessage, mapAuthError, passwordRefusal } from "../authErrors";
 
 describe("mapAuthError", () => {
   it.each([
@@ -8,6 +8,7 @@ describe("mapAuthError", () => {
     ["email_not_confirmed", "emailNotConfirmed", 400],
     ["over_email_send_rate_limit", "emailRateLimited", 429],
     ["current_password_required", "currentPasswordRequired", 400],
+    ["current_password_invalid", "currentPasswordIncorrect", 400],
     ["current_password_mismatch", "currentPasswordIncorrect", 400],
     ["reauthentication_needed", "reauthenticationNeeded", 400],
   ] as const)("maps %s to %s", (code, key, status) => {
@@ -52,6 +53,18 @@ describe("mapAuthError", () => {
       expect(mapAuthError({ code, status: 400 }, "sign_in")).toEqual(authMessage("generic", 400));
     }
   });
+});
+
+it("never says that an address has an account", () => {
+  for (const text of Object.values(AUTH_MESSAGES)) {
+    expect(text).not.toMatch(/already (exists|registered)|email (address )?is (taken|registered)/i);
+  }
+});
+
+it("names what is wrong with a password", () => {
+  expect(passwordRefusal("Correct-horse-battery-1")).toBeNull();
+  expect(passwordRefusal("short")).toEqual(authMessage("weakPassword", 400));
+  expect(passwordRefusal(`Ab1!${"x".repeat(80)}`)).toEqual(authMessage("passwordTooLong", 400));
 });
 
 it("authMessage builds the response payload", () => {

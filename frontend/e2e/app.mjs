@@ -55,14 +55,14 @@ function run(args, env, { wait }) {
   );
 }
 
-/** `env` adds to the app's environment, at build time and at run time. */
-export async function startApp({ seed, env: extraEnv } = {}) {
+/** `env` adds to the app's environment, at build time and at run time; `stack` holds options for startStack. */
+export async function startApp({ seed, env: extraEnv, stack: stackOptions } = {}) {
   const cleanups = [];
   const stop = async () => {
     for (const fn of cleanups.splice(0).reverse()) await fn();
   };
   try {
-    const stack = await startStack({ siteUrl: BASE_URL });
+    const stack = await startStack({ siteUrl: BASE_URL, ...stackOptions });
     cleanups.push(stack.stop);
     if (seed) stack.sql(seed);
 

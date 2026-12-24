@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
+import { AUTH_MESSAGES } from "../authErrors";
 import { RATE_LIMITS, _resetRateLimitStoreForTests } from "../rateLimit";
 
 jest.mock("@supabase/ssr", () => ({
@@ -34,6 +35,8 @@ it("allows RATE_LIMITS.sensitive.limit sign-in POSTs per minute, then 429", asyn
   const denied = await proxy(req("/api/auth/sign-in", "POST"));
   expect(denied.status).toBe(429);
   expect(denied.headers.get("retry-after")).toBeTruthy();
+  // The forms show this text.
+  expect(await denied.json()).toEqual({ error: AUTH_MESSAGES.rateLimited, code: "rateLimited" });
 });
 
 it("gives each credential endpoint its own budget", async () => {
@@ -53,4 +56,10 @@ it("does not limit a normal number of email callbacks", async () => {
   for (let i = 0; i < 15; i++) {
     expect((await proxy(req("/auth/callback?code=abc"))).status).not.toBe(429);
   }
+});
+
+it("never refuses a sign-out, however busy the address was", async () => {
+  for (let i = 0; i <= RATE_LIMITS.general.limit; i++) await proxy(req("/api/portfolio"));
+  expect((await proxy(req("/api/portfolio"))).status).toBe(429);
+  expect((await proxy(req("/api/auth/sign-out", "POST"))).status).not.toBe(429);
 });

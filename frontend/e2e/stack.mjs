@@ -161,6 +161,7 @@ function captchaProblem(body) {
 /** Forward /auth/v1 and /rest/v1 like the hosted gateway does. */
 function startGateway(routes, anonKey, listenPort) {
   const requests = [];
+  const faults = { auth: null };
   const server = http.createServer(async (req, res) => {
     const cors = {
       "access-control-allow-origin": req.headers.origin ?? "*",
@@ -171,6 +172,13 @@ function startGateway(routes, anonKey, listenPort) {
     if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
     const prefix = Object.keys(routes).find((p) => req.url.startsWith(`${p}/`));
     if (!prefix) return res.writeHead(404, cors).end();
+    const fault = prefix === "/auth/v1" ? faults.auth?.(req.method, req.url) : null;
+    if (fault === "drop") return req.socket.destroy();
+    if (fault === "hang") return;
+    if (fault) {
+      requests.push({ method: req.method, path: req.url.split("?")[0], status: fault, fromBrowser: false });
+      return res.writeHead(fault, { ...cors, "content-type": "application/json" }).end("{}");
+    }
     const headers = { ...req.headers, host: "127.0.0.1" };
     if (!headers.authorization) headers.authorization = `Bearer ${headers.apikey ?? anonKey}`;
     let body = null;
@@ -216,11 +224,25 @@ function startGateway(routes, anonKey, listenPort) {
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(listenPort, "127.0.0.1", () => resolve({ server, requests }));
+    server.listen(listenPort, "127.0.0.1", () => resolve({ server, requests, faults }));
   });
 }
 
-export async function startStack({ siteUrl, port, verbose = Boolean(process.env.E2E_VERBOSE) } = {}) {
+/** The email templates in frontend/emails/, which the owner pastes into the Supabase dashboard. */
+const MAIL_TEMPLATES = { CONFIRMATION: "confirm-signup.html", RECOVERY: "reset-password.html" };
+
+/**
+ * `mailTemplates` sends the emails in frontend/emails/ instead of Supabase's
+ * default ones. `authEnv` adds to the auth server's settings. Both can also
+ * come from the environment, for a stack that another script starts.
+ */
+export async function startStack({
+  siteUrl,
+  port,
+  mailTemplates = process.env.E2E_MAIL_TEMPLATES === "1",
+  authEnv: extraAuthEnv = JSON.parse(process.env.E2E_AUTH_ENV ?? "{}"),
+  verbose = Boolean(process.env.E2E_VERBOSE),
+} = {}) {
   const cleanups = [];
   const stop = async () => {
     for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -309,7 +331,20 @@ export async function startStack({ siteUrl, port, verbose = Boolean(process.env.
       GOTRUE_PASSWORD_REQUIRED_CHARACTERS:
         "abcdefghijklmnopqrstuvwxyz:ABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789:!@#$%^&*()_+-=[]{};'\\\\\\:\"|<>?,./`~",
       GOTRUE_LOG_LEVEL: "warn",
+      ...extraAuthEnv,
     };
+    if (mailTemplates) {
+      // The auth server only reads templates over HTTP.
+      const server = http.createServer((req, res) => {
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        res.end(readFileSync(path.join(frontendDir, "emails", path.basename(req.url))));
+      });
+      await new Promise((r) => server.listen(0, "127.0.0.1", r));
+      cleanups.push(() => new Promise((r) => { server.closeAllConnections(); server.close(r); }));
+      for (const [name, file] of Object.entries(MAIL_TEMPLATES)) {
+        authEnv[`GOTRUE_MAILER_TEMPLATES_${name}`] = `http://127.0.0.1:${server.address().port}/${file}`;
+      }
+    }
     const authBin = path.join(authDir, "auth");
     try {
       execFileSync(authBin, ["migrate"], { env: authEnv, cwd: authDir, stdio: "pipe" });
@@ -376,6 +411,13 @@ export async function startStack({ siteUrl, port, verbose = Boolean(process.env.
       anonKey,
       /** Every request the gateway forwarded, oldest first. */
       requests: gateway.requests,
+      /**
+       * Make the auth service fail: `answer(method, path)` returns a status, "drop",
+       * "hang", or nothing for a normal answer. Call without it to repair the service.
+       */
+      breakAuth(answer = null) {
+        gateway.faults.auth = answer;
+      },
       /** Run SQL as the database owner; returns unaligned text. */
       sql: psql,
       databaseUrl: url("postgres"),

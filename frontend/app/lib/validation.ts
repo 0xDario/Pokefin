@@ -23,7 +23,10 @@ export const RECIPE_PACKS_MAX = 50;
  * which also saves the single-use captcha token.
  */
 export const PASSWORD_MIN_LENGTH = 12;
-export const PASSWORD_HINT = `At least ${PASSWORD_MIN_LENGTH} characters, with a lowercase letter, an uppercase letter, a number, and a symbol`;
+/** bcrypt reads no more than this. Bytes, not characters: "é" takes 2 and an emoji 4. */
+export const PASSWORD_MAX_BYTES = 72;
+export const PASSWORD_HINT = `${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_BYTES} characters, with a lowercase letter, an uppercase letter, a number, and a symbol`;
+export const PASSWORD_TOO_LONG_MESSAGE = `Password is too long. Use at most ${PASSWORD_MAX_BYTES} characters. Accented letters and emoji count as 2 to 4.`;
 export const PASSWORD_TOO_SHORT_MESSAGE = `Password must be at least ${PASSWORD_MIN_LENGTH} characters long.`;
 export const PASSWORD_WEAK_MESSAGE = `Password must be at least ${PASSWORD_MIN_LENGTH} characters and include a lowercase letter, an uppercase letter, a number, and a symbol.`;
 
@@ -38,6 +41,7 @@ const PASSWORD_CLASSES: RegExp[] = [
 /** The message for the first password rule broken, or null when it passes. */
 export function passwordProblem(password: string): string | null {
   if (password.length < PASSWORD_MIN_LENGTH) return PASSWORD_TOO_SHORT_MESSAGE;
+  if (new Blob([password]).size > PASSWORD_MAX_BYTES) return PASSWORD_TOO_LONG_MESSAGE;
   if (!PASSWORD_CLASSES.every((re) => re.test(password))) return PASSWORD_WEAK_MESSAGE;
   return null;
 }

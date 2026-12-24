@@ -17,9 +17,9 @@ const EMAIL_MAX_LENGTH = 254;
  *   Site URL or on a type=recovery parameter PKCE links never carry.
  * - createRouteSupabaseClient stores the PKCE verifier in an HttpOnly
  *   cookie that /auth/callback reads when the link is opened in the same
- *   browser.
- * GoTrue answers 200 whether or not the address has an account, and so
- * does this route, so it is not an account-existence oracle.
+ *   browser. With the email templates from frontend/emails/ the link goes to
+ *   /auth/confirm instead, which needs no cookie and works on any device.
+ * It answers the same whether or not the address has an account.
  */
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
@@ -58,6 +58,9 @@ export async function POST(req: NextRequest) {
 
   if (error) {
     logSupabaseError("forgot_password_failed", error);
+    // Only an address with an account can hit the limit on emails, so saying
+    // so would give the account away. Its last link still works.
+    if (error.code === "over_email_send_rate_limit") return NextResponse.json({ ok: true });
     const mapped = mapAuthError(error, "forgot_password");
     return NextResponse.json(mapped.body, { status: mapped.status });
   }
