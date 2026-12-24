@@ -39,16 +39,19 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit
-      # Lint is reported but not blocking yet - the codebase has
-      # pre-existing React 19 / Next 16 strict-mode violations (inline
-      # components, setState-in-effect) that were never caught because
-      # `next lint` was broken on master. Fixing them is a separate PR.
-      - name: Lint (non-blocking)
+      # Lint blocks merges (WP17). Errors fail the job; warnings (raw <img>
+      # thumbnails, console output in scripts/) are reported but allowed.
+      - name: Lint
         run: pnpm run lint
-        continue-on-error: true
       # pnpm forwards a literal `--` to the script, which jest treats as a
       # path pattern; pass --ci directly instead of via `pnpm test -- --ci`.
       - run: pnpm test --ci
+      # Formatting and return math must not depend on the runtime zone.
+      # Vercel runs in UTC; these zones are west (UTC-7/-8) and east (UTC+9).
+      - name: Timezone-sensitive tests (Vancouver, Tokyo)
+        run: |
+          TZ=America/Vancouver pnpm exec jest --ci app/lib/__tests__/format.test.ts app/lib/__tests__/marketMath.test.ts app/compare/__tests__/compareMath.test.ts app/components/__tests__/PriceChart.memo.test.tsx app/components/ProductPrices/__tests__/GroupHeader.test.tsx app/components/ProductPrices/__tests__/ProductCard.format.test.tsx app/components/ProductPrices/__tests__/ReturnMetrics.test.tsx
+          TZ=Asia/Tokyo pnpm exec jest --ci app/lib/__tests__/format.test.ts app/lib/__tests__/marketMath.test.ts app/compare/__tests__/compareMath.test.ts app/components/__tests__/PriceChart.memo.test.tsx app/components/ProductPrices/__tests__/GroupHeader.test.tsx app/components/ProductPrices/__tests__/ProductCard.format.test.tsx app/components/ProductPrices/__tests__/ReturnMetrics.test.tsx
       - name: Build-harness tests (node --test)
         run: pnpm run test:scripts
       # Full `next build` against a local Supabase stub (no secrets, no
@@ -56,6 +59,47 @@ jobs:
       # prerender failures that tsc and jest cannot see.
       - name: Production build (Supabase stub)
         run: pnpm build:stub
+
+  e2e:
+    # Signed-in features in a real browser against a throwaway local Supabase
+    # (frontend/e2e/stack.mjs). Needs no secrets and no hosted project. The
+    # Postgres server binaries come with the ubuntu runner image.
+    name: Browser tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+        env:
+          E2E_SHARD: ${{ matrix.shard }}/4
+
+  e2e-result:
+    # One stable name for branch protection, whatever the number of shards.
+    name: Signed-in features (browser)
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e.result }}" = "success"
 
   audit:
     name: pnpm audit (high+ severity)
@@ -126,6 +170,11 @@ jobs:
   secret-scan:
     name: Secret scan (trufflehog)
     runs-on: ubuntu-latest
+    env:
+      # Scanner image version, used by both steps below. Dependabot does NOT
+      # bump this: keep it equal to the version comment on the trufflehog
+      # action pin (no leading "v") whenever the SHA pin changes.
+      TRUFFLEHOG_VERSION: "3.100.1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -138,14 +187,33 @@ jobs:
       - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
           # The action runs `docker run ghcr.io/trufflesecurity/trufflehog:<version>`
-          # and defaults to `latest`. Pin the scanner image too. Dependabot does
-          # NOT bump this input: keep it equal to the version comment above
-          # (no leading "v") whenever the SHA pin changes.
-          version: "3.97.9"
+          # and defaults to `latest`. Pin the scanner image too.
+          version: ${{ env.TRUFFLEHOG_VERSION }}
           path: ./
-          # On pull_request, diff the PR branch against the base. On push,
-          # leave base/head unset so the action auto-detects from the push
-          # event (otherwise master == HEAD and the action errors out).
-          base: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || '' }}
-          head: ${{ github.event_name == 'pull_request' && 'HEAD' || '' }}
-          extra_args: --only-verified
+          # Leave base/head unset: the action then takes exact commit SHAs from
+          # the pull_request or push event. Do not pass branch names. The
+          # checkout has no local `master`, so `base: master` failed to resolve
+          # and every PR scan covered nothing while still passing.
+          #
+          # --fail-on-scan-errors: without it, scan errors are only logged.
+          extra_args: --only-verified --fail-on-scan-errors
+      # A passing scan that read nothing looks the same as a clean one. Every
+      # commit yields at least one chunk (even delete-only or binary commits),
+      # so 0 chunks means the commit range is wrong.
+      - name: Check the PR scan covered something
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          log=$(docker run --rm -v .:/tmp -w /tmp \
+            "ghcr.io/trufflesecurity/trufflehog:${TRUFFLEHOG_VERSION}" \
+            git file:///tmp/ --since-commit "$BASE_SHA" --branch "$HEAD_SHA" \
+            --no-verification --no-update --results=verified 2>&1) || true
+          chunks=$(grep -oE '"chunks": [0-9]+' <<<"$log" | grep -oE '[0-9]+' | tail -1 || true)
+          if [ "${chunks:-0}" -eq 0 ]; then
+            echo "::error::trufflehog scanned 0 chunks for ${BASE_SHA}..${HEAD_SHA}"
+            grep -E 'encountered errors|finished scanning' <<<"$log" || true
+            exit 1
+          fi
+          echo "trufflehog scanned ${chunks} chunks"

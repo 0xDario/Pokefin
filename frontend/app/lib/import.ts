@@ -1,10 +1,12 @@
 import type {
   CollectrCSVRow,
   ImportMatchResult,
+  NewHoldingInput,
   ProductSearchResult,
-  NewHolding,
 } from "../components/Portfolio/types";
-import { addHolding, getAllProducts } from "./portfolio";
+import { parseCsv } from "./csv";
+import { getAllProducts } from "./portfolio";
+import { importHoldingRows } from "./portfolioApi";
 import {
   QUANTITY_MAX,
   QUANTITY_MIN,
@@ -12,10 +14,13 @@ import {
   PRICE_MIN,
   clampNotes,
   isFiniteInRange,
+  maxPurchaseDateKey,
 } from "./validation";
 
 export const CSV_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const CSV_MAX_ROWS = 10_000;
+/** The only Collectr portfolio the import reads; the dialog names it. */
+export const COLLECTR_SEALED_PORTFOLIO = "Sealed Product";
 
 function safeFloat(raw: string | undefined, min: number, max: number): number {
   if (raw === undefined) return 0;
@@ -134,24 +139,49 @@ const SUPPORTED_PRODUCT_TYPES: SupportedProductType[] = [
 ];
 
 /**
+ * The records of a CSV, header included. RFC 4180 (lib/csv.ts): quoted commas,
+ * "" escapes and a newline inside a quoted Notes field stay in one record
+ * (F003). Blank lines are dropped, as the old line split did.
+ */
+function parseRecords(csvContent: string): string[][] {
+  return parseCsv(csvContent).filter((fields) =>
+    fields.some((field) => field.trim() !== "")
+  );
+}
+
+/**
+ * Data rows in a CSV, for checking a file against CSV_MAX_ROWS before the
+ * import. Not the number of lines: a multi-line note is part of one row.
+ */
+export function countCsvRows(csvContent: string): number {
+  return Math.max(0, parseRecords(csvContent).length - 1);
+}
+
+/**
  * Parse a Collectr CSV file content into structured rows.
  *
  * Numeric coercion uses safeFloat/safeInt which reject Infinity, NaN,
  * negative and out-of-range values — matching DB CHECK constraints.
  * The caller is expected to enforce CSV_MAX_BYTES before invoking
- * (see ImportHoldingsModal); we also enforce CSV_MAX_ROWS here so
- * an oversized server-side caller can't bypass it.
+ * (see ImportHoldingsModal); we also enforce CSV_MAX_ROWS here,
+ * counted in records after parsing, so an oversized server-side caller can't
+ * bypass it.
  */
 export function parseCollectrCSV(csvContent: string): CollectrCSVRow[] {
-  const lines = csvContent.split("\n").filter((line) => line.trim());
-  if (lines.length < 2) return [];
+  const records = parseRecords(csvContent);
+  if (records.length < 2) return [];
 
-  // Skip header row
-  const dataLines = lines.slice(1).slice(0, CSV_MAX_ROWS);
+  // Skip the header row. The cap is applied after parsing, so a record with
+  // a multi-line note counts once. CSV_MAX_BYTES (enforced by the modal)
+  // already bounds the parse.
+  const dataRecords = records.slice(1, CSV_MAX_ROWS + 1);
   const rows: CollectrCSVRow[] = [];
 
-  for (const line of dataLines) {
-    const values = parseCSVLine(line);
+  for (const record of dataRecords) {
+    // Per-field trim, as before: Collectr pads names ("Booster Box ,"),
+    // import.test.ts asserts the trimmed name, and the matcher compares
+    // portfolioName and category exactly.
+    const values = record.map((field) => field.trim());
     if (values.length < 16) continue;
 
     const row: CollectrCSVRow = {
@@ -177,31 +207,6 @@ export function parseCollectrCSV(csvContent: string): CollectrCSVRow[] {
   }
 
   return rows;
-}
-
-/**
- * Parse a single CSV line handling quoted values
- */
-function parseCSVLine(line: string): string[] {
-  const values: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-
-    if (char === '"') {
-      inQuotes = !inQuotes;
-    } else if (char === "," && !inQuotes) {
-      values.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  values.push(current.trim());
-
-  return values;
 }
 
 /**
@@ -268,8 +273,8 @@ function matchesTokenGroups(
  * byte-identical selects returning the same type, and only that one had the
  * freshness guard applied — so an import match carried a raw, possibly
  * months-old products.usd_price while every other ProductSearchResult in the
- * app carried a guarded one. The duplicated error-fallback went with it; the
- * two branches ran the same query and getAllProducts already degrades to [].
+ * app carried a guarded one. It rejects when the catalog cannot be read: with
+ * an empty one, every row would be reported as "Set not found in database".
  */
 async function fetchSupportedProducts(): Promise<ProductSearchResult[]> {
   const products = await getAllProducts();
@@ -287,7 +292,7 @@ async function fetchSupportedProducts(): Promise<ProductSearchResult[]> {
 /**
  * Match a Collectr CSV row to a product in the database
  */
-function matchProduct(
+export function matchProduct(
   csvRow: CollectrCSVRow,
   products: ProductSearchResult[]
 ): {
@@ -391,7 +396,7 @@ export async function processCollectrImport(
 
   for (const csvRow of csvRows) {
     // Skip non-Pokemon or non-sealed products
-    if (csvRow.category !== "Pokemon" || csvRow.portfolioName !== "Sealed Product") {
+    if (csvRow.category !== "Pokemon" || csvRow.portfolioName !== COLLECTR_SEALED_PORTFOLIO) {
       continue;
     }
 
@@ -403,6 +408,7 @@ export async function processCollectrImport(
       matchConfidence: confidence,
       importStatus: "pending",
       unmatchedReason,
+      idempotencyKey: crypto.randomUUID(),
     });
   }
 
@@ -410,79 +416,72 @@ export async function processCollectrImport(
 }
 
 /**
- * Import matched holdings into the portfolio
+ * Import the selected matches through POST /api/portfolio/import.
+ *
+ * Each row carries the idempotency key minted when the CSV was parsed, so a
+ * retry of the same preview after a failure sends the same keys: rows that
+ * already landed come back "duplicate" and count as imported instead of being
+ * inserted twice (F033).
+ *
+ * Throws when a request fails as a whole (network, 401, 429, 5xx). The modal
+ * then returns to the preview and the user retries with the same keys.
  */
 export async function importHoldings(
-  portfolioId: number,
   matches: ImportMatchResult[]
 ): Promise<ImportMatchResult[]> {
-  const results: ImportMatchResult[] = [];
+  const results: ImportMatchResult[] = [...matches];
+  const rows: NewHoldingInput[] = [];
+  const rowToMatch: number[] = [];
 
-  for (const match of matches) {
-    // Skip unmatched or already processed
+  matches.forEach((match, i) => {
     if (!match.matchedProduct || match.importStatus !== "pending") {
-      results.push({
-        ...match,
-        importStatus: match.matchedProduct ? "skipped" : "skipped",
-      });
-      continue;
+      results[i] = { ...match, importStatus: "skipped" };
+      return;
     }
-
-    // Defense-in-depth: reject rows where validation coerced quantity
-    // to 0 (Infinity, NaN, negative, out-of-range in CSV).
-    if (
-      !Number.isInteger(match.csvRow.quantity) ||
-      match.csvRow.quantity < QUANTITY_MIN ||
-      match.csvRow.quantity > QUANTITY_MAX
-    ) {
-      results.push({
-        ...match,
-        importStatus: "error",
-        errorMessage: `Invalid quantity (${match.csvRow.quantity})`,
-      });
-      continue;
+    const { quantity, averageCostPaid, dateAdded, notes } = match.csvRow;
+    // Defense in depth: parsing coerces Infinity, NaN, negative and
+    // out-of-range values to 0.
+    if (!Number.isInteger(quantity) || quantity < QUANTITY_MIN || quantity > QUANTITY_MAX) {
+      results[i] = { ...match, importStatus: "error", errorMessage: `Invalid quantity (${quantity})` };
+      return;
     }
-    if (
-      !Number.isFinite(match.csvRow.averageCostPaid) ||
-      match.csvRow.averageCostPaid < PRICE_MIN ||
-      match.csvRow.averageCostPaid > PRICE_MAX
-    ) {
-      results.push({
-        ...match,
-        importStatus: "error",
-        errorMessage: "Invalid price",
-      });
-      continue;
+    if (!Number.isFinite(averageCostPaid) || averageCostPaid < PRICE_MIN || averageCostPaid > PRICE_MAX) {
+      results[i] = { ...match, importStatus: "error", errorMessage: "Invalid price" };
+      return;
     }
-
-    // Convert Collectr date format (YYYY-MM-DD) to our format
-    const purchaseDate = match.csvRow.dateAdded || new Date().toISOString().split("T")[0];
-
-    const newHolding: NewHolding = {
-      portfolio_id: portfolioId,
+    rows.push({
       product_id: match.matchedProduct.id,
-      quantity: match.csvRow.quantity,
-      purchase_price_usd: match.csvRow.averageCostPaid,
-      purchase_date: purchaseDate,
-      notes: match.csvRow.notes ? `Imported from Collectr. ${match.csvRow.notes}` : "Imported from Collectr",
-    };
+      quantity,
+      purchase_price_usd: averageCostPaid,
+      // Collectr exports YYYY-MM-DD. An empty date falls back to the latest
+      // day both the viewer and the UTC DB CHECK accept (F060).
+      purchase_date: dateAdded || maxPurchaseDateKey(),
+      // Clamp AFTER adding the prefix: prefix plus a 1000-char note would
+      // otherwise break portfolio_holdings_notes_len (migration 0008).
+      notes: clampNotes(notes ? `Imported from Collectr. ${notes}` : "Imported from Collectr"),
+      client_idempotency_key: match.idempotencyKey ?? crypto.randomUUID(),
+    });
+    rowToMatch.push(i);
+  });
 
-    const result = await addHolding(newHolding);
+  if (rows.length === 0) return results;
 
-    if (result) {
-      results.push({
-        ...match,
-        importStatus: "imported",
-      });
-    } else {
-      results.push({
-        ...match,
-        importStatus: "error",
-        errorMessage: "Failed to add holding to portfolio",
-      });
-    }
+  const rowResults = await importHoldingRows(rows);
+  const answered = new Set<number>();
+  for (const r of rowResults) {
+    const i = rowToMatch[r.index];
+    if (i === undefined) continue;
+    answered.add(r.index);
+    results[i] =
+      r.status === "error"
+        ? { ...matches[i], importStatus: "error", errorMessage: r.error ?? "Failed to add holding to portfolio" }
+        : { ...matches[i], importStatus: "imported" };
   }
-
+  rowToMatch.forEach((i, rowIndex) => {
+    if (!answered.has(rowIndex)) {
+      results[i] = { ...matches[i], importStatus: "error", errorMessage: "No result for this row" };
+    }
+  });
   return results;
 }
 

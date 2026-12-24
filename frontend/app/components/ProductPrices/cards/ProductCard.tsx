@@ -1,17 +1,19 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { type CSSProperties, memo, useEffect, useRef, useState } from "react";
+import IntentLink from "../../IntentLink";
 import ProductImage from "../shared/ProductImage";
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
 import VariantBadge from "../shared/VariantBadge";
 import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
-import LocalDateTime from "../shared/LocalDateTime";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, Currency, ViewMode } from "../types";
-import { formatDateOnly } from "../../../lib/formatDate";
+import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
+import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
+import { hasCurrentPrice } from "../../../lib/priceGuard";
+import type { CardHeights } from "../utils/cardHeights";
 
 interface ProductCardProps {
   product: Product;
@@ -19,7 +21,12 @@ interface ProductCardProps {
   showSetAsPrimary?: boolean;
   chartTimeframe: ChartTimeframe;
   history?: PriceHistoryEntry[];
-  historyLoading?: boolean;
+  /**
+   * Per-product loading flags from useProductData. The card subscribes to its
+   * own id, so another card's load never re-renders this one. Omitted (tests,
+   * static callers) means "never loading".
+   */
+  historyLoadingStore?: HistoryLoadingStore;
   /**
    * Trailing 30-day units sold, resolved by the parent so this memo()'d card
    * stays a pure function of its props. null means "no data" (chip hidden).
@@ -29,6 +36,8 @@ interface ProductCardProps {
   exchangeRate: number;
   formatPrice: (price: number | null | undefined) => string;
   onLoadChart: (productId: number, timeframe: ChartTimeframe) => void;
+  /** Heights from an earlier visit to the page, for the time this card is off screen. */
+  cardHeights?: CardHeights;
 }
 
 // Color the card's left edge based on 1M return so the catalog scans like a
@@ -42,6 +51,12 @@ function getAccentClass(oneMonthReturn: number | null | undefined): string {
   return "border-l-4 border-l-transparent";
 }
 
+// The picture fills its corner of the card, and the card cuts off whatever is
+// drawn outside it, like the browser's own focus ring. An outline inside the
+// link would be hidden under the picture, so the ring is a frame on top of it.
+const PICTURE_FOCUS_RING =
+  "relative focus-visible:outline-hidden focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:border-2 focus-visible:after:border-[var(--pf-pokeblue)]";
+
 // Quiet slate chip showing trailing 30-day sales volume. Hidden entirely
 // when volume metrics for the product are missing or null.
 function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
@@ -54,22 +69,83 @@ function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
   );
 }
 
+// A withheld price renders as a bare "--", which reads as a rendering fault.
+// Say why and when it was last priced, as /product/[id] does. An undefined date
+// means the lookup could not tell, so the note then claims nothing about it.
+function StalePriceNote({ product }: { product: Product }) {
+  if (hasCurrentPrice(product)) return null;
+  const recordedAt = product.price_recorded_at;
+  return (
+    <p className="mt-1 text-[11px] text-slate-500">
+      {recordedAt
+        ? `No current price, last recorded ${formatRecordedDate(recordedAt)}`
+        : recordedAt === null
+        ? "No current price yet"
+        : "No current price"}
+    </p>
+  );
+}
+
+// Always rendered so the card never grows when history arrives (F071):
+// invisible (the box is kept) and disabled until there is something to show,
+// visible and disabled with a label while this card's history is loading.
+function FullChartToggle({
+  hasHistory,
+  loading,
+  open,
+  onToggle,
+}: {
+  hasHistory: boolean;
+  loading: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const label = hasHistory
+    ? open
+      ? "Hide chart"
+      : "Show full chart"
+    : loading
+      ? "Loading chart…"
+      : "Show full chart";
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      disabled={!hasHistory}
+      className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors enabled:hover:bg-slate-50 enabled:hover:border-slate-300 disabled:cursor-default disabled:text-slate-400 ${
+        hasHistory || loading ? "" : "invisible"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 const ProductCard = memo(function ProductCard({
   product,
   viewMode,
   showSetAsPrimary = false,
   chartTimeframe,
   history,
-  historyLoading = false,
+  historyLoadingStore,
   unitsSold30d = null,
   selectedCurrency,
   exchangeRate,
   formatPrice,
   onLoadChart,
+  cardHeights,
 }: ProductCardProps) {
   const [showFullChart, setShowFullChart] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const hasTriggeredLoad = useRef(false);
+  // Latest timeframe for the observer callback, so the observer is created
+  // once per card instead of being rebuilt on every timeframe change (F015).
+  const chartTimeframeRef = useRef(chartTimeframe);
+  // Whether the card is within 200px of the viewport right now. Not latched:
+  // a timeframe change refetches only cards near the viewport; the rest
+  // refetch when they next scroll in (F070).
+  const isNearViewportRef = useRef(false);
+  const historyLoading = useIsHistoryLoading(historyLoadingStore, product.id);
 
   const setName = product.sets?.name || "Unknown Set";
   const productType = product.product_types?.label || product.product_types?.name || "Unknown Type";
@@ -77,39 +153,46 @@ const ProductCard = memo(function ProductCard({
   const setCode = product.sets?.code || "N/A";
   const eraNumber = product.sets?.era_number ?? null;
   const releaseDate = formatDateOnly(product.sets?.release_date);
-  const lastUpdated = product.last_updated ? (
-    <LocalDateTime iso={product.last_updated + "Z"} />
-  ) : (
-    "Unknown"
-  );
 
   const accentClass = getAccentClass(product.returns?.["1M"]);
 
-  // Auto-load history when card scrolls into viewport
-  const handleIntersection = useCallback(
-    (entries: IntersectionObserverEntry[]) => {
-      if (entries[0]?.isIntersecting && !hasTriggeredLoad.current) {
-        hasTriggeredLoad.current = true;
-        onLoadChart(product.id, chartTimeframe);
-      }
-    },
-    [product.id, chartTimeframe, onLoadChart]
-  );
+  // The same product has another height in each layout.
+  const heightKey = `${viewMode === "flat" ? "flat" : showSetAsPrimary ? "type" : "set"}:${product.id}`;
+  const knownHeight = cardHeights?.get(heightKey);
+  const heightStyle =
+    knownHeight === undefined
+      ? undefined
+      : ({ "--pf-card-height": `${knownHeight}px` } as CSSProperties);
 
+  // Load history when the card comes near the viewport. Re-entering the
+  // viewport calls again on purpose: after a timeframe change, off-screen
+  // cards pick up the new range here. When the range is already loaded,
+  // ensureHistoryLoaded returns the cache with no request and no state update.
   useEffect(() => {
     const node = cardRef.current;
     if (!node) return;
 
-    const observer = new IntersectionObserver(handleIntersection, {
-      rootMargin: "200px 0px",
-    });
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        isNearViewportRef.current = entry.isIntersecting;
+        if (entry.isIntersecting) {
+          onLoadChart(product.id, chartTimeframeRef.current);
+        }
+      },
+      { rootMargin: "200px 0px" }
+    );
     observer.observe(node);
 
     return () => observer.disconnect();
-  }, [handleIntersection]);
+  }, [product.id, onLoadChart]);
 
+  // Timeframe change: refetch only if the user can currently see this card.
+  // The old code refetched every card ever seen, up to ~306 at once (F070).
   useEffect(() => {
-    if (hasTriggeredLoad.current) {
+    chartTimeframeRef.current = chartTimeframe;
+    if (isNearViewportRef.current) {
       onLoadChart(product.id, chartTimeframe);
     }
   }, [chartTimeframe, product.id, onLoadChart]);
@@ -120,32 +203,40 @@ const ProductCard = memo(function ProductCard({
     }
   }, [showFullChart, product.id, chartTimeframe, onLoadChart]);
 
-  const hasHistory = history && history.length > 1;
-  const fullChartToggleLabel = showFullChart ? "Hide chart" : "Show full chart";
+  // Written as a narrowing check on purpose: `{showFullChart && hasHistory &&
+  // <LazyPriceChart data={history} />}` relies on TypeScript narrowing
+  // `history` to PriceHistoryEntry[] through this alias.
+  const hasHistory = history !== undefined && history.length > 1;
 
   if (viewMode === "flat") {
+    // Only the flat card shows it, so only the flat card pays for it (F072).
+    // Fixed zone with its label: identical on the server and in every browser.
+    const lastUpdated = formatTimestamp(product.last_updated);
+
     return (
       <div
         ref={cardRef}
-        className={`bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
+        data-height-key={heightKey}
+        style={heightStyle}
+        className={`pf-card-flat bg-white rounded-xl ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all overflow-hidden ${accentClass}`}
       >
-        <Link href={`/product/${product.id}`} className="block">
+        <IntentLink href={`/product/${product.id}`} className={`block ${PICTURE_FOCUS_RING}`}>
           <ProductImage
             imageUrl={product.image_url}
             productName={`${setName} ${productType}`}
             className="w-full h-40 sm:h-48"
             preferThumbnail
           />
-        </Link>
+        </IntentLink>
 
         <div className="p-4 md:p-5">
           <div className="mb-3">
-            <Link
+            <IntentLink
               href={`/product/${product.id}`}
               className="inline-block text-lg md:text-xl font-bold text-slate-900 leading-tight hover:text-[var(--pf-pokeball)] transition-colors"
             >
               <h2>{setName}</h2>
-            </Link>
+            </IntentLink>
             <div className="flex flex-wrap items-center gap-1.5">
               <EraNumberBadge eraNumber={eraNumber} />
               <ExpansionTypeBadge type={product.sets?.expansion_type} />
@@ -163,22 +254,16 @@ const ProductCard = memo(function ProductCard({
             </p>
           </div>
 
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between gap-2 mb-1">
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               {formatPrice(product.usd_price)}
             </p>
-            <MiniSparkline
-              history={history}
-              currency={selectedCurrency}
-              exchangeRate={exchangeRate}
-              days={365}
-            />
+            <MiniSparkline history={history} days={365} />
           </div>
+          <StalePriceNote product={product} />
 
           <ReturnMetrics
             chartTimeframe={chartTimeframe}
-            selectedCurrency={selectedCurrency}
-            exchangeRate={exchangeRate}
             returnMetrics={product.returns}
             history={history}
             usdPrice={product.usd_price}
@@ -192,15 +277,12 @@ const ProductCard = memo(function ProductCard({
           )}
 
           <div className="mt-3 space-y-2">
-            {hasHistory && (
-              <button
-                type="button"
-                onClick={() => setShowFullChart((prev) => !prev)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors"
-              >
-                {fullChartToggleLabel}
-              </button>
-            )}
+            <FullChartToggle
+              hasHistory={hasHistory}
+              loading={historyLoading}
+              open={showFullChart}
+              onToggle={() => setShowFullChart((prev) => !prev)}
+            />
 
             {showFullChart && hasHistory && (
               <LazyPriceChart
@@ -219,10 +301,10 @@ const ProductCard = memo(function ProductCard({
             rel="noopener noreferrer"
             className="inline-block text-sm font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)] hover:underline mt-2"
           >
-            View on TCGPlayer →
+            View on TCGplayer →
           </a>
 
-          <p className="text-[10px] md:text-xs text-slate-400 mt-2">
+          <p className="text-xs text-slate-500 mt-2">
             Updated: {lastUpdated}
           </p>
         </div>
@@ -233,29 +315,34 @@ const ProductCard = memo(function ProductCard({
   return (
     <div
       ref={cardRef}
-      className={`bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
+      data-height-key={heightKey}
+      style={heightStyle}
+      className={`pf-card-grouped ${showSetAsPrimary ? "pf-card-by-type" : ""} bg-white rounded-lg ring-1 ring-slate-200 shadow-sm hover:shadow-md hover:ring-slate-300 transition-all ${accentClass}`}
     >
       <div className="flex flex-col sm:flex-row">
-        <Link href={`/product/${product.id}`} className="block flex-shrink-0">
+        <IntentLink href={`/product/${product.id}`} className={`block flex-shrink-0 ${PICTURE_FOCUS_RING}`}>
           <ProductImage
             imageUrl={product.image_url}
             productName={`${setName} ${productType}`}
             className="w-full h-48 sm:w-32 sm:h-32"
             preferThumbnail
           />
-        </Link>
+        </IntentLink>
 
-        <div className="flex-1 p-3 md:p-4">
-          <div className="flex flex-col sm:flex-row sm:justify-between gap-2">
-            <div className="flex-1">
+        {/* The price goes beside the name only when this column has room for
+            both. That depends on the column, not the screen: three cards at
+            1440px are each narrower than one card at 700px. */}
+        <div className="@container min-w-0 flex-1 p-3 md:p-4">
+          <div className="flex flex-col @sm:flex-row @sm:justify-between gap-2">
+            <div className="min-w-0 flex-1">
               {showSetAsPrimary ? (
                 <>
-                  <Link
+                  <IntentLink
                     href={`/product/${product.id}`}
                     className="inline-block text-sm md:text-base font-semibold text-slate-900 leading-tight hover:text-[var(--pf-pokeball)] transition-colors"
                   >
                     <h3>{setName}</h3>
-                  </Link>
+                  </IntentLink>
                   <EraNumberBadge eraNumber={eraNumber} className="ml-1.5 align-middle" />
                   <p className="text-xs md:text-sm text-slate-700 mt-1">
                     {productType}
@@ -267,35 +354,29 @@ const ProductCard = memo(function ProductCard({
                 </>
               ) : (
                 <>
-                  <Link
+                  <IntentLink
                     href={`/product/${product.id}`}
                     className="inline-block text-sm md:text-base font-semibold text-slate-900 leading-tight hover:text-[var(--pf-pokeball)] transition-colors"
                   >
                     <h3>{productType}</h3>
-                  </Link>
+                  </IntentLink>
                   {product.variant && <VariantBadge variant={product.variant} />}
                   <p className="text-[11px] text-slate-500 mt-1">{generation}</p>
                 </>
               )}
             </div>
 
-            <div className="text-left sm:text-right sm:ml-2">
-              <div className="flex items-center gap-3 sm:justify-end">
-                <MiniSparkline
-                  history={history}
-                  currency={selectedCurrency}
-                  exchangeRate={exchangeRate}
-                  days={365}
-                />
+            <div className="text-left @sm:text-right @sm:ml-2">
+              <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
+                <MiniSparkline history={history} days={365} />
                 <p className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight tabular-nums">
                   {formatPrice(product.usd_price)}
                 </p>
               </div>
+              <StalePriceNote product={product} />
 
               <ReturnMetrics
                 chartTimeframe={chartTimeframe}
-                selectedCurrency={selectedCurrency}
-                exchangeRate={exchangeRate}
                 returnMetrics={product.returns}
                 history={history}
                 usdPrice={product.usd_price}
@@ -304,7 +385,7 @@ const ProductCard = memo(function ProductCard({
               />
 
               {unitsSold30d !== null && (
-                <div className="mt-1 flex sm:justify-end">
+                <div className="mt-1 flex @sm:justify-end">
                   <VolumeChip unitsSold30d={unitsSold30d} />
                 </div>
               )}
@@ -312,15 +393,12 @@ const ProductCard = memo(function ProductCard({
           </div>
 
           <div className="mt-3 space-y-2">
-            {hasHistory && (
-              <button
-                type="button"
-                onClick={() => setShowFullChart((prev) => !prev)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors"
-              >
-                {fullChartToggleLabel}
-              </button>
-            )}
+            <FullChartToggle
+              hasHistory={hasHistory}
+              loading={historyLoading}
+              open={showFullChart}
+              onToggle={() => setShowFullChart((prev) => !prev)}
+            />
 
             {showFullChart && hasHistory && (
               <LazyPriceChart
@@ -339,7 +417,7 @@ const ProductCard = memo(function ProductCard({
             rel="noopener noreferrer"
             className="text-xs font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)] hover:underline mt-2 inline-block"
           >
-            View on TCGPlayer →
+            View on TCGplayer →
           </a>
         </div>
       </div>

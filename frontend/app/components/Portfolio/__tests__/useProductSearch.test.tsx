@@ -1,0 +1,90 @@
+import { act, renderHook } from "@testing-library/react";
+import type { ProductSearchResult } from "../types";
+
+jest.mock("../../../lib/portfolio", () => ({ searchProducts: jest.fn() }));
+jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
+import { logCaughtError } from "../../../lib/logger";
+import { searchProducts } from "../../../lib/portfolio";
+import { useProductSearch } from "../hooks/useProductSearch";
+
+const searchMock = searchProducts as jest.Mock;
+const P1 = { id: 1 } as ProductSearchResult;
+const P2 = { id: 2 } as ProductSearchResult;
+let answers: Record<string, (r: ProductSearchResult[]) => void>;
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  answers = {};
+  searchMock.mockReset();
+  searchMock.mockImplementation((query: string) => new Promise((resolve) => { answers[query] = resolve; }));
+});
+afterEach(() => jest.useRealTimers());
+
+function setup() {
+  const { result } = renderHook(() => useProductSearch());
+  const type = (query: string, ms = 300) => {
+    act(() => result.current.setSearchQuery(query));
+    act(() => jest.advanceTimersByTime(ms));
+  };
+  const answer = (query: string, r: ProductSearchResult[]) => act(async () => answers[query](r));
+  return { result, type, answer };
+}
+
+it("ignores an earlier search that answers last", async () => {
+  const { result, type, answer } = setup();
+  type("pika");
+  type("pikachu");
+  await answer("pikachu", [P2]);
+  await answer("pika", [P1]);
+  expect(result.current.results).toEqual([P2]);
+  expect(result.current.loading).toBe(false);
+});
+
+it("keeps the spinner until the current search answers", async () => {
+  const { result, type, answer } = setup();
+  type("pika");
+  type("pikachu");
+  await answer("pika", [P1]);
+  expect(result.current.loading).toBe(true);
+  expect(result.current.results).toEqual([]);
+});
+
+it("stops loading when the query is shortened mid-flight", async () => {
+  const { result, type, answer } = setup();
+  type("pika");
+  type("p");
+  await answer("pika", [P1]);
+  expect(result.current).toMatchObject({ loading: false, results: [], error: null });
+});
+
+it("never searches for fewer than two characters, and debounces the rest", () => {
+  const { result, type } = setup();
+  type("p");
+  expect(searchMock).not.toHaveBeenCalled();
+  expect(result.current.loading).toBe(false);
+  type("pi", 100);
+  type("pik", 100);
+  type("pika");
+  expect(searchMock.mock.calls).toEqual([["pika"]]);
+});
+
+it("reports a failed search in fixed words and logs the original", async () => {
+  const cause = new TypeError("Failed to fetch");
+  searchMock.mockRejectedValue(cause);
+  const { result, type } = setup();
+  type("pika");
+  await act(async () => {});
+  expect(result.current).toMatchObject({
+    loading: false,
+    results: [],
+    error: "Search failed. Please try again.",
+  });
+  expect(logCaughtError).toHaveBeenCalledWith("product_search_failed", cause);
+
+  // Typing the same text would not search again; retry does.
+  searchMock.mockResolvedValue([P1]);
+  act(() => result.current.retry());
+  expect(result.current).toMatchObject({ loading: true, error: null });
+  await act(async () => jest.advanceTimersByTime(300));
+  expect(result.current).toMatchObject({ loading: false, results: [P1], error: null });
+});

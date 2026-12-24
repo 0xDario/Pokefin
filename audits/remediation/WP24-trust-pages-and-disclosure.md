@@ -478,9 +478,9 @@ export const MOMENTUM_WEIGHTS = { avg90: 0.5, avg30: 0.3, avg365: 0.2 } as const
 /** Calendar-day windows of the SQL series metrics behind Set Analytics. */
 export const SET_METRIC_WINDOWS = {
   volatilityDays: 90,
-  drawdownDays: 365,
+  drawdownDays: 366, // the live window, kept by WP10's 0028
   trendShortDays: 90,
-  trendLongDays: 365,
+  trendLongDays: 366, // same
 } as const;
 
 /**

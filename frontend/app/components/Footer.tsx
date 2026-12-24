@@ -47,6 +47,7 @@ export default function Footer() {
               {EXPLORE_LINKS.map((link) => (
                 <li key={link.href}>
                   <Link
+                    prefetch={false}
                     href={link.href}
                     className="text-sm text-slate-600 hover:text-[var(--pf-pokeball)] transition-colors"
                   >
@@ -65,6 +66,7 @@ export default function Footer() {
               {ACCOUNT_LINKS.map((link) => (
                 <li key={link.href}>
                   <Link
+                    prefetch={false}
                     href={link.href}
                     className="text-sm text-slate-600 hover:text-[var(--pf-pokeball)] transition-colors"
                   >
@@ -86,9 +88,10 @@ export default function Footer() {
               </span>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Sealed Pokémon TCG market data — prices refreshed hourly from TCGPlayer.
+              Sealed Pokémon TCG market data, with prices updated daily from TCGplayer.
             </p>
             <Link
+              prefetch={false}
               href="https://cardrinktcg.ca"
               target="_blank"
               rel="noopener noreferrer"
@@ -103,12 +106,13 @@ export default function Footer() {
           <p className="text-xs text-slate-500">© {year} Pokéfin</p>
           <div className="flex items-center gap-4 text-xs text-slate-500">
             <Link
+              prefetch={false}
               href="/privacy"
               className="hover:text-[var(--pf-pokeball)] transition-colors"
             >
               Privacy
             </Link>
-            <span>Data refreshed hourly from TCGPlayer</span>
+            <span>Prices updated daily from TCGplayer</span>
           </div>
         </div>
       </div>

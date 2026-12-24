@@ -1,0 +1,462 @@
+// /prices and its address bar: the catalog is in the first HTML, filters
+// follow the URL in both directions, and typing never downloads the page
+// again. The App Router's own history writes only exist in a real browser.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { BASE_URL, startApp, visible } from "./app.mjs";
+
+const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
+INSERT INTO public.generations (name) VALUES ('Sword & Shield');
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (2, 'EVS', 'Evolving Skies', '2021-08-27', 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url)
+  VALUES (2, 1, 2000, 'https://example.com/5'), (2, 2, 900, 'https://example.com/6');
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT p.id, p.usd_price, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
+  FROM public.products p, generate_series(0, 40) d WHERE p.id > 4;
+UPDATE public.products SET image_url = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' WHERE id = 1;
+`;
+
+let app;
+before(async () => {
+  app = await startApp({ seed: SEED });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+/**
+ * Opens a page that records errors and every App Router navigation to /prices.
+ * Prefetches do not count: the header's own link to /prices refreshes its copy.
+ */
+async function open(url) {
+  const page = await app.newPage();
+  const problems = [];
+  const pageDownloads = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  page.on("request", (r) => {
+    const { pathname, searchParams } = new URL(r.url());
+    const prefetch = r.headers()["next-router-prefetch"];
+    if (pathname === "/prices" && searchParams.has("_rsc") && !prefetch) pageDownloads.push(r.url());
+  });
+  await page.goto(url, { waitUntil: "networkidle" });
+  return {
+    page,
+    pageDownloads,
+    hydrationErrors: () => problems.filter((e) => /hydrat|#4(18|23|25)\b/i.test(e)),
+    search: page.getByPlaceholder(/^Search by name/),
+    generation: page.getByRole("combobox").first(),
+    prices: page.getByRole("banner").getByRole("link", { name: "Prices" }),
+    found: (n) => visible(page.getByText(`Found ${n} products`, { exact: true })),
+  };
+}
+
+/** The address bar settles on `path` and is still there after the 250 ms write delay. */
+async function urlStays(page, path) {
+  await page.waitForURL(`${BASE_URL}${path}`);
+  await page.waitForTimeout(500);
+  assert.equal(page.url(), `${BASE_URL}${path}`);
+}
+
+test("the catalog is in the HTML, before any JavaScript", async () => {
+  const html = await (await fetch(`${BASE_URL}/prices`)).text();
+  const markup = html.replace(/<script\b[\s\S]*?<\/script>/g, "");
+  const text = markup.replace(/<!--[\s\S]*?-->/g, "");
+  assert.ok(text.includes("Found 6 products"), "the product count");
+  assert.ok(text.includes('<option value="Sword &amp; Shield"'), "the generation filter");
+  for (const id of [1, 2, 3, 4, 5, 6]) assert.ok(markup.includes(`href="/product/${id}"`), `product ${id}`);
+  // The page itself is not waiting for anything. Pictures below the fold may.
+  const outsidePictures = markup.replace(/(animate-pulse[^>]*>)<div[^>]*>Loading…<\/div>/g, "$1");
+  assert.doesNotMatch(outsidePictures, /Loading( products)?…/);
+});
+
+test("typing filters and updates the URL without downloading the page again", async () => {
+  const { page, pageDownloads, search, found } = await open("/prices");
+  pageDownloads.length = 0;
+  await page.evaluate(() => {
+    // Ten minutes later. Until then the App Router could answer a navigation
+    // from the copy it prefetched on load, which would hide a download.
+    const now = Date.now;
+    Date.now = () => now() + 10 * 60_000;
+    window.__writes = [];
+    const write = window.history.replaceState;
+    window.history.replaceState = function (state, title, url) {
+      // The App Router writes the same URL again after ours; count changes.
+      if (window.__writes.at(-1) !== String(url)) window.__writes.push(String(url));
+      return write.call(this, state, title, url);
+    };
+  });
+  // Well under the 250 ms quiet period, so all letters share one URL write.
+  await search.pressSequentially("evolving", { delay: 100 });
+  await found(2);
+  await urlStays(page, "/prices?q=evolving");
+  assert.equal(await search.inputValue(), "evolving");
+  assert.deepEqual(pageDownloads, []);
+  assert.deepEqual(await page.evaluate(() => window.__writes), ["/prices?q=evolving"]);
+});
+
+test("the header link clears the filters, and Back and Forward follow the URL", async () => {
+  const { page, generation, prices, found } = await open("/prices");
+  await generation.selectOption("Sword & Shield");
+  await found(2);
+  await urlStays(page, "/prices?gen=Sword+%26+Shield");
+
+  await prices.click();
+  await found(6);
+  await urlStays(page, "/prices");
+  assert.equal(await generation.inputValue(), "all");
+
+  await page.goBack();
+  await found(2);
+  await urlStays(page, "/prices?gen=Sword+%26+Shield");
+  assert.equal(await generation.inputValue(), "Sword & Shield");
+
+  await page.goForward();
+  await found(6);
+  await urlStays(page, "/prices");
+});
+
+test("Back from a product returns to the filtered catalog", async () => {
+  const { page, search, found } = await open("/prices");
+  await search.fill("evolving");
+  await urlStays(page, "/prices?q=evolving");
+  await page.locator('a[href="/product/5"]').first().click();
+  await page.waitForURL("**/product/5");
+  await page.goBack();
+  await found(2);
+  await urlStays(page, "/prices?q=evolving");
+  assert.equal(await search.inputValue(), "evolving");
+
+  await page.getByRole("banner").getByRole("link", { name: "Market" }).click();
+  await page.waitForURL("**/market");
+  await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
+  await found(6);
+  await urlStays(page, "/prices");
+});
+
+test("a shared link applies its filters and keeps its own tracking keys", async () => {
+  const shared = "/prices?utm_source=news&sort=volume&dir=asc&gen=Sword+%26+Shield";
+  const { page, search, found, hydrationErrors } = await open(shared);
+  await found(2);
+  await urlStays(page, shared);
+  await visible(page.getByRole("button", { name: /^Volume/, pressed: true }));
+  await search.fill("box");
+  await urlStays(page, "/prices?utm_source=news&gen=Sword+%26+Shield&q=box&sort=volume&dir=asc");
+  assert.deepEqual(hydrationErrors(), []);
+});
+
+test("the home page search opens the filtered catalog", async () => {
+  const { page, found, search, hydrationErrors } = await open("/");
+  const hero = page.locator('form[action="/prices"] input[name="q"]');
+  await hero.fill("evolving");
+  await hero.press("Enter");
+  await found(2);
+  await urlStays(page, "/prices?q=evolving");
+  assert.equal(await search.inputValue(), "evolving");
+  assert.deepEqual(hydrationErrors(), []);
+});
+
+/** Records price-history requests and whether the chart library was downloaded. */
+function watchCharts(page) {
+  const seen = { history: [], library: 0 };
+  page.on("request", (r) => r.url().includes("/rest/v1/product_price_history") && seen.history.push(r.url()));
+  page.on("response", async (r) => {
+    if (!new URL(r.url()).pathname.endsWith(".js")) return;
+    if ((await r.text().catch(() => "")).includes("recharts-surface")) seen.library += 1;
+  });
+  return seen;
+}
+
+/** The card's price line is drawn. Attached, not visible: these prices never move, and a flat line has no height. */
+const lineDrawn = (scope) => scope.locator("polyline").waitFor({ state: "attached" });
+
+const card = (page, id) => page.locator(".pf-card-grid > *").filter({ has: page.locator(`a[href="/product/${id}"]`) });
+
+test("price lines load in one request, and only an opened chart loads the chart library", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 1600 } });
+  const seen = watchCharts(page);
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  // All six cards are near the viewport, and one 3M request holds ten.
+  for (const id of [1, 2, 3, 4, 5, 6]) await lineDrawn(card(page, id));
+  assert.equal(seen.history.length, 1, seen.history.join("\n"));
+  assert.equal(seen.library, 0);
+
+  await card(page, 1).getByRole("button", { name: "Show full chart" }).click();
+  await visible(card(page, 1).locator(".recharts-surface").first());
+  assert.equal(seen.library, 1);
+});
+
+for (const width of [320, 390, 1440]) {
+  test(`a chart with partial data shows its warning and every figure (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 900 } });
+    await page.goto("/prices", { waitUntil: "networkidle" });
+    // 40 days of prices in the 3M range.
+    await card(page, 5).scrollIntoViewIfNeeded();
+    await card(page, 5).getByRole("button", { name: "Show full chart" }).click();
+    const labels = [/^Only \d+d of data$/, /^ROI:/, /^CAGR:/, /^Max DD:/];
+    const boxes = [];
+    for (const label of labels) {
+      const text = card(page, 5).getByText(label);
+      await visible(text);
+      boxes.push({ label: String(label), ...(await text.boundingBox()) });
+    }
+    const covered = boxes.flatMap((a, i) =>
+      boxes
+        .slice(i + 1)
+        .filter((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height)
+        .map((b) => `${a.label} over ${b.label}`)
+    );
+    assert.deepEqual(covered, []);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+  });
+}
+
+for (const view of ["grouped", "flat"]) {
+  test(`${view} cards keep their height when their history arrives`, async () => {
+    const page = await app.newPage();
+    let release;
+    const held = new Promise((r) => (release = r));
+    await page.route("**/rest/v1/product_price_history*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/prices?view=${view}`);
+    const heights = () => page.locator(".pf-card-grid > *").evaluateAll((all) => all.map((e) => e.offsetHeight));
+    await visible(card(page, 1).getByRole("button", { name: "Loading chart…" }));
+    const before = await heights();
+    release();
+    await lineDrawn(card(page, 1));
+    await visible(card(page, 1).getByRole("button", { name: "Show full chart" }));
+    assert.deepEqual(await heights(), before);
+  });
+}
+
+for (const view of ["grouped", "type_grouped", "flat"]) {
+  test(`Back from a product shows the card that was clicked where it was (${view})`, async () => {
+    // Low enough that the last card is far down and the others are off screen.
+    const page = await app.newPage({ viewport: { width: 390, height: 300 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    const all = page.locator(".pf-card-grid > *");
+    // Like a visitor: every card is seen, and so has its real height, on the way down.
+    for (let i = 0; i < 6; i += 1) {
+      await all.nth(i).scrollIntoViewIfNeeded();
+      await lineDrawn(all.nth(i));
+    }
+    const link = all.last().locator("h2, h3").first();
+    await link.scrollIntoViewIfNeeded();
+    const top = () => link.evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    const before = await top();
+    await link.click();
+    await page.waitForURL("**/product/*");
+    await page.goBack();
+    await lineDrawn(all.last());
+    await page.waitForTimeout(500);
+    const after = await top();
+    assert.ok(Math.abs(after - before) <= 2, `was at ${before}, now at ${after}`);
+
+    // The heights were for that width only.
+    assert.notEqual(await all.last().evaluate((e) => e.style.getPropertyValue("--pf-card-height")), "");
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.waitForFunction(() => !document.querySelector(".pf-card-grid > [style*='--pf-card-height']"));
+  });
+
+  test(`the keyboard focus ring of a card's picture is drawn on all sides (${view})`, async () => {
+    const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    // The one card with a picture; "No Image" is drawn differently.
+    const picture = card(page, 1).locator("a").first();
+    await visible(picture.locator("img"));
+    // The browser shows the ring after keyboard use only.
+    await page.keyboard.press("Tab");
+    await picture.focus();
+    const png = (await page.screenshot({ clip: await picture.boundingBox() })).toString("base64");
+    const drawn = await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const { width, height } = image;
+      const context = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d");
+      context.drawImage(image, 0, 0);
+      const isBlue = (x, y) => {
+        const [red, , blue] = context.getImageData(x, y, 1, 1).data;
+        return red < 90 && blue > 180;
+      };
+      // Per side: the share of its length, without the rounded corners, that
+      // has the ring somewhere in the outer four pixels.
+      const share = (length, at) => {
+        const spots = Array.from({ length: length - 40 }, (_, i) => i + 20);
+        return spots.filter((i) => [0, 1, 2, 3].some((depth) => isBlue(...at(i, depth)))).length / spots.length;
+      };
+      return {
+        top: share(width, (i, depth) => [i, depth]),
+        bottom: share(width, (i, depth) => [i, height - 1 - depth]),
+        left: share(height, (i, depth) => [depth, i]),
+        right: share(height, (i, depth) => [width - 1 - depth, i]),
+      };
+    }, png);
+    assert.deepEqual(drawn, { top: 1, bottom: 1, left: 1, right: 1 });
+  });
+}
+
+test("the price line on a home page card keeps its distance from the price", async () => {
+  const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto("/");
+  const cards = page.locator(".pf-card-flat");
+  assert.equal(await cards.count(), 6);
+  for (let i = 0; i < 6; i += 1) {
+    await cards.nth(i).scrollIntoViewIfNeeded();
+    await lineDrawn(cards.nth(i));
+    const gap = await cards.nth(i).evaluate((card) => {
+      const line = card.querySelector("polyline");
+      const price = document.createRange();
+      price.selectNodeContents(line.closest("div").parentElement.querySelector("p"));
+      return line.getBoundingClientRect().left - price.getBoundingClientRect().right;
+    });
+    assert.ok(gap >= 5, `card ${i + 1}: ${gap.toFixed(1)} px`);
+  }
+});
+
+test("a card off screen loads its history when it is scrolled to, at the timeframe picked before", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 500 } });
+  const seen = watchCharts(page);
+  await page.goto("/prices?view=flat", { waitUntil: "networkidle" });
+  const last = page.locator(".pf-card-grid > *").last();
+  assert.equal(await last.evaluate((e) => getComputedStyle(e).contentVisibility), "auto");
+  assert.equal(await last.locator("polyline").count(), 0);
+
+  await page.getByRole("button", { name: "Filters" }).click();
+  await page.getByRole("radio", { name: "1Y" }).click();
+  await page.waitForLoadState("networkidle");
+  const lastId = (await last.locator("a").first().getAttribute("href")).split("/").at(-1);
+  const asksFor = (id) => seen.history.filter((url) => /product_id=in\.\(([^)]*)\)/.exec(decodeURIComponent(url))[1].split(",").includes(id));
+  assert.deepEqual(asksFor(lastId), []);
+
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await last.scrollIntoViewIfNeeded();
+  await lineDrawn(last);
+  const asked = asksFor(lastId);
+  assert.equal(asked.length, 1);
+  const since = new Date(/recorded_at=gte\.([\d-]+)/.exec(asked[0])[1]);
+  assert.ok(Date.now() - since > 360 * 86_400_000, `asked for one year, not ${asked[0]}`);
+});
+
+test("on a phone, the closed filters cannot be reached with the keyboard", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  const trigger = page.getByRole("button", { name: "Filters" });
+  const search = page.getByPlaceholder(/^Search by name/);
+  const inFilters = () => page.evaluate(() => {
+    const id = document.querySelector("button[aria-controls]").getAttribute("aria-controls");
+    return document.getElementById(id).contains(document.activeElement);
+  });
+
+  await trigger.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await inFilters(), false);
+
+  await trigger.click();
+  await visible(search);
+  await trigger.focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await inFilters(), true);
+
+  await page.getByRole("button", { name: "Done" }).click();
+  await search.waitFor({ state: "hidden" });
+  assert.equal(await trigger.evaluate((e) => e === document.activeElement), true);
+
+  // From md up there is no trigger and the filters are always there.
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await visible(search);
+  await trigger.waitFor({ state: "hidden" });
+});
+
+/** Holds every script file until release() is called, so the page is only its HTML. */
+async function holdScripts(page) {
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route("**/_next/static/**/*.js*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  return release;
+}
+
+test("a product opens when it is clicked right after a sort, and Back keeps the sort", async () => {
+  const { page, found } = await open("/prices");
+  // Slower than the 250 ms URL write, as on a phone: the click must survive it.
+  await page.route("**/product/5?*", async (route) => {
+    await new Promise((r) => setTimeout(r, 1000));
+    await route.continue();
+  });
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Price")).click();
+    setTimeout(() => document.querySelector('a[href="/product/5"]').click(), 50);
+  });
+  await page.waitForURL("**/product/5");
+  await page.goBack();
+  await found(6);
+  await urlStays(page, "/prices?sort=price");
+  await visible(page.getByRole("button", { name: /^Price/, pressed: true }));
+});
+
+test("the header link clears a filter that has not reached the URL yet, and Back restores it", async () => {
+  const { page, generation, found } = await open("/prices");
+  await generation.selectOption("Sword & Shield");
+  await page.evaluate(() => document.querySelector('header a[href="/prices"]').click());
+  await found(6);
+  await urlStays(page, "/prices");
+  assert.equal(await generation.inputValue(), "all");
+  await page.goBack();
+  await found(2);
+  await urlStays(page, "/prices?gen=Sword+%26+Shield");
+});
+
+test("a filter picked the moment the page becomes usable reaches the URL", async () => {
+  const page = await app.newPage();
+  await page.addInitScript(() => {
+    const pick = () => {
+      const select = document.querySelector("select");
+      if (!select || !Object.keys(select).some((k) => k.startsWith("__reactProps"))) return void setTimeout(pick);
+      select.value = "Sword & Shield";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    pick();
+  });
+  await page.goto("/prices");
+  await visible(page.getByText("Found 2 products", { exact: true }));
+  await urlStays(page, "/prices?gen=Sword+%26+Shield");
+});
+
+test("what a visitor enters before the JavaScript has loaded is kept", async () => {
+  const page = await app.newPage();
+  const release = await holdScripts(page);
+  await page.goto("/prices?q=nothing&currency=USD", { waitUntil: "commit" });
+  const search = page.getByPlaceholder(/^Search by name/);
+  await search.pressSequentially("evolving");
+  await page.getByRole("combobox").first().selectOption("Sword & Shield");
+  await page.locator("main button", { hasText: "Price" }).click();
+  await page.locator("main button", { hasText: "Flat" }).click();
+  release();
+  await visible(page.getByText("Found 2 products", { exact: true }));
+  await urlStays(page, "/prices?gen=Sword+%26+Shield&q=evolving&sort=price&view=flat&currency=USD");
+  assert.equal(await search.inputValue(), "evolving");
+  await visible(page.getByRole("button", { name: "Flat", pressed: true }));
+  await visible(page.getByRole("button", { name: "Price ↓", pressed: true }));
+});
+
+test("a filtered link never shows the unfiltered catalog", async () => {
+  const page = await app.newPage();
+  const history = [];
+  page.on("request", (r) => r.url().includes("/rest/v1/product_price_history") && history.push(decodeURIComponent(r.url())));
+  const release = await holdScripts(page);
+  await page.goto("/prices?q=evolving", { waitUntil: "commit" });
+  await visible(page.getByPlaceholder(/^Search by name/));
+  await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
+  await page.getByText("Found 6 products").waitFor({ state: "hidden" });
+  release();
+  await visible(page.getByText("Found 2 products", { exact: true }));
+  await page.waitForLoadState("networkidle");
+  assert.ok(history.length > 0);
+  for (const url of history) assert.match(url, /product_id=(eq\.[56]&|in\.\([56](,[56])?\))/);
+});

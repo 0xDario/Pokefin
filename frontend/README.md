@@ -30,7 +30,100 @@ pnpm build:stub
 
 It starts `scripts/supabase-stub.mjs` (answers every Supabase REST call with an empty result) on a free local port, runs `next build` against it, stops it, and prints which Supabase endpoints the build called. No Supabase project, secrets or `.env.local` are needed, but the build still downloads the Geist fonts from Google Fonts (`next/font/google`), so it needs internet access. The resulting `.next/` has empty pages: never deploy it, and do not expect market data from `next start` after it. The script wipes `.next/cache/fetch-cache` before and after so stub results cannot leak into a later real build.
 
+`SUPABASE_STUB_FIXTURE=catalog pnpm build:stub` serves two made-up products instead of an empty catalog. Use it to check that a prerendered page contains real markup, for example that `.next/server/app/prices.html` has product cards outside its `<script>` tags. Never deploy that build either.
+
 `pnpm test:scripts` runs the stub's own tests (`node --test`; Jest ignores `scripts/`).
+
+## Browser tests for signed-in features
+
+`pnpm test:e2e` builds the app and drives it in Chromium against a throwaway
+local Supabase: real Postgres, the real auth server and real PostgREST, with
+the schema built from `schema.sql` and `migrations/`. No secrets, Docker or
+hosted project are involved.
+
+- Needs Linux x86-64 and Postgres 15+ server binaries (`apt install postgresql`,
+  or set `PG_BIN_DIR`), and once: `pnpm exec playwright install chromium`.
+- `E2E_SHARD=1/4` runs a quarter of the files, as CI does. `node --test e2e/portfolio.test.mjs` runs one.
+- `E2E_VERBOSE=1` prints every service's log. `E2E_CHROMIUM` uses another browser binary.
+- A production object that no file in `migrations/` creates goes in
+  `e2e/production-only.sql`.
+
+Unit tests mock the Supabase client, so they cannot see a request that runs
+without a session. If you change auth, cookies, row level security or a route
+under `app/api/`, this is the suite that tells you whether it still works.
+
+## Filters in the URL
+
+A static page that calls `useSearchParams()` loses everything up to the nearest
+`<Suspense>` from its HTML. To keep filters in the address bar, use
+`app/lib/locationSearch.ts` instead, as `/prices` does: it reads the query after
+hydration, writes it without a page download, and follows Back, Forward and
+links to the same page.
+
+## Page caching
+
+The public pages are static files that Next.js regenerates in the background
+(ISR). All market data goes through `app/lib/serverMarketData.ts`.
+
+- After a run that wrote data, the scraper calls `POST /api/revalidate` with
+  `REVALIDATE_SECRET`. The next request for each page then renders it anew,
+  prefetches included. A daily limit covers a run that never reported.
+- While `REVALIDATE_SECRET` is not set, the route refuses every call and pages
+  refresh every hour.
+- A page older than two refresh periods is rendered again before it is served
+  (`app/lib/cachePeriod.ts`). Between one and two periods the next visitor still
+  gets the old copy, and only a full page load, not a prefetch, renews it.
+- When a database read fails, a page keeps its last good data and tries again
+  after 5 minutes.
+- Add a read by wrapping it in `sharedRead()` and `unstable_cache()`. Give it a
+  tag from `app/lib/cacheTags.ts`, let it throw on failure, and never call one
+  cached function from inside another: Next.js skips the cache for the inner one.
+- The API returns at most 1,000 rows and does not say when it left some out.
+  Read history per product, as an embed on `products`, not as one long list.
+- Link to a product with `components/IntentLink.tsx`. A plain `<Link>` downloads
+  the whole product page as soon as it scrolls into view.
+- A link to `/account` or `/portfolio` that a signed-out visitor can see needs
+  `prefetch={false}`. The browser remembers the redirect to the login form and
+  follows it again after signing in.
+
+- No `loading.tsx` for a page that is cached like this. Next has nothing to
+  show until the page arrives, then shows the skeleton anyway, and the content
+  sits hidden in the HTML until JavaScript runs. `components/ProductLoadingScreen.tsx`
+  shows the product skeleton from the click instead.
+
+## Titles, share cards and search engines
+
+- Give every page its own `title` and `description`. The root layout adds
+  " · Pokéfin", the canonical address and the share image. A page that starts
+  with `"use client"` gets them from a `layout.tsx` next to it.
+- Pages behind sign-in and under `/auth` also need `robots: NO_INDEX`.
+- A new public page goes into `app/sitemap.ts` by hand. Products are added by
+  themselves.
+- `app/lib/site.ts` holds the address the site is served from,
+  `https://www.pokefin.ca`. `NEXT_PUBLIC_SITE_URL` is `https://pokefin.ca` and
+  only for links in auth emails: Supabase accepts that host, and it redirects.
+- To send a visitor to sign in and back, use `loginPathWithNext()` from
+  `app/lib/redirects.ts`.
+
+## Dates, times and money
+
+Every date, timestamp and amount a visitor sees goes through
+`app/lib/format.ts`. Pages render on the server in UTC and again in the
+visitor's browser, so a bare `toLocaleString()` can print two different strings
+and break hydration; ESLint rejects it.
+
+Jest runs in `America/Toronto` unless `TZ` is set. To check another zone:
+`TZ=Asia/Tokyo pnpm exec jest app/lib/__tests__/format.test.ts`.
+
+## Errors and logging
+
+Log through `app/lib/logger.ts`, never `console`; ESLint rejects it. The logger
+prints only safe fields and, once `NEXT_PUBLIC_SENTRY_DSN` is set, also reports
+to Sentry. `app/lib/sentryScrub.ts` decides what a report may contain. The
+Sentry SDK collects request bodies by default, passwords included, so every
+`Sentry.init` must spread `sentryPrivacyOptions` from that file.
+
+`pnpm run lint` must report 0 errors: CI blocks on it.
 
 ## Learn More
 

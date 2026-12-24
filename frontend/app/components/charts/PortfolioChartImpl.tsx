@@ -11,10 +11,12 @@ import {
   Line,
   ComposedChart,
 } from "recharts";
+import { CURRENCY_SYMBOL, formatMoney, formatMonthDay } from "../../lib/format";
 import type {
   PortfolioHistoryPoint,
   PortfolioTimeframe,
 } from "../Portfolio/types";
+import type { ChartTooltipProps } from "./tooltipProps";
 
 export interface PortfolioChartImplProps {
   data: PortfolioHistoryPoint[];
@@ -23,6 +25,36 @@ export interface PortfolioChartImplProps {
   currency?: "USD" | "CAD";
   exchangeRate?: number;
   height?: number;
+}
+
+// Module scope so Recharts gets the same component type on every render
+// (review F056).
+export function PortfolioTooltip({
+  active,
+  payload,
+  label,
+  currency,
+}: ChartTooltipProps & { currency: "USD" | "CAD" }) {
+  const value = payload?.[0]?.value;
+  if (!active || typeof value !== "number") return null;
+  const point = payload?.[0]?.payload as
+    | { isPartial?: boolean; pricedProducts?: number; heldProducts?: number }
+    | undefined;
+  return (
+    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-emerald-500">
+      <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
+      <p className="text-lg font-bold">
+        <span className="text-emerald-400">{formatMoney(value, currency)}</span>
+        <span className="text-xs text-slate-400 ml-1">{currency}</span>
+      </p>
+      {point?.isPartial && (
+        <p className="text-xs text-amber-300 mt-1">
+          {point.pricedProducts} of {point.heldProducts} products priced —
+          not comparable to fully priced days
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -38,15 +70,11 @@ export default function PortfolioChartImpl({
   exchangeRate = 1.36,
   height = 250,
 }: PortfolioChartImplProps) {
-  const currencySymbol = currency === "CAD" ? "C$" : "$";
+  const currencySymbol = CURRENCY_SYMBOL[currency];
 
   const chartData = useMemo(() => {
     return data.map((point) => ({
-      date: new Date(point.date).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-        timeZone: "UTC",
-      }),
+      date: formatMonthDay(point.date),
       value:
         point.value === null
           ? null
@@ -90,34 +118,6 @@ export default function PortfolioChartImpl({
     };
   }, [chartData]);
 
-  const CustomTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length && payload[0].value !== null) {
-      const point = payload[0].payload;
-      return (
-        <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-emerald-500">
-          <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
-          <p className="text-lg font-bold">
-            <span className="text-emerald-400">
-              {currencySymbol}
-              {payload[0].value.toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </span>
-            <span className="text-xs text-slate-400 ml-1">{currency}</span>
-          </p>
-          {point?.isPartial && (
-            <p className="text-xs text-amber-300 mt-1">
-              {point.pricedProducts} of {point.heldProducts} products priced —
-              not comparable to fully priced days
-            </p>
-          )}
-        </div>
-      );
-    }
-    return null;
-  };
-
   const timeframes: PortfolioTimeframe[] = ["7D", "1M", "3M", "6M", "1Y", "ALL"];
 
   // A series of points that are all null is not an empty series: it plots a
@@ -129,7 +129,7 @@ export default function PortfolioChartImpl({
   if (chartData.length === 0 || !hasAnyValue) {
     return (
       <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-lg font-semibold text-slate-900">
             Portfolio Value
           </h2>
@@ -164,7 +164,7 @@ export default function PortfolioChartImpl({
 
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="text-lg font-semibold text-slate-900">
           Portfolio Value
         </h2>
@@ -218,11 +218,11 @@ export default function PortfolioChartImpl({
             tickFormatter={(value) =>
               `${currencySymbol}${value >= 1000 ? `${(value / 1000).toFixed(1)}k` : value.toFixed(0)}`
             }
-            width={55}
+            width={68}
           />
 
           <Tooltip
-            content={<CustomTooltip />}
+            content={<PortfolioTooltip currency={currency} />}
             cursor={{
               stroke: "#22c55e",
               strokeWidth: 1,

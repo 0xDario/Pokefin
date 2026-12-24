@@ -13,9 +13,9 @@ export default function ChartTimeframeButtons({
 }: ChartTimeframeButtonsProps) {
   return (
     <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2 w-full sm:w-auto">
-      <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <span aria-hidden="true" className="text-xs font-semibold uppercase tracking-wide text-slate-500">
         Chart
-      </label>
+      </span>
       <div
         role="radiogroup"
         aria-label="Chart timeframe"

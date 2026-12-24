@@ -1,0 +1,142 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+const mockReplace = jest.fn();
+const mockPush = jest.fn();
+const mockSignIn = jest.fn();
+let mockSearch = "";
+let mockStatus = "anonymous";
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: mockReplace, push: mockPush, refresh: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(mockSearch),
+}));
+
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+jest.mock("../../../context/AuthContext", () => ({
+  useAuth: () => ({
+    signIn: mockSignIn,
+    sessionStatus: mockStatus,
+    user: mockStatus === "authenticated" ? { id: "u1", email: "ash@example.com" } : null,
+    profile: mockStatus === "authenticated" ? { id: "u1", username: "ash" } : null,
+  }),
+}));
+
+// Issues a token on mount so the submit button enables. A plain function
+// component is enough: in React 19 `ref` is an ordinary prop, so WP02's
+// ref={turnstileRef} is accepted and simply stays unset (the component calls
+// turnstileRef.current?.reset(), which is then a no-op).
+jest.mock("@marsidev/react-turnstile", () => {
+  const React = jest.requireActual<typeof import("react")>("react");
+  function MockTurnstile({ onSuccess }: { onSuccess?: (token: string) => void }) {
+    React.useEffect(() => {
+      onSuccess?.("test-token");
+    }, [onSuccess]);
+    return null;
+  }
+  return { Turnstile: MockTurnstile };
+});
+
+import LoginForm from "../LoginForm";
+
+async function signInWith(search: string) {
+  mockSearch = search;
+  render(<LoginForm />);
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ash@example.com" } });
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pikachu-pikachu" } });
+  const button = screen.getByRole("button", { name: "Sign In" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+beforeEach(() => {
+  mockStatus = "anonymous";
+  mockReplace.mockReset();
+  mockPush.mockReset();
+  mockSignIn.mockReset().mockResolvedValue({ error: null });
+});
+
+it.each([
+  ["?next=%2Fportfolio", "/portfolio"],
+  ["?next=/account", "/account"],
+  ["", "/"],
+  ["?next=%2F%2Fevil.com", "/"],
+  ["?next=https%3A%2F%2Fevil.com", "/"],
+  ["?next=%2Fauth%2Flogin", "/"],
+  ["?redirect=%2Fportfolio", "/"],
+])("after sign-in with %s it replaces to %s", async (search, expected) => {
+  await signInWith(search);
+  await waitFor(() => expect(mockReplace).toHaveBeenCalledWith(expected));
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
+it("stays on the form when signing in fails", async () => {
+  mockSignIn.mockResolvedValue({ error: { message: "Invalid login credentials" } });
+  await signInWith("?next=%2Fportfolio");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Invalid login credentials");
+  expect(mockReplace).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["?error=auth_link", "That link is invalid, has expired or was already used. Sign in below."],
+  ["?error=other_browser", "opened in a different browser"],
+  ["?error=unavailable", "couldn't sign you in from that link"],
+  ["?notice=confirmed", "Your email address is confirmed. Sign in below."],
+])("says what became of an email link (%s)", (search, text) => {
+  mockSearch = search;
+  render(<LoginForm />);
+  expect(screen.getByRole("status")).toHaveTextContent(text);
+  expect(screen.getByLabelText("Password")).toBeVisible();
+});
+
+// For example the confirmation link, opened a second time.
+it.each([
+  ["?error=auth_link", "already used. You don't need it: you are signed in."],
+  ["?error=other_browser", "You don't need it: you are signed in."],
+  ["?error=unavailable", "You are still signed in."],
+  ["?notice=confirmed", "Your email address is confirmed, and you are signed in."],
+])("shows no form to a signed-in visitor whom a link led here (%s)", (search, text) => {
+  mockSearch = `${search}&next=%2Fportfolio`;
+  mockStatus = "authenticated";
+  render(<LoginForm />);
+  expect(screen.getByRole("heading", { name: "You are signed in" })).toBeVisible();
+  expect(screen.getByText(new RegExp(text.replace(/[.?]/g, "\\$&")))).toHaveTextContent("This account is ash.");
+  expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/portfolio");
+  expect(screen.queryByLabelText("Password")).toBeNull();
+  expect(mockReplace).not.toHaveBeenCalled();
+});
+
+it("sends a visitor who is already signed in on", () => {
+  mockSearch = "?next=%2Faccount";
+  mockStatus = "authenticated";
+  render(<LoginForm />);
+  expect(mockReplace).toHaveBeenCalledWith("/account");
+});
+
+it("offers a new link when the address was never confirmed", async () => {
+  mockSignIn.mockResolvedValue({ error: { message: "Please confirm", code: "emailNotConfirmed" } });
+  await signInWith("");
+  expect(await screen.findByRole("button", { name: "Send me a new confirmation link" })).toBeVisible();
+});
+
+it("shows no notice otherwise", () => {
+  mockSearch = "";
+  render(<LoginForm />);
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it.each([
+  ["?next=%2Fportfolio", "/portfolio"],
+  ["?next=%2F%2Fevil.com", "/"],
+])("carries %s in the form as %s", (search, expected) => {
+  mockSearch = search;
+  const { container } = render(<LoginForm />);
+  expect(container.querySelector('input[type="hidden"][name="next"]')).toHaveValue(expected);
+});

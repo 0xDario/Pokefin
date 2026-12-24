@@ -42,26 +42,56 @@ function PokeballMark({ className = "w-7 h-7" }: { className?: string }) {
 }
 
 export default function Header() {
-  const { user, profile, loading, signOut } = useAuth();
+  const { user, profile, loading, sessionStatus, signOut } = useAuth();
+  // No skeleton (review F124). While the first session check is pending the
+  // signed-out buttons render invisible, so the slot keeps its width and a
+  // signed-in user never sees "Sign In" flash.
+  const signedIn = sessionStatus === "authenticated" && user !== null;
+  const authPending = loading && !signedIn;
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const dropdownButtonRef = useRef<HTMLButtonElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const pathname = usePathname();
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (dropdownRef.current && !dropdownRef.current.contains(target)) {
         setDropdownOpen(false);
       }
-      if (mobileMenuRef.current && !mobileMenuRef.current.contains(event.target as Node)) {
+      // The hamburger lives outside the panel. Without this guard a tap on the
+      // X closes the menu on mousedown and the button's click then re-opens it.
+      if (mobileMenuButtonRef.current?.contains(target)) return;
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
         setMobileMenuOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  // Escape closes whichever menu is open and hands focus back to its trigger,
+  // so keyboard users are not left on <body> after the panel unmounts.
+  useEffect(() => {
+    if (!mobileMenuOpen && !dropdownOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (mobileMenuOpen) {
+        setMobileMenuOpen(false);
+        mobileMenuButtonRef.current?.focus();
+      }
+      if (dropdownOpen) {
+        setDropdownOpen(false);
+        dropdownButtonRef.current?.focus();
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [mobileMenuOpen, dropdownOpen]);
 
   const handleSignOut = async () => {
     await signOut();
@@ -114,19 +144,22 @@ export default function Header() {
 
           {/* Desktop Auth */}
           <div className="hidden md:flex items-center">
-            {loading ? (
-              <div className="w-8 h-8 rounded-full bg-slate-200 animate-pulse" />
-            ) : user ? (
+            {signedIn && user ? (
               <div className="relative" ref={dropdownRef}>
                 <button
-                  onClick={() => setDropdownOpen(!dropdownOpen)}
-                  className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeball)] focus:ring-offset-2 rounded-full px-1.5 py-1.5"
+                  ref={dropdownButtonRef}
+                  type="button"
+                  onClick={() => setDropdownOpen((open) => !open)}
+                  aria-expanded={dropdownOpen}
+                  aria-controls={dropdownOpen ? "user-menu" : undefined}
+                  className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2 rounded-full px-1.5 py-1.5"
                 >
                   <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold shadow-sm">
                     {displayName.charAt(0).toUpperCase()}
                   </div>
                   <span>{displayName}</span>
                   <svg
+                    aria-hidden="true"
                     className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
                       dropdownOpen ? "rotate-180" : ""
                     }`}
@@ -139,7 +172,7 @@ export default function Header() {
                 </button>
 
                 {dropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-60 bg-white rounded-xl shadow-lg ring-1 ring-slate-200 py-1 z-50">
+                  <div id="user-menu" className="absolute right-0 mt-2 w-60 bg-white rounded-xl shadow-lg ring-1 ring-slate-200 py-1 z-50">
                     <div className="px-4 py-3 border-b border-slate-100">
                       <p className="text-sm font-semibold text-slate-900">{displayName}</p>
                       <p className="text-xs text-slate-500 truncate mt-0.5">{user.email}</p>
@@ -182,14 +215,19 @@ export default function Header() {
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-3">
+              <div
+                className={`flex items-center gap-3${authPending ? " invisible" : ""}`}
+                aria-hidden={authPending ? true : undefined}
+              >
                 <Link
+                  prefetch={false}
                   href="/auth/login"
                   className="text-sm font-semibold text-slate-700 hover:text-slate-900 px-3 py-2"
                 >
                   Sign In
                 </Link>
                 <Link
+                  prefetch={false}
                   href="/auth/signup"
                   className="text-sm font-semibold bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
                 >
@@ -202,16 +240,22 @@ export default function Header() {
           {/* Mobile menu button */}
           <div className="flex md:hidden">
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="text-slate-700 hover:text-slate-900 focus:outline-none p-2"
+              ref={mobileMenuButtonRef}
+              type="button"
+              onClick={() => setMobileMenuOpen((open) => !open)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls={mobileMenuOpen ? "mobile-nav" : undefined}
+              className="rounded-md p-2 text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2"
             >
-              <span className="sr-only">Open main menu</span>
+              <span className="sr-only">
+                {mobileMenuOpen ? "Close main menu" : "Open main menu"}
+              </span>
               {mobileMenuOpen ? (
-                <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg aria-hidden="true" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               ) : (
-                <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg aria-hidden="true" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
                 </svg>
               )}
@@ -223,6 +267,7 @@ export default function Header() {
       {/* Mobile Menu */}
       {mobileMenuOpen && (
         <div
+          id="mobile-nav"
           className="md:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40"
           ref={mobileMenuRef}
         >
@@ -247,12 +292,7 @@ export default function Header() {
           </div>
 
           <div className="pt-4 pb-4 border-t border-slate-200 px-4">
-            {loading ? (
-              <div className="flex items-center px-3 py-2">
-                <div className="w-8 h-8 rounded-full bg-slate-200 animate-pulse" />
-                <div className="ml-3 h-4 w-24 bg-slate-200 rounded animate-pulse" />
-              </div>
-            ) : user ? (
+            {signedIn && user ? (
               <div className="space-y-1">
                 <div className="flex items-center px-3 mb-3">
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold">
@@ -285,8 +325,12 @@ export default function Header() {
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 px-3">
+              <div
+                className={`grid grid-cols-2 gap-3 px-3${authPending ? " invisible" : ""}`}
+                aria-hidden={authPending ? true : undefined}
+              >
                 <Link
+                  prefetch={false}
                   href="/auth/login"
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-center px-4 py-2 border border-slate-300 rounded-md text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50"
@@ -294,6 +338,7 @@ export default function Header() {
                   Sign In
                 </Link>
                 <Link
+                  prefetch={false}
                   href="/auth/signup"
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-center px-4 py-2 rounded-md text-sm font-semibold text-white bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)]"

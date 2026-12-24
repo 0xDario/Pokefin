@@ -1,0 +1,74 @@
+"use client";
+
+import { useSyncExternalStore } from "react";
+
+/**
+ * Which products have a price-history request in flight.
+ *
+ * Deliberately NOT React state in useProductData: a state update there
+ * re-rendered the whole /prices card list twice per card (F070). Components
+ * subscribe to exactly what they show: a card to its own id
+ * (useIsHistoryLoading), MarketView to the whole list (useLoadingProductIds).
+ */
+export type HistoryLoadingStore = {
+  subscribe: (listener: () => void) => () => void;
+  isLoading: (productId: number) => boolean;
+  /** Same array identity until the set changes (useSyncExternalStore needs that). */
+  getLoadingIds: () => readonly number[];
+  start: (productId: number) => void;
+  finish: (productId: number) => void;
+};
+
+const NO_IDS: readonly number[] = Object.freeze([]);
+
+export function createHistoryLoadingStore(): HistoryLoadingStore {
+  const loading = new Set<number>();
+  const listeners = new Set<() => void>();
+  let snapshot: readonly number[] = NO_IDS;
+
+  const emit = () => {
+    snapshot = loading.size === 0 ? NO_IDS : Array.from(loading);
+    for (const listener of listeners) listener();
+  };
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    isLoading: (productId) => loading.has(productId),
+    getLoadingIds: () => snapshot,
+    start(productId) {
+      if (loading.has(productId)) return;
+      loading.add(productId);
+      emit();
+    },
+    finish(productId) {
+      if (!loading.delete(productId)) return;
+      emit();
+    },
+  };
+}
+
+const noopSubscribe = () => () => {};
+const alwaysFalse = () => false;
+const noIds = () => NO_IDS;
+
+/** True while `productId` has a history request in flight. Server render: false. */
+export function useIsHistoryLoading(
+  store: HistoryLoadingStore | undefined,
+  productId: number
+): boolean {
+  return useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    store ? () => store.isLoading(productId) : alwaysFalse,
+    alwaysFalse
+  );
+}
+
+/** Every product with a request in flight. Re-renders the caller on any change. */
+export function useLoadingProductIds(store: HistoryLoadingStore): readonly number[] {
+  return useSyncExternalStore(store.subscribe, store.getLoadingIds, noIds);
+}

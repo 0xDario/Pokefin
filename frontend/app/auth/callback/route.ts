@@ -1,67 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@supabase/ssr";
+import { RECOVERY_COOKIE, RECOVERY_MAX_AGE_SECONDS } from "../../lib/authCookies";
+import {
+  RESET_PASSWORD_PATH,
+  failedLinkPath,
+  linkFailure,
+  type EmailLinkType,
+} from "../../lib/authLinks";
 import { hardenCookieOptions } from "../../lib/cookieOptions";
-import { stripControlChars } from "../../lib/validation";
+import { safeNextPath } from "../../lib/redirects";
+import { createRequestSupabaseClient } from "../../lib/requestSupabase";
 
-function safeNextPath(raw: string | null): string {
-  if (!raw) return "/";
-  // Strip ASCII control characters (CR/LF can split log lines or
-  // headers if the value is ever propagated).
-  const cleaned = stripControlChars(raw);
-  // Only allow same-origin relative paths beginning with a single
-  // forward slash. Block protocol-relative ("//evil"), URL-encoded
-  // slashes, backslashes, and anything that decodes to a network-path
-  // reference.
-  if (!cleaned.startsWith("/")) return "/";
-  if (cleaned.startsWith("//") || cleaned.startsWith("/\\")) return "/";
-  try {
-    const decoded = decodeURIComponent(cleaned);
-    if (decoded.startsWith("//") || decoded.startsWith("/\\")) return "/";
-  } catch {
-    return "/";
-  }
-  return cleaned;
-}
-
+/**
+ * Opens the links in Supabase's default emails: the auth service checks the
+ * link and sends the visitor here with a code, which only the browser that
+ * asked for the email can exchange for a session. Links from the templates in
+ * frontend/emails/ go to /auth/confirm instead.
+ */
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get("code");
-  const next = safeNextPath(requestUrl.searchParams.get("next"));
-  const type = requestUrl.searchParams.get("type");
+  const rawNext = requestUrl.searchParams.get("next");
+  const next = safeNextPath(rawNext);
+  // Every link we ask for carries `next`. It is missing when Supabase refused
+  // our address and sent the visitor to the bare Site URL.
+  const type: EmailLinkType | null =
+    next === RESET_PASSWORD_PATH ? "recovery" : rawNext ? "email" : null;
+  const go = (path: string) => NextResponse.redirect(new URL(path, request.url));
 
-  const redirectTo =
-    type === "recovery"
-      ? new URL("/auth/reset-password", request.url)
-      : new URL(next, request.url);
-
-  const response = NextResponse.redirect(redirectTo);
-
-  if (code) {
-    const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_KEY!,
-      {
-        cookies: {
-          getAll() {
-            return request.cookies.getAll();
-          },
-          setAll(cookiesToSet) {
-            // Write Supabase's refreshed session cookies onto the
-            // outgoing response with HttpOnly + Secure enforced.
-            cookiesToSet.forEach(({ name, value, options }) => {
-              response.cookies.set({
-                name,
-                value,
-                ...hardenCookieOptions(options),
-              });
-            });
-          },
-        },
-      }
-    );
-
-    await supabase.auth.exchangeCodeForSession(code);
+  if (!code) {
+    // GoTrue redirects here with ?error=...&error_code=... and no code when
+    // the email link is expired or already used. Treat that like a failed
+    // exchange instead of silently landing on `next`.
+    return go(requestUrl.searchParams.has("error") ? failedLinkPath(type, "invalid") : next);
   }
 
-  return response;
+  // Cookies and no-cache headers set during the exchange are collected and
+  // written onto whichever redirect we decide on below.
+  const { supabase, applyTo } = createRequestSupabaseClient(request);
+  const flowId = requestUrl.searchParams.get("sb_flow_id") ?? undefined;
+  const { data, error } = await supabase.auth.exchangeCodeForSession(
+    code,
+    flowId ? { flowId } : undefined
+  );
+  if (error) return applyTo(go(failedLinkPath(type, linkFailure(error))));
+
+  // auth-js returns redirectType ("recovery" when the verifier was stored by
+  // the recovery-email request) but does not declare it in the type.
+  const redirectType: unknown = "redirectType" in data ? data.redirectType : undefined;
+  if (type !== "recovery" && redirectType !== "recovery") return applyTo(go(next));
+
+  const response = go(RESET_PASSWORD_PATH);
+  response.cookies.set(RECOVERY_COOKIE, data.user?.id ?? "", {
+    ...hardenCookieOptions(),
+    maxAge: RECOVERY_MAX_AGE_SECONDS,
+  });
+  return applyTo(response);
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMoney } from "../../../lib/format";
 import type { PortfolioSummary } from "../types";
 
 interface PortfolioSummaryCardProps {
@@ -13,15 +14,12 @@ export default function PortfolioSummaryCard({
   currency = "USD",
   exchangeRate = 1.36,
 }: PortfolioSummaryCardProps) {
-  const formatCurrency = (value: number | null) => {
-    if (value === null) return "--";
-    const convertedValue = currency === "CAD" ? value * exchangeRate : value;
-    const symbol = currency === "CAD" ? "C$" : "$";
-    return `${symbol}${convertedValue.toLocaleString(undefined, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  };
+  const formatCurrency = (value: number | null, signed = false) =>
+    formatMoney(
+      value === null ? null : currency === "CAD" ? value * exchangeRate : value,
+      currency,
+      { signed }
+    );
 
   const formatPercent = (value: number | null) => {
     if (value === null) return "--";
@@ -90,12 +88,11 @@ export default function PortfolioSummaryCard({
               summary.total_gain_loss === null
                 ? "text-slate-500"
                 : isPositive
-                  ? "text-emerald-600"
-                  : "text-rose-600"
+                  ? "text-[var(--pf-gain-text)]"
+                  : "text-[var(--pf-loss-text)]"
             }`}
           >
-            {isPositive ? "+" : ""}
-            {formatCurrency(summary.total_gain_loss)}
+            {formatCurrency(summary.total_gain_loss, true)}
           </p>
         </div>
 
@@ -109,8 +106,8 @@ export default function PortfolioSummaryCard({
               summary.total_gain_loss_percent === null
                 ? "text-slate-500"
                 : isPositive
-                  ? "text-emerald-600"
-                  : "text-rose-600"
+                  ? "text-[var(--pf-gain-text)]"
+                  : "text-[var(--pf-loss-text)]"
             }`}
           >
             {formatPercent(summary.total_gain_loss_percent)}

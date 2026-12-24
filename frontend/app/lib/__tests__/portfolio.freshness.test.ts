@@ -25,26 +25,14 @@ jest.mock("../logger", () => ({
 }));
 
 import { supabase } from "../supabase";
-import {
-  fetchMarketProductsClient,
-  fetchNewestPricedAtClient,
-} from "../clientMarketData";
+import { logSupabaseError } from "../logger";
 import {
   calculatePortfolioSummary,
-  getHoldings,
-  getPortfolioHistory,
+  getPortfolioHistoryInBrowser,
 } from "../portfolio";
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
 
 const fromMock = supabase.from as jest.Mock;
-const fetchProductsMock = fetchMarketProductsClient as jest.MockedFunction<
-  typeof fetchMarketProductsClient
->;
-const fetchNewestPricedAtMock =
-  fetchNewestPricedAtClient as jest.MockedFunction<
-    typeof fetchNewestPricedAtClient
-  >;
-
 function makeHolding(
   overrides: Partial<{
     id: number;
@@ -157,7 +145,7 @@ describe("calculatePortfolioSummary with a partially priced portfolio", () => {
     expect(result.total_current_value).toBe(300);
     expect(result.unpriced_holdings_count).toBe(1);
     expect(result.holdings_count).toBe(2);
-    // Cost basis still covers everything the user paid...
+    // Cost basis still covers everything the user paid…
     expect(result.total_cost_basis).toBe(280);
     // ...but gain/loss is measured only against what could be valued, or the
     // unpriced holding's $80 would show up as an $80 loss.
@@ -179,87 +167,7 @@ describe("calculatePortfolioSummary with a partially priced portfolio", () => {
   });
 });
 
-describe("getHoldings freshness map", () => {
-  /**
-   * @param rows           portfolio_holdings rows
-   * @param historyRows    product_price_history rows inside the tolerance
-   *                       window, for products the summaries do not cover
-   */
-  /** freshness entries are [productId, recordedAt, newestHistoryPrice]. */
-  function mockHoldingsQuery(
-    rows: unknown[],
-    freshness: Array<[number, string, number | null]> = []
-  ) {
-    fetchNewestPricedAtMock.mockResolvedValue(
-      new Map(freshness.map(([id, recordedAt, usdPrice]) => [
-        id,
-        { recordedAt, usdPrice },
-      ]))
-    );
-    fromMock.mockImplementation((table: string) => {
-      if (table !== "portfolio_holdings") {
-        throw new Error(`unexpected table in this test: ${table}`);
-      }
-      return {
-        select: () => ({
-          eq: () => ({
-            order: () => Promise.resolve({ data: rows, error: null }),
-          }),
-        }),
-      };
-    });
-  }
-
-  it("keeps a deactivated product's price when it was recorded recently", async () => {
-    // get_market_product_summaries covers active products only, so a holding
-    // of a deactivated one is absent from the map. Absence is not evidence of
-    // staleness, so its freshness is looked up rather than assumed.
-    mockHoldingsQuery(
-      [makeHolding({ product_id: 42, usd_price: 449.95 })],
-      [[42, `${dateKeyDaysAgo(1)}T09:00:00`, 449.95]]
-    );
-    fetchProductsMock.mockResolvedValue([]);
-
-    const [holding] = await getHoldings(1);
-
-    expect(holding.products?.usd_price).toBe(449.95);
-  });
-
-  it("withholds a deactivated product's price when nothing was recorded recently", async () => {
-    // Absence from the map is not evidence of freshness either: products
-    // .usd_price is last-write-wins, so a deactivated product would otherwise
-    // contribute an indefinitely old value to the portfolio total.
-    mockHoldingsQuery([makeHolding({ product_id: 42, usd_price: 449.95 })], []);
-    fetchProductsMock.mockResolvedValue([]);
-
-    const [holding] = await getHoldings(1);
-
-    expect(holding.products?.usd_price).toBeNull();
-  });
-
-  it("takes the guarded price when the product is present", async () => {
-    mockHoldingsQuery([makeHolding({ product_id: 42, usd_price: 449.95 })]);
-    fetchProductsMock.mockResolvedValue([
-      { id: 42, usd_price: null, price_recorded_at: "2026-05-08T04:07:55" },
-    ] as never);
-
-    const [holding] = await getHoldings(1);
-
-    expect(holding.products?.usd_price).toBeNull();
-    expect(holding.products?.price_recorded_at).toBe("2026-05-08T04:07:55");
-  });
-
-  it("withholds every price when the freshness source itself fails", async () => {
-    mockHoldingsQuery([makeHolding({ product_id: 42, usd_price: 449.95 })]);
-    fetchProductsMock.mockRejectedValue(new Error("summaries unavailable"));
-
-    const [holding] = await getHoldings(1);
-
-    expect(holding.products?.usd_price).toBeNull();
-  });
-});
-
-describe("getPortfolioHistory coverage", () => {
+describe("getPortfolioHistoryInBrowser coverage", () => {
   it("charts the priced holdings on a day when another has no price yet", async () => {
     const holdings = [
       makeHolding({ id: 1, product_id: 1, quantity: 2 }),
@@ -277,7 +185,7 @@ describe("getPortfolioHistory coverage", () => {
       }))
     );
 
-    const history = await getPortfolioHistory(1, 3, holdings);
+    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
 
     expect(history.length).toBeGreaterThan(0);
     for (const point of history) {
@@ -307,7 +215,7 @@ describe("getPortfolioHistory coverage", () => {
     }));
     mockPriceHistoryRows([...filler, ...recent]);
 
-    const history = await getPortfolioHistory(1, 3, holdings);
+    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
 
     expect(history.length).toBeGreaterThan(0);
     for (const point of history) {
@@ -328,7 +236,7 @@ describe("getPortfolioHistory coverage", () => {
       },
     ]);
 
-    const history = await getPortfolioHistory(1, 3, holdings);
+    const history = await getPortfolioHistoryInBrowser(1, 3, holdings);
 
     expect(history.length).toBeGreaterThan(0);
     for (const point of history) {
@@ -336,5 +244,39 @@ describe("getPortfolioHistory coverage", () => {
       expect(point.priced_products).toBe(0);
       expect(point.held_products).toBe(1);
     }
+  });
+});
+
+describe("getPortfolioHistoryInBrowser date series (F111)", () => {
+  afterEach(() => jest.useRealTimers());
+
+  async function datesAt(now: string) {
+    jest.useFakeTimers({ now: new Date(now), doNotFake: ["nextTick", "queueMicrotask"] });
+    mockPriceHistoryRows([]);
+    return (await getPortfolioHistoryInBrowser(1, 7, [makeHolding({ product_id: 1 })])).map((p) => p.date);
+  }
+
+  // The DST cases only tell old and new code apart in a zone west of UTC;
+  // jest.config.js runs every test in America/Toronto.
+  it.each([
+    ["on an ordinary evening", "2026-09-26T00:30:00Z", "2026-09-19", "2026-09-26"],
+    ["across the November DST change", "2026-11-04T00:30:00Z", "2026-10-28", "2026-11-04"],
+    ["across the March DST change", "2027-03-15T23:30:00Z", "2027-03-08", "2027-03-15"],
+  ])("is contiguous UTC days %s", async (_label, now, first, last) => {
+    const dates = await datesAt(now);
+    expect(dates).toHaveLength(8);
+    expect(dates[0]).toBe(first);
+    expect(dates.at(-1)).toBe(last);
+    for (let i = 1; i < dates.length; i++) {
+      expect(Date.parse(dates[i]) - Date.parse(dates[i - 1])).toBe(86_400_000);
+    }
+  });
+
+  it("returns nothing, silently, when already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(await getPortfolioHistoryInBrowser(1, 7, [makeHolding()], controller.signal)).toEqual([]);
+    expect(fromMock).not.toHaveBeenCalled();
+    expect(logSupabaseError).not.toHaveBeenCalled();
   });
 });

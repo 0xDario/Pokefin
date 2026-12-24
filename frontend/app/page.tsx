@@ -1,31 +1,25 @@
-import type { ReactNode } from "react";
 import Link from "next/link";
 import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
+import IntentLink from "./components/IntentLink";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
-import LocalDateTime from "./components/ProductPrices/shared/LocalDateTime";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
   getCachedExchangeRate,
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
 } from "./lib/serverMarketData";
+import {
+  formatInteger,
+  formatMoney,
+  formatRecordedDate,
+  formatRecordedTime,
+  parseRecordedAt,
+} from "./lib/format";
 import { Product } from "./components/ProductPrices/types";
-
-const LAST_REFRESHED_FORMAT: Intl.DateTimeFormatOptions = {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-};
 
 function sevenDayReturn(product: Product): number | null {
   return product.returns?.["7D"] ?? null;
-}
-
-function formatUsd(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "--";
-  return `$${value.toFixed(2)}`;
 }
 
 function getProductLabel(product: Product): string {
@@ -54,7 +48,7 @@ function MoverCard({ product }: { product: Product }) {
   const isUp = change !== null && change > 0;
 
   return (
-    <Link
+    <IntentLink
       href={`/product/${product.id}`}
       className="group w-[180px] flex-shrink-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all"
     >
@@ -70,15 +64,15 @@ function MoverCard({ product }: { product: Product }) {
       <div className="text-[11px] text-slate-500 truncate">{setName}</div>
       <div className="mt-1.5 flex items-center justify-between">
         <span className="text-sm font-bold text-slate-900 tabular-nums">
-          {formatUsd(product.usd_price)}
+          {formatMoney(product.usd_price, "USD")}
         </span>
         <span
           className={`text-xs font-bold tabular-nums ${
             change === null
-              ? "text-slate-400"
+              ? "text-slate-500"
               : isUp
-              ? "text-[var(--pf-gain)]"
-              : "text-[var(--pf-loss)]"
+              ? "text-[var(--pf-gain-text)]"
+              : "text-[var(--pf-loss-text)]"
           }`}
         >
           {change === null
@@ -86,7 +80,7 @@ function MoverCard({ product }: { product: Product }) {
             : `${isUp ? "+" : ""}${change.toFixed(1)}%`}
         </span>
       </div>
-    </Link>
+    </IntentLink>
   );
 }
 
@@ -94,10 +88,13 @@ function StatCard({
   label,
   value,
   sub,
+  dateTime,
 }: {
   label: string;
-  value: ReactNode;
+  value: string;
   sub?: string;
+  /** ISO instant behind `value`, for a machine-readable <time>. */
+  dateTime?: string;
 }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -105,7 +102,7 @@ function StatCard({
         {label}
       </div>
       <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums">
-        {value}
+        {dateTime ? <time dateTime={dateTime}>{value}</time> : value}
       </div>
       {sub && <div className="mt-0.5 text-xs text-slate-500 truncate">{sub}</div>}
     </div>
@@ -183,17 +180,13 @@ export default async function Home() {
     if (!p.last_updated) return latest;
     return !latest || p.last_updated > latest ? p.last_updated : latest;
   }, "");
-  // last_updated is UTC but usually stored without an offset. Spell the offset
-  // out and leave the formatting to the browser: formatted here it would be in
-  // the server's zone, which showed visitors a time hours ahead of their own.
-  let latestUpdateIso: string | null = null;
-  if (latestUpdateRaw) {
-    const hasTz =
-      latestUpdateRaw.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(latestUpdateRaw);
-    latestUpdateIso = hasTz
-      ? latestUpdateRaw
-      : `${latestUpdateRaw.replace(" ", "T")}Z`;
-  }
+  // products.last_updated is a UTC instant without an offset. Shown in Eastern
+  // time with its abbreviation, so the ISR HTML says what zone it is in instead
+  // of printing the build machine's UTC clock unlabeled (F096).
+  const latestUpdate = parseRecordedAt(latestUpdateRaw);
+  const latestUpdateIso = Number.isNaN(latestUpdate.getTime())
+    ? undefined
+    : latestUpdate.toISOString();
 
   return (
     <main className="p-3 md:p-6 space-y-8">
@@ -208,8 +201,8 @@ export default async function Home() {
           </h1>
           <p className="mt-2 text-slate-600">
             Track market prices, returns, and trends across{" "}
-            {products.length} sealed Pokémon TCG products — refreshed hourly
-            from TCGPlayer.
+            {products.length} sealed Pokémon TCG products, with prices
+            updated daily from TCGplayer.
           </p>
 
           <form
@@ -222,7 +215,7 @@ export default async function Home() {
               name="q"
               placeholder="Search sealed products…"
               aria-label="Search sealed products"
-              className="flex-1 min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
+              className="min-w-0 flex-1 min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
             />
             <button
               type="submit"
@@ -255,7 +248,7 @@ export default async function Home() {
           <div className="mb-3 flex items-baseline justify-between">
             <h2 className="text-lg font-bold tracking-tight text-slate-900">
               Top Movers
-              <span className="ml-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <span className="ml-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
                 7-Day
               </span>
             </h2>
@@ -299,7 +292,7 @@ export default async function Home() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <StatCard
             label="Products Tracked"
-            value={products.length.toLocaleString()}
+            value={formatInteger(products.length)}
           />
           <StatCard
             label="Avg 1M Return"
@@ -311,7 +304,7 @@ export default async function Home() {
           />
           <StatCard
             label="Most Expensive"
-            value={formatUsd(mostExpensive?.usd_price)}
+            value={formatMoney(mostExpensive?.usd_price, "USD")}
             sub={
               mostExpensive
                 ? `${mostExpensive.sets?.name ?? ""} ${getProductLabel(
@@ -322,21 +315,14 @@ export default async function Home() {
           />
           <StatCard
             label="Last Refreshed"
-            value={
-              latestUpdateIso ? (
-                <LocalDateTime
-                  iso={latestUpdateIso}
-                  format={LAST_REFRESHED_FORMAT}
-                />
-              ) : (
-                "Unknown"
-              )
-            }
+            value={formatRecordedDate(latestUpdate, { withYear: false })}
+            sub={formatRecordedTime(latestUpdate) || undefined}
+            dateTime={latestUpdateIso}
           />
         </div>
       </section>
 
-      <CardRinkPromo variant="footer" />
+      <CardRinkPromo />
     </main>
   );
 }

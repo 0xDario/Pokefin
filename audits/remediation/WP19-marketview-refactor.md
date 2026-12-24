@@ -67,6 +67,8 @@ Order: 1, 2, 3, 4, 5, 6, then tests (7). Steps 1 to 4 keep the build green (step
 
 ### Step 1. Build the daily series once per product (cleanup, not the F125 fix)
 
+> **Superseded by WP18 (skip this step, its two greps and the `buildRows.reuse.test.ts` drawdown block).** `/market` now receives CAGR, max drawdown and volatility for every product from the server (`getCachedHistoryMetrics`, attached as `product.historyMetrics`), so all rows can be sorted by them without opening a chart. `buildMarketRow` reads `product.historyMetrics ?? getHistoryMetrics(history)`; keep that line. Its signature is unchanged.
+
 This step has no measurable performance effect (full-effort re-verification of F125: products without loaded history return `[]` from `toDailyPoints` at once, and only the few products with loaded history pay for the second pass). It is kept because it is harmless, already proven equivalent by the tests in `buildRows.reuse.test.ts`, and removes a duplicated pass. The F125 fix is steps 2, 4 and 5. If the equivalence tests fail and you cannot make step 1 match WP18's helpers exactly within 30 minutes, revert step 1 (keep `getMaxDrawdownPercent`/`getVolatilityPercent` in `buildRows.ts`), delete the `describe("buildMarketRow drawdown and volatility ...")` block from `buildRows.reuse.test.ts`, drop the two step-1 greps from Verification, and say so in the PR.
 
 File: `app/components/MarketView/buildRows.ts`. No change to `lib/marketMath.ts`: WP18 already exports the series builder `toDailyPoints(history, maxPoints?)` and the series-level functions `maxDrawdownPercent(prices)` and `volatilityPercent(prices, unit)`; the history-level `getMaxDrawdownPercent` and `getVolatilityPercent` each call `toDailyPoints` themselves, which is the double pass.

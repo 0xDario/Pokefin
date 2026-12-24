@@ -2,8 +2,10 @@
 
 import { useMemo } from "react";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import { formatMoney } from "../../lib/format";
 import { calculateHoldingPerformance } from "../../lib/portfolio";
 import type { HoldingWithProduct, AllocationItem } from "../Portfolio/types";
+import type { ChartTooltipProps } from "./tooltipProps";
 
 export interface AllocationChartImplProps {
   holdings: HoldingWithProduct[];
@@ -25,6 +27,24 @@ const COLORS = [
   "#6366f1", // indigo
 ];
 
+// Module scope so Recharts gets the same component type on every render
+// (review F056). Recharts clones this element and injects active/payload.
+export function AllocationTooltip({
+  active,
+  payload,
+  currency,
+}: ChartTooltipProps & { currency: "USD" | "CAD" }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const data = payload[0].payload as AllocationItem;
+  return (
+    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl">
+      <p className="font-semibold mb-1">{data.name}</p>
+      <p className="text-sm">{formatMoney(data.value, currency)}</p>
+      <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>
+    </div>
+  );
+}
+
 /**
  * Recharts implementation of AllocationChart. Only reachable through the
  * lazily-loaded ChartBundle chunk - import the wrapper in
@@ -36,8 +56,6 @@ export default function AllocationChartImpl({
   currency = "USD",
   exchangeRate = 1.36,
 }: AllocationChartImplProps) {
-  const currencySymbol = currency === "CAD" ? "C$" : "$";
-
   // One pass over the holdings produces both the slices and the count of what
   // had to be left out: two memos calling calculateHoldingPerformance over the
   // same list did the arithmetic twice and let the two answers drift.
@@ -79,26 +97,6 @@ export default function AllocationChartImpl({
 
     return { allocationData: items, unpricedCount: unpriced };
   }, [holdings, groupBy, currency, exchangeRate]);
-
-  const CustomTooltip = ({ active, payload }: any) => {
-    if (active && payload && payload.length) {
-      const data = payload[0].payload as AllocationItem;
-      return (
-        <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl">
-          <p className="font-semibold mb-1">{data.name}</p>
-          <p className="text-sm">
-            {currencySymbol}
-            {data.value.toLocaleString(undefined, {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}
-          </p>
-          <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>
-        </div>
-      );
-    }
-    return null;
-  };
 
   // Only an allocation with nothing in it is worth suppressing. An unpriced
   // holding is excluded from the slices and reported underneath — hiding the
@@ -143,13 +141,13 @@ export default function AllocationChartImpl({
                   <Cell key={`cell-${index}`} fill={entry.color} />
                 ))}
               </Pie>
-              <Tooltip content={<CustomTooltip />} />
+              <Tooltip content={<AllocationTooltip currency={currency} />} />
             </PieChart>
           </ResponsiveContainer>
         </div>
 
-        {/* Legend */}
-        <div className="w-full overflow-y-auto max-h-24">
+        {/* Legend. Focusable, so it can be scrolled with the keyboard. */}
+        <div role="region" aria-label="Allocation legend" tabIndex={0} className="w-full overflow-y-auto max-h-24">
           <ul className="space-y-1">
             {allocationData.slice(0, 6).map((item) => (
               <li key={item.name} className="flex items-center justify-between text-xs">
@@ -168,7 +166,7 @@ export default function AllocationChartImpl({
               </li>
             ))}
             {allocationData.length > 6 && (
-              <li className="text-xs text-slate-400">
+              <li className="text-xs text-slate-500">
                 +{allocationData.length - 6} more
               </li>
             )}

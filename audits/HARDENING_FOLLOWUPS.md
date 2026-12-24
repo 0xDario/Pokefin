@@ -71,12 +71,57 @@ These are configured in the project dashboard (not in code):
 | Setting | Where | Required value | Status | Audit ref |
 |---|---|---|---|---|
 | Site URL | Auth → URL Configuration | `https://pokefin.ca` | Done | M-3 |
-| Redirect URLs allowlist | Auth → URL Configuration | `https://pokefin.ca/auth/callback`, `https://pokefin.ca/auth/reset-password` (+ localhost for dev) | Done | M-3, L-1 |
-| Captcha protection | Auth → Configuration → Attack Protection → Bot and Abuse Protection | Enable Turnstile, paste secret | Done | H-5, L-3 |
+| Redirect URLs allowlist | Auth → URL Configuration | `https://pokefin.ca/auth/callback**`, `https://www.pokefin.ca/auth/callback**` (+ `http://localhost:3000/auth/callback**` for dev) | Pending (WP02 owner action 2) | M-3, L-1 |
+| Captcha protection | Auth → Configuration → Attack Protection → Bot and Abuse Protection | Enable Turnstile, paste secret. App requires a token on sign-in, sign-up and forgot-password (WP02; closes the forgot-password part of audits/authentication-flow.md F-12); Supabase is the only verifier | Done | H-5, L-3 |
 | Leaked password protection | Auth → Configuration → Attack Protection | Enable HIBP check | Deferred (Supabase Pro+ only) | L-2 |
-| Minimum password length | Auth → Configuration → Password Security | 12 (current code allows 8) | Done | L-2 |
+| Minimum password length and requirements | Auth → Configuration → Password Security | 12, with lowercase, uppercase, digits and symbols (app enforces the same rule since WP02: `app/lib/validation.ts` `passwordProblem`; change both together) | Done | L-2 |
+| Require current password on password change | Auth → Providers → Email (or Sign In / Providers → Email) | On; fallback: "Secure password change". `/api/auth/update-password` now checks the current password itself, so this is a second lock, for anyone who calls Supabase directly | Pending (WP02 owner action 6) | F078 |
 | Rate limits | Auth → Rate Limits | Defaults are conservative — verify | Done | H-5 |
-| Email templates / confirmation | Auth → Email Templates / Providers | PKCE-compatible links and email confirmation enabled | Done | M-2 |
+| Email confirmation | Auth → Providers | Email confirmation enabled | Done | M-2 |
+| Email templates | Auth → Email Templates | "Confirm signup" and "Reset password" as in section 2a, so that the links work on every device | Done (2026-12-24) | auth-1 |
+| Auth audit logs in the database | Auth → Audit Logs | Either value works. Off stops new rows in `auth.audit_log_entries`; migration 0048 removes an account's rows when it is deleted | Optional | auth-17 |
+
+### 2a. Email templates (done, 2026-12-24)
+
+Supabase's default emails link through Supabase with a code that only the
+browser that asked for the email can use. Opened on a phone, a reset link fails,
+and a confirmation link confirms the address but does not sign in. The templates
+below link to `/auth/confirm`, which works in any browser. The app handles both
+kinds. Both templates are in place since 2026-12-24. When one changes, deploy
+the code first and paste afterwards: a template must never link to a page that
+is not live yet.
+
+1. Supabase dashboard, Authentication, Email Templates.
+2. Open "Confirm signup", replace the message body (source view) with the first
+   block below and set the subject. Save.
+3. Do the same for "Reset password" with the second block.
+4. Check: ask for a reset link on a computer and open it on a phone. It should
+   show "Reset your password" with one button, then the form.
+
+**Confirm signup** (subject: `Confirm your email for Pokéfin`), from `frontend/emails/confirm-signup.html`:
+
+```html
+<h2>Confirm your email</h2>
+<p>Someone, hopefully you, used this address to create a Pokéfin account. Open the link below, on any device, to confirm it.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email">Confirm your email</a></p>
+<p>The link works once. If you did not ask for this, you can ignore this email.</p>
+```
+
+**Reset password** (subject: `Reset your Pokéfin password`), from `frontend/emails/reset-password.html`:
+
+```html
+<h2>Reset your password</h2>
+<p>Someone, hopefully you, asked to reset the password of your Pokéfin account. Open the link below, on any device, to choose a new one.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=recovery">Choose a new password</a></p>
+<p>The link works once. If you did not ask for this, you can ignore this email. Your password stays the same.</p>
+```
+
+The Site URL must stay `https://pokefin.ca`: `{{ .SiteURL }}` is where the links
+go. The browser suite sends exactly these files
+(`frontend/e2e/auth-email-templates.test.mjs`), so change them there first.
+
+The button is there on purpose. Mail scanners open every link in an email, and
+would use up a link that worked by opening it.
 
 ## 3. Vercel environment variables (done)
 
@@ -98,10 +143,16 @@ All six headers should appear.
 ## 4. Rate limiting (shipped: in-memory limiter)
 
 Implemented in `frontend/app/lib/rateLimit.ts` and wired into
-`frontend/middleware.ts`. 60 req/min general, 5 req/min for
-`/api/account/*` and `/auth/*`. Limit state is per-instance (not
-durable across serverless cold starts) — that's the known tradeoff
-for shipping without an external account.
+`frontend/proxy.ts`. 60 req/min per IP for `/api/*`, `/auth/callback` and
+`/auth/confirm`; 10 req/min per IP per endpoint for `/api/auth/sign-in`,
+`/api/auth/sign-up`, `/api/auth/update-password`, `/api/auth/forgot-password`,
+`/api/auth/resend-confirmation` and `/api/account/*`. `/api/auth/sign-out` is
+never limited: a refused sign-out would leave the account open.
+The static auth pages (`/auth/login`, `/auth/signup`, `/auth/forgot-password`,
+`/auth/reset-password`) are deliberately not limited: their page loads and
+link prefetches must never lock a visitor out (review finding F077). Limit
+state is per-instance (not durable across serverless cold starts), which is
+the known tradeoff for shipping without an external account.
 
 Upgrade path: when scale or attacker volume justifies it, swap to
 Upstash Redis:
@@ -141,19 +192,116 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
+- **Migration 0048_delete_auth_audit_log: applied (2026-12-24, via Supabase MCP).** `delete_my_account()`
+  also deletes the account's rows in `auth.audit_log_entries`, which hold the
+  email address, and the file removes the rows of accounts that are already gone.
+  The check in its header returned 0. `/privacy` states the result. A later migration that redefines
+  `delete_my_account()` must keep that DELETE.
+- **Session handling, rules that later work must keep.** Supabase clients on the
+  server come from `routeSupabase.ts` or `requestSupabase.ts` only: their `fetch`
+  (`authFetch.ts`) has a time limit and keeps the session cookies when a renewal
+  gets no real answer. `proxy.ts` checks the session for `/account` and
+  `/portfolio` alone; every route renews it by itself. Routes that change or hand
+  out an account's data call `requireRouteUser(supabase, request)`, and the page
+  sends `accountHeaders()` from `useAuth()`, so that a tab showing one account
+  never acts on another one.
+- **Signed-in data ran as anon (review 2026-09-25, F001), fixed.**
+  After fec21dc made every session cookie HttpOnly, the browser Supabase
+  client (app/lib/supabase.ts) could no longer see the session, so its
+  profiles/portfolios/box_recipes queries ran as anon and RLS rejected them
+  (401/42501 in edge logs). The profile read now happens in GET /api/auth/me
+  and the username write in PATCH /api/profile, both on the cookie-backed
+  route client. Portfolio reads and writes now go through /api/portfolio,
+  /api/portfolio/holdings, /api/portfolio/holdings/[id] and
+  /api/portfolio/import (WP05). Portfolio history now comes from GET
+  /api/portfolio/history (RPC get_portfolio_history, migration 0029, WP10);
+  the anonymous-client computation remains only as the fallback for a
+  database without 0029. Box recipes go through /api/box-recipes
+  and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
+  stays on the anonymous client. The earlier "web app verified end-to-end in
+  incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migration 0056 applied (2026-12-24, via Supabase MCP).** Adds
+  `products_one_name_per_product_uidx`: two active products of the same set and
+  type need different variants. Products 344, 358, 360 and 369 got theirs the
+  same day. Also revokes EXECUTE on the unused SECURITY DEFINER function
+  `get_price_history_deduplicated` from PUBLIC, anon and authenticated; 0012
+  had only revoked it from anon, which PUBLIC's grant made ineffective.
+- **Migrations 0027, 0028 and 0029: applied (2026-12-24, via Supabase MCP)**
+  (WP10, review findings F148, F142, F145). 0027 re-defines `get_market_product_volume_metrics`
+  (`day_freshness` and `latest_listings` become one index probe per product;
+  output proved identical). 0028 makes `get_market_product_metrics`,
+  `get_market_product_summaries` and `get_set_analytics` cheap, adds the helper
+  `get_market_product_returns` and the index
+  `product_price_history_product_recorded_price_idx`. **The metrics function it
+  replaces is not the one in 20260506:** production runs a rewrite applied on
+  2026-05-08 and never committed, now saved in
+  `audits/remediation/sql/WP10-live-metrics-20260508.sql`. Compared with that
+  live body on production-size data (328 products, 169k prices, production's
+  planner settings), median per call: summaries 220 to
+  9 ms (290k to 8k buffers), set analytics 249 to 61 ms (291k to 11k), metrics
+  192 to 60 ms (123k to 10k), volume 52 to 27 ms. Slowest of 16 parallel anon
+  calls: summaries 1.45 to 0.12 s, set analytics 1.35 to 0.42 s. 0028 also adds the return-anchor
+  age rule: a 7D or 1M return is NULL when its lookback price is more than 7
+  days older than the target date, a 3M, 6M or 1Y return when it is more than
+  14 days older (tolerances named in the 0028 header; WP25 and
+  /methodology#returns use the same rule). Nothing else changes. Before and
+  after applying, run `audits/remediation/sql/WP10-live-vs-new-readonly.sql`:
+  every `*_missing`, `*_unexplained` and `*_differing` column must be 0, or
+  stop. The live max drawdown and 1Y trend cover current_date - 366, one day
+  more than 20260506 said, and 0028 keeps that. After applying, run
+  `VACUUM (ANALYZE) public.product_price_history;` once, on its own, so the new
+  index can answer without visiting the table. 0029 adds
+  `get_portfolio_history(bigint, integer)`, SECURITY INVOKER, not executable
+  by anon. Result of the
+  read-only check just before applying: metrics_missing 0, metrics_unexplained 0,
+  returns_blanked 9 (4 products, 1 of them visible), summaries_missing 0,
+  summaries_unexplained 0, sets_missing 0, sets_unexplained 0, volume_missing 0,
+  volume_differing 0. VACUUM (ANALYZE) was run after it. In production, summaries
+  went from 472 to 76 ms and set analytics from 453 to 135 ms. Once 0029 is
+  confirmed applied and the chart works, delete `getPortfolioHistoryInBrowser`,
+  `fetchPortfolioPriceHistory`, the paging constants and the 501 fallback
+  branch in `frontend/app/lib/portfolio.ts`.
+- **Open (review F080, clustered into F142): market RPCs still compute on
+  read and stay executable by anon.** 0028 bounds each call's cost, which
+  removes the amplification that grew with history, but nothing limits how
+  often anyone with the public key calls them. Not scheduled in the
+  remediation plan. The durable fix, in this order: (1) `main.py` (as
+  service_role) writes a per-product metrics table at the end of each run;
+  (2) `get_market_product_summaries` and `get_set_analytics` read that table,
+  or become SECURITY DEFINER with a pinned search_path; (3) only then REVOKE
+  EXECUTE on `get_market_product_metrics` and `get_market_product_returns` FROM
+  PUBLIC, anon, authenticated.
+  Revoking it earlier makes every anon call to `get_market_product_summaries`
+  fail with a permission error (the server and the browser both call it as
+  anon). Never revoke `get_market_product_summaries` or `get_set_analytics`
+  from anon while the site calls them with the publishable key. Revisit if
+  the Postgres logs show statement timeouts on these functions after 0028.
+- **Open (WP18): the return-anchor age rule in the browser and fallback
+  paths.** `MarketView.tsx` now shows a return the server withheld as "--"
+  even after the row's chart loads its history. It still computes returns with
+  `getReturnPercent` when the server sent no returns object at all, and
+  `fetchProductsWithFallbackReturns` and `fetchSetAnalyticsFallback`
+  (`serverMarketData.ts`) do the same when the RPCs fail. None of these three
+  has the tolerance, so they can still show a long-span return. WP18's
+  shared `getReturnPercent`
+  (`app/lib/marketMath.ts`) must return null unless the anchor's UTC date is on
+  or after (target date - tolerance): 7 days for 7D and 1M, 14 days for 3M, 6M
+  and 1Y, none for 1D, the same values as the 0028 header.
+- **Migration 0026_box_recipes_sharing_and_currency: applied to production
+  2026-12-24** (WP06), ahead of the code that needs it. It shares its number with 0026_sets_era_number.sql, which is
+  already applied; the two are independent. Input for WP21's baseline: the
+  `currency` column, three CHECK constraints and the share code trigger.
 - **Migrations 0008–0014 applied** (2026-05-27, via Supabase MCP).
   Advisor re-run confirms all critical issues resolved; remaining
   warnings are intentional (reference-table anon SELECT, definer
   functions with internal scoping, Pro+ leaked-password toggle).
-- **Migrations 0024 and 0025: pending apply** (WP01, review findings F020
-  and F134). 0024 re-creates `export_my_data()` without `STABLE` (the
-  `data_exported` audit INSERT made every call fail) and revokes EXECUTE
-  from PUBLIC and anon. 0025 creates `portfolio_holdings_portfolio_id_idx`
-  and `portfolio_lots_holding_id_idx` only where no equivalent btree index
-  exists. Owner: after applying, replace "pending apply" with
-  "applied (YYYY-MM-DD, via Supabase MCP)" or "(..., via SQL editor)", and
-  note which index names 0025 created or skipped (compare pg_indexes
-  before and after the apply).
+- **Migration 0024 applied (2026-12-24, via Supabase MCP); 0025 not needed in
+  production** (WP01, review findings F020 and F134). 0024 re-creates
+  `export_my_data()` without `STABLE` (the `data_exported` audit INSERT made
+  every call fail) and revokes EXECUTE from PUBLIC and anon. 0025 creates
+  `portfolio_holdings_portfolio_id_idx` and `portfolio_lots_holding_id_idx`
+  only where no equivalent btree index exists. Production already has
+  `idx_holdings_portfolio_id` and `idx_lots_holding_id`, so it would do nothing.
 - **Migration 0022 applied** (2026-08-10, via Supabase MCP). Extends the
   staleness guard to the supply metrics: active_listings,
   total_quantity_available and lowest_listing_price go NULL when the newest
@@ -192,8 +340,18 @@ All probes should return the expected 401/403/429/redirect results.
   the same day (22,986 rows).
 - **Optional**: create a Sentry project, add `NEXT_PUBLIC_SENTRY_DSN`
   to Vercel (and `SENTRY_AUTH_TOKEN` + `SENTRY_ORG` + `SENTRY_PROJECT`
-  if you want source-map upload). Sentry wiring is no-op until DSN is
-  set.
+  if you want source-map upload), then redeploy. Since WP17 the DSN
+  switches on server, edge and browser reporting (instrumentation.ts,
+  instrumentation-client.ts), the logger's error helpers report to Sentry,
+  and next.config.ts adds the DSN's ingest origin to CSP `connect-src`
+  and sends CSP violation reports to the project's security endpoint.
+  app/lib/sentryScrub.ts decides what every runtime may send: no cookies,
+  request bodies, query strings, local variables or database values, and only
+  three request headers. Sentry SDK 11 collects all of those by default, so
+  use its `sentryPrivacyOptions` in any new `Sentry.init`, and keep Sentry's
+  server-side Data Scrubbing on as well. All of it is inert until the DSN
+  is set, and a DSN added later only takes effect after a redeploy (it is
+  read at build time).
 - **Scraper key migration completed** (2026-05-27):
   - JWT signing key migrated symmetric HS256 → asymmetric ECC P-256
     (HS256 retained as standby for the rollback window).

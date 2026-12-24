@@ -1009,6 +1009,8 @@ async function applyLatestPrices(
 
 (that is: `const [{ data, error }, productsById] = await Promise.all([` becomes `const { data, error } = await`, the `getFreshProductsById(),` line and the closing `]);` go, and the query ends with `;`), and its last line `return await applyFreshPricesToSearchResults(products, productsById);` becomes `return await applyLatestPrices(products);`. Do the same in `searchProductsBySet` (its `.in("set_id", setIds).limit(50)` query) and `getAllProducts` (its `.order("id", { ascending: true })` query). Keep every other line of the three functions (WP12's `getSupabaseOrNull` lines, the error branches, the `products` line as WP20 left it).
 
+Tree note (WP15 review): `searchProducts` and `getAllProducts` no longer hold their own queries. Both read `fetchCatalog()`, which rejects on failure, and `searchProducts` matches the set, type and variant in memory. In these two, drop `getFreshProductsById()` from the `Promise.all`, await `fetchCatalog()` alone and price the result with `applyLatestPrices`. Do not bring back the variant-only `ilike` or the empty list on failure.
+
 8c. Imports: add `fetchLatestPricesClient` to the `./clientMarketData` import and remove `fetchMarketProductsClient` and `fetchNewestPricedAtClient` from it. Then run `pnpm exec eslint app/lib/portfolio.ts` and remove every import it reports as unused (expected: `applyGuardedPricesToSearchResults`, `missingProductIds`, `NewestPricedAt` and `ProductWithPrice` from `./priceFreshness`, possibly `logCaughtError`). Keep the imports the in-browser history fallback still uses (`PRICE_STALENESS_TOLERANCE_DAYS`, `utcMidnightMs`, `resolvePrice` if referenced).
 
 8d. In WP05's module doc comment at the top, the list of reads "(products, sets, product_types, product_price_history, get_market_product_summaries)" becomes "(products, sets, product_types, product_price_history, get_latest_prices)".
@@ -1479,6 +1481,8 @@ The rules, in order: unsupported type, unknown set and missing type behave as be
     // renamed). The preview offers a portfolio picker when the file has more
     // than one, and unsupported (non-sealed) rows are listed as unmatched.
 ```
+
+Tree note (WP15 review): the filter compares with `COLLECTR_SEALED_PORTFOLIO`, and the import dialog says that only that portfolio is read, in its introduction and in the "No Pokémon products found" error. When the filter goes, change both sentences and their test in `PortfolioModals.a11y.test.tsx` with it. Step 10's own constant of the same name replaces this one.
 
 10f. `importHoldings` (WP05 version). Replace its price guard
 

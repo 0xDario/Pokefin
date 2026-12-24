@@ -95,3 +95,18 @@ describe("getDefaultSortDirection", () => {
     expect(getDefaultSortDirection("vol_trend")).toBe("desc");
   });
 });
+
+describe("compareSortValues with a string comparator", () => {
+  const baseInsensitive = new Intl.Collator("en", { sensitivity: "base" }).compare;
+
+  it("uses the supplied comparator for strings", () => {
+    expect(compareSortValues("alpha", "Alpha", "asc", baseInsensitive)).toBe(0);
+    expect(compareSortValues("alpha", "Beta", "asc", baseInsensitive)).toBeLessThan(0);
+    expect(compareSortValues("alpha", "Beta", "desc", baseInsensitive)).toBeGreaterThan(0);
+  });
+
+  it("still sinks missing values whatever the comparator", () => {
+    expect(compareSortValues(null, "Beta", "asc", baseInsensitive)).toBe(1);
+    expect(compareSortValues("Beta", null, "desc", baseInsensitive)).toBe(-1);
+  });
+});

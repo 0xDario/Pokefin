@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { useSessionGate } from "../context/useSessionGate";
+import SessionUnavailable from "../components/SessionUnavailable";
 import PortfolioDashboard from "../components/Portfolio/PortfolioDashboard";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
 
 export default function PortfolioPage() {
-  const { user, loading: authLoading } = useAuth();
-  const router = useRouter();
+  const { user, loading: authLoading, sessionStatus, refreshSession } = useAuth();
 
   // Currency state
   const [currency, setCurrency] = useState<"USD" | "CAD">("USD");
@@ -31,27 +31,25 @@ export default function PortfolioPage() {
     };
   }, []);
 
-  // Redirect if not logged in
-  useEffect(() => {
-    if (!authLoading && !user) {
-      router.push("/auth/login?redirect=/portfolio");
-    }
-  }, [authLoading, user, router]);
+  useSessionGate("/portfolio");
 
-  if (authLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-      </div>
-    );
+  if (sessionStatus === "unknown") {
+    if (authLoading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
+        </div>
+      );
+    }
+    return <SessionUnavailable onRetry={refreshSession} />;
   }
 
-  if (!user) {
+  if (sessionStatus === "anonymous" || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
           <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
-          <span>Redirecting to login…</span>
+          <span>Redirecting…</span>
         </div>
       </div>
     );

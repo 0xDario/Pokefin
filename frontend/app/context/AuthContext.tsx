@@ -1,10 +1,29 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, ReactNode, useCallback } from "react";
-import { User, AuthError } from "@supabase/supabase-js";
-import { supabase } from "../lib/supabase";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type { AuthError, User } from "@supabase/supabase-js";
+import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER } from "../lib/accountHeader";
+import { AUTH_MESSAGES } from "../lib/authErrors";
+import { NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
+import AuthNotice, { type AuthNoticeContent } from "./AuthNotice";
 
-interface UserProfile {
+/**
+ * "unknown": no authoritative answer yet (boot, or every check so far failed
+ * with a network error / 429 / 5xx). "anonymous": the server said there is no
+ * valid session. "authenticated": the server returned a user.
+ */
+export type SessionStatus = "unknown" | "anonymous" | "authenticated";
+
+export interface UserProfile {
   id: string;
   username: string | null;
   email: string | null;
@@ -13,13 +32,48 @@ interface UserProfile {
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
+  sessionStatus: SessionStatus;
+  /** "anonymous" because the visitor signed out or deleted the account, not because the session ended by itself. */
+  signedOutHere: boolean;
+  /** True only until the first /api/auth/me attempt settles (answer or failure). */
   loading: boolean;
+  /** Re-check the session now (not debounced). Never signs out on a transient failure. */
+  refreshSession: () => Promise<void>;
   signUp: (email: string, password: string, username: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   signIn: (email: string, password: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
-  signOut: () => Promise<void>;
-  resetPassword: (email: string) => Promise<{ error: AuthError | null }>;
-  updatePassword: (newPassword: string) => Promise<{ error: AuthError | null }>;
+  /** On failure the visitor stays signed in and is told so. */
+  signOut: () => Promise<{ error: string | null }>;
+  /** The account was just deleted: show that, everywhere. */
+  accountDeleted: () => void;
+  /** Headers for a request that acts on the account this page is showing. */
+  accountHeaders: () => Record<string, string>;
+  /** The server refused with 409: say that another account is signed in now, and show it. */
+  accountChanged: () => void;
+  /** Send the confirmation email of a sign-up again. */
+  resendConfirmation: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
+  resetPassword: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
+  updatePassword: (newPassword: string, currentPassword?: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
+  /** PATCH /api/profile. Returns a user-safe message on failure. */
+  updateUsername: (username: string) => Promise<{ error: string | null }>;
 }
+
+/** A window focus re-checks the session at most this often. */
+export const FOCUS_REFRESH_MIN_INTERVAL_MS = 30_000;
+/** After a failed check, focus and "online" events retry at most this often (bounds a flapping connection). */
+export const FAILED_RETRY_MIN_INTERVAL_MS = 2_000;
+/**
+ * While no check has succeeded yet, try again after these delays (the last one
+ * repeats). Until then a signed-in visitor looks signed out in the header.
+ */
+export const UNKNOWN_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 60_000];
+
+const USERNAME_UPDATE_FAILED = "Could not update username. Please try again.";
+const SIGN_OUT_FAILED =
+  "We couldn't sign you out, so you are still signed in. Check your connection and try again.";
+const ACCOUNT_DELETED = "Your account and everything saved in it have been deleted.";
+
+/** Tells the other tabs which account this tab found itself signed in to. */
+const CHANNEL_NAME = "pokefin-session";
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -28,195 +82,494 @@ const FETCH_HEADERS = {
   "x-pokefin-request": "1",
 } as const;
 
+type AuthSnapshot = {
+  status: SessionStatus;
+  signedOutHere: boolean;
+  user: User | null;
+  profile: UserProfile | null;
+};
+
+/** `profile: undefined` means "not known in this update": keep the current one for the same user. */
+type IncomingAuth = { user: User | null; profile?: UserProfile | null; signedOutHere?: boolean };
+
+type MeResponse = {
+  user?: User | null;
+  profile?: UserProfile | null;
+  profileError?: boolean;
+  accountGone?: boolean;
+};
+
+const INITIAL_SNAPSHOT: AuthSnapshot = {
+  status: "unknown",
+  signedOutHere: false,
+  user: null,
+  profile: null,
+};
+
 /**
- * Coerce an arbitrary thrown value or fetch error into the shape the
- * UI expects (`AuthError | null`). We only need a `.message` string,
- * but keep the AuthError type for backwards-compat with the auth pages.
+ * Coerce a message into the shape the UI expects (`AuthError | null`).
+ * `code` is a key of AUTH_MESSAGES when the server sent one.
  */
-function asAuthError(message: string): AuthError {
-  return { name: "AuthError", message, status: 0 } as AuthError;
+function asAuthError(message: string, code?: string): AuthError {
+  return { name: "AuthError", message, status: 0, code } as AuthError;
 }
 
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+type Failure = { message: string; code?: string };
+
+async function readFailure(res: Response, fallback: string): Promise<Failure> {
+  let data: { error?: unknown; code?: unknown } | null = null;
   try {
-    const data = await res.json();
-    if (data && typeof data.error === "string") return data.error;
+    data = await res.json();
   } catch {
-    /* ignore parse errors */
+    /* Not one of our answers. */
   }
-  return fallback;
+  if (typeof data?.error === "string") {
+    return { message: data.error, code: typeof data.code === "string" ? data.code : undefined };
+  }
+  return { message: res.status === 429 ? AUTH_MESSAGES.rateLimited : fallback };
+}
+
+/** Structural equality for the small JSON payloads /api/auth/me returns. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+/** Returns `prev` itself when nothing changed, so React skips the re-render. */
+function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot {
+  if (!incoming.user) {
+    if (prev.status === "anonymous" && prev.user === null && prev.profile === null) return prev;
+    return {
+      status: "anonymous",
+      signedOutHere: incoming.signedOutHere ?? false,
+      user: null,
+      profile: null,
+    };
+  }
+  const user = sameJson(prev.user, incoming.user) ? (prev.user as User) : incoming.user;
+  let profile: UserProfile | null;
+  if (incoming.profile === undefined) {
+    profile = prev.profile && prev.profile.id === user.id ? prev.profile : null;
+  } else {
+    profile = sameJson(prev.profile, incoming.profile) ? prev.profile : incoming.profile;
+  }
+  if (prev.status === "authenticated" && prev.user === user && prev.profile === profile) {
+    return prev;
+  }
+  return { status: "authenticated", signedOutHere: false, user, profile };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [snapshot, setSnapshot] = useState<AuthSnapshot>(INITIAL_SNAPSHOT);
+  const [initialCheckDone, setInitialCheckDone] = useState(false);
 
-  // Profile rows are created server-side by the on_auth_user_created
-  // trigger; this client only reads them.
-  const fetchProfile = useCallback(async (userId: string) => {
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("id, username, email")
-      .eq("id", userId)
-      .maybeSingle();
+  const lastRefreshStartedAt = useRef(0);
+  // True when the last /api/auth/me attempt ended without an answer
+  // (network error, 429, 5xx, unreadable body). Lets focus and "online" retry at once.
+  const lastRefreshFailed = useRef(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  // What another tab reported since the last check here that got an answer
+  // (`id: null` means signed out).
+  const heard = useRef<{ id: string | null } | undefined>(undefined);
+  // Bumped by sign-in / sign-up / sign-out so an older in-flight
+  // /api/auth/me answer cannot overwrite the new state.
+  const generation = useRef(0);
 
-    if (error) {
-      console.error("profile_fetch_failed", { code: error.code });
-      return;
+  // What this tab shows, for code that runs outside a render.
+  const shown = useRef(INITIAL_SNAPSHOT);
+  const channel = useRef<BroadcastChannel | null>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const failedChecks = useRef(0);
+  const [notice, setNotice] = useState<AuthNoticeContent | null>(null);
+
+  const apply = useCallback((incoming: IncomingAuth) => {
+    const prev = shown.current;
+    const next = nextSnapshot(prev, incoming);
+    shown.current = next;
+    setSnapshot(next);
+    if (next.status !== prev.status || next.user?.id !== prev.user?.id) {
+      channel.current?.postMessage(next.user?.id ?? null);
     }
-
-    if (data) setProfile(data);
   }, []);
 
-  // Authoritative source of "am I signed in?" is the HttpOnly session
-  // cookie, which the browser client cannot read. Ask the server via
-  // /api/auth/me instead.
-  const refreshSession = useCallback(async () => {
-    try {
-      const res = await fetch("/api/auth/me", {
-        method: "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        setUser(null);
-        setProfile(null);
+  const showAccountDeleted = useCallback(() => {
+    apply({ user: null, profile: null, signedOutHere: true });
+    setNotice({ tone: "status", text: ACCOUNT_DELETED });
+  }, [apply]);
+
+  const invalidatePending = useCallback(() => {
+    generation.current += 1;
+    inFlight.current = null;
+  }, []);
+
+  // Always issues a new request. Use refreshSession() to share an in-flight one.
+  const startRefresh = useCallback(function start(): Promise<void> {
+    const gen = generation.current;
+    lastRefreshStartedAt.current = Date.now();
+    clearTimeout(retryTimer.current);
+    // A report that arrives from now on is newer than the answer to this check.
+    const known = heard.current;
+    const isOutdated = (id: string | null) =>
+      heard.current !== undefined && heard.current !== known && heard.current.id !== id;
+    const answered = () => {
+      lastRefreshFailed.current = false;
+      failedChecks.current = 0;
+      heard.current = undefined;
+    };
+    const failed = () => {
+      lastRefreshFailed.current = true;
+      // This tab may still show an account that another tab signed out of.
+      const isContradicted =
+        heard.current !== undefined && heard.current.id !== (shown.current.user?.id ?? null);
+      if (shown.current.status !== "unknown" && !isContradicted) return;
+      const delays = UNKNOWN_RETRY_DELAYS_MS;
+      const delay = delays[Math.min(failedChecks.current, delays.length - 1)];
+      failedChecks.current += 1;
+      retryTimer.current = setTimeout(() => {
+        // A hidden tab checks again when it gets the focus.
+        if (document.visibilityState === "visible") void (inFlight.current ?? start());
+      }, delay);
+    };
+    const request = (async () => {
+      let res: Response;
+      try {
+        res = await fetch("/api/auth/me", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+      } catch {
+        // Says nothing about the session: keep state.
+        if (gen === generation.current) failed();
         return;
       }
-      const { user: fetchedUser } = (await res.json()) as { user: User | null };
-      setUser(fetchedUser);
-      if (fetchedUser) {
-        await fetchProfile(fetchedUser.id);
-      } else {
-        setProfile(null);
+      if (gen !== generation.current) return;
+      if (res.status === 401 || res.status === 403) {
+        if (isOutdated(null)) return start();
+        answered();
+        apply({ user: null, profile: null });
+        return;
       }
-    } catch {
-      setUser(null);
-      setProfile(null);
-    }
-  }, [fetchProfile]);
+      if (!res.ok) {
+        failed(); // 429, 5xx, 503 "unavailable": transient, keep state.
+        return;
+      }
+      let body: MeResponse;
+      try {
+        body = (await res.json()) as MeResponse;
+      } catch {
+        failed();
+        return;
+      }
+      if (gen !== generation.current) return;
+      if (isOutdated(body.user?.id ?? null)) return start();
+      answered();
+      if (body.accountGone) {
+        showAccountDeleted();
+        return;
+      }
+      apply({
+        user: body.user ?? null,
+        profile: body.profileError ? undefined : (body.profile ?? null),
+      });
+    })();
+    inFlight.current = request;
+    void request.finally(() => {
+      if (inFlight.current === request) inFlight.current = null;
+    });
+    return request;
+  }, [apply, showAccountDeleted]);
+
+  const refreshSession = useCallback(
+    (): Promise<void> => inFlight.current ?? startRefresh(),
+    [startRefresh]
+  );
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      await refreshSession();
-      if (!cancelled) setLoading(false);
-    })();
+    void refreshSession().finally(() => {
+      if (!cancelled) setInitialCheckDone(true);
+    });
 
-    // Refresh on window focus catches: "I returned to the tab after my
-    // session expired" and "I signed out / in from another tab".
+    // Focus catches "my session expired while the tab was in the background"
+    // and "I signed out in another tab". Debounced: /api/* shares a 60/min
+    // per-IP bucket (app/lib/rateLimit.ts), and a focus burst must not use it up.
+    const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
     const onFocus = () => {
-      refreshSession().catch(() => {});
+      if (document.visibilityState !== "visible") return;
+      // Offline: the request would fail and use up the 30 s window. "online" retries.
+      if (isOffline()) return;
+      recheck();
+    };
+    // Connection back (typical on a phone after the radio reconnects).
+    const onOnline = () => {
+      if (document.visibilityState === "visible") recheck();
+    };
+    // Retry at once if the last check failed, otherwise the normal 30 s limit applies.
+    const recheck = () => {
+      const minInterval = lastRefreshFailed.current
+        ? FAILED_RETRY_MIN_INTERVAL_MS
+        : FOCUS_REFRESH_MIN_INTERVAL_MS;
+      if (Date.now() - lastRefreshStartedAt.current >= minInterval) void refreshSession();
     };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    // Another tab signed in, signed out or switched accounts: show the same
+    // here at once, instead of acting for an account that is no longer signed in.
+    if (typeof BroadcastChannel !== "undefined") {
+      channel.current = new BroadcastChannel(CHANNEL_NAME);
+      channel.current.onmessage = ({ data }: MessageEvent<string | null>) => {
+        // Never restart a check that is on its way: with a dozen tabs, each
+        // one's answer would restart all the others, and use up the rate limit.
+        if (!inFlight.current && data === (shown.current.user?.id ?? null)) return;
+        heard.current = { id: data };
+        if (!inFlight.current) void startRefresh();
+      };
+    }
 
     return () => {
       cancelled = true;
+      clearTimeout(retryTimer.current);
+      channel.current?.close();
+      channel.current = null;
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
     };
-  }, [refreshSession]);
+  }, [refreshSession, startRefresh]);
 
-  const signUp = async (
-    email: string,
-    password: string,
-    username: string,
-    captchaToken?: string
-  ) => {
-    try {
-      const res = await fetch("/api/auth/sign-up", {
-        method: "POST",
-        headers: FETCH_HEADERS,
-        credentials: "same-origin",
-        body: JSON.stringify({ email, password, username, captchaToken }),
-      });
-      if (!res.ok) {
-        const message = await readErrorMessage(res, "Sign-up failed");
-        return { error: asAuthError(message) };
+  const accountHeaders = useCallback((): Record<string, string> => {
+    const id = shown.current.user?.id;
+    return id ? { [ACCOUNT_HEADER]: id } : {};
+  }, []);
+
+  // Said here, not on the page: the page starts afresh for the other account.
+  const accountChanged = useCallback(() => {
+    setNotice({ tone: "alert", text: AUTH_MESSAGES.accountChanged });
+    void startRefresh();
+  }, [startRefresh]);
+
+  /** POST to one of our auth routes. `error` is ready to show. */
+  const post = useCallback(
+    async (path: string, payload: object, fallback: string, headers = {}) => {
+      let res: Response;
+      try {
+        res = await fetch(path, {
+          method: "POST",
+          headers: { ...FETCH_HEADERS, ...headers },
+          credentials: "same-origin",
+          body: JSON.stringify(payload),
+        });
+      } catch {
+        return { res: null, error: asAuthError(NETWORK_ERROR_MESSAGE) };
       }
-      const { user: signedUpUser } = (await res.json()) as { user: User | null };
-      setUser(signedUpUser);
-      if (signedUpUser) await fetchProfile(signedUpUser.id);
-      return { error: null };
-    } catch {
-      return { error: asAuthError("Network error") };
-    }
-  };
+      if (res.ok) return { res, error: null };
+      const { message, code } = await readFailure(res, fallback);
+      return { res: null, error: asAuthError(message, code) };
+    },
+    []
+  );
 
-  const signIn = async (email: string, password: string, captchaToken?: string) => {
-    try {
-      const res = await fetch("/api/auth/sign-in", {
-        method: "POST",
-        headers: FETCH_HEADERS,
-        credentials: "same-origin",
-        body: JSON.stringify({ email, password, captchaToken }),
-      });
-      if (!res.ok) {
-        const message = await readErrorMessage(res, "Sign-in failed");
-        return { error: asAuthError(message) };
+  const signUp = useCallback(
+    async (email: string, password: string, username: string, captchaToken?: string) => {
+      const { error } = await post(
+        "/api/auth/sign-up",
+        { email, password, username, captchaToken },
+        "We couldn't create your account. Please try again."
+      );
+      if (error) return { error };
+      // With email confirmation on, sign-up leaves no session, so ask the
+      // server instead of assuming one.
+      invalidatePending();
+      void startRefresh();
+      return { error: null };
+    },
+    [post, invalidatePending, startRefresh]
+  );
+
+  const signIn = useCallback(
+    async (email: string, password: string, captchaToken?: string) => {
+      const { res, error } = await post(
+        "/api/auth/sign-in",
+        { email, password, captchaToken },
+        "We couldn't sign you in. Please try again."
+      );
+      if (error) return { error };
+      let signedInUser: User | null = null;
+      try {
+        signedInUser = ((await res.json()) as { user: User | null }).user ?? null;
+      } catch {
+        /* The answer got lost on the way; the check below finds the session. */
       }
-      const { user: signedInUser } = (await res.json()) as { user: User | null };
-      setUser(signedInUser);
-      if (signedInUser) await fetchProfile(signedInUser.id);
+      invalidatePending();
+      setNotice(null);
+      if (signedInUser) apply({ user: signedInUser, profile: undefined });
+      const check = startRefresh(); // loads the profile; the caller does not wait for it
+      if (!signedInUser) await check;
       return { error: null };
+    },
+    [post, apply, invalidatePending, startRefresh]
+  );
+
+  const signOut = useCallback(async () => {
+    invalidatePending();
+    let signedOut = false;
+    try {
+      const res = await fetch("/api/auth/sign-out", {
+        method: "POST",
+        headers: FETCH_HEADERS,
+        credentials: "same-origin",
+      });
+      signedOut = res.ok;
     } catch {
-      return { error: asAuthError("Network error") };
+      /* The session cookie is still there, so the visitor is still signed in. */
     }
-  };
-
-  const signOut = async () => {
-    try {
-      await fetch("/api/auth/sign-out", {
-        method: "POST",
-        headers: FETCH_HEADERS,
-        credentials: "same-origin",
-      });
-    } finally {
-      setUser(null);
-      setProfile(null);
+    if (!signedOut) {
+      setNotice({ tone: "alert", text: SIGN_OUT_FAILED });
+      return { error: SIGN_OUT_FAILED };
     }
-  };
+    // Again: a focus refresh that started while the POST was in flight may
+    // still report the old session; drop it.
+    invalidatePending();
+    setNotice(null);
+    apply({ user: null, profile: null, signedOutHere: true });
+    return { error: null };
+  }, [apply, invalidatePending]);
 
-  const resetPassword = async (email: string) => {
-    // resetPasswordForEmail just sends an email - no session change,
-    // safe to call from the browser client. Server-side hardening
-    // would just add a hop with no security benefit.
-    const { error } = await supabase.auth.resetPasswordForEmail(email);
-    return { error };
-  };
+  const accountDeleted = useCallback(() => {
+    invalidatePending();
+    showAccountDeleted();
+  }, [invalidatePending, showAccountDeleted]);
 
-  const updatePassword = async (newPassword: string) => {
-    try {
-      const res = await fetch("/api/auth/update-password", {
-        method: "POST",
-        headers: FETCH_HEADERS,
-        credentials: "same-origin",
-        body: JSON.stringify({ password: newPassword }),
-      });
+  // The server route forwards the captcha token and a fixed redirectTo, and
+  // stores the PKCE verifier in an HttpOnly cookie (F019, F079).
+  const resetPassword = useCallback(
+    async (email: string, captchaToken?: string) => {
+      const { error } = await post(
+        "/api/auth/forgot-password",
+        { email, captchaToken },
+        "We couldn't send the reset email. Please try again."
+      );
+      return { error };
+    },
+    [post]
+  );
+
+  const resendConfirmation = useCallback(
+    async (email: string, captchaToken?: string) => {
+      const { error } = await post(
+        "/api/auth/resend-confirmation",
+        { email, captchaToken },
+        "We couldn't send the email. Please try again."
+      );
+      return { error };
+    },
+    [post]
+  );
+
+  // The account page sends the current password with a captcha token (F078);
+  // the reset-password page, opened by an email link, sends neither.
+  const updatePassword = useCallback(
+    async (newPassword: string, currentPassword?: string, captchaToken?: string) => {
+      const { error } = await post(
+        "/api/auth/update-password",
+        { password: newPassword, currentPassword, captchaToken },
+        "We couldn't change your password. Please try again.",
+        accountHeaders()
+      );
+      if (error?.code === ACCOUNT_CHANGED_CODE) accountChanged();
+      else if (error?.code === "sessionExpired") void startRefresh();
+      return { error };
+    },
+    [post, accountHeaders, accountChanged, startRefresh]
+  );
+
+  const updateUsername = useCallback(
+    async (username: string): Promise<{ error: string | null }> => {
+      let res: Response;
+      try {
+        res = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { ...FETCH_HEADERS, ...accountHeaders() },
+          credentials: "same-origin",
+          body: JSON.stringify({ username }),
+        });
+      } catch {
+        return { error: NETWORK_ERROR_MESSAGE };
+      }
+      if (res.status === 401) {
+        invalidatePending();
+        apply({ user: null, profile: null });
+        return { error: AUTH_MESSAGES.sessionExpired };
+      }
       if (!res.ok) {
-        const message = await readErrorMessage(res, "Failed to update password");
-        return { error: asAuthError(message) };
+        const { message, code } = await readFailure(res, USERNAME_UPDATE_FAILED);
+        if (code === ACCOUNT_CHANGED_CODE) accountChanged();
+        return { error: message };
+      }
+      try {
+        const body = (await res.json()) as { profile?: UserProfile | null };
+        const saved = body.profile;
+        if (saved) {
+          // A session check still in flight may have read the old name.
+          invalidatePending();
+          const { user } = shown.current;
+          if (user?.id === saved.id) apply({ user, profile: saved });
+          // The dropped check was also the one to look into this report.
+          if (heard.current) void startRefresh();
+        }
+      } catch {
+        /* Saved, but the body was unreadable; the next refresh brings the profile. */
       }
       return { error: null };
-    } catch {
-      return { error: asAuthError("Network error") };
-    }
-  };
+    },
+    [apply, accountHeaders, accountChanged, invalidatePending, startRefresh]
+  );
+
+  const value = useMemo<AuthContextType>(
+    () => ({
+      user: snapshot.user,
+      profile: snapshot.profile,
+      sessionStatus: snapshot.status,
+      signedOutHere: snapshot.signedOutHere,
+      loading: !initialCheckDone,
+      refreshSession,
+      signUp,
+      signIn,
+      signOut,
+      accountDeleted,
+      accountHeaders,
+      accountChanged,
+      resendConfirmation,
+      resetPassword,
+      updatePassword,
+      updateUsername,
+    }),
+    [
+      snapshot,
+      initialCheckDone,
+      refreshSession,
+      signUp,
+      signIn,
+      signOut,
+      accountDeleted,
+      accountHeaders,
+      accountChanged,
+      resendConfirmation,
+      resetPassword,
+      updatePassword,
+      updateUsername,
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        profile,
-        loading,
-        signUp,
-        signIn,
-        signOut,
-        resetPassword,
-        updatePassword,
-      }}
-    >
+    <AuthContext.Provider value={value}>
       {children}
+      {notice && <AuthNotice {...notice} onDismiss={() => setNotice(null)} />}
     </AuthContext.Provider>
   );
 }

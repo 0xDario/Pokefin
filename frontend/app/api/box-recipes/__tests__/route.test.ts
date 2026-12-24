@@ -1,0 +1,165 @@
+/** @jest-environment node */
+import { NextRequest } from "next/server";
+import {
+  AuthRetryableFetchError,
+  AuthSessionMissingError,
+} from "@supabase/supabase-js";
+
+const mockGetUser = jest.fn();
+const mockFrom = jest.fn();
+
+jest.mock("../../../lib/routeSupabase", () => ({
+  createRouteSupabaseClient: async () => ({
+    auth: { getUser: () => mockGetUser() },
+    from: (table: string) => mockFrom(table),
+  }),
+}));
+
+import { GET, POST } from "../route";
+import { BOX_RECIPE_COLUMNS } from "../../../lib/boxRecipes";
+
+const USER = { id: "u1", email: "ash@example.com" };
+const ROW = {
+  id: 3,
+  name: "ETB",
+  retail_price: 59.99,
+  promo_value: 5,
+  packs: [{ set_id: 7, quantity: 9 }],
+  currency: "CAD",
+  share_code: null,
+  is_public: false,
+  created_at: "2026-09-01T00:00:00Z",
+  updated_at: "2026-09-01T00:00:00Z",
+};
+const BODY = {
+  name: "ETB",
+  retailPrice: 59.99,
+  promoValue: 5,
+  packs: [{ setId: 7, quantity: 9 }],
+  currency: "CAD",
+};
+
+/** A chainable query builder whose terminal call resolves to `result`. */
+function builder(result: unknown) {
+  const b: Record<string, jest.Mock> = {};
+  for (const m of ["select", "eq", "order", "insert", "update", "delete"]) {
+    b[m] = jest.fn(() => b);
+  }
+  b.limit = jest.fn(() => Promise.resolve(result));
+  b.single = jest.fn(() => Promise.resolve(result));
+  b.maybeSingle = jest.fn(() => Promise.resolve(result));
+  return b;
+}
+
+function get(headers: Record<string, string> = { "x-pokefin-request": "1" }) {
+  return new NextRequest("http://localhost:3000/api/box-recipes", { headers });
+}
+
+function post(body: unknown, headers: Record<string, string> = {}) {
+  return new NextRequest("http://localhost:3000/api/box-recipes", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-pokefin-request": "1",
+      origin: "http://localhost:3000",
+      ...headers,
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  mockGetUser.mockResolvedValue({ data: { user: USER }, error: null });
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+describe("GET /api/box-recipes", () => {
+  it("lists the caller's recipes with an explicit column list and a limit", async () => {
+    const b = builder({ data: [ROW], error: null });
+    mockFrom.mockReturnValue(b);
+    const res = await GET(get());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ recipes: [ROW] });
+    expect(mockFrom).toHaveBeenCalledWith("box_recipes");
+    expect(b.select).toHaveBeenCalledWith(BOX_RECIPE_COLUMNS);
+    expect(b.select).not.toHaveBeenCalledWith("*");
+    expect(b.eq).toHaveBeenCalledWith("user_id", "u1");
+    expect(b.order).toHaveBeenCalledWith("updated_at", { ascending: false });
+    expect(b.limit).toHaveBeenCalledWith(100);
+  });
+
+  it("requires the app header but not Origin (browsers omit Origin on same-origin GET)", async () => {
+    mockFrom.mockReturnValue(builder({ data: [], error: null }));
+    expect((await GET(get({}))).status).toBe(403);
+    expect((await GET(get({ "x-pokefin-request": "1" }))).status).toBe(200);
+  });
+
+  it("returns 401 when there is no session", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthSessionMissingError() });
+    expect((await GET(get())).status).toBe(401);
+    expect(mockFrom).not.toHaveBeenCalled();
+  });
+
+  it("returns 503, not 401, when auth is unreachable", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthRetryableFetchError("fetch failed", 0) });
+    expect((await GET(get())).status).toBe(503);
+  });
+
+  it("hides database error text", async () => {
+    mockFrom.mockReturnValue(builder({ data: null, error: { code: "XX000", message: "secret detail" } }));
+    const res = await GET(get());
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await res.json())).not.toContain("secret detail");
+  });
+});
+
+describe("POST /api/box-recipes", () => {
+  it("rejects a request without the CSRF header or from another origin", async () => {
+    expect((await POST(post(BODY, { "x-pokefin-request": "" }))).status).toBe(403);
+    expect((await POST(post(BODY, { origin: "https://evil.example" }))).status).toBe(403);
+    expect(mockGetUser).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized body", async () => {
+    expect((await POST(post(BODY, { "content-length": "20000" }))).status).toBe(413);
+  });
+
+  it("rejects malformed JSON and invalid recipes before touching auth", async () => {
+    expect((await POST(post("{"))).status).toBe(400);
+    expect((await POST(post({ ...BODY, currency: "EUR" }))).status).toBe(400);
+    expect(mockGetUser).not.toHaveBeenCalled();
+  });
+
+  it("inserts with the caller's user_id and ignores client share fields", async () => {
+    const b = builder({ data: ROW, error: null });
+    mockFrom.mockReturnValue(b);
+    const res = await POST(
+      post({ ...BODY, shareCode: "1", share_code: "1", user_id: "other", isPublic: false })
+    );
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ recipe: ROW });
+    expect(b.insert).toHaveBeenCalledWith({
+      name: "ETB",
+      retail_price: 59.99,
+      promo_value: 5,
+      packs: [{ set_id: 7, quantity: 9 }],
+      currency: "CAD",
+      is_public: false,
+      user_id: "u1",
+    });
+    expect(b.select).toHaveBeenCalledWith(BOX_RECIPE_COLUMNS);
+  });
+
+  it("maps a CHECK violation to 400 and anything else to a fixed 500", async () => {
+    mockFrom.mockReturnValue(builder({ data: null, error: { code: "23514", message: "violates check" } }));
+    expect((await POST(post(BODY))).status).toBe(400);
+    mockFrom.mockReturnValue(builder({ data: null, error: { code: "XX000", message: "secret detail" } }));
+    const res = await POST(post(BODY));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Could not save recipe. Please try again." });
+  });
+});

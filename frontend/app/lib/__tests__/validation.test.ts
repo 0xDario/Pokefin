@@ -4,10 +4,20 @@ import {
   isValidPastDate,
   isValidPrice,
   isValidQuantity,
+  isValidUsername,
+  localDateKey,
+  maxPurchaseDateKey,
   NOTES_MAX_LEN,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_TOO_LONG_MESSAGE,
+  PASSWORD_TOO_SHORT_MESSAGE,
+  PASSWORD_WEAK_MESSAGE,
+  passwordProblem,
   PRICE_MAX,
   QUANTITY_MAX,
   stripControlChars,
+  USERNAME_RE,
+  utcDateKey,
 } from "../validation";
 
 describe("isFiniteInRange", () => {
@@ -94,5 +104,75 @@ describe("stripControlChars", () => {
   });
   it("preserves printable ASCII", () => {
     expect(stripControlChars("/foo/bar?x=1")).toBe("/foo/bar?x=1");
+  });
+});
+
+describe("passwordProblem", () => {
+  it("mirrors the Supabase minimum of 12", () => {
+    expect(PASSWORD_MIN_LENGTH).toBe(12);
+    expect(passwordProblem("Abcdefghi1!")).toBe(PASSWORD_TOO_SHORT_MESSAGE); // 11
+    expect(passwordProblem("Abcdefghij1!")).toBeNull(); // 12
+  });
+  it.each([
+    ["no uppercase", "abcdefghij1!"],
+    ["no lowercase", "ABCDEFGHIJ1!"],
+    ["no number", "Abcdefghijk!"],
+    ["no symbol", "Abcdefghij12"],
+    ["a space is not a symbol", "Abcdefghij1 "],
+    ["an accented letter is not a symbol", "Abcdefghij1é"],
+  ])("rejects a long password with %s", (_name, pw) => {
+    expect(passwordProblem(pw)).toBe(PASSWORD_WEAK_MESSAGE);
+  });
+  it("counts the maximum in bytes, as the auth service does", () => {
+    expect(passwordProblem(`Ab1!${"x".repeat(68)}`)).toBeNull(); // 72
+    expect(passwordProblem(`Ab1!${"x".repeat(69)}`)).toBe(PASSWORD_TOO_LONG_MESSAGE);
+    expect(passwordProblem(`Ab1!${"é".repeat(34)}`)).toBeNull(); // 72 in 38 characters
+    expect(passwordProblem(`Ab1!${"é".repeat(35)}`)).toBe(PASSWORD_TOO_LONG_MESSAGE);
+  });
+  it("accepts every symbol Supabase accepts", () => {
+    for (const c of "!@#$%^&*()_+-=[]{};':\"\\|<>?,./`~") {
+      expect(passwordProblem(`Abcdefghij1${c}`)).toBeNull();
+    }
+  });
+});
+
+describe("username rules", () => {
+  it("accepts 3 to 32 letters, numbers and underscores", () => {
+    for (const s of ["abc", "a_1", "x".repeat(32)]) expect(USERNAME_RE.test(s)).toBe(true);
+  });
+  it("rejects anything else", () => {
+    for (const s of ["ab", "x".repeat(33), "bad name", "émile", ""]) expect(USERNAME_RE.test(s)).toBe(false);
+    expect(isValidUsername(42)).toBe(false);
+  });
+});
+
+describe("maxPurchaseDateKey", () => {
+  it("uses the local day for an evening viewer west of UTC", () => {
+    // 21:30 in Toronto on Sep 25 is 01:30 UTC on Sep 26.
+    expect(maxPurchaseDateKey(new Date("2026-09-26T01:30:00Z"), "America/Toronto")).toBe("2026-09-25");
+  });
+  it("uses the UTC day for a morning viewer east of UTC", () => {
+    // 05:00 in Tokyo on Sep 26 is 20:00 UTC on Sep 25; the DB would reject Sep 26.
+    expect(maxPurchaseDateKey(new Date("2026-09-25T20:00:00Z"), "Asia/Tokyo")).toBe("2026-09-25");
+  });
+  it("agrees with UTC when the calendars agree", () => {
+    expect(maxPurchaseDateKey(new Date("2026-09-25T12:00:00Z"), "America/Vancouver")).toBe("2026-09-25");
+  });
+});
+
+describe("isValidPastDate with a max", () => {
+  it("rejects a date after the given max", () => {
+    expect(isValidPastDate("2026-09-26", "2026-09-25")).toBe(false);
+    expect(isValidPastDate("2026-09-25", "2026-09-25")).toBe(true);
+  });
+  it("rejects impossible calendar dates", () => {
+    expect(isValidPastDate("2026-02-31")).toBe(false);
+  });
+});
+
+describe("date keys", () => {
+  it("reads the calendar of the given zone, across a DST change", () => {
+    expect(localDateKey(new Date("2026-03-08T06:59:00Z"), "America/Toronto")).toBe("2026-03-08");
+    expect(utcDateKey(new Date("2026-09-26T01:30:00Z"))).toBe("2026-09-26");
   });
 });

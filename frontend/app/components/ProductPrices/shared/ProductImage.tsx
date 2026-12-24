@@ -15,6 +15,13 @@ interface ProductImageProps {
    * exists yet for this product.
    */
   preferThumbnail?: boolean;
+  /**
+   * The page's main above-the-fold image (the product detail hero). Preloads
+   * it with high fetch priority, loads it eagerly, and renders it visible from
+   * the server HTML instead of fading in after hydration (review F069). Use it
+   * for at most one image per page: a preload competes with everything else.
+   */
+  priority?: boolean;
 }
 
 // Mirror of thumbnail_object_path() in main.py: products/{id}.{ext} ->
@@ -37,6 +44,7 @@ export default function ProductImage({
   productName,
   className = "",
   preferThumbnail = false,
+  priority = false,
 }: ProductImageProps) {
   const [imageError, setImageError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -82,14 +90,31 @@ export default function ProductImage({
   // imageUrl is narrowed to string by the guard above.
   const resolvedUrl = thumbnailUrl ?? imageUrl;
 
+  // A priority image is never hidden: its server-rendered <img> must paint as
+  // soon as the bytes arrive. Gating it on onLoad kept it at opacity-0 behind
+  // the pulse until the client bundle hydrated (review F069). While it
+  // downloads, a grey shape in its own background is the loading cue, which the
+  // picture covers without any JavaScript. The shape is narrower than the box
+  // because object-contain leaves strips beside a tall picture, and grey would
+  // show there until hydration. Other images keep the pulse and the fade-in.
+  const loadingClass = priority
+    ? "opacity-100 bg-linear-to-r from-slate-200 to-slate-200 bg-size-[75%_100%] bg-center bg-no-repeat"
+    : "opacity-0";
+
   return (
     <div className={`relative overflow-hidden bg-white ${className}`}>
-      {isLoading && (
+      {isLoading && !priority && (
         <div className="absolute inset-0 bg-slate-200 animate-pulse flex items-center justify-center">
-          <div className="text-slate-400">Loading...</div>
+          <div className="text-slate-600">Loading…</div>
         </div>
       )}
       <div className="w-full h-full flex items-center justify-center p-4">
+        {/* next/image 16: `preload` replaces the deprecated `priority` prop.
+            It disables lazy loading and emits <link rel="preload">;
+            fetchPriority is separate. `loading` must stay unset when preload
+            is on (next/image throws in development otherwise).
+            unoptimized stays: the image optimizer is off on purpose, see
+            next.config.ts. */}
         <Image
           key={resolvedUrl}
           src={resolvedUrl}
@@ -97,11 +122,13 @@ export default function ProductImage({
           width={200}
           height={200}
           className={`max-w-full max-h-full object-contain transition-opacity ${
-            isLoading ? "opacity-0" : "opacity-100"
+            isLoading ? loadingClass : "opacity-100"
           }`}
           onLoad={handleImageLoad}
           onError={handleImageError}
-          loading="lazy"
+          preload={priority}
+          fetchPriority={priority ? "high" : undefined}
+          loading={priority ? undefined : "lazy"}
           unoptimized
         />
       </div>

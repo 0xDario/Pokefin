@@ -124,23 +124,30 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     });
 
     let current = history(100);
-    fromMock.mockImplementation(() => ({
-      select: () => ({
-        eq: () => ({
-          gte: () => ({ order: () => Promise.resolve(current) }),
-        }),
-      }),
-    }));
+    fromMock.mockImplementation(() => {
+      const builder = {
+        select: () => builder,
+        in: () => builder,
+        gte: () => builder,
+        order: () => builder,
+        range: () => Promise.resolve(current),
+      };
+      return builder;
+    });
 
-    expect((await fetchProductHistoryClient(1, "1M"))[0].usd_price).toBe(100);
+    const first = fetchProductHistoryClient(1, "1M");
+    await jest.advanceTimersByTimeAsync(100);
+    expect((await first)[0].usd_price).toBe(100);
 
-    // The scraper has since re-priced it.
     current = history(142);
 
     jest.advanceTimersByTime(59 * 60 * 1000);
+    // Cache hit: resolves without the batch timer.
     expect((await fetchProductHistoryClient(1, "1M"))[0].usd_price).toBe(100);
 
     jest.advanceTimersByTime(2 * 60 * 1000);
-    expect((await fetchProductHistoryClient(1, "1M"))[0].usd_price).toBe(142);
+    const refreshed = fetchProductHistoryClient(1, "1M");
+    await jest.advanceTimersByTimeAsync(100);
+    expect((await refreshed)[0].usd_price).toBe(142);
   });
 });

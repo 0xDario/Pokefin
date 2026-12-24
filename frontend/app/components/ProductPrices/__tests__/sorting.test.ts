@@ -139,3 +139,21 @@ describe("sortProducts by volume", () => {
     expect(sorted.map((p) => p.id)).toEqual([11, 10]);
   });
 });
+
+describe("sortProducts by release date", () => {
+  const dated = (id: number, release_date: string) =>
+    makeProduct({ id, sets: { name: `Set ${id}`, code: `S${id}`, release_date } });
+
+  it("orders newest first for desc and oldest first for asc", () => {
+    const products = [dated(1, "2024-05-01"), dated(2, "2026-01-15"), dated(3, "2025-03-10")];
+    expect(sortProducts(products, "release_date", "desc").map((p) => p.id)).toEqual([2, 3, 1]);
+    expect(sortProducts(products, "release_date", "asc").map((p) => p.id)).toEqual([1, 3, 2]);
+  });
+
+  it("returns a new array and leaves the input order untouched", () => {
+    const products = [dated(1, "2024-05-01"), dated(2, "2026-01-15")];
+    const sorted = sortProducts(products, "release_date", "desc");
+    expect(sorted).not.toBe(products);
+    expect(products.map((p) => p.id)).toEqual([1, 2]);
+  });
+});
