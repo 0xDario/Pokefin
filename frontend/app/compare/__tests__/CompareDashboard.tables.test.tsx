@@ -263,7 +263,7 @@ describe("saying yes to many suggestions at once", () => {
     for (const sku of ["X-4", "X-5", "SKU-A"]) {
       expect(within(screen.getByText(sku).closest("tr") as HTMLElement).getByRole("button", { name: /^Yes, compare/ })).toBeInTheDocument();
     }
-    await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toHaveFocus());
+    expect(screen.getByRole("button", { name: "Undo" })).toHaveFocus();
 
     // A row decided by hand since then keeps its decision.
     openTab(/Price comparison/);

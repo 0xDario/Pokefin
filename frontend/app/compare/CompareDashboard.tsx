@@ -1,6 +1,7 @@
 "use client";
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
 import { useAuth } from "../context/AuthContext";
 import { useCurrency } from "../context/CurrencyContext";
@@ -369,9 +370,12 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                 ref={acceptAllRef}
                 type="button"
                 onClick={() => {
-                  acceptTogether(Object.fromEntries(suggestions.map((row) => [row.row.key, row.product!.id])));
-                  // This button goes away with its rows, and the undo takes its place.
-                  requestAnimationFrame(() => undoRef.current?.focus());
+                  // This button goes away with its rows, and the undo takes its
+                  // place. At once, so that the next key press reaches it.
+                  flushSync(() =>
+                    acceptTogether(Object.fromEntries(suggestions.map((row) => [row.row.key, row.product!.id])))
+                  );
+                  undoRef.current?.focus();
                 }}
                 className={`mt-3 ${SMALL_BUTTON}`}
               >
@@ -386,10 +390,8 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                   ref={undoRef}
                   type="button"
                   onClick={() => {
-                    undoAcceptTogether();
-                    requestAnimationFrame(() =>
-                      (acceptAllRef.current ?? document.getElementById(comparePanelDomId(tab)))?.focus()
-                    );
+                    flushSync(undoAcceptTogether);
+                    (acceptAllRef.current ?? document.getElementById(comparePanelDomId(tab)))?.focus();
                   }}
                   className={SMALL_BUTTON}
                 >
