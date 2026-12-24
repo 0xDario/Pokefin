@@ -61,6 +61,16 @@ it("saves the trimmed username", async () => {
   expect(screen.getByText("Username updated successfully!")).toBeInTheDocument();
 });
 
+it("keeps what was typed while a save was running", async () => {
+  let resolve!: (r: { error: null }) => void;
+  mockAuth.updateUsername.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+  render(<AccountPage />);
+  await submit("ash_k");
+  fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ash_ketchum" } });
+  await act(async () => resolve({ error: null }));
+  expect(screen.getByLabelText("Username")).toHaveValue("ash_ketchum");
+});
+
 it("shows the server's message", async () => {
   mockAuth.updateUsername.mockResolvedValue({ error: "Username is taken" });
   render(<AccountPage />);
