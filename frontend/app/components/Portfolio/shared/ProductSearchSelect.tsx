@@ -30,7 +30,7 @@ function getProductDisplayName(product: ProductSearchResult) {
  * Editable combobox with a listbox popup (WAI-ARIA APG "combobox with list
  * autocomplete"). DOM focus stays on the input; the highlighted option is
  * exposed with aria-activedescendant. ArrowDown/ArrowUp move (wrapping),
- * Enter picks, Escape closes the popup first, then clears the text, and only
+ * Enter picks (or searches again after a failure), Escape closes the popup first, then clears the text, and only
  * then lets the dialog close.
  */
 export default function ProductSearchSelect({
@@ -41,7 +41,7 @@ export default function ProductSearchSelect({
   labelId,
   inputRef,
 }: ProductSearchSelectProps) {
-  const { searchQuery, setSearchQuery, results, loading } = useProductSearch();
+  const { searchQuery, setSearchQuery, results, loading, error, retry } = useProductSearch();
   const [isOpen, setIsOpen] = useState(false);
   // The highlight remembers which query it belongs to, so new results for a
   // new query start unhighlighted without a setState-in-effect reset.
@@ -120,6 +120,11 @@ export default function ProductSearchSelect({
         return;
       }
       case "Enter":
+        if (isOpen && error) {
+          event.preventDefault();
+          retry();
+          return;
+        }
         // With the popup closed, Enter keeps its normal meaning (submit).
         if (!listboxOpen) return;
         event.preventDefault();
@@ -145,9 +150,11 @@ export default function ProductSearchSelect({
       ? ""
       : loading
         ? "Searching…"
-        : displayProducts.length === 0
-          ? "No products found"
-          : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. Use the up and down arrow keys to choose one.`;
+        : error
+          ? `${error} Press Enter to search again.`
+          : displayProducts.length === 0
+            ? "No products found"
+            : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. Use the up and down arrow keys to choose one.`;
 
   return (
     <div className="relative" ref={containerRef}>
@@ -208,6 +215,20 @@ export default function ProductSearchSelect({
               {loading ? (
                 <div className="p-4 text-center text-slate-500">
                   <div aria-hidden="true" className="animate-spin h-5 w-5 border-2 border-[var(--pf-pokeball)] border-t-transparent rounded-full mx-auto"></div>
+                </div>
+              ) : error ? (
+                <div className="p-4 text-center text-sm text-rose-700">
+                  <p>{error}</p>
+                  {/* Tab closes the popup; from the keyboard, Enter in the field does this. */}
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={retry}
+                    className="mt-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                  >
+                    Try again
+                  </button>
                 </div>
               ) : displayProducts.length === 0 ? (
                 <div className="p-4 text-center text-slate-500">

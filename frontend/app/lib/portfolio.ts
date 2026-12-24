@@ -13,7 +13,7 @@
  * reached from the browser through lib/portfolioApi.ts. eslint.config.mjs
  * enforces this.
  */
-import { getSupabaseOrNull } from "./supabaseLoader";
+import { getSupabase, getSupabaseOrNull } from "./supabaseLoader";
 import {
   fetchMarketProductsClient,
   fetchNewestPricedAtClient,
@@ -470,35 +470,64 @@ function escapeLike(input: string): string {
   return input.replace(/[%_\\]/g, "\\$&");
 }
 
+type CatalogRow = ProductSearchResult & {
+  sets: { name: string; code: string; release_date: string | null } | null;
+};
+
+/** Every product, by id. Rejects when it cannot be read; the caller logs that. */
+async function fetchCatalog(): Promise<CatalogRow[]> {
+  const supabase = await getSupabase();
+  const { data, error } = await supabase
+    .from("products")
+    .select(`
+      id, usd_price, image_url, variant,
+      sets ( name, code, release_date ),
+      product_types ( name, label )
+    `)
+    .order("id", { ascending: true });
+  // supabase-js returns a plain object, which the logger cannot describe.
+  if (error) throw new Error(`${error.code || "no code"}: ${error.message}`);
+  return (data || []) as unknown as CatalogRow[];
+}
+
+const SEARCH_RESULTS_MAX = 50;
+
+/** Lower case and without accents, so "pokemon" finds "Pokémon". */
+function foldText(text: string): string {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
 /**
- * Search products for adding to portfolio
+ * Search products for adding to portfolio, newest sets first. Every word must
+ * occur in the set's name or code, the product type or the variant: most
+ * products have no variant, so that column alone finds few of them.
+ *
+ * Rejects when the search fails: an empty list would tell the visitor that the
+ * product is not tracked.
  */
 export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
-  if (!query || query.length < 2) return [];
+  const words = foldText(query ?? "").split(/\s+/).filter(Boolean);
+  if (words.join(" ").length < 2) return [];
 
-  const supabase = await getSupabaseOrNull("product_search_failed");
-  if (!supabase) return [];
-
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("products")
-      .select(`
-        id, usd_price, image_url, variant,
-        sets ( name, code ),
-        product_types ( name, label )
-      `)
-      .ilike("variant", `%${escapeLike(query)}%`)
-      .limit(20),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    logSupabaseError("product_search_failed", error);
-    return [];
-  }
-
-  const products = (data || []) as unknown as ProductSearchResult[];
-  return await applyFreshPricesToSearchResults(products, productsById);
+  const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
+  const matches = catalog
+    .filter((product) => {
+      const text = foldText(
+        [
+          product.sets?.name,
+          product.sets?.code,
+          product.product_types?.label,
+          product.product_types?.name,
+          product.variant,
+        ].join(" ")
+      );
+      return words.every((word) => text.includes(word));
+    })
+    .sort((a, b) =>
+      (b.sets?.release_date ?? "").localeCompare(a.sets?.release_date ?? "")
+    )
+    .slice(0, SEARCH_RESULTS_MAX);
+  return await applyFreshPricesToSearchResults(matches, productsById);
 }
 
 /**
@@ -544,29 +573,10 @@ export async function searchProductsBySet(setName: string): Promise<ProductSearc
 }
 
 /**
- * Get all products (for initial load or dropdown)
+ * The catalog the Collectr import matches against. Rejects when it cannot be
+ * read, for the same reason as searchProducts.
  */
 export async function getAllProducts(): Promise<ProductSearchResult[]> {
-  const supabase = await getSupabaseOrNull("all_products_fetch_failed");
-  if (!supabase) return [];
-
-  const [{ data, error }, productsById] = await Promise.all([
-    supabase
-      .from("products")
-      .select(`
-        id, usd_price, image_url, variant,
-        sets ( name, code ),
-        product_types ( name, label )
-      `)
-      .order("id", { ascending: true }),
-    getFreshProductsById(),
-  ]);
-
-  if (error) {
-    logSupabaseError("all_products_fetch_failed", error);
-    return [];
-  }
-
-  const products = (data || []) as unknown as ProductSearchResult[];
-  return await applyFreshPricesToSearchResults(products, productsById);
+  const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
+  return await applyFreshPricesToSearchResults(catalog, productsById);
 }

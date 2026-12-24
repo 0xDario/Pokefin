@@ -190,14 +190,46 @@ test("deleting a holding asks in a dialog that names it, and focus stays on the 
   // The server fails once: the dialog says so and stays usable.
   await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
   await trash.press("Enter");
-  await dialog.getByRole("button", { name: "Delete holding" }).click();
+  const confirm = dialog.getByRole("button", { name: "Delete holding" });
+  await confirm.press("Enter");
   await visible(dialog.getByText("We couldn't delete this holding. Please try again."));
   assert.equal(count(), "2");
-  await dialog.getByRole("button", { name: "Delete holding" }).click();
+  // Enter tries again at once: the button did not lose the focus.
+  await waitForFocus(page, confirm, "Delete holding");
+  await page.keyboard.press("Enter");
   await visible(page.getByText("Holdings (1)"));
   assert.equal(count(), "1");
   // Its Delete button is gone, so the focus moves to a control that is not.
   await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
+});
+
+test("a form that failed to save keeps the focus on its button", async () => {
+  const { page } = await openPortfolio({ holdings: 1 });
+  await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+  await page.getByRole("button", { name: /^Edit Destined Rivals/ }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  await dialog.getByLabel("Quantity").fill("7");
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await save.press("Enter");
+  await visible(dialog.getByRole("alert"));
+  await waitForFocus(page, save, "Save Changes");
+  await page.keyboard.press("Enter");
+  await visible(page.getByText("Qty: 7"));
+});
+
+test("a failed product search says so and can be repeated", async () => {
+  const { page } = await openPortfolio();
+  await page.getByRole("button", { name: "Add Holding" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Holding" });
+  const products = (url) => url.pathname === "/rest/v1/products";
+  const status = { code: "57014", message: "canceling statement due to statement timeout" };
+  await page.route(products, (route) => route.fulfill({ status: 500, json: status }));
+  await dialog.getByRole("combobox").fill("destined");
+  await visible(dialog.getByText("Search failed. Please try again.", { exact: true }));
+  assert.equal(await dialog.getByText("No products found").count(), 0);
+  await page.unroute(products);
+  await dialog.getByRole("combobox").press("Enter");
+  await visible(dialog.getByRole("option", { name: /Destined Rivals - Booster Box/ }).first());
 });
 
 test("a deletion that is still running cannot be dismissed", async () => {
@@ -247,6 +279,12 @@ test("account deletion needs the word DELETE, and letting go outside the dialog 
   await waitForFocus(page, opener, "Delete Account");
   await opener.press("Enter");
   assert.equal(await word.inputValue(), "");
+
+  await page.route("**/api/account/delete", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+  await word.fill("DELETE");
+  await confirm.press("Enter");
+  await visible(dialog.getByRole("alert"));
+  await waitForFocus(page, confirm, "Delete account");
   assert.equal(app.stack.sql(`select count(*) from auth.users where id = '${user.id}'`), "1");
 });
 
@@ -315,7 +353,7 @@ test("a corrected file can be chosen again under the same name", async () => {
     const upload = page.getByRole("button", { name: "Click to upload CSV file" });
     writeFileSync(file, "Name\nnothing useful\n");
     await choose(page, upload);
-    await visible(page.getByText(/^No valid products found in this CSV/));
+    await visible(page.getByText(/^No Pokémon products found in a Collectr portfolio named "Sealed Product"/));
     writeFileSync(file, COLLECTR_CSV);
     await choose(page, upload);
     await visible(page.getByRole("checkbox", { name: "Destined Rivals - Booster Box" }));
@@ -367,6 +405,45 @@ test("on a phone the dialogs fit and every search result can be reached", async 
   );
   assert.deepEqual([edit.width, edit.height, del.width, del.height], [32, 32, 32, 32]);
   assert.equal(del.y - (edit.y + edit.height), 8);
+});
+
+test("on a phone the import's error is visible without scrolling", async () => {
+  const { page } = await openPortfolio({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import from Collectr" });
+  await dialog.getByLabel("Collectr CSV content").fill("a,b\nc,d");
+  await dialog.getByRole("button", { name: "Process CSV" }).click();
+  const alert = dialog.getByRole("alert");
+  await visible(alert);
+  const covered = () => alert.evaluate((el) => {
+    const { left, top, bottom } = el.getBoundingClientRect();
+    return [top + 2, bottom - 2].some((y) => !el.contains(document.elementFromPoint(left + 12, y)));
+  });
+  for (let i = 0; i < 50 && (await covered()); i += 1) await page.waitForTimeout(20);
+  assert.equal(await covered(), false);
+});
+
+test("no page scrolls sideways on the narrowest phones", async () => {
+  const { page } = await openPortfolio({ holdings: 1, viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+  for (const path of ["/", "/prices", "/market", "/analytics", "/compare", "/box-calculator", "/product/1", "/product/99999", "/portfolio", "/account", "/privacy", "/nope"]) {
+    await page.goto(path, { waitUntil: "networkidle" });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, path);
+  }
+});
+
+test("the currency symbol does not touch the amount in the Box Calculator", async () => {
+  const page = await app.newPage();
+  await page.goto("/box-calculator");
+  for (const currency of ["CAD", "USD"]) {
+    await page.getByRole("button", { name: currency }).click();
+    for (const name of [`Promo / Extras Value (${currency})`, `Retail / Sticker Price (${currency})`]) {
+      const gap = await page.getByLabel(name).evaluate((input) => {
+        const symbol = input.previousElementSibling.getBoundingClientRect();
+        return input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft) - symbol.right;
+      });
+      assert.ok(gap >= 2 && gap < 16, `${name}: ${gap} px`);
+    }
+  }
 });
 
 test("on a phone a pack's price is not covered by its quantity buttons", async () => {

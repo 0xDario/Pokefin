@@ -129,7 +129,7 @@ export default function PortfolioChartImpl({
   if (chartData.length === 0 || !hasAnyValue) {
     return (
       <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-lg font-semibold text-slate-900">
             Portfolio Value
           </h2>
@@ -164,7 +164,7 @@ export default function PortfolioChartImpl({
 
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="text-lg font-semibold text-slate-900">
           Portfolio Value
         </h2>

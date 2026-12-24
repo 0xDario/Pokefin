@@ -7,6 +7,9 @@ const mockResults: ProductSearchResult[] = [
   { id: 2, usd_price: null, image_url: null, variant: null, sets: { name: "Obsidian Flames", code: "OBF" }, product_types: { name: "etb", label: "Elite Trainer Box" } },
 ];
 
+const mockRetry = jest.fn();
+let mockError: string | null = null;
+
 // The factory runs lazily; it may reference mock-prefixed bindings only.
 // jest.requireActual, not require(): @typescript-eslint/no-require-imports is
 // an error in this repo and test files are linted.
@@ -19,9 +22,10 @@ jest.mock("../hooks", () => {
       return {
         searchQuery,
         setSearchQuery,
-        results: searchQuery.length >= 2 ? mockResults : [],
+        results: searchQuery.length >= 2 && !mockError ? mockResults : [],
         loading: false,
-        error: null,
+        error: mockError,
+        retry: mockRetry,
       };
     },
   };
@@ -72,6 +76,32 @@ describe("ProductSearchSelect price", () => {
   it("does not put a dollar sign in front of a missing price", () => {
     renderSelected(null);
     expect(screen.getByText("Current: N/A")).toBeInTheDocument();
+  });
+});
+
+describe("ProductSearchSelect after a failed search", () => {
+  beforeEach(() => {
+    mockError = "Search failed. Please try again.";
+    mockRetry.mockClear();
+  });
+  afterEach(() => {
+    mockError = null;
+  });
+
+  it("says so instead of claiming there is no such product", () => {
+    setup("ob");
+    expect(screen.queryByText("No products found")).toBeNull();
+    expect(screen.getByText(mockError!)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Search failed. Please try again. Press Enter to search again.");
+  });
+
+  it("searches again on Try again, and on Enter without submitting the form", () => {
+    const { onSubmit } = setup("ob");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(mockRetry).toHaveBeenCalledTimes(1);
+    expect(press("Enter")).toBe(false);
+    expect(mockRetry).toHaveBeenCalledTimes(2);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });
 

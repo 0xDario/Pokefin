@@ -8,6 +8,7 @@ import { useBoxRecipes } from "./hooks/useBoxRecipes";
 import { useCurrencyConversion } from "../ProductPrices/hooks/useCurrencyConversion";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import ConfirmDialog from "../ui/ConfirmDialog";
+import { useFocusAfterBusy } from "../ui/useFocusAfterBusy";
 import type { BoosterPackData } from "./boosterPackData";
 import { PackEntry, BoxRecipe } from "./types";
 import { calculateNav } from "./nav";
@@ -21,6 +22,8 @@ import {
   RECIPE_PACKS_MAX,
   isFiniteInRange,
 } from "../../lib/validation";
+
+const SHARING_FAILED_MESSAGE = "Could not update sharing. Please try again.";
 
 type ShareStatus = "idle" | "working" | "error";
 
@@ -88,6 +91,8 @@ export default function BoxCalculator({
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmStopSharing, setConfirmStopSharing] = useState(false);
+  // Replaces "Stop sharing" once sharing has stopped, and takes its focus.
+  const makeShareableRef = useRef<HTMLButtonElement>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [shareStatus, setShareStatus] = useState<ShareStatus>("idle");
   const [sharedLinkMissing, setSharedLinkMissing] = useState(false);
@@ -195,6 +200,7 @@ export default function BoxCalculator({
   // One save or sharing change at a time: overlapping answers for the same
   // recipe could replace a new share code with an old one.
   const busy = saveStatus === "saving" || shareStatus === "working";
+  useFocusAfterBusy(busy);
 
   const handleSave = async () => {
     if (!user) return;
@@ -279,9 +285,11 @@ export default function BoxCalculator({
     const updated = await setRecipeSharing(currentRecipeId, makePublic);
     if (generation !== formGeneration.current) {
       setShareStatus("idle");
+      setConfirmStopSharing(false);
       return;
     }
     if (updated) {
+      setConfirmStopSharing(false);
       setCurrentShareCode(updated.shareCode ?? null);
       setCopyState("idle");
       setShareStatus("idle");
@@ -355,11 +363,11 @@ export default function BoxCalculator({
             type="text"
             value={recipeName}
             onChange={(e) => setRecipeName(e.target.value)}
-            className="flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-slate-300 focus:border-[var(--pf-pokeblue)] outline-none py-1 text-slate-900 transition-colors"
+            className="min-w-0 flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-slate-300 focus:border-[var(--pf-pokeblue)] outline-none py-1 text-slate-900 transition-colors"
             aria-label="Recipe name"
             placeholder="Recipe name…"
           />
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {user && (
               <button
                 onClick={handleSave}
@@ -379,6 +387,7 @@ export default function BoxCalculator({
             )}
             {user && currentRecipeId !== undefined && !currentShareCode && (
               <button
+                ref={makeShareableRef}
                 onClick={() => handleSetSharing(true)}
                 disabled={busy}
                 title="Anyone with the link can view the last saved version of this recipe"
@@ -396,7 +405,10 @@ export default function BoxCalculator({
                   {copyState === "copied" ? "Copied!" : "Copy share link"}
                 </button>
                 <button
-                  onClick={() => setConfirmStopSharing(true)}
+                  onClick={() => {
+                    setShareStatus(keepWorking);
+                    setConfirmStopSharing(true);
+                  }}
                   disabled={busy}
                   className="px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-lg transition-colors"
                 >
@@ -418,9 +430,9 @@ export default function BoxCalculator({
             {saveError}
           </p>
         )}
-        {shareStatus === "error" && (
+        {shareStatus === "error" && !confirmStopSharing && (
           <p role="alert" className="text-sm text-rose-600 mb-2">
-            Could not update sharing. Please try again.
+            {SHARING_FAILED_MESSAGE}
           </p>
         )}
         {copyState === "failed" && shareUrl && (
@@ -653,7 +665,7 @@ export default function BoxCalculator({
               value={promoValue || ""}
               onChange={(e) => setPromoValue(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className="w-full pl-7 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none"
+              className={`w-full ${currencySymbol.length > 1 ? "pl-9" : "pl-7"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
             />
           </div>
         </div>
@@ -676,7 +688,7 @@ export default function BoxCalculator({
               value={retailPrice || ""}
               onChange={(e) => setRetailPrice(Math.max(0, parseFloat(e.target.value) || 0))}
               placeholder="0.00"
-              className="w-full pl-7 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none"
+              className={`w-full ${currencySymbol.length > 1 ? "pl-9" : "pl-7"} pr-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-none`}
             />
           </div>
         </div>
@@ -887,12 +899,16 @@ export default function BoxCalculator({
         <ConfirmDialog
           title="Stop sharing this recipe?"
           confirmLabel="Stop sharing"
+          busyLabel="Stopping…"
           tone="danger"
-          onConfirm={() => {
+          busy={shareStatus === "working"}
+          error={shareStatus === "error" ? SHARING_FAILED_MESSAGE : null}
+          fallbackFocusRef={makeShareableRef}
+          onConfirm={() => void handleSetSharing(false)}
+          onDismiss={() => {
             setConfirmStopSharing(false);
-            void handleSetSharing(false);
+            setShareStatus(keepWorking);
           }}
-          onDismiss={() => setConfirmStopSharing(false)}
         >
           <p>Anyone with the current link will no longer be able to open this recipe.</p>
         </ConfirmDialog>
