@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 import CaptchaCheck, { type CaptchaHandle } from "../auth/CaptchaCheck";
+import FormError from "../auth/FormError";
 import { useAuth } from "../context/AuthContext";
 import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
@@ -73,6 +74,7 @@ function AccountSettings({ user }: { user: User }) {
     profileUnavailable,
     refreshSession,
     accountChanged,
+    sessionEnded,
     updatePassword,
     updateUsername,
     accountHeaders,
@@ -87,7 +89,7 @@ function AccountSettings({ user }: { user: User }) {
   const [profileRetrying, setProfileRetrying] = useState(false);
   const [usernameLoading, setUsernameLoading] = useState(false);
   const [usernameSuccess, setUsernameSuccess] = useState(false);
-  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [usernameError, setUsernameError] = useState<{ message: string } | null>(null);
 
   // Password update
   const [newPassword, setNewPassword] = useState("");
@@ -95,7 +97,7 @@ function AccountSettings({ user }: { user: User }) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<{ message: string } | null>(null);
   // The check in front of the password form loads when someone starts to use it.
   const [passwordFormUsed, setPasswordFormUsed] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
@@ -110,7 +112,7 @@ function AccountSettings({ user }: { user: User }) {
 
   // Data export (GDPR Art. 15 / 20)
   const [exportLoading, setExportLoading] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<{ message: string } | null>(null);
 
   const handleProfileRetry = async () => {
     setProfileRetrying(true);
@@ -125,7 +127,7 @@ function AccountSettings({ user }: { user: User }) {
 
     const candidate = username.trim();
     if (!USERNAME_RE.test(candidate)) {
-      setUsernameError(USERNAME_FORMAT_MESSAGE);
+      setUsernameError({ message: USERNAME_FORMAT_MESSAGE });
       return;
     }
     if (candidate === profile?.username) {
@@ -138,7 +140,7 @@ function AccountSettings({ user }: { user: User }) {
     setUsernameLoading(false);
 
     if (error) {
-      setUsernameError(error);
+      setUsernameError({ message: error });
       return;
     }
     // Keep anything typed while the save was running.
@@ -153,18 +155,18 @@ function AccountSettings({ user }: { user: User }) {
     setPasswordSuccess(false);
 
     if (newPassword !== confirmPassword) {
-      setPasswordError("Passwords do not match");
+      setPasswordError({ message: "Passwords do not match" });
       return;
     }
 
     const problem = passwordProblem(newPassword);
     if (problem) {
-      setPasswordError(problem);
+      setPasswordError({ message: problem });
       return;
     }
 
     if (!currentPassword) {
-      setPasswordError(AUTH_MESSAGES.currentPasswordRequired);
+      setPasswordError({ message: AUTH_MESSAGES.currentPasswordRequired });
       return;
     }
 
@@ -174,7 +176,7 @@ function AccountSettings({ user }: { user: User }) {
     captcha.current?.reset();
 
     if (error) {
-      setPasswordError(error.message);
+      setPasswordError(error);
     } else {
       setPasswordSuccess(true);
       setNewPassword("");
@@ -191,7 +193,7 @@ function AccountSettings({ user }: { user: User }) {
       accountChanged();
       return AUTH_MESSAGES.accountChanged;
     }
-    if (status === 401) void refreshSession();
+    if (status === 401) sessionEnded();
     return apiFailureMessage(status, fallback);
   };
 
@@ -204,7 +206,7 @@ function AccountSettings({ user }: { user: User }) {
         headers: { "x-pokefin-request": "1", ...accountHeaders() },
       });
       if (!response.ok) {
-        setExportError(refusalMessage(response.status, EXPORT_FAILED_MESSAGE));
+        setExportError({ message: refusalMessage(response.status, EXPORT_FAILED_MESSAGE) });
         return;
       }
       const blob = await response.blob();
@@ -218,7 +220,7 @@ function AccountSettings({ user }: { user: User }) {
       URL.revokeObjectURL(url);
     } catch (err) {
       logCaughtError("account_export_failed", err);
-      setExportError(NETWORK_ERROR_MESSAGE);
+      setExportError({ message: NETWORK_ERROR_MESSAGE });
     } finally {
       setExportLoading(false);
     }
@@ -315,11 +317,7 @@ function AccountSettings({ user }: { user: User }) {
                 </p>
               </div>
 
-              {usernameError && (
-                <div role="alert" className="text-rose-600 text-sm">
-                  {usernameError}
-                </div>
-              )}
+              <FormError error={usernameError} />
 
               {usernameSuccess && (
                 <div role="status" className="text-emerald-700 text-sm">
@@ -430,11 +428,7 @@ function AccountSettings({ user }: { user: User }) {
 
             {passwordFormUsed && <CaptchaCheck ref={captcha} onToken={setCaptchaToken} />}
 
-            {passwordError && (
-              <div role="alert" className="text-rose-600 text-sm">
-                {passwordError}
-              </div>
-            )}
+            <FormError error={passwordError} />
 
             {passwordSuccess && (
               <div role="status" className="text-emerald-700 text-sm">
@@ -460,9 +454,7 @@ function AccountSettings({ user }: { user: User }) {
           <p className="text-sm text-slate-600 mb-4">
             Download a copy of the records we hold about you as a JSON file.
           </p>
-          {exportError && (
-            <div role="alert" className="text-rose-600 text-sm mb-4">{exportError}</div>
-          )}
+          <FormError error={exportError} />
           <button
             onClick={handleExportData}
             disabled={exportLoading}

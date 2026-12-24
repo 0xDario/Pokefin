@@ -13,6 +13,7 @@ import {
 import type { AuthError, User } from "@supabase/supabase-js";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER } from "../lib/accountHeader";
 import { AUTH_MESSAGES } from "../lib/authErrors";
+import type { SessionNotice } from "../lib/sessionNotice";
 import { NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
 import AuthNotice, { type AuthNoticeContent } from "./AuthNotice";
 
@@ -37,10 +38,12 @@ interface AuthContextType {
   sessionStatus: SessionStatus;
   /** "anonymous" because the visitor signed out or deleted the account, not because the session ended by itself. */
   signedOutHere: boolean;
+  /** "anonymous" because the session ended by itself: what the login form should say. */
+  sessionNotice: SessionNotice | null;
   /** True only until the first /api/auth/me attempt settles (answer or failure). */
   loading: boolean;
-  /** Re-check the session now (not debounced). Never signs out on a transient failure. */
-  refreshSession: () => Promise<void>;
+  /** Re-check the session now (not debounced). Never signs out on a transient failure. Resolves to whether the server answered. */
+  refreshSession: () => Promise<boolean>;
   signUp: (email: string, password: string, username: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   signIn: (email: string, password: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   /** On failure the visitor stays signed in and is told so. */
@@ -51,6 +54,8 @@ interface AuthContextType {
   accountHeaders: () => Record<string, string>;
   /** The server refused with 409: say that another account is signed in now, and show it. */
   accountChanged: () => void;
+  /** The server refused with 401: find out, and say on the login form that nothing was changed. */
+  sessionEnded: () => void;
   /** Send the confirmation email of a sign-up again. */
   resendConfirmation: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   resetPassword: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
@@ -85,8 +90,12 @@ const AFTER_LOST_PASSWORD_ANSWER: Record<string, string> = {
 };
 const ACCOUNT_DELETED = "Your account and everything saved in it have been deleted.";
 
-/** Tells the other tabs which account this tab found itself signed in to. */
+/**
+ * Tells the other tabs which account this tab found itself signed in to: its
+ * id, or null for none. SIGNED_OUT: none, because the visitor signed out.
+ */
 const CHANNEL_NAME = "pokefin-session";
+const SIGNED_OUT = "signed-out";
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -98,6 +107,7 @@ const FETCH_HEADERS = {
 type AuthSnapshot = {
   status: SessionStatus;
   signedOutHere: boolean;
+  sessionNotice: SessionNotice | null;
   user: User | null;
   /** `undefined`: not read yet. `null`: read, and there is none. */
   profile: UserProfile | null | undefined;
@@ -111,6 +121,7 @@ type IncomingAuth = {
   profile?: UserProfile | null;
   profileUnavailable?: boolean;
   signedOutHere?: boolean;
+  sessionNotice?: SessionNotice | null;
 };
 
 type MeResponse = {
@@ -123,6 +134,7 @@ type MeResponse = {
 const INITIAL_SNAPSHOT: AuthSnapshot = {
   status: "unknown",
   signedOutHere: false,
+  sessionNotice: null,
   user: null,
   profile: null,
   profileUnavailable: false,
@@ -170,6 +182,8 @@ function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot 
     return {
       status: "anonymous",
       signedOutHere: incoming.signedOutHere ?? false,
+      // Whoever was not signed in here has nothing to be told.
+      sessionNotice: prev.user ? (incoming.sessionNotice ?? null) : null,
       user: null,
       profile: null,
       profileUnavailable: false,
@@ -191,7 +205,14 @@ function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot 
   ) {
     return prev;
   }
-  return { status: "authenticated", signedOutHere: false, user, profile, profileUnavailable };
+  return {
+    status: "authenticated",
+    signedOutHere: false,
+    sessionNotice: null,
+    user,
+    profile,
+    profileUnavailable,
+  };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -204,8 +225,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lastRefreshFailed = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   // What another tab reported since the last check here that got an answer
-  // (`id: null` means signed out).
-  const heard = useRef<{ id: string | null } | undefined>(undefined);
+  // (`id: null` means none; `signedOut` that the visitor signed out there).
+  const heard = useRef<{ id: string | null; signedOut: boolean } | undefined>(undefined);
   // Bumped by sign-in / sign-up / sign-out so an older in-flight
   // /api/auth/me answer cannot overwrite the new state.
   const generation = useRef(0);
@@ -226,7 +247,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     shown.current = next;
     setSnapshot(next);
     if (next.status !== prev.status || next.user?.id !== prev.user?.id) {
-      channel.current?.postMessage(next.user?.id ?? null);
+      const signedOut = prev.user !== null && next.user === null && next.sessionNotice === null;
+      channel.current?.postMessage(signedOut ? SIGNED_OUT : (next.user?.id ?? null));
     }
   }, []);
 
@@ -241,7 +263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Always issues a new request. Use refreshSession() to share an in-flight one.
-  const startRefresh = useCallback(function start(): Promise<void> {
+  // `notice`: what to say if the session turns out to have ended.
+  const startRefresh = useCallback(function start(notice: SessionNotice = "session_ended"): Promise<void> {
     const gen = generation.current;
     lastRefreshStartedAt.current = Date.now();
     clearTimeout(retryTimer.current);
@@ -253,6 +276,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lastRefreshFailed.current = false;
       failedChecks.current = 0;
       heard.current = undefined;
+    };
+    const showSignedOut = () => {
+      const signedOut = heard.current?.signedOut ?? false;
+      answered();
+      apply({ user: null, profile: null, sessionNotice: signedOut ? null : notice });
     };
     const failed = () => {
       lastRefreshFailed.current = true;
@@ -268,7 +296,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       failedChecks.current += 1;
       retryTimer.current = setTimeout(() => {
         // A hidden tab checks again when it gets the focus.
-        if (document.visibilityState === "visible") void (inFlight.current ?? start());
+        if (document.visibilityState === "visible") void (inFlight.current ?? start(notice));
       }, delay);
     };
     const request = (async () => {
@@ -286,9 +314,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (gen !== generation.current) return;
       if (res.status === 401 || res.status === 403) {
-        if (isOutdated(null)) return start();
-        answered();
-        apply({ user: null, profile: null });
+        if (isOutdated(null)) return start(notice);
+        showSignedOut();
         return;
       }
       if (!res.ok) {
@@ -303,7 +330,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (gen !== generation.current) return;
-      if (isOutdated(body.user?.id ?? null)) return start();
+      if (isOutdated(body.user?.id ?? null)) return start(notice);
       if (body.user && body.profileError) {
         apply({ user: body.user, profileUnavailable: true });
         heard.current = undefined;
@@ -311,12 +338,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         else answered();
         return;
       }
-      answered();
-      if (body.accountGone) {
-        showAccountDeleted();
+      if (!body.user && !body.accountGone) {
+        showSignedOut();
         return;
       }
-      apply({ user: body.user ?? null, profile: body.profile ?? null });
+      answered();
+      if (body.accountGone) showAccountDeleted();
+      else apply({ user: body.user ?? null, profile: body.profile ?? null });
     })();
     inFlight.current = request;
     void request.finally(() => {
@@ -326,7 +354,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [apply, showAccountDeleted]);
 
   const refreshSession = useCallback(
-    (): Promise<void> => inFlight.current ?? startRefresh(),
+    (): Promise<boolean> =>
+      (inFlight.current ?? startRefresh()).then(() => !lastRefreshFailed.current),
     [startRefresh]
   );
 
@@ -366,8 +395,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       channel.current.onmessage = ({ data }: MessageEvent<string | null>) => {
         // Never restart a check that is on its way: with a dozen tabs, each
         // one's answer would restart all the others, and use up the rate limit.
-        if (!inFlight.current && data === (shown.current.user?.id ?? null)) return;
-        heard.current = { id: data };
+        const id = data === SIGNED_OUT ? null : data;
+        if (!inFlight.current && id === (shown.current.user?.id ?? null)) return;
+        // The tabs that follow a sign-out report it too, and some later than others.
+        const signedOut = data === SIGNED_OUT || (id === null && (heard.current?.signedOut ?? false));
+        heard.current = { id, signedOut };
         if (!inFlight.current) void startRefresh();
       };
     }
@@ -386,6 +418,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const id = shown.current.user?.id;
     return id ? { [ACCOUNT_HEADER]: id } : {};
   }, []);
+
+  const sessionEnded = useCallback(() => void startRefresh("nothing_changed"), [startRefresh]);
 
   // Said here, not on the page: the page starts afresh for the other account.
   const accountChanged = useCallback(() => {
@@ -527,7 +561,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { error: null };
       }
       if (error.code === ACCOUNT_CHANGED_CODE) accountChanged();
-      else if (error.code === "sessionExpired") void startRefresh();
+      else if (error.code === "sessionExpired") {
+        void startRefresh(
+          passwordChangeUnclear.current === account ? "password_unclear" : "nothing_changed"
+        );
+      }
       if (error.status === 0 || error.status! >= 500) {
         passwordChangeUnclear.current = account;
         return { error: error.status === 0 ? asAuthError(PASSWORD_ANSWER_LOST) : error };
@@ -554,7 +592,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (res.status === 401) {
         invalidatePending();
-        apply({ user: null, profile: null });
+        apply({ user: null, profile: null, sessionNotice: "nothing_changed" });
         return { error: AUTH_MESSAGES.sessionExpired };
       }
       if (!res.ok) {
@@ -588,6 +626,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profileUnavailable: snapshot.profileUnavailable,
       sessionStatus: snapshot.status,
       signedOutHere: snapshot.signedOutHere,
+      sessionNotice: snapshot.sessionNotice,
       loading: !initialCheckDone,
       refreshSession,
       signUp,
@@ -596,6 +635,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accountDeleted,
       accountHeaders,
       accountChanged,
+      sessionEnded,
       resendConfirmation,
       resetPassword,
       updatePassword,
@@ -611,6 +651,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accountDeleted,
       accountHeaders,
       accountChanged,
+      sessionEnded,
       resendConfirmation,
       resetPassword,
       updatePassword,

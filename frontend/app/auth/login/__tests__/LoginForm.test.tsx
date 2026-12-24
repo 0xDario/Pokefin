@@ -1,10 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const mockReplace = jest.fn();
 const mockPush = jest.fn();
 const mockSignIn = jest.fn();
+const mockRefresh = jest.fn();
 let mockSearch = "";
 let mockStatus = "anonymous";
+let mockNotice: string | null = null;
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace, push: mockPush, refresh: jest.fn() }),
@@ -23,7 +25,9 @@ jest.mock("next/link", () => ({
 jest.mock("../../../context/AuthContext", () => ({
   useAuth: () => ({
     signIn: mockSignIn,
+    refreshSession: mockRefresh,
     sessionStatus: mockStatus,
+    sessionNotice: mockNotice,
     user: mockStatus === "authenticated" ? { id: "u1", email: "ash@example.com" } : null,
     profile: mockStatus === "authenticated" ? { id: "u1", username: "ash" } : null,
   }),
@@ -58,9 +62,11 @@ async function signInWith(search: string) {
 
 beforeEach(() => {
   mockStatus = "anonymous";
+  mockNotice = null;
   mockReplace.mockReset();
   mockPush.mockReset();
   mockSignIn.mockReset().mockResolvedValue({ error: null });
+  mockRefresh.mockReset().mockResolvedValue(true);
 });
 
 it.each([
@@ -89,7 +95,8 @@ it.each([
   ["?error=other_browser", "opened in a different browser"],
   ["?error=unavailable", "couldn't sign you in from that link"],
   ["?notice=confirmed", "Your email address is confirmed. Sign in below."],
-])("says what became of an email link (%s)", (search, text) => {
+  ["?notice=session_ended", "Your session has ended. Sign in to continue."],
+])("says why the visitor is here (%s)", (search, text) => {
   mockSearch = search;
   render(<LoginForm />);
   expect(screen.getByRole("status")).toHaveTextContent(text);
@@ -102,22 +109,42 @@ it.each([
   ["?error=other_browser", "You don't need it: you are signed in."],
   ["?error=unavailable", "You are still signed in."],
   ["?notice=confirmed", "Your email address is confirmed, and you are signed in."],
-])("shows no form to a signed-in visitor whom a link led here (%s)", (search, text) => {
+])("shows no form to a signed-in visitor whom a link led here (%s)", async (search, text) => {
   mockSearch = `${search}&next=%2Fportfolio`;
   mockStatus = "authenticated";
   render(<LoginForm />);
-  expect(screen.getByRole("heading", { name: "You are signed in" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "You are signed in" })).toBeVisible();
   expect(screen.getByText(new RegExp(text.replace(/[.?]/g, "\\$&")))).toHaveTextContent("This account is ash.");
   expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/portfolio");
   expect(screen.queryByLabelText("Password")).toBeNull();
   expect(mockReplace).not.toHaveBeenCalled();
 });
 
-it("sends a visitor who is already signed in on", () => {
+it("sends a visitor who is already signed in on", async () => {
   mockSearch = "?next=%2Faccount";
   mockStatus = "authenticated";
   render(<LoginForm />);
-  expect(mockReplace).toHaveBeenCalledWith("/account");
+  await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/account"));
+});
+
+// The page that sent the visitor here knows that the session has ended. This
+// tab does not yet, and would send them back.
+it.each([
+  ["the server says that the session has ended", true],
+  ["the server does not answer", false],
+])("keeps the form when %s", async (_name, answered) => {
+  mockSearch = "?next=%2Faccount&notice=session_ended";
+  mockStatus = "authenticated";
+  mockRefresh.mockImplementation(async () => {
+    if (answered) mockStatus = "anonymous";
+    return answered;
+  });
+  render(<LoginForm />);
+  await act(async () => {});
+  expect(mockRefresh).toHaveBeenCalledTimes(1);
+  expect(mockReplace).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("Your session has ended. Sign in to continue.");
+  expect(screen.getByLabelText("Password")).toBeVisible();
 });
 
 it("offers a new link when the address was never confirmed", async () => {
@@ -126,8 +153,18 @@ it("offers a new link when the address was never confirmed", async () => {
   expect(await screen.findByRole("button", { name: "Send me a new confirmation link" })).toBeVisible();
 });
 
-it("shows no notice otherwise", () => {
-  mockSearch = "";
+it.each([
+  ["session_ended", "Your session has ended. Sign in to continue."],
+  ["nothing_changed", "so nothing was saved or changed."],
+  ["password_unclear", "try the new one."],
+])("says that the session ended while the site was open (%s)", (notice, text) => {
+  mockNotice = notice;
+  render(<LoginForm />);
+  expect(screen.getByRole("status")).toHaveTextContent(text);
+});
+
+it.each(["", "?notice=whatever"])("shows no notice otherwise (%s)", (search) => {
+  mockSearch = search;
   render(<LoginForm />);
   expect(screen.queryByRole("status")).toBeNull();
 });

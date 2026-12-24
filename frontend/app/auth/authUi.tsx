@@ -74,15 +74,6 @@ export function ResultCard({ icon, title, children }: { icon: keyof typeof ICONS
   );
 }
 
-export function FormError({ message }: { message: string | null }) {
-  if (!message) return null;
-  return (
-    <div role="alert" className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm">
-      {message}
-    </div>
-  );
-}
-
 export function LoadingCard({ text = "Loading…" }: { text?: string }) {
   return (
     <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">

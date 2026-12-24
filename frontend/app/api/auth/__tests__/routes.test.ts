@@ -121,6 +121,12 @@ describe("sign-up", () => {
     expect(mockAuth.signUp).not.toHaveBeenCalled();
   });
 
+  it("drops the space that a phone keyboard adds to the username", async () => {
+    mockAuth.signUp.mockResolvedValue({ data: {}, error: null });
+    expect((await signUp(post("/api/auth/sign-up", { ...valid, username: " ash_ketchum " }))).status).toBe(200);
+    expect(mockAuth.signUp.mock.calls[0][0].options.data).toEqual({ username: "ash_ketchum" });
+  });
+
   it.each(["Short-pass1", "all-lowercase-pass"])("rejects password %p", async (password) => {
     await expectMessage(await signUp(post("/api/auth/sign-up", { ...valid, password })), 400, "weakPassword");
     expect(mockAuth.signUp).not.toHaveBeenCalled();

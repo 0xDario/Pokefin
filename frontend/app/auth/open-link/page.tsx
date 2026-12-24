@@ -4,7 +4,8 @@ import Link from "next/link";
 import { emailLinkCookie } from "../../lib/authCookies";
 import { decodeEmailLink, isEmailLinkId } from "../../lib/authLinks";
 import { NO_INDEX } from "../../lib/site";
-import { FormCard, FormError, ResultCard, actionClass, linkClass } from "../authUi";
+import FormError from "../FormError";
+import { FormCard, ResultCard, actionClass, linkClass } from "../authUi";
 import OpenLinkForm from "./OpenLinkForm";
 
 export const metadata: Metadata = {
@@ -58,9 +59,12 @@ export default async function OpenLinkPage({
   return (
     <FormCard title={title} intro={intro}>
       <FormError
-        message={
+        error={
           unavailable
-            ? "Our sign-in service did not answer. Your link still works: please try again in a minute."
+            ? {
+                message:
+                  "Our sign-in service did not answer. Your link still works: please try again in a minute.",
+              }
             : null
         }
       />
