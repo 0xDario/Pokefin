@@ -741,7 +741,7 @@ class TestRunJobsOnce:
 
     def test_revalidates_after_a_run_that_updated_prices(self):
         import main
-        with patch("main.fetch_and_store_exchange_rate", return_value=False), \
+        with patch("main.fetch_and_store_exchange_rate", return_value=main.RateResult(False, False)), \
              patch("main.update_prices", return_value=4), \
              patch("main.trigger_site_revalidation") as trigger:
             main.run_jobs_once()
@@ -749,7 +749,7 @@ class TestRunJobsOnce:
 
     def test_revalidates_after_only_a_new_exchange_rate(self):
         import main
-        with patch("main.fetch_and_store_exchange_rate", return_value=True), \
+        with patch("main.fetch_and_store_exchange_rate", return_value=main.RateResult(True, False)), \
              patch("main.update_prices", return_value=0), \
              patch("main.trigger_site_revalidation") as trigger:
             main.run_jobs_once()
@@ -757,7 +757,7 @@ class TestRunJobsOnce:
 
     def test_skips_when_nothing_was_written(self):
         import main
-        with patch("main.fetch_and_store_exchange_rate", return_value=False), \
+        with patch("main.fetch_and_store_exchange_rate", return_value=main.RateResult(False, False)), \
              patch("main.update_prices", return_value=0), \
              patch("main.trigger_site_revalidation") as trigger:
             main.run_jobs_once()
@@ -765,7 +765,7 @@ class TestRunJobsOnce:
 
     def test_skips_and_does_not_raise_when_update_prices_fails(self):
         import main
-        with patch("main.fetch_and_store_exchange_rate", return_value=True), \
+        with patch("main.fetch_and_store_exchange_rate", return_value=main.RateResult(True, False)), \
              patch("main.update_prices", side_effect=RuntimeError("chrome died")), \
              patch("main.trigger_site_revalidation") as trigger:
             main.run_jobs_once()
@@ -773,7 +773,7 @@ class TestRunJobsOnce:
 
     def test_a_raising_hook_does_not_fail_the_run(self):
         import main
-        with patch("main.fetch_and_store_exchange_rate", return_value=True), \
+        with patch("main.fetch_and_store_exchange_rate", return_value=main.RateResult(True, False)), \
              patch("main.update_prices", return_value=1), \
              patch("main.trigger_site_revalidation", side_effect=RuntimeError("boom")):
             main.run_jobs_once()   # must not raise

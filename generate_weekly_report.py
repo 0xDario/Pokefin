@@ -18,19 +18,22 @@ from __future__ import annotations
 
 import os
 import sys
-import glob
 import html
 import shutil
 import json
+import signal
 import statistics
 import subprocess
+import tempfile
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from supabase import create_client
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from browser_env import chrome_needs_no_sandbox, scrubbed_browser_env  # noqa: E402
 from secrets_loader import load_supabase_credentials  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +50,7 @@ OUT_DIR = os.path.join(HERE, "reports")
 WINDOWS = [("1m", 30, 12), ("3m", 90, 18), ("6m", 180, 20), ("1y", 365, 25)]
 PRICE_FLOOR = 15.0          # ignore trivially cheap items in "top product" lists
 MIN_CAT_SAMPLE = 3          # categories/sets need at least this many products
+SETS_SHOWN = 9              # rows in the set table
 
 # An item whose entire tracked year contains this many distinct prices or fewer
 # has had no real price discovery — it is one thin listing that stepped, not a
@@ -200,7 +204,8 @@ def load_data():
 
     product_types = {r["id"]: (r.get("label") or r["name"])
                      for r in fetch_all(sb, "product_types", "id,name,label")}
-    sets = {r["id"]: r for r in fetch_all(sb, "sets", "id,name,release_date")}
+    sets = {r["id"]: r for r in fetch_all(
+        sb, "sets", "id,name,release_date,expansion_type")}
     products = {r["id"]: r for r in fetch_all(
         sb, "products", "id,set_id,product_type_id,variant,active")}
 
@@ -283,6 +288,7 @@ def compute_returns(product_types, sets, products, history):
             "category": product_types.get(prod.get("product_type_id"), "Unknown"),
             "set_name": (sets.get(prod.get("set_id")) or {}).get("name", "Unknown"),
             "release_date": (sets.get(prod.get("set_id")) or {}).get("release_date"),
+            "expansion_type": (sets.get(prod.get("set_id")) or {}).get("expansion_type"),
             "set_id": prod.get("set_id"),
             # Without this, "{set} {category}" collides for 26 product pairs
             # (e.g. Chilling Reign ETB is +60% as Shadow Rider Calyrex and
@@ -374,6 +380,16 @@ def category_table(per_product):
 
 
 def set_table(per_product):
+    """
+    Average return per set, per window, best six-month average first.
+
+    Returns every set that qualifies, not just the ones the table prints: the
+    best set of the YEAR has to be picked from all of them. Taking it from the
+    nine best sets over six months named the wrong set whenever the year's
+    winner had a quiet half-year.
+
+    As in category_table, each window needs MIN_CAT_SAMPLE products of its own.
+    """
     groups: dict[str, list] = {}
     for rec in per_product:
         if is_artifact(rec):
@@ -381,19 +397,25 @@ def set_table(per_product):
         groups.setdefault(rec["set_name"], []).append(rec)
     rows = []
     for name, recs in groups.items():
-        n6 = sum(1 for r in recs if r["6m"] is not None)
-        if n6 < MIN_CAT_SAMPLE:
-            continue
-        rd = recs[0]["release_date"]
-        rows.append({
+        row = {
             "set_name": name,
-            "release_date": rd,
-            **{"avg_" + w[0]: (statistics.mean([r[w[0]] for r in recs if r[w[0]] is not None])
-                               if any(r[w[0]] is not None for r in recs) else None)
-               for w in WINDOWS},
-        })
-    rows.sort(key=lambda x: (x["avg_6m"] is None, -(x["avg_6m"] or -1e9)))
-    return rows[:9]
+            "release_date": recs[0]["release_date"],
+            "expansion_type": recs[0].get("expansion_type"),
+        }
+        for label, _days, _tol in WINDOWS:
+            vals = [r[label] for r in recs if r[label] is not None]
+            row["avg_" + label] = statistics.mean(vals) if len(vals) >= MIN_CAT_SAMPLE else None
+        if row["avg_6m"] is None and row["avg_1y"] is None:
+            continue
+        rows.append(row)
+    rows.sort(key=lambda x: (x["avg_6m"] is None, -(x["avg_6m"] or 0)))
+    return rows
+
+
+def best_set_1y(sets_rows):
+    """The qualifying set with the highest one-year average, or None."""
+    return max((s for s in sets_rows if s["avg_1y"] is not None),
+               key=lambda s: s["avg_1y"], default=None)
 
 
 def top_products(per_product, window, k=5):
@@ -407,21 +429,28 @@ def top_products(per_product, window, k=5):
 # --------------------------------------------------------------------------- #
 # Rendering helpers
 # --------------------------------------------------------------------------- #
+def pct_text(v):
+    """
+    A return as text: "+12%", "-11%", or "0%" for anything that rounds to it.
+
+    Round FIRST, then take the sign from the rounded figure. Deriving it from
+    the raw value printed "-0%" in loss red and "+0%" in gain green for returns
+    flat to within half a percent, so statistically identical categories were
+    painted as opposite outcomes on page one. Every percentage in the report
+    goes through here; send_weekly_email.pct() applies the same rule.
+    """
+    r = round(v)
+    return f"+{r}%" if r > 0 else f"{r}%"
+
+
 def pct(v, bold=False):
     if v is None:
-        return '<td>&mdash;</td>'
-    # Round FIRST, then take the sign and colour from the rounded figure.
-    # Deriving them from the raw value printed "-0%" in loss red and "+0%" in
-    # gain green for returns flat to within half a percent, so statistically
-    # identical categories were painted as opposite outcomes on page one.
+        return '<td>--</td>'
     r = round(v)
-    if r == 0:
-        cls, sign = "flat", ""
-    else:
-        cls, sign = ("pos", "+") if r > 0 else ("neg", "")
+    cls = "pos" if r > 0 else "neg" if r < 0 else "flat"
     if bold:
         cls += " big"
-    return f'<td class="{cls}">{sign}{r:.0f}%</td>'
+    return f'<td class="{cls}">{pct_text(v)}</td>'
 
 
 def pct_n(v, n, bold=False):
@@ -432,7 +461,7 @@ def pct_n(v, n, bold=False):
     sat under a "(3)".
     """
     if v is None:
-        return '<td>&mdash;</td>'
+        return '<td>--</td>'
     inner = pct(v, bold=bold)
     body = inner[inner.index(">") + 1:inner.rindex("</td>")]
     cls = inner[inner.index('class="') + 7:inner.index('">')]
@@ -445,7 +474,7 @@ def money(v):
 
 def fmt_release(rd):
     if not rd:
-        return "&mdash;"
+        return "--"
     try:
         d = date.fromisoformat(rd[:10])
         return d.strftime("%b %Y")
@@ -467,15 +496,15 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
     cat_by_name = {c["category"]: c for c in cats}
     def cat6(name):
         c = cat_by_name.get(name)
-        return f"{c['6m']:+.0f}%" if c and c["6m"] is not None else "n/a"
+        return pct_text(c["6m"]) if c and c["6m"] is not None else "n/a"
     def cat1y(name):
         c = cat_by_name.get(name)
-        return f"{c['1y']:+.0f}%" if c and c["1y"] is not None else "n/a"
+        return pct_text(c["1y"]) if c and c["1y"] is not None else "n/a"
 
-    best_set_1y = max((s for s in sets_rows if s["avg_1y"] is not None),
-                      key=lambda s: s["avg_1y"], default=None)
-    best_set_stat = (f"{best_set_1y['avg_1y']:+.0f}%", best_set_1y["set_name"]) \
-        if best_set_1y else ("n/a", "—")
+    best_set = best_set_1y(sets_rows)
+    best_set_stat = (pct_text(best_set["avg_1y"]), best_set["set_name"]) \
+        if best_set else ("n/a", "--")
+    shown_sets = [s for s in sets_rows if s["avg_6m"] is not None][:SETS_SHOWN]
 
     # find the fastest and slowest categories for the lede narrative
     ranked6 = [c for c in cats if c["6m"] is not None]
@@ -500,8 +529,8 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
 
     def set_rows_html():
         out = []
-        top_set = sets_rows[0]["set_name"] if sets_rows else None
-        for s in sets_rows:
+        top_set = shown_sets[0]["set_name"] if shown_sets else None
+        for s in shown_sets:
             out.append(
                 '<tr><td>{name}</td><td class="txt">{rd}</td>{c3}{c6}{cy}</tr>'.format(
                     name=html.escape(s["set_name"]), rd=fmt_release(s["release_date"]),
@@ -513,20 +542,19 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
     def top_rows_html(window):
         out = []
         for r in tops[window]:
-            v = r[window]
             out.append(
-                '<tr><td>{name}</td><td>{price}</td><td class="pos">+{v:.0f}%</td></tr>'.format(
+                '<tr><td>{name}</td><td>{price}</td>{change}</tr>'.format(
                     name=html.escape(
                         f"{r['set_name']} {r['category']}"
                         + (f" ({r['variant']})" if r.get("variant") else "")),
-                    price=money(r["end_price"]), v=v))
+                    price=money(r["end_price"]), change=pct(r[window])))
         return "\n".join(out)
 
     excluded = meta["excluded"]
     excluded_note = (
         f"The liquidity screen <strong>excluded {excluded} "
-        f"product{'s' if excluded != 1 else ''}</strong> from every ranking "
-        f"&mdash; fewer than {LIQUIDITY_MIN_DISTINCT_PRICES} distinct tracked "
+        f"product{'s' if excluded != 1 else ''}</strong> from every ranking: "
+        f"fewer than {LIQUIDITY_MIN_DISTINCT_PRICES} distinct tracked "
         "prices in the trailing year, which is one thin listing rather than a "
         "market. "
         if excluded else
@@ -546,18 +574,18 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
         top6, bot6 = r6[0], r6[-1]
         bits = [
             f"Over six months <strong>{html.escape(top6['category'])}</strong> "
-            f"leads at {top6['6m']:+.0f}% and "
+            f"leads at {pct_text(top6['6m'])} and "
             f"<strong>{html.escape(bot6['category'])}</strong> trails at "
-            f"{bot6['6m']:+.0f}%"
+            f"{pct_text(bot6['6m'])}"
         ]
         if r1y:
             best1y = max(r1y, key=lambda c: c["1y"])
             worst1y = min(r1y, key=lambda c: c["1y"])
             bits.append(
                 f"; over a year <strong>{html.escape(best1y['category'])}</strong> "
-                f"leads at {best1y['1y']:+.0f}% and "
+                f"leads at {pct_text(best1y['1y'])} and "
                 f"<strong>{html.escape(worst1y['category'])}</strong> trails at "
-                f"{worst1y['1y']:+.0f}%"
+                f"{pct_text(worst1y['1y'])}"
             )
         return "".join(bits) + "."
 
@@ -572,11 +600,31 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
     verdict_note = (
         f"<strong>{html.escape(max(_r1y, key=lambda c: c['1y'])['category'])}</strong> "
         f"posted the strongest one-year median at "
-        f"{max(_r1y, key=lambda c: c['1y'])['1y']:+.0f}%, over "
+        f"{pct_text(max(_r1y, key=lambda c: c['1y'])['1y'])}, over "
         f"{max(_r1y, key=lambda c: c['1y'])['n_1y']} products."
         if _r1y else
         "No category had enough one-year history to rank this week."
     )
+
+    def _sets_note():
+        """Two sentences about the set table, from the table's own numbers."""
+        if not shown_sets:
+            return "Too few sets cleared the sample threshold this week to rank them."
+        top = shown_sets[0]
+        note = (f"Over six months <strong>{html.escape(top['set_name'])}</strong> "
+                f"leads at {pct_text(top['avg_6m'])} on average")
+        if best_set:
+            if best_set["set_name"] == top["set_name"]:
+                note += f", and it also leads over a year at {pct_text(best_set['avg_1y'])}"
+            else:
+                note += (f"; over a year <strong>{html.escape(best_set['set_name'])}</strong> "
+                         f"leads at {pct_text(best_set['avg_1y'])}")
+        note += "."
+        kinds = Counter(s["expansion_type"] for s in shown_sets if s.get("expansion_type"))
+        if kinds:
+            listed = ", ".join(f"{html.escape(kind)} {n}" for kind, n in kinds.most_common())
+            note += f" The sets in the table below by type: {listed}."
+        return note
 
     return TEMPLATE.format(
         long_date=long_date, vol=_roman(vol), issue=issue,
@@ -594,7 +642,7 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
         top1y=top_rows_html("1y"), top6m=top_rows_html("6m"),
         excluded_note=excluded_note, price_floor=PRICE_FLOOR,
         standings_note=standings_note, deck_note=deck_note,
-        verdict_note=verdict_note,
+        verdict_note=verdict_note, sets_note=_sets_note(),
     )
 
 
@@ -627,16 +675,73 @@ def find_chrome():
     return None
 
 
+# Upper bound for one headless-Chrome PDF render (review F137). A normal render
+# takes a few seconds, but some Chrome builds never exit after --print-to-pdf;
+# that used to block the weekly job forever with no PDF, no email and no
+# failure notice.
+PDF_RENDER_TIMEOUT_SECONDS = 180
+
+
+def _kill_process_tree(proc):
+    """Kill Chrome and every helper it started (they share its session)."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+
+
 def render_pdf(html_path, pdf_path):
     chrome = find_chrome()
     if not chrome:
         print("  ! Chrome not found — HTML written but PDF skipped.", file=sys.stderr)
         return False
-    subprocess.run(
-        [chrome, "--headless", "--disable-gpu", "--no-pdf-header-footer",
-         f"--print-to-pdf={pdf_path}", html_path],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return os.path.exists(pdf_path)
+
+    # A PDF left by an earlier run for the same anchor date must not be
+    # mistaken for this run's output.
+    try:
+        os.remove(pdf_path)
+    except FileNotFoundError:
+        pass
+
+    # Throwaway profile, so a Chrome that is already open cannot take over the
+    # job, and nothing is left behind.
+    profile_dir = tempfile.mkdtemp(prefix="pokefin_report_chrome_")
+    cmd = [chrome, "--headless", "--disable-gpu", "--no-pdf-header-footer",
+           "--no-first-run", "--no-default-browser-check",
+           f"--user-data-dir={profile_dir}",
+           f"--print-to-pdf={pdf_path}"]
+    if chrome_needs_no_sandbox():
+        cmd.append("--no-sandbox")
+    cmd.append(html_path)
+    try:
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=scrubbed_browser_env(), start_new_session=True)
+        except OSError as e:
+            print(f"  ! Could not start Chrome at {chrome}: {e}", file=sys.stderr)
+            return False
+        try:
+            returncode = proc.wait(timeout=PDF_RENDER_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(proc)
+            print(f"  ! Chrome did not finish the PDF within "
+                  f"{PDF_RENDER_TIMEOUT_SECONDS}s and was killed.", file=sys.stderr)
+            return False
+        if returncode != 0:
+            print(f"  ! Chrome exited with status {returncode}; no PDF.",
+                  file=sys.stderr)
+            return False
+        return os.path.exists(pdf_path)
+    finally:
+        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -659,8 +764,7 @@ def write_summary(path, anchor, cats, sets_rows, tops, meta):
                 "m6": c.get("6m"), "y1": c.get("1y")}
 
     ranked6 = [c for c in cats if c.get("6m") is not None]
-    best_set = max((s for s in sets_rows if s["avg_1y"] is not None),
-                   key=lambda s: s["avg_1y"], default=None)
+    best_set = best_set_1y(sets_rows)
 
     def product_entry(r):
         return {"name": f"{r['set_name']} {r['category']}".strip(),
@@ -812,9 +916,9 @@ TEMPLATE = r"""<!DOCTYPE html>
 </style></head><body>
 
 <div class="masthead">
-  <div class="toprule"><span>Vol. {vol} &mdash; No. {issue}</span><span>The Sealed Investor's Weekly</span><span>Price &bull; One Booster Pack</span></div>
+  <div class="toprule"><span>Vol. {vol}, No. {issue}</span><span>The Sealed Investor's Weekly</span><span>Price &bull; One Booster Pack</span></div>
   <div class="title">The Pok&eacute;fin Weekly</div>
-  <div class="subtitle">&ldquo;All the Sealed Product That's Fit to Hold&rdquo; &mdash; A Data Report on Pok&eacute;mon TCG Investing</div>
+  <div class="subtitle">&ldquo;All the Sealed Product That's Fit to Hold&rdquo;: A Data Report on Pok&eacute;mon TCG Investing</div>
   <div class="dateline"><span>{long_date}</span><span>Automated Analytics Edition</span><span>{n_products} Products &bull; {n_sets} Sets</span></div>
 </div>
 
@@ -841,9 +945,9 @@ TEMPLATE = r"""<!DOCTYPE html>
   <p>{excluded_note}The category and set tables that follow reflect the current standings.</p>
 </div>
 
-<h2 class="sec">Returns by Product Category &mdash; The Master Table</h2>
+<h2 class="sec">Returns by Product Category: The Master Table</h2>
 <table style="--n-digits:{n_digits};">
-  <caption>Median price change by category (per-column sample size in parentheses) &mdash; ranked by 6-month return</caption>
+  <caption>Median price change by category (per-column sample size in parentheses), ranked by 6-month return</caption>
   <thead><tr><th>Category</th><th>1 Month</th><th>3 Month</th><th>6 Month</th><th>1 Year</th></tr></thead>
   <tbody>
 {cat_rows}
@@ -853,7 +957,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <div class="cols2">
   <div class="box break-avoid">
     <h3 class="kick">How To Read This</h3>
-    <p class="caveat" style="margin-bottom:0;">Figures are <strong>unrealized</strong> tracked prices (likely TCGPlayer market/listing values, before fees). A median of +47% means the typical product in that category is worth 47% more than at the lookback date &mdash; not that every product rose. Each cell states the number of products behind it; windows differ because older windows exclude products whose history does not reach back that far. Cells with fewer than three products are shown as &mdash; rather than a figure.</p>
+    <p class="caveat" style="margin-bottom:0;">Figures are TCGplayer Market Price in USD, <strong>unrealized</strong> and before fees. A median of +47% means the typical product in that category is worth 47% more than at the lookback date, not that every product rose. Each cell states the number of products behind it; windows differ because older windows exclude products whose history does not reach back that far. Cells with fewer than three products are shown as -- rather than a figure.</p>
   </div>
   <div class="break-avoid">
     <h3 class="kick">Methodology In Brief</h3>
@@ -863,14 +967,11 @@ TEMPLATE = r"""<!DOCTYPE html>
 
 <div class="pagebreak"></div>
 
-<h2 class="sec">Best-Performing Sets &mdash; The Out-of-Print Effect</h2>
-<div class="cols2" style="margin-bottom:6px;">
-  <p>At the set level two archetypes tend to dominate: recently out-of-print special sets with chase appeal, and freshly-released hot sets still in their post-launch run-up. The largest one-year gains cluster in anniversary and special sets &mdash; precisely the products that became impossible to restock.</p>
-  <p>The lesson for the investor is about timing the print cycle. Buying just ahead of an out-of-print transition has been the single most reliable edge in this dataset. The table at right shows this week's leaders.</p>
-</div>
+<h2 class="sec">Best-Performing Sets</h2>
+<p>{sets_note}</p>
 
 <table>
-  <caption>Top sets by average return across all tracked products (&ge;3 products per set)</caption>
+  <caption>Best sets by average 6-month return across their tracked products (&ge;3 products per figure)</caption>
   <thead><tr><th>Set</th><th class="txt">Released</th><th>3 Month</th><th>6 Month</th><th>1 Year</th></tr></thead>
   <tbody>
 {set_rows}
@@ -896,11 +997,11 @@ TEMPLATE = r"""<!DOCTYPE html>
 </div>
 
 <div class="verdict">
-  <h2 class="sec" style="border-bottom:2px solid #000;">The Investor's Verdict &mdash; What To Actually Do</h2>
+  <h2 class="sec" style="border-bottom:2px solid #000;">The Investor's Verdict: What To Actually Do</h2>
   <div class="cols2">
     <div>
       <h3 class="kick">1. Where The Return Was This Week</h3>
-      <p style="margin-bottom:6px;">{verdict_note} These are medians of tracked prices over the stated window &mdash; a description of what happened, not a forecast or a recommendation to buy.</p>
+      <p style="margin-bottom:6px;">{verdict_note} These are medians of tracked prices over the stated window, a description of what happened, not a forecast or a recommendation to buy.</p>
       <h3 class="kick">2. Sample Before Signal</h3>
       <p style="margin-bottom:0;">Read the per-column counts before the percentages. A category&rsquo;s one-year figure often rests on far fewer products than its one-month figure, because only products tracked that long can contribute.</p>
     </div>
@@ -908,13 +1009,13 @@ TEMPLATE = r"""<!DOCTYPE html>
       <h3 class="kick">3. Thin Markets Flatter Themselves</h3>
       <p style="margin-bottom:6px;">Vintage sealed items can sit at one asking price for months and then step once. That single step reads as a triple-digit &ldquo;return&rdquo; even though nothing traded. Products with fewer than three distinct prices in the trailing year are excluded from every ranking here for that reason.</p>
       <h3 class="kick">4. Mind The Caveats</h3>
-      <p class="caveat" style="margin-bottom:0;">Returns are unrealized and pre-fee. The dataset carries survivorship bias (only tracked products appear). Vintage items trade thin &mdash; one listing can move the price. Past appreciation does not guarantee future returns.</p>
+      <p class="caveat" style="margin-bottom:0;">Returns are unrealized and pre-fee. The dataset carries survivorship bias (only tracked products appear). Vintage items trade thin: one listing can move the price. Past appreciation does not guarantee future returns.</p>
     </div>
   </div>
 </div>
 
 <div class="footer">
-  THE POK&Eacute;FIN WEEKLY &mdash; Automated Analytics Edition. Generated from the Pok&eacute;fin Supabase database, covering {n_obs} price observations across {n_products} active products and {n_sets} sets, from {earliest} to {long_date}. Methodology: current price compared to the nearest reading on or before each lookback target date, within a tolerance window; category figures are medians and set figures are averages of per-product percentage change; products with fewer than three distinct tracked prices in the trailing year are excluded from all rankings as illiquid. Prices in USD. This document is an internal analytical report and does not constitute financial advice. Sealed collectible markets are volatile and illiquid; invest accordingly.
+  THE POK&Eacute;FIN WEEKLY, Automated Analytics Edition. Generated from the Pok&eacute;fin Supabase database, covering {n_obs} price observations across {n_products} active products and {n_sets} sets, from {earliest} to {long_date}. Methodology: current price compared to the nearest reading on or before each lookback target date, within a tolerance window; category figures are medians and set figures are averages of per-product percentage change; products with fewer than three distinct tracked prices in the trailing year are excluded from all rankings as illiquid. Prices are TCGplayer Market Price in USD. Sealed collectible markets are volatile and illiquid. Market data for information only, not financial advice. Past prices do not predict future prices. Pok&eacute;mon and Pok&eacute;mon character names are trademarks of Nintendo, Creatures Inc. and GAME FREAK inc. Pok&eacute;fin is not affiliated with, endorsed or sponsored by Nintendo, The Pok&eacute;mon Company, Creatures or GAME FREAK. TCGplayer is a trademark of TCGplayer, Inc. Pok&eacute;fin is not affiliated with TCGplayer.
 </div>
 
 </body></html>
