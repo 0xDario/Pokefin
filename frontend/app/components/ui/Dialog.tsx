@@ -103,12 +103,16 @@ export default function Dialog({
   };
 
   const handleCancel = (event: SyntheticEvent<HTMLDialogElement>) => {
+    // A file field inside the dialog fires its own bubbling "cancel" when the
+    // picker is dismissed or the selection does not change.
+    if (event.target !== event.currentTarget) return;
     // Close requests that are not an Escape keydown (Android back gesture).
     event.preventDefault();
     onClose();
   };
 
-  const handleNativeClose = () => {
+  const handleNativeClose = (event: SyntheticEvent<HTMLDialogElement>) => {
+    if (event.target !== event.currentTarget) return;
     if (closingFromPropRef.current) {
       closingFromPropRef.current = false;
       return;

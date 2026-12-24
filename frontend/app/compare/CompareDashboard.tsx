@@ -581,6 +581,8 @@ export default function CompareDashboard({
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (file) handleCsvUpload(file);
+                    // So a corrected file under the same name counts as a change.
+                    event.target.value = "";
                   }}
                 />
               </label>

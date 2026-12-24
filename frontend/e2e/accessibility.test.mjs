@@ -2,7 +2,9 @@
 // layer, the tab order, scrolling behind a dialog and layout.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { after, before, test } from "node:test";
 import { startApp, visible } from "./app.mjs";
 
@@ -11,6 +13,11 @@ import { startApp, visible } from "./app.mjs";
 const LONG_LIST = `
 INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant)
   SELECT 1, 3, 20 + n, 'https://example.com/stamped-' || n, 'Stamped ' || n FROM generate_series(1, 12) n;`;
+
+const COLLECTR_CSV = [
+  "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes",
+  "Sealed Product,Pokemon,Destined Rivals,Destined Rivals Booster Box ,,,Normal,Ungraded,Near Mint,352.0680,10,538.64,0,false,2025-06-08,",
+].join("\n");
 
 let app;
 before(async () => {
@@ -154,18 +161,66 @@ test("the page behind a dialog cannot scroll, and only a click on the backdrop i
 test("an import closed with Escape instead of Done still shows the new holdings", async () => {
   const { page } = await openPortfolio();
   await page.getByRole("button", { name: "Import", exact: true }).click();
-  await page.getByLabel("Collectr CSV content").fill(
-    [
-      "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes",
-      "Sealed Product,Pokemon,Destined Rivals,Destined Rivals Booster Box ,,,Normal,Ungraded,Near Mint,352.0680,10,538.64,0,false,2025-06-08,",
-    ].join("\n")
-  );
+  await page.getByLabel("Collectr CSV content").fill(COLLECTR_CSV);
   await page.getByRole("button", { name: "Process CSV" }).click();
   await visible(page.getByRole("checkbox", { name: "Destined Rivals - Booster Box" }));
   await page.getByRole("button", { name: "Import 1 Items" }).click();
   await visible(page.getByText("Import Complete!"));
   await page.keyboard.press("Escape");
   await visible(page.getByText("Holdings (1)"));
+});
+
+test("dismissing the file picker keeps the import dialog and the pasted text", async () => {
+  const { page } = await openPortfolio();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import from Collectr" });
+  await dialog.getByLabel("Collectr CSV content").fill("my pasted text");
+  await page.evaluate(() => {
+    document.addEventListener("cancel", (e) => (window.cancelled = e.target.type), true);
+  });
+  // The browser answers the picker with Cancel, as a visitor would.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Page.enable");
+  await cdp.send("Page.setInterceptFileChooserDialog", { enabled: true, cancel: true });
+  await dialog.getByRole("button", { name: "Click to upload CSV file" }).click();
+  await page.waitForFunction(() => window.cancelled === "file");
+  await page.waitForTimeout(100);
+  await visible(dialog);
+  assert.equal(await dialog.getByLabel("Collectr CSV content").inputValue(), "my pasted text");
+});
+
+test("a corrected file can be chosen again under the same name", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pokefin-e2e-"));
+  try {
+    const file = path.join(dir, "export.csv");
+    const choose = async (page, control) => {
+      const chooser = page.waitForEvent("filechooser");
+      await control.click();
+      await (await chooser).setFiles(file);
+    };
+
+    const { page } = await openPortfolio();
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+    const upload = page.getByRole("button", { name: "Click to upload CSV file" });
+    writeFileSync(file, "Name\nnothing useful\n");
+    await choose(page, upload);
+    await visible(page.getByText(/^No valid products found in CSV/));
+    writeFileSync(file, COLLECTR_CSV);
+    await choose(page, upload);
+    await visible(page.getByRole("checkbox", { name: "Destined Rivals - Booster Box" }));
+
+    await page.goto("/compare", { waitUntil: "networkidle" });
+    const shopify = page.getByText("Upload Shopify CSV", { exact: true });
+    writeFileSync(file, "Name\nnothing useful\n");
+    await choose(page, shopify);
+    await visible(page.getByText(/^Missing required columns/));
+    writeFileSync(file, "Handle,Title,Variant SKU,Variant Price\nbox,Box,SKU-1,100\n");
+    await choose(page, shopify);
+    await visible(page.getByText("export.csv", { exact: true }));
+    assert.equal(await page.getByText(/^Missing required columns/).count(), 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("on a phone the dialogs fit and every search result can be reached", async () => {

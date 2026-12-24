@@ -127,6 +127,20 @@ it("routes the browser's own cancel request (Android back) through onClose", () 
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+// A file field reports "cancel" when the picker is dismissed or the same file
+// is chosen again, and that event bubbles to the dialog.
+it.each(["cancel", "close"])("ignores a %s event that a control inside it fired", (type) => {
+  const onClose = jest.fn();
+  render(
+    <Dialog open onClose={onClose} title="T">
+      <input type="file" aria-label="file" />
+    </Dialog>
+  );
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  expect(fireEvent(screen.getByLabelText("file"), event)).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 it("closes on a backdrop click, not on a drag that ends there or a click inside", () => {
   const { dialog, onClose } = renderOpen();
   const input = screen.getByLabelText("child");
