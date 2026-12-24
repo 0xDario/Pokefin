@@ -106,25 +106,25 @@ export default function NavResults({
           Pack-by-Pack Breakdown
         </h3>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full text-xs min-[360px]:text-sm">
             <thead>
               <tr className="text-left text-xs text-slate-500 uppercase tracking-wide">
-                <th className="pb-2 pr-2 sm:pr-4">Set</th>
-                <th className="pb-2 pr-2 sm:pr-4 text-right">Per Pack</th>
-                <th className="pb-2 pr-2 sm:pr-4 text-right">Qty</th>
+                <th className="pb-2 pr-1.5 sm:pr-4">Set</th>
+                <th className="pb-2 pr-1.5 sm:pr-4 text-right">Per Pack</th>
+                <th className="pb-2 pr-1.5 sm:pr-4 text-right">Qty</th>
                 <th className="pb-2 text-right">Value</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {navResult.packBreakdown.map((row, i) => (
                 <tr key={i}>
-                  <td className="py-2 pr-2 sm:pr-4 font-medium text-slate-900">
+                  <td className="py-2 pr-1.5 sm:pr-4 font-medium text-slate-900">
                     {row.setName}
                   </td>
-                  <td className="py-2 pr-2 sm:pr-4 text-right text-slate-600">
+                  <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
                     {row.perPackPrice > 0 ? fmtPrice(row.perPackPrice) : "—"}
                   </td>
-                  <td className="py-2 pr-2 sm:pr-4 text-right text-slate-600">
+                  <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
                     {row.quantity}
                   </td>
                   <td className="py-2 text-right font-semibold text-slate-900">
@@ -134,40 +134,43 @@ export default function NavResults({
               ))}
               {navResult.promoValue > 0 && (
                 <tr>
-                  <td className="py-2 pr-2 sm:pr-4 font-medium text-slate-900">
+                  <td className="py-2 pr-1.5 sm:pr-4 font-medium text-slate-900">
                     Promos / Extras
                   </td>
-                  <td className="py-2 pr-2 sm:pr-4 text-right text-slate-600">—</td>
-                  <td className="py-2 pr-2 sm:pr-4 text-right text-slate-600">—</td>
+                  <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">—</td>
+                  <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">—</td>
                   <td className="py-2 text-right font-semibold text-slate-900">
                     {fmtPrice(navResult.promoValue)}
                   </td>
                 </tr>
               )}
             </tbody>
+            {/* A total also uses the Qty column: beside three label columns, a
+                large amount would widen the table past a phone's screen. */}
             <tfoot>
               <tr className="border-t-2 border-slate-200">
-                <td className="pt-3 pr-2 sm:pr-4 font-semibold text-slate-900" colSpan={3}>
+                <td className="pt-3 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   Total NAV
                 </td>
-                <td className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-base">
+                <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[360px]:text-base">
                   {fmtPrice(navResult.nav)}
                 </td>
               </tr>
               <tr>
-                <td className="pt-1 pr-2 sm:pr-4 font-semibold text-slate-900" colSpan={3}>
+                <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   Retail Price
                 </td>
-                <td className="pt-1 text-right font-bold text-slate-900 text-base">
+                <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[360px]:text-base">
                   {fmtPrice(navResult.retailPrice)}
                 </td>
               </tr>
               <tr>
-                <td className="pt-1 pr-2 sm:pr-4 font-semibold text-slate-900" colSpan={3}>
+                <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   {premiumDiscount > 0 ? "Premium" : premiumDiscount < 0 ? "Discount" : "Difference"}
                 </td>
                 <td
-                  className={`pt-1 text-right font-bold text-base ${
+                  colSpan={2}
+                  className={`pt-1 text-right font-bold text-sm min-[360px]:text-base ${
                     premiumDiscount > 0
                       ? "text-[var(--pf-loss-text)]"
                       : premiumDiscount < 0
