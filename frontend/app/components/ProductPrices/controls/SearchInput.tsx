@@ -26,6 +26,7 @@ export default function SearchInput({
       </svg>
       <input
         type="text"
+        data-url-key="q"
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}

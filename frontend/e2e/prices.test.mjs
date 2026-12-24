@@ -153,3 +153,93 @@ test("the home page search opens the filtered catalog", async () => {
   assert.equal(await search.inputValue(), "evolving");
   assert.deepEqual(hydrationErrors(), []);
 });
+
+/** Holds every script file until release() is called, so the page is only its HTML. */
+async function holdScripts(page) {
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route("**/_next/static/**/*.js*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  return release;
+}
+
+test("a product opens when it is clicked right after a sort, and Back keeps the sort", async () => {
+  const { page, found } = await open("/prices");
+  // Slower than the 250 ms URL write, as on a phone: the click must survive it.
+  await page.route("**/product/5?*", async (route) => {
+    await new Promise((r) => setTimeout(r, 1000));
+    await route.continue();
+  });
+  await page.evaluate(() => {
+    [...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Price")).click();
+    setTimeout(() => document.querySelector('a[href="/product/5"]').click(), 50);
+  });
+  await page.waitForURL("**/product/5");
+  await page.goBack();
+  await found(6);
+  await urlStays(page, "/prices?sort=price");
+  await visible(page.getByRole("button", { name: /^Price/, pressed: true }));
+});
+
+test("the header link clears a filter that has not reached the URL yet, and Back restores it", async () => {
+  const { page, generation, found } = await open("/prices");
+  await generation.selectOption("Sword & Shield");
+  await page.evaluate(() => document.querySelector('header a[href="/prices"]').click());
+  await found(6);
+  await urlStays(page, "/prices");
+  assert.equal(await generation.inputValue(), "all");
+  await page.goBack();
+  await found(2);
+  await urlStays(page, "/prices?gen=Sword+%26+Shield");
+});
+
+test("a filter picked the moment the page becomes usable reaches the URL", async () => {
+  const page = await app.newPage();
+  await page.addInitScript(() => {
+    const pick = () => {
+      const select = document.querySelector("select");
+      if (!select || !Object.keys(select).some((k) => k.startsWith("__reactProps"))) return void setTimeout(pick);
+      select.value = "Sword & Shield";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    pick();
+  });
+  await page.goto("/prices");
+  await visible(page.getByText("Found 2 products", { exact: true }));
+  await urlStays(page, "/prices?gen=Sword+%26+Shield");
+});
+
+test("what a visitor enters before the JavaScript has loaded is kept", async () => {
+  const page = await app.newPage();
+  const release = await holdScripts(page);
+  await page.goto("/prices?q=nothing&currency=USD", { waitUntil: "commit" });
+  const search = page.getByPlaceholder(/^Search by name/);
+  await search.pressSequentially("evolving");
+  await page.getByRole("combobox").first().selectOption("Sword & Shield");
+  await page.locator("main button", { hasText: "Price" }).click();
+  await page.locator("main button", { hasText: "Flat" }).click();
+  release();
+  await visible(page.getByText("Found 2 products", { exact: true }));
+  await urlStays(page, "/prices?gen=Sword+%26+Shield&q=evolving&sort=price&view=flat&currency=USD");
+  assert.equal(await search.inputValue(), "evolving");
+  await visible(page.getByRole("button", { name: "Flat", pressed: true }));
+  await visible(page.getByRole("button", { name: "Price ↓", pressed: true }));
+});
+
+test("a filtered link never shows the unfiltered catalog", async () => {
+  const page = await app.newPage();
+  const history = [];
+  page.on("request", (r) => r.url().includes("/rest/v1/product_price_history") && history.push(decodeURIComponent(r.url())));
+  const release = await holdScripts(page);
+  await page.goto("/prices?q=evolving", { waitUntil: "commit" });
+  await visible(page.getByPlaceholder(/^Search by name/));
+  await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
+  await page.getByText("Found 6 products").waitFor({ state: "hidden" });
+  release();
+  await visible(page.getByText("Found 2 products", { exact: true }));
+  await page.waitForLoadState("networkidle");
+  assert.ok(history.length > 0);
+  for (const url of history) assert.match(url, /product_id=(eq\.[56]&|in\.\([56](,[56])?\))/);
+});

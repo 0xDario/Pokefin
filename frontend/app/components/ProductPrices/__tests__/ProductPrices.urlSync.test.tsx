@@ -100,6 +100,19 @@ const searchBox = () => screen.getByPlaceholderText(/^Search by name/);
 const generationSelect = () =>
   screen.getByRole("option", { name: "All Generations" }).closest("select") as HTMLSelectElement;
 
+/** Clicks a link as <Link> handles it: `navigate` runs instead of the browser's own navigation. */
+function clickLink(href: string, navigate: () => void) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    navigate();
+  });
+  document.body.appendChild(link);
+  act(() => link.click());
+  link.remove();
+}
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/prices");
   resetLocationSearchForTests();
@@ -111,45 +124,101 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe("server render (F012)", () => {
-  it("renders the controls and every card with defaults, whatever the URL says", () => {
-    window.history.replaceState(null, "", "/prices?q=beta&view=flat");
-    const html = renderToString(<Page />);
-    expect(html).toContain("All Generations");
-    expect(html).toContain("Alpha Set");
-    expect(html).toContain("Beta Set");
-    expect(html).toMatch(/Found <!-- -->2<!-- --> products/);
+/** Hydrates /prices as a browser does: `url` is only known on the client. */
+async function hydrate(url: string, beforeHydration: (container: HTMLElement) => void = () => {}) {
+  // jsdom has a window during renderToString; a server has no URL to read.
+  window.history.replaceState(null, "", "/prices");
+  const container = document.createElement("div");
+  container.innerHTML = renderToString(<Page />);
+  document.body.appendChild(container);
+  window.history.replaceState(null, "", url);
+  resetLocationSearchForTests();
+  mockRouterSearch = new URLSearchParams(window.location.search).toString();
+  beforeHydration(container);
+
+  const errors = jest.spyOn(console, "error").mockImplementation(() => {});
+  const recoverable = jest.fn();
+  let root: Root | undefined;
+  await act(async () => {
+    root = hydrateRoot(container, <Page />, { onRecoverableError: recoverable });
   });
-});
+  // One task at a time, with React's work in between, as in a browser.
+  for (let i = 0; i < 10; i += 1) {
+    await act(async () => {
+      jest.advanceTimersToNextTimer();
+    });
+  }
+  expect(recoverable).not.toHaveBeenCalled();
+  expect(errors).not.toHaveBeenCalled();
+  errors.mockRestore();
+  return () => {
+    act(() => root?.unmount());
+    container.remove();
+  };
+}
+
+const setValue = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
+  element.value = value;
+};
 
 describe("hydration", () => {
   it("hydrates without a mismatch, then applies the URL's filters", async () => {
-    window.history.replaceState(null, "", "/prices?q=beta");
-    // Server HTML is rendered from the server snapshot (""), i.e. defaults.
-    const container = document.createElement("div");
-    container.innerHTML = renderToString(<Page />);
-    document.body.appendChild(container);
-    const errors = jest.spyOn(console, "error").mockImplementation(() => {});
-    const recoverable = jest.fn();
-
-    let root: Root | undefined;
-    await act(async () => {
-      root = hydrateRoot(container, <Page />, { onRecoverableError: recoverable });
-    });
-    await act(async () => {
-      jest.runOnlyPendingTimers();
-    });
-
-    expect(recoverable).not.toHaveBeenCalled();
-    expect(errors).not.toHaveBeenCalled();
+    const cleanup = await hydrate("/prices?q=beta");
     expect(cardNames()).toEqual(["Beta Set"]);
     expect((searchBox() as HTMLInputElement).value).toBe("beta");
     // Adopting the URL must not rewrite it.
     expect(window.location.search).toBe("?q=beta");
+    cleanup();
+  });
 
-    errors.mockRestore();
-    act(() => root?.unmount());
-    container.remove();
+  it("replaces the prerendered cards of a filtered URL instead of hydrating them", async () => {
+    let prerendered: Element[] = [];
+    const cleanup = await hydrate("/prices?gen=Gen+Two", (container) => {
+      prerendered = Array.from(container.querySelectorAll('[data-testid="card"]'));
+      expect(prerendered).toHaveLength(2);
+    });
+    expect(cardNames()).toEqual(["Beta Set"]);
+    for (const card of prerendered) expect(card.isConnected).toBe(false);
+    cleanup();
+  });
+
+  it("keeps the prerendered cards when the URL has no filters of ours", async () => {
+    let prerendered: Element[] = [];
+    const cleanup = await hydrate("/prices?utm_source=news", (container) => {
+      prerendered = Array.from(container.querySelectorAll('[data-testid="card"]'));
+    });
+    expect(screen.queryAllByTestId("card")).toEqual(prerendered);
+    cleanup();
+  });
+
+  it("keeps what was entered before hydration, on top of the URL", async () => {
+    // %20, not +: the App Router and URLSearchParams both write "+".
+    const cleanup = await hydrate("/prices?utm_source=a%20b&currency=USD&q=alpha", () => {
+      setValue(searchBox() as HTMLInputElement, "beta");
+      setValue(generationSelect(), "Gen Two");
+    });
+    expect((searchBox() as HTMLInputElement).value).toBe("beta");
+    expect(generationSelect().value).toBe("Gen Two");
+    expect(cardNames()).toEqual(["Beta Set"]);
+    expect(window.location.search).toBe("?utm_source=a+b&gen=Gen+Two&q=beta&currency=USD");
+    cleanup();
+  });
+
+  it("follows the buttons clicked before hydration, the last one of each group", async () => {
+    const cleanup = await hydrate("/prices?currency=USD", (container) => {
+      // innerHTML does not run scripts; a browser does.
+      const script = container.querySelector("script") as HTMLScriptElement;
+      new Function("document", script.textContent ?? "")({ currentScript: script });
+      // Nothing reacts, so the visitor taps again. That must not undo the first tap.
+      for (const name of ["Filters", "Filters", "Price", "Price", "Flat", "By Type"]) {
+        fireEvent.click(screen.getByRole("button", { name }));
+      }
+      fireEvent.click(screen.getByRole("radio", { name: "1Y" }));
+    });
+    expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Price ↓" })).toHaveAttribute("aria-pressed", "true");
+    expect(window.location.search).toBe("?sort=price&view=type_grouped&chart=1Y&currency=USD");
+    cleanup();
   });
 });
 
@@ -226,6 +295,26 @@ describe("URL -> state (F054)", () => {
       jest.advanceTimersByTime(1000);
     });
     // The old filter must not be written back.
+    expect(window.location.search).toBe("");
+  });
+
+  it("clears a filter the URL does not have yet when a link to plain /prices is clicked", () => {
+    render(<Page />);
+    fireEvent.change(generationSelect(), { target: { value: "Gen Two" } });
+    expect(cardNames()).toEqual(["Beta Set"]);
+
+    // The router's query is "" before and after, so it reports nothing.
+    clickLink("/prices", () => {
+      // Written before the router sees the click, so Back has the filter.
+      expect(window.location.search).toBe("?gen=Gen+Two");
+      window.history.pushState({ __NA: true }, "", "/prices");
+    });
+
+    expect(cardNames()).toEqual(["Beta Set", "Alpha Set"]);
+    expect(generationSelect().value).toBe("all");
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
     expect(window.location.search).toBe("");
   });
 
