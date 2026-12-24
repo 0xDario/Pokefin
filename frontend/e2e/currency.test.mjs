@@ -148,12 +148,22 @@ const cutOff = (page) =>
     return found;
   });
 
-/** The fallback font, shown until the web font has loaded, is wider. */
-const FONTS = ["web font", "fallback font"];
+// Until the web font has loaded, a visitor sees Arial scaled to its size, which
+// is about 2% wider. Which font that is depends on the machine (a CI runner has
+// no Arial), so the second round spaces the letters of the web font instead.
+const FONTS = ["web font", "2% wider"];
 
 async function newPageIn(font, options) {
   const page = await app.newPage(options);
-  if (font === "fallback font") await page.route(/\.woff2/, (route) => route.abort());
+  if (font === "2% wider") {
+    await page.addInitScript(() =>
+      addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.textContent = "body { letter-spacing: 0.015em } :root { --tracking-tight: -0.01em !important }";
+        document.head.append(style);
+      })
+    );
+  }
   return page;
 }
 
