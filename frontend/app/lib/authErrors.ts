@@ -11,7 +11,12 @@
  * Pure module: it must not import next/server, so it can be unit-tested
  * in the default jsdom Jest environment.
  */
-import { PASSWORD_WEAK_MESSAGE, USERNAME_FORMAT_MESSAGE } from "./validation";
+import {
+  PASSWORD_TOO_LONG_MESSAGE,
+  PASSWORD_WEAK_MESSAGE,
+  USERNAME_FORMAT_MESSAGE,
+  passwordProblem,
+} from "./validation";
 
 export const AUTH_MESSAGES = {
   generic: "Something went wrong. Please try again.",
@@ -20,20 +25,28 @@ export const AUTH_MESSAGES = {
   captchaFailed: "The captcha check failed or expired. Please complete it again.",
   invalidCredentials: "Incorrect email or password.",
   emailNotConfirmed:
-    "Please confirm your email address first. Check your inbox for the confirmation link.",
+    "Please confirm your email address first. Open the link in the email we sent you when you signed up.",
   weakPassword: PASSWORD_WEAK_MESSAGE,
+  passwordTooLong: PASSWORD_TOO_LONG_MESSAGE,
   samePassword: "Your new password must be different from your current password.",
-  userExists: "An account with this email already exists. Try signing in instead.",
+  // Never says that the address has an account: that is private.
+  userExists:
+    "We could not create an account with these details. If you already have one, sign in or reset your password.",
   invalidEmail: "Please enter a valid email address.",
   invalidUsername: USERNAME_FORMAT_MESSAGE,
+  // One text for two causes the auth service does not tell apart: the username
+  // is taken, or the confirmation email could not be sent.
   usernameUnavailable:
-    "We could not create your account. That username may already be taken, so please choose another one.",
+    "We could not create your account. The username may be taken, so try another one. If that does not help, our email service may be down. Please try again later.",
   rateLimited: "Too many attempts. Please wait a minute and try again.",
-  emailRateLimited: "Too many emails requested. Please wait a few minutes and try again.",
+  emailRateLimited:
+    "Too many emails requested. Check your inbox first, or wait a few minutes and try again.",
   signupDisabled: "New sign-ups are temporarily disabled.",
   sessionExpired: "Your session has expired. Please sign in again.",
   currentPasswordRequired: "Please enter your current password.",
   currentPasswordIncorrect: "Your current password is incorrect.",
+  accountChanged:
+    "You signed in to another account in this browser, so nothing was changed. This page now shows that account.",
   reauthenticationNeeded:
     "For your security, please sign out, sign in again, and then change your password.",
 } as const;
@@ -66,8 +79,10 @@ const BY_CODE: Record<string, { key: AuthMessageKey; status: number }> = {
   no_authorization: { key: "sessionExpired", status: 401 },
   // Returned once the owner enables "require current password" (F078,
   // owner action 6). Not in auth-js's ErrorCode union, so they are
-  // plain strings here; GoTrue answers 400 for both.
+  // plain strings here; GoTrue answers 400 for both. v2.200.0 sends
+  // current_password_invalid for a wrong one.
   current_password_required: { key: "currentPasswordRequired", status: 400 },
+  current_password_invalid: { key: "currentPasswordIncorrect", status: 400 },
   current_password_mismatch: { key: "currentPasswordIncorrect", status: 400 },
   // Returned if the owner uses the fallback "Secure password change" toggle
   // and the session is older than 24 hours (F078 owner action 6). 400, not
@@ -79,6 +94,13 @@ const BY_CODE: Record<string, { key: AuthMessageKey; status: number }> = {
 /** Build a response payload for one of the fixed messages. */
 export function authMessage(key: AuthMessageKey, status: number): MappedAuthError {
   return { status, body: { error: AUTH_MESSAGES[key], code: key } };
+}
+
+/** The refusal for a password that breaks our rule, or null when it passes. */
+export function passwordRefusal(password: string): MappedAuthError | null {
+  const problem = passwordProblem(password);
+  if (!problem) return null;
+  return authMessage(problem === PASSWORD_TOO_LONG_MESSAGE ? "passwordTooLong" : "weakPassword", 400);
 }
 
 export function mapAuthError(
@@ -103,11 +125,10 @@ export function mapAuthError(
 
   // GoTrue answers "Database error saving new user" (HTTP 500, which
   // auth-js turns into AuthRetryableFetchError with status 500 and no
-  // code) when the on_auth_user_created trigger (migrations/0004) fails.
-  // The sign-up route validates the username format first, so the
-  // remaining cause is the profiles.username UNIQUE constraint
-  // (schema.sql:80). Exactly 500 only: 502-504 and status 0 are outages
-  // or network failures, not a taken username.
+  // code) when the on_auth_user_created trigger (migrations/0004) fails:
+  // after the route's own checks that means the profiles.username UNIQUE
+  // constraint. A confirmation email that could not be sent is a 500 too, so
+  // the text names both. Exactly 500 only: 502-504 and status 0 are outages.
   if (context === "sign_up" && status === 500) {
     return authMessage("usernameUnavailable", 409);
   }

@@ -4,6 +4,7 @@ const mockReplace = jest.fn();
 const mockPush = jest.fn();
 const mockSignIn = jest.fn();
 let mockSearch = "";
+let mockStatus = "anonymous";
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace, push: mockPush, refresh: jest.fn() }),
@@ -20,7 +21,12 @@ jest.mock("next/link", () => ({
 }));
 
 jest.mock("../../../context/AuthContext", () => ({
-  useAuth: () => ({ signIn: mockSignIn }),
+  useAuth: () => ({
+    signIn: mockSignIn,
+    sessionStatus: mockStatus,
+    user: mockStatus === "authenticated" ? { id: "u1", email: "ash@example.com" } : null,
+    profile: mockStatus === "authenticated" ? { id: "u1", username: "ash" } : null,
+  }),
 }));
 
 // Issues a token on mount so the submit button enables. A plain function
@@ -51,6 +57,7 @@ async function signInWith(search: string) {
 }
 
 beforeEach(() => {
+  mockStatus = "anonymous";
   mockReplace.mockReset();
   mockPush.mockReset();
   mockSignIn.mockReset().mockResolvedValue({ error: null });
@@ -77,10 +84,46 @@ it("stays on the form when signing in fails", async () => {
   expect(mockReplace).not.toHaveBeenCalled();
 });
 
-it("says so when an email link did not work", () => {
-  mockSearch = "?error=auth_link";
+it.each([
+  ["?error=auth_link", "That link is invalid, has expired or was already used. Sign in below."],
+  ["?error=other_browser", "opened in a different browser"],
+  ["?error=unavailable", "couldn't sign you in from that link"],
+  ["?notice=confirmed", "Your email address is confirmed. Sign in below."],
+])("says what became of an email link (%s)", (search, text) => {
+  mockSearch = search;
   render(<LoginForm />);
-  expect(screen.getByRole("status")).toHaveTextContent("That link is invalid or has expired");
+  expect(screen.getByRole("status")).toHaveTextContent(text);
+  expect(screen.getByLabelText("Password")).toBeVisible();
+});
+
+// For example the confirmation link, opened a second time.
+it.each([
+  ["?error=auth_link", "already used. You don't need it: you are signed in."],
+  ["?error=other_browser", "You don't need it: you are signed in."],
+  ["?error=unavailable", "You are still signed in."],
+  ["?notice=confirmed", "Your email address is confirmed, and you are signed in."],
+])("shows no form to a signed-in visitor whom a link led here (%s)", (search, text) => {
+  mockSearch = `${search}&next=%2Fportfolio`;
+  mockStatus = "authenticated";
+  render(<LoginForm />);
+  expect(screen.getByRole("heading", { name: "You are signed in" })).toBeVisible();
+  expect(screen.getByText(new RegExp(text.replace(/[.?]/g, "\\$&")))).toHaveTextContent("This account is ash.");
+  expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/portfolio");
+  expect(screen.queryByLabelText("Password")).toBeNull();
+  expect(mockReplace).not.toHaveBeenCalled();
+});
+
+it("sends a visitor who is already signed in on", () => {
+  mockSearch = "?next=%2Faccount";
+  mockStatus = "authenticated";
+  render(<LoginForm />);
+  expect(mockReplace).toHaveBeenCalledWith("/account");
+});
+
+it("offers a new link when the address was never confirmed", async () => {
+  mockSignIn.mockResolvedValue({ error: { message: "Please confirm", code: "emailNotConfirmed" } });
+  await signInWith("");
+  expect(await screen.findByRole("button", { name: "Send me a new confirmation link" })).toBeVisible();
 });
 
 it("shows no notice otherwise", () => {

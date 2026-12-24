@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
-import { authMessage, mapAuthError } from "../../../lib/authErrors";
+import { authMessage, mapAuthError, passwordRefusal } from "../../../lib/authErrors";
 import { authCallbackUrl } from "../../../lib/siteUrl";
-import { isValidUsername, passwordProblem } from "../../../lib/validation";
+import { isValidUsername } from "../../../lib/validation";
 
 /**
  * Server-side sign-up. The profile row is created by the
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid body" }, { status: 400 });
   }
 
-  const email = typeof body.email === "string" ? body.email : "";
+  const email = typeof body.email === "string" ? body.email.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
   const username = typeof body.username === "string" ? body.username : "";
   const captchaToken =
@@ -53,25 +53,24 @@ export async function POST(req: NextRequest) {
     const m = authMessage("invalidUsername", 400);
     return NextResponse.json(m.body, { status: m.status });
   }
-  if (passwordProblem(password)) {
-    const m = authMessage("weakPassword", 400);
-    return NextResponse.json(m.body, { status: m.status });
-  }
+  const refusal = passwordRefusal(password);
+  if (refusal) return NextResponse.json(refusal.body, { status: refusal.status });
   if (!captchaToken) {
     const m = authMessage("captchaRequired", 400);
     return NextResponse.json(m.body, { status: m.status });
   }
 
   const supabase = await createRouteSupabaseClient();
-  const { data, error } = await supabase.auth.signUp({
+  const { error } = await supabase.auth.signUp({
     email,
     password,
     options: {
       captchaToken,
       // Send the confirmation link through the server callback, which
       // reads the HttpOnly PKCE verifier this client just stored. Without
-      // it the link falls back to the bare Site URL.
-      emailRedirectTo: authCallbackUrl(),
+      // it the link falls back to the bare Site URL. The callback knows by
+      // `next` that the link is one of ours, and for confirming an address.
+      emailRedirectTo: authCallbackUrl("/"),
       data: { username },
     },
   });
@@ -82,5 +81,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(mapped.body, { status: mapped.status });
   }
 
-  return NextResponse.json({ user: data.user });
+  // Never the returned user: for an address that already has an account it is a
+  // made-up one that can be told from a real one.
+  return NextResponse.json({ ok: true });
 }

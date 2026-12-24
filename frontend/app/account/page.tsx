@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
+import type { User } from "@supabase/supabase-js";
+import Link from "next/link";
+import CaptchaCheck, { type CaptchaHandle } from "../auth/CaptchaCheck";
 import { useAuth } from "../context/AuthContext";
 import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
@@ -21,19 +23,60 @@ import {
 
 const EXPORT_FAILED_MESSAGE = "We couldn't prepare your data export. Please try again.";
 const DELETE_FAILED_MESSAGE = "We couldn't delete your account. Please try again.";
+const DELETE_UNCONFIRMED_MESSAGE =
+  "We couldn't confirm that your account was deleted. Try to sign in: if your account still exists, delete it again.";
+
+/** After a deletion without an answer. Only asks, and only believes proof. */
+async function isDeleted(headers: Record<string, string>): Promise<boolean> {
+  try {
+    const res = await fetch("/api/account/deletion", { headers, cache: "no-store" });
+    return res.ok && (await res.json()).deleted === true;
+  } catch {
+    return false;
+  }
+}
 
 export default function AccountPage() {
+  const { user, loading, sessionStatus, refreshSession } = useAuth();
+  useSessionGate("/account");
+
+  if (sessionStatus === "unknown") {
+    if (loading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
+        </div>
+      );
+    }
+    return <SessionUnavailable onRetry={refreshSession} />;
+  }
+
+  if (sessionStatus === "anonymous" || !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="flex items-center gap-3 text-slate-600">
+          <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
+          <span>Redirecting…</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Keyed by account: nothing typed for one may be saved to another that
+  // signed in elsewhere in the browser.
+  return <AccountSettings key={user.id} user={user} />;
+}
+
+function AccountSettings({ user }: { user: User }) {
   const {
-    user,
     profile,
-    loading,
-    sessionStatus,
     refreshSession,
+    accountChanged,
     updatePassword,
     updateUsername,
-    signOut,
+    accountHeaders,
+    accountDeleted,
   } = useAuth();
-  const router = useRouter();
 
   // Username update
   // null = untouched: show the saved username (updates when the profile loads).
@@ -51,17 +94,21 @@ export default function AccountPage() {
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  // The check in front of the password form loads when someone starts to use it.
+  const [passwordFormUsed, setPasswordFormUsed] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string>();
+  const captcha = useRef<CaptchaHandle>(null);
 
   // Account deletion
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // An answer to a deletion got lost, so the account may or may not be gone.
+  const deleteAnswerLost = useRef(false);
 
   // Data export (GDPR Art. 15 / 20)
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
-
-  useSessionGate("/account");
 
   const handleUsernameUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,7 +162,8 @@ export default function AccountPage() {
 
     setPasswordLoading(true);
 
-    const { error } = await updatePassword(newPassword, currentPassword);
+    const { error } = await updatePassword(newPassword, currentPassword, captchaToken);
+    captcha.current?.reset();
 
     if (error) {
       setPasswordError(error.message);
@@ -124,10 +172,19 @@ export default function AccountPage() {
       setNewPassword("");
       setCurrentPassword("");
       setConfirmPassword("");
-      setTimeout(() => setPasswordSuccess(false), 3000);
     }
 
     setPasswordLoading(false);
+  };
+
+  // Server bodies are "Forbidden", "Unauthorized" and so on: map by status.
+  const refusalMessage = (status: number, fallback: string) => {
+    if (status === 409) {
+      accountChanged();
+      return AUTH_MESSAGES.accountChanged;
+    }
+    if (status === 401) void refreshSession();
+    return apiFailureMessage(status, fallback);
   };
 
   const handleExportData = async () => {
@@ -136,11 +193,10 @@ export default function AccountPage() {
     try {
       const response = await fetch("/api/account/export", {
         method: "POST",
-        headers: { "x-pokefin-request": "1" },
+        headers: { "x-pokefin-request": "1", ...accountHeaders() },
       });
       if (!response.ok) {
-        // Server bodies are "Forbidden"/"Unauthorized"/...: map by status instead.
-        setExportError(apiFailureMessage(response.status, EXPORT_FAILED_MESSAGE));
+        setExportError(refusalMessage(response.status, EXPORT_FAILED_MESSAGE));
         return;
       }
       const blob = await response.blob();
@@ -163,50 +219,33 @@ export default function AccountPage() {
   const handleDeleteAccount = async () => {
     setDeleteLoading(true);
     setDeleteError(null);
+    // The account this dialog was opened for, whatever another tab does now.
+    const headers = { "x-pokefin-request": "1", ...accountHeaders() };
     let response: Response;
     try {
-      response = await fetch("/api/account/delete", {
-        method: "DELETE",
-        headers: { "x-pokefin-request": "1" },
-      });
+      response = await fetch("/api/account/delete", { method: "DELETE", headers });
     } catch (err) {
       logCaughtError("account_delete_failed", err);
+      if (await isDeleted(headers)) {
+        accountDeleted();
+        return;
+      }
+      deleteAnswerLost.current = true;
       setDeleteError(NETWORK_ERROR_MESSAGE);
       setDeleteLoading(false);
       return;
     }
     if (!response.ok) {
-      setDeleteError(apiFailureMessage(response.status, DELETE_FAILED_MESSAGE));
+      // No session proves nothing: it may have ended before the deletion ran.
+      const unconfirmed = response.status === 401 && deleteAnswerLost.current;
+      setDeleteError(
+        unconfirmed ? DELETE_UNCONFIRMED_MESSAGE : refusalMessage(response.status, DELETE_FAILED_MESSAGE)
+      );
       setDeleteLoading(false);
       return;
     }
-    // The account is gone. Only the network call sits inside the try, so a
-    // later failure here can never be reported as "couldn't delete".
-    await signOut();
-    router.push("/");
+    accountDeleted(); // says so, and useSessionGate leads to the home page
   };
-
-  if (sessionStatus === "unknown") {
-    if (loading) {
-      return (
-        <div className="min-h-screen flex items-center justify-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-        </div>
-      );
-    }
-    return <SessionUnavailable onRetry={refreshSession} />;
-  }
-
-  if (sessionStatus === "anonymous" || !user) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="flex items-center gap-3 text-slate-600">
-          <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
-          <span>Redirecting…</span>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen p-4 md:p-8">
@@ -261,8 +300,8 @@ export default function AccountPage() {
             )}
 
             {usernameSuccess && (
-              <div className="text-emerald-700 text-sm">
-                Username updated successfully!
+              <div role="status" className="text-emerald-700 text-sm">
+                Username updated.
               </div>
             )}
 
@@ -282,7 +321,11 @@ export default function AccountPage() {
             Change Password
           </h2>
 
-          <form onSubmit={handlePasswordUpdate} className="space-y-4">
+          <form
+            onSubmit={handlePasswordUpdate}
+            onFocus={() => setPasswordFormUsed(true)}
+            className="space-y-4"
+          >
             <input
               type="email"
               name="username"
@@ -310,6 +353,15 @@ export default function AccountPage() {
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
+              <p className="text-xs text-slate-500 mt-1">
+                Forgot it?{" "}
+                <Link
+                  href="/auth/forgot-password"
+                  className="font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)]"
+                >
+                  Get a reset link by email
+                </Link>
+              </p>
             </div>
 
             <div>
@@ -353,6 +405,8 @@ export default function AccountPage() {
               />
             </div>
 
+            {passwordFormUsed && <CaptchaCheck ref={captcha} onToken={setCaptchaToken} />}
+
             {passwordError && (
               <div role="alert" className="text-rose-600 text-sm">
                 {passwordError}
@@ -360,14 +414,14 @@ export default function AccountPage() {
             )}
 
             {passwordSuccess && (
-              <div className="text-emerald-700 text-sm">
-                Password updated successfully!
+              <div role="status" className="text-emerald-700 text-sm">
+                Password updated. Your other devices have been signed out.
               </div>
             )}
 
             <button
               type="submit"
-              disabled={passwordLoading}
+              disabled={passwordLoading || !captchaToken}
               className="bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium py-2 px-4 rounded-lg transition-colors disabled:opacity-50"
             >
               {passwordLoading ? "Updating…" : "Update Password"}
@@ -381,8 +435,7 @@ export default function AccountPage() {
             Your data
           </h2>
           <p className="text-sm text-slate-600 mb-4">
-            Download a copy of every record we hold about you - profile,
-            portfolios, holdings, lots, and box recipes - as a JSON file.
+            Download a copy of the records we hold about you as a JSON file.
           </p>
           {exportError && (
             <div role="alert" className="text-rose-600 text-sm mb-4">{exportError}</div>

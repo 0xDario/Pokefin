@@ -2,7 +2,7 @@
 # Bump deliberately; verify against `pip-audit` in CI.
 requests==2.34.2
 webdriver-manager==4.1.2
-supabase==2.34.1
+supabase==2.34.3
 selenium==4.55.0
 # Thumbnail derivatives for product images. The Supabase free plan has no
 # image transformation endpoint, so the scraper resizes at upload time —

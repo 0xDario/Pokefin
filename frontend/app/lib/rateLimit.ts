@@ -64,7 +64,7 @@ export function rateLimit(
 }
 
 export const RATE_LIMITS = {
-  // Per-IP limit shared by every other /api/* request and /auth/callback.
+  // Per-IP limit shared by every other /api/* request and the email links.
   general: { limit: 60, windowMs: 60_000 },
   // Credential and account endpoints. proxy.ts keys this class per path,
   // so each endpoint has its own budget per IP. 10 (not 5) so a Turnstile
@@ -81,6 +81,7 @@ const SENSITIVE_PATHS = new Set([
   "/api/auth/sign-up",
   "/api/auth/update-password",
   "/api/auth/forgot-password",
+  "/api/auth/resend-confirmation",
 ]);
 
 function normalizePath(pathname: string): string {
@@ -91,9 +92,12 @@ export function classifyRoute(pathname: string): RouteClass | null {
   const path = normalizePath(pathname);
   if (SENSITIVE_PATHS.has(path)) return "sensitive";
   if (path.startsWith("/api/account/")) return "sensitive";
-  // Single-use PKCE code exchange: keep a per-IP ceiling, but never share
-  // a bucket with page loads.
-  if (path === "/auth/callback") return "general";
+  // Signing out must work even after a busy minute: a refused sign-out leaves
+  // the account open on a shared computer.
+  if (path === "/api/auth/sign-out") return null;
+  // Single-use email links: keep a per-IP ceiling, but never share a bucket
+  // with page loads.
+  if (path === "/auth/callback" || path === "/auth/confirm") return "general";
   if (path.startsWith("/api/")) return "general";
   // /auth/login, /auth/signup, /auth/forgot-password, /auth/reset-password
   // are static pages. Limiting their HTML GETs and RSC prefetches only

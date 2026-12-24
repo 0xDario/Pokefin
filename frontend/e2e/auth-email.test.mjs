@@ -51,15 +51,17 @@ test("signing up sends a link that confirms the account and signs in", async () 
   await visible(inHeader(page, /brock/));
 });
 
-test("a confirmation link opened in another browser still confirms the account", async () => {
+test("a confirmation link opened in another browser confirms the account and says so", async () => {
   const page = await app.newPage();
   await signUp(page, "gary", "gary@example.com");
   await visible(page.getByRole("heading", { name: "Check your email" }));
   const mail = await app.stack.mailTo("gary@example.com");
   const other = await app.newPage();
   await other.goto(mail.links[0]);
-  await other.waitForURL(/\/auth\/login/);
-  await other.signIn("gary@example.com");
+  await visible(other.getByText("Your email address is confirmed. Sign in below."));
+  await other.getByLabel("Email").fill("gary@example.com");
+  await other.getByLabel("Password").fill(PASSWORD);
+  await other.getByRole("button", { name: "Sign In" }).click();
   await visible(inHeader(other, /gary/));
 });
 
@@ -105,4 +107,107 @@ test("a used reset link says so and offers a new one", async () => {
   const other = await app.newPage();
   await other.goto(link);
   await visible(other.getByRole("heading", { name: "Link invalid or expired" }));
+});
+
+test("a reset link opened in another browser explains itself and leads to one that works there", async () => {
+  const user = await app.createUser("lorelei");
+  const page = await app.newPage();
+  const link = await requestReset(page, user.email);
+  const other = await app.newPage();
+  await other.goto(link);
+  await visible(other.getByRole("heading", { name: "This link needs the browser that asked for it" }));
+  await other.getByRole("link", { name: "Request New Link" }).click();
+  await other.waitForURL("**/auth/forgot-password");
+  app.stack.sql(`update auth.users set recovery_sent_at = now() - interval '2 minutes' where id = '${user.id}'`);
+  await other.goto(await requestReset(other, user.email));
+  await setNewPassword(other);
+});
+
+test("a second request in the same browser does not break the first link", async () => {
+  const page = await app.newPage();
+  await signUp(page, "erika", "erika@example.com");
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+  await signUp(page, "erika", "erika@example.com");
+  await visible(page.getByText("Too many emails requested"));
+  await page.goto((await app.stack.mailTo("erika@example.com")).links[0]);
+  await visible(inHeader(page, /erika/));
+
+  const user = await app.createUser("lance");
+  const reset = await app.newPage();
+  const link = await requestReset(reset, user.email);
+  await reset.goto("/auth/forgot-password");
+  await reset.getByLabel("Email").fill("nobody-at-all@example.com");
+  await reset.locator('form button[type="submit"]').click();
+  await visible(reset.getByRole("heading", { name: "Check your email" }));
+  await reset.goto(link);
+  await setNewPassword(reset);
+});
+
+test("a reset link never changes the password of whoever is signed in", async () => {
+  const [owner, visitor] = [await app.createUser("agatha"), await app.createUser("bruno")];
+  const page = await app.newPage();
+  const link = await requestReset(page, owner.email);
+  const hash = (user) => app.stack.sql(`select md5(encrypted_password) from auth.users where id = '${user.id}'`);
+  const before = hash(visitor);
+  const other = await app.newPage();
+  await other.signIn(visitor.email);
+  await other.waitForURL("/");
+  // First unused but from another browser, then used up.
+  for (const title of ["This link needs the browser that asked for it", "Link invalid or expired"]) {
+    await other.goto(link);
+    await visible(other.getByRole("heading", { name: title }));
+    assert.equal(await other.getByLabel("New Password", { exact: true }).count(), 0);
+  }
+  await other.goto("/auth/reset-password");
+  await other.waitForURL("**/account");
+  const answer = await other.request.post("/api/auth/update-password", {
+    headers: { "x-pokefin-request": "1", origin: new URL(other.url()).origin },
+    data: { password: NEW_PASSWORD },
+  });
+  assert.equal(answer.status(), 400);
+  assert.equal(hash(visitor), before);
+});
+
+test("nobody can find out whether an address has an account", async () => {
+  const user = await app.createUser("blaine");
+  const seen = [];
+  for (const [n, email] of [user.email, "never-seen@example.com"].entries()) {
+    const page = await app.newPage();
+    const bodies = [];
+    await page.route(/\/api\/auth\/(sign-up|forgot-password|resend-confirmation)$/, async (route) => {
+      const response = await route.fetch();
+      bodies.push(`${response.status()} ${await response.text()}`);
+      await route.fulfill({ response });
+    });
+    await signUp(page, `newcomer_${n}`, email);
+    await visible(page.getByRole("heading", { name: "Check your email" }));
+    await page.getByRole("button", { name: "Send the link again" }).click();
+    await visible(page.getByText("use the newest link we sent"));
+    const words = (await page.locator("main, body").first().innerText()).replaceAll(email, "ADDRESS");
+    // Twice: the limit of one email a minute exists only for real accounts.
+    for (let i = 0; i < 2; i++) {
+      await page.goto("/auth/forgot-password");
+      await page.getByLabel("Email").fill(email);
+      await page.locator('form button[type="submit"]').click();
+      await visible(page.getByRole("heading", { name: "Check your email" }));
+    }
+    seen.push({ words, bodies });
+  }
+  assert.equal(seen[0].bodies.length, 4);
+  assert.deepEqual(seen[0], seen[1]);
+});
+
+test("a visitor who never confirmed gets a new link from the login form", async () => {
+  const page = await app.newPage();
+  await signUp(page, "janine", "janine@example.com");
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+  app.stack.sql("update auth.users set confirmation_sent_at = now() - interval '2 minutes' where email = 'janine@example.com'");
+  await page.signIn("janine@example.com");
+  await visible(page.getByText("Please confirm your email address first."));
+  const before = app.stack.mails.length;
+  await page.getByRole("button", { name: "Send me a new confirmation link" }).click();
+  await visible(page.getByText("use the newest link we sent"));
+  assert.equal(app.stack.mails.length, before + 1);
+  await page.goto(app.stack.mails.at(-1).links[0]);
+  await visible(inHeader(page, /janine/));
 });
