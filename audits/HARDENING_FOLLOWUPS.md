@@ -78,17 +78,18 @@ These are configured in the project dashboard (not in code):
 | Require current password on password change | Auth → Providers → Email (or Sign In / Providers → Email) | On; fallback: "Secure password change". `/api/auth/update-password` now checks the current password itself, so this is a second lock, for anyone who calls Supabase directly | Pending (WP02 owner action 6) | F078 |
 | Rate limits | Auth → Rate Limits | Defaults are conservative — verify | Done | H-5 |
 | Email confirmation | Auth → Providers | Email confirmation enabled | Done | M-2 |
-| Email templates | Auth → Email Templates | "Confirm signup" and "Reset password" as in section 2a, so that the links work on every device | Pending | auth-1 |
+| Email templates | Auth → Email Templates | "Confirm signup" and "Reset password" as in section 2a, so that the links work on every device | Done (2026-12-24) | auth-1 |
 | Auth audit logs in the database | Auth → Audit Logs | Either value works. Off stops new rows in `auth.audit_log_entries`; migration 0048 removes an account's rows when it is deleted | Optional | auth-17 |
 
-### 2a. Email templates (pending, owner)
+### 2a. Email templates (done, 2026-12-24)
 
 Supabase's default emails link through Supabase with a code that only the
 browser that asked for the email can use. Opened on a phone, a reset link fails,
 and a confirmation link confirms the address but does not sign in. The templates
 below link to `/auth/confirm`, which works in any browser. The app handles both
-kinds, so there is no hurry and no order to keep: paste them any time after the
-code is deployed. Links already sent keep working.
+kinds. Both templates are in place since 2026-12-24. When one changes, deploy
+the code first and paste afterwards: a template must never link to a page that
+is not live yet.
 
 1. Supabase dashboard, Authentication, Email Templates.
 2. Open "Confirm signup", replace the message body (source view) with the first
@@ -191,11 +192,10 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
-- **Migration 0048_delete_auth_audit_log: pending apply.** `delete_my_account()`
+- **Migration 0048_delete_auth_audit_log: applied (2026-12-24, via Supabase MCP).** `delete_my_account()`
   also deletes the account's rows in `auth.audit_log_entries`, which hold the
   email address, and the file removes the rows of accounts that are already gone.
-  Apply it before the code that comes with it: `/privacy` states the result. The
-  header has the check to run afterwards. A later migration that redefines
+  The check in its header returned 0. `/privacy` states the result. A later migration that redefines
   `delete_my_account()` must keep that DELETE.
 - **Session handling, rules that later work must keep.** Supabase clients on the
   server come from `routeSupabase.ts` or `requestSupabase.ts` only: their `fetch`
