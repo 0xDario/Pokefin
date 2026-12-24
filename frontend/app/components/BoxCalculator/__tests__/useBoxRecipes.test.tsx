@@ -223,3 +223,19 @@ it("keeps a recipe saved while the list is still loading", async () => {
   await act(async () => resolveList(jsonResponse({ recipes: [ROW] })));
   expect(result.current.savedRecipes.map((r) => r.id)).toEqual([4, 3]);
 });
+
+it("does not bring back a deleted recipe when an older save answers late", async () => {
+  let resolveSave!: (r: Response) => void;
+  fetchMock
+    .mockResolvedValueOnce(jsonResponse({ recipes: [ROW] }))
+    .mockReturnValueOnce(new Promise<Response>((r) => { resolveSave = r; }))
+    .mockResolvedValueOnce(jsonResponse({ ok: true }));
+  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
+  await act(async () => {
+    void result.current.setRecipeSharing(3, true);
+    await result.current.deleteRecipe(3);
+  });
+  await act(async () => resolveSave(jsonResponse({ recipe: ROW })));
+  expect(result.current.savedRecipes).toEqual([]);
+});

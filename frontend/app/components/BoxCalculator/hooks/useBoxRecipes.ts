@@ -133,6 +133,8 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
   });
   const [reloadKey, setReloadKey] = useState(0);
   const loadInFlight = useRef(false);
+  // A save that answers after its recipe was deleted must not restore it.
+  const deletedIds = useRef(new Set<number>());
 
   // One GET per signed-in user id (and per explicit retry). It depends on the
   // id, not on the user object or setNameMap, so the set list arriving does
@@ -196,6 +198,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
 
   const upsertRow = useCallback(
     (row: BoxRecipeRow) => {
+      if (deletedIds.current.has(row.id)) return;
       setStore((prev) =>
         prev.ownerId === userId
           ? { ...prev, rows: [row, ...prev.rows.filter((r) => r.id !== row.id)] }
@@ -265,6 +268,7 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
           console.error("recipe_delete_failed", { status: res.status });
           return false;
         }
+        deletedIds.current.add(recipeId);
         setStore((prev) =>
           prev.ownerId === userId
             ? { ...prev, rows: prev.rows.filter((r) => r.id !== recipeId) }
