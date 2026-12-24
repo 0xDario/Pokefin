@@ -257,5 +257,5 @@ test("the login page says when an email link did not work", async () => {
   const page = await app.newPage();
   await page.goto("/auth/callback?error=access_denied&error_code=otp_expired");
   await page.waitForURL("**/auth/login?error=auth_link");
-  await visible(page.getByText("That link is invalid or has expired."));
+  await visible(page.getByText("That link is invalid, has expired or was already used."));
 });

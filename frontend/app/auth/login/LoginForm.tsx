@@ -8,7 +8,16 @@ import { readLinkFailure, type LinkFailure } from "../../lib/linkFailure";
 import { safeReturnToPath } from "../../lib/redirects";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import ResendConfirmation from "../ResendConfirmation";
-import { FormCard, FormError, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
+import {
+  FormCard,
+  FormError,
+  ResultCard,
+  actionClass,
+  fieldClass,
+  labelClass,
+  linkClass,
+  submitClass,
+} from "../authUi";
 
 // Each reader sits under its own <Suspense fallback={null}>: useSearchParams
 // in a statically prerendered page renders only on the client, and wrapping
@@ -28,12 +37,19 @@ function NextPathField() {
 
 const LINK_FAILED: Record<LinkFailure, string> = {
   invalid:
-    "That link is invalid or has expired. Sign in below. If your email address still needs confirming, you will be offered a new link.",
+    "That link is invalid, has expired or was already used. Sign in below. If your email address still needs confirming, you will be offered a new link.",
   // Only for a link that arrived without our own parameters.
   other_browser:
     "That link was opened in a different browser from the one that asked for it. If it was to confirm your email address, that worked: sign in below. If it was to reset your password, choose \"Forgot your password?\" below to get a new link here.",
   unavailable:
     "We couldn't sign you in from that link just now. Sign in with your email and password below.",
+};
+
+/** The same for a visitor who is signed in, and needs no form. */
+const LINK_FAILED_SIGNED_IN: Record<LinkFailure, string> = {
+  invalid: "That link has expired or was already used. You don't need it: you are signed in.",
+  other_browser: "That link was already used. You don't need it: you are signed in.",
+  unavailable: "We couldn't open that link just now. You are still signed in.",
 };
 
 /** What became of the email link that led here (see app/lib/authLinks.ts). */
@@ -56,17 +72,33 @@ function EmailLinkNotice() {
   );
 }
 
-/** Nobody who is signed in needs this form, unless an email link led here. */
-function SkipWhenSignedIn({ busy }: { busy: boolean }) {
+type LinkOutcome = { text: string; target: string };
+
+/** Nobody who is signed in needs this form. If an email link led here, say what became of it first. */
+function SkipWhenSignedIn({
+  busy,
+  onLinkOutcome,
+}: {
+  busy: boolean;
+  onLinkOutcome: (outcome: LinkOutcome) => void;
+}) {
   const { sessionStatus } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
   const target = safeReturnToPath(searchParams.get("next"));
-  const cameFromLink = searchParams.has("notice") || searchParams.has("error");
-  const skip = sessionStatus === "authenticated" && !busy && !cameFromLink;
+  const failure = readLinkFailure(searchParams.get("error"));
+  const confirmed = searchParams.get("notice") === "confirmed";
+  const text = failure
+    ? LINK_FAILED_SIGNED_IN[failure]
+    : confirmed
+      ? "Your email address is confirmed, and you are signed in."
+      : null;
+  const skip = sessionStatus === "authenticated" && !busy;
   useEffect(() => {
-    if (skip) router.replace(target);
-  }, [skip, target, router]);
+    if (!skip) return;
+    if (text) onLinkOutcome({ text, target });
+    else router.replace(target);
+  }, [skip, text, target, router, onLinkOutcome]);
   return null;
 }
 
@@ -78,7 +110,8 @@ export default function LoginForm() {
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
   const captcha = useRef<CaptchaHandle>(null);
-  const { signIn } = useAuth();
+  const [linkOutcome, setLinkOutcome] = useState<LinkOutcome | null>(null);
+  const { signIn, sessionStatus, user, profile } = useAuth();
   const router = useRouter();
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -104,11 +137,25 @@ export default function LoginForm() {
     }
   };
 
+  if (linkOutcome && sessionStatus === "authenticated" && !loading) {
+    return (
+      <ResultCard icon="ok" title="You are signed in">
+        <p>
+          {linkOutcome.text} This account is{" "}
+          <strong className="text-slate-900 break-words">{profile?.username ?? user?.email}</strong>.
+        </p>
+        <Link href={linkOutcome.target} className={actionClass}>
+          Continue
+        </Link>
+      </ResultCard>
+    );
+  }
+
   return (
     <FormCard title="Welcome back" intro="Sign in to your Pokéfin account.">
       <Suspense fallback={null}>
         <EmailLinkNotice />
-        <SkipWhenSignedIn busy={loading} />
+        <SkipWhenSignedIn busy={loading} onLinkOutcome={setLinkOutcome} />
       </Suspense>
 
       <FormError message={error} />

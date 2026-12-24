@@ -222,7 +222,18 @@ test("a tab never acts on an account that another tab signed in to", async () =>
   await first.waitForURL("**/account");
   await visible(first.getByText(other.email));
 
-  // A page that missed the news is refused by the server.
+  // A page that missed the news is refused by the server, and says why for as
+  // long as it takes to read it.
+  await first.route("**/api/profile", (route) =>
+    route.continue({ headers: { ...route.request().headers(), "x-pokefin-account": user.id } })
+  );
+  await first.getByLabel("Username").fill("taken_over");
+  await first.getByRole("button", { name: "Update Username" }).click();
+  const why = first.getByText("You signed in to another account in this browser, so nothing was changed.");
+  await visible(why.first());
+  await first.waitForTimeout(1500);
+  await visible(why.first());
+  await first.unroute("**/api/profile");
   for (const [method, path, data] of [["DELETE", "/api/account/delete"], ["PATCH", "/api/profile", { username: "taken_over" }]]) {
     const res = await first.request.fetch(path, {
       method,

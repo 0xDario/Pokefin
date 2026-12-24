@@ -71,6 +71,7 @@ function AccountSettings({ user }: { user: User }) {
   const {
     profile,
     refreshSession,
+    accountChanged,
     updatePassword,
     updateUsername,
     accountHeaders,
@@ -178,8 +179,12 @@ function AccountSettings({ user }: { user: User }) {
 
   // Server bodies are "Forbidden", "Unauthorized" and so on: map by status.
   const refusalMessage = (status: number, fallback: string) => {
-    if (status === 401 || status === 409) void refreshSession();
-    return status === 409 ? AUTH_MESSAGES.accountChanged : apiFailureMessage(status, fallback);
+    if (status === 409) {
+      accountChanged();
+      return AUTH_MESSAGES.accountChanged;
+    }
+    if (status === 401) void refreshSession();
+    return apiFailureMessage(status, fallback);
   };
 
   const handleExportData = async () => {

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "../../context/AuthContext";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
+import { useEmailWait } from "../useEmailWait";
 import { FormCard, FormError, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
 
 export default function ForgotPasswordPage() {
@@ -14,6 +15,7 @@ export default function ForgotPasswordPage() {
   const [captchaToken, setCaptchaToken] = useState<string>();
   const captcha = useRef<CaptchaHandle>(null);
   const { resetPassword } = useAuth();
+  const { waiting, start: startWaiting } = useEmailWait();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,6 +30,7 @@ export default function ForgotPasswordPage() {
       captcha.current?.reset();
     } else {
       setSuccess(true);
+      startWaiting();
       setLoading(false);
       setCaptchaToken(undefined); // spent
     }
@@ -37,15 +40,22 @@ export default function ForgotPasswordPage() {
     return (
       <ResultCard icon="mail" title="Check your email">
         <p>
-          If an account exists for <strong className="text-slate-900 break-words">{email}</strong>, a
-          password reset link is on its way. Open it in this browser if you can. It works once.
+          If an account exists for <strong className="text-slate-900 break-words">{email}</strong>, we
+          email it a link to choose a new password. The link works once, on any device.
         </p>
         <p className="text-sm">
-          No email after a few minutes? Check your spam folder and the spelling of the address, then{" "}
-          <button type="button" onClick={() => setSuccess(false)} className={linkClass}>
-            ask again
+          We send at most one email a minute. If you asked twice, use the newest one you have.
+        </p>
+        <p className="text-sm">
+          Nothing after a few minutes? Check your spam folder and the spelling of the address.{" "}
+          <button
+            type="button"
+            onClick={() => setSuccess(false)}
+            disabled={waiting}
+            className={`${linkClass} disabled:cursor-not-allowed disabled:text-slate-500`}
+          >
+            {waiting ? "You can ask again in a minute" : "Ask again"}
           </button>
-          .
         </p>
         <Link href="/auth/login" className={`inline-block ${linkClass}`}>
           Return to Sign In
