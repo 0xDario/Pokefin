@@ -53,7 +53,12 @@ it("saves mixed amounts in the currency that is shown, and others as typed", () 
   expect(recipeFromForm(form({ retail: cad, promo: none }), "USD", 1.5)).toMatchObject({
     retailPrice: 45, promoValue: 0, currency: "CAD",
   });
-  expect(recipeFromForm(form({ retail: none, promo: none }), "USD", 1.5).currency).toBe("USD");
+  expect(recipeFromForm(form({ retail: none, promo: none }), "USD", 1.5)).toMatchObject({ currency: "USD" });
+  // Without a rate, one amount cannot be told in the currency of the other.
+  expect(recipeFromForm(form({ retail: cad, promo: usd }), "CAD", null)).toBeNull();
+  expect(recipeFromForm(form({ retail: cad, promo: none }), "USD", null)).toMatchObject({
+    retailPrice: 45, currency: "CAD",
+  });
 });
 
 it("knows an edit from the same content typed differently", () => {

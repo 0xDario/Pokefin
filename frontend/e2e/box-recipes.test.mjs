@@ -135,6 +135,142 @@ test("saving again after a lost answer keeps one recipe, with the last values", 
   await visible(button(page, "Show saved recipes (100)"));
 });
 
+const nameIs = (page, name) =>
+  page.waitForFunction((expected) => document.querySelector('[placeholder="Recipe name…"]')?.value === expected, name);
+const menuLink = (page, name) => page.getByRole("banner").getByRole("link", { name, exact: true });
+
+test("leaving or reloading before the answer to Save never makes a second recipe", async () => {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+
+  // The answer comes after the visitor has left, and before and after they are back.
+  for (const [name, back] of [["Left", 900], ["Quickly back", 0]]) {
+    await addPacks(page);
+    await nameField(page).fill(name);
+    await page.route("**/api/box-recipes", async (route) => {
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await button(page, "Save").click();
+    await menuLink(page, "Prices").click();
+    await page.waitForURL("**/prices");
+    await page.waitForTimeout(back);
+    await menuLink(page, "Box Calculator").click();
+    await page.waitForURL("**/box-calculator");
+    if (back) await visible(button(page, "Show saved recipes (1)"));
+    else await visible(button(page, "Make shareable"));
+    assert.equal(await page.getByText(/We kept the recipe/).count(), 0);
+    await button(page, "New").click();
+  }
+  assert.equal(recipesOf(user.id), "Left|0|0|CAD|false\nQuickly back|0|0|CAD|false");
+  app.stack.sql(`delete from public.box_recipes where user_id = '${user.id}'`);
+
+  // The answer never comes.
+  await page.reload();
+  await addPacks(page);
+  await nameField(page).fill("Lost");
+  await page.route("**/api/box-recipes", async (route) => {
+    await route.fetch();
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  await button(page, "Save").click();
+  await visible(page.getByText("We couldn't reach Pokéfin. Check your connection and try again."));
+  await page.reload();
+  await visible(page.getByText(/Your last save was not confirmed/));
+  await button(page, "Save").click();
+  await visible(button(page, "Make shareable"));
+  assert.equal(recipesOf(user.id), "Lost|0|0|CAD|false");
+});
+
+test("an unsaved recipe is not lost to typing early, to signing out or to another tab", async () => {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+  await addPacks(page, 3);
+  await nameField(page).fill("Big work");
+  // The check of the session is slow, and the visitor is not.
+  await page.route("**/api/auth/me", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue();
+  }, { times: 1 });
+  await page.reload();
+  await page.getByLabel(/^Retail/).fill("9");
+  await button(page, "Big work").click();
+  await nameIs(page, "Big work");
+  await visible(page.getByRole("button", { name: "Remove Destined Rivals" }));
+
+  await page.getByRole("button", { name: new RegExp(user.username) }).first().click();
+  await page.getByRole("button", { name: "Sign Out" }).or(page.getByRole("menuitem", { name: "Sign Out" })).first().click();
+  await page.waitForURL("/");
+  await menuLink(page, "Box Calculator").click();
+  await visible(page.getByRole("link", { name: "Sign in to save" }));
+  await nameIs(page, "My Collection Box");
+  assert.equal(await page.getByText(/Big work/).count(), 0);
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await page.goto("/box-calculator");
+  await nameIs(page, "Big work");
+
+  // Two boxes in two tabs. Saving one leaves the other.
+  const other = await page.context().newPage();
+  await other.goto("/box-calculator");
+  await visible(other.getByText(/Big work.*is open in another tab/));
+  await nameIs(other, "My Collection Box");
+  await addPacks(other);
+  await nameField(other).fill("Second tab");
+  for (const [tab, name] of [[page, "Big work"], [other, "Second tab"], [page, "Big work"]]) {
+    await tab.reload();
+    await nameIs(tab, name);
+  }
+  await button(other, "Save").click();
+  await visible(button(other, "Make shareable"));
+  await page.reload();
+  await nameIs(page, "Big work");
+  assert.equal(recipesOf(user.id), "Second tab|0|0|CAD|false");
+});
+
+test("a shared link leaves the visitor's own recipe alone, and changes to it survive signing up", async () => {
+  const { page: owner, user } = await saveRecipe("Friend box");
+  await button(owner, "Make shareable").click();
+  await visible(button(owner, "Copy share link"));
+  const link = `/box-calculator?recipe=${app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`)}`;
+
+  const page = await app.newPage();
+  await page.goto("/box-calculator");
+  await addPacks(page, 2);
+  await nameField(page).fill("My own work");
+  await page.goto(link);
+  await nameIs(page, "Friend box");
+  await page.getByLabel(/^Retail/).fill("70");
+  await menuLink(page, "Box Calculator").click();
+  await nameIs(page, "My own work");
+  await visible(button(page, "Friend box"));
+  await page.goBack();
+  await nameIs(page, "Friend box");
+  assert.equal(await page.getByLabel(/^Retail/).inputValue(), "70");
+  await button(page, "New").click();
+  await page.getByLabel(/^Retail/).fill("5");
+  await button(page, "My own work").click();
+  await nameIs(page, "My own work");
+
+  // The link in the confirmation email opens in a new tab, on the home page.
+  const visitor = await app.newPage();
+  await visitor.goto(link);
+  await nameIs(visitor, "Friend box");
+  await nameField(visitor).fill("Friend box, at my store");
+  await visitor.getByRole("main").getByRole("link", { name: "Sign up", exact: true }).click();
+  await visitor.waitForURL("**/auth/signup");
+  const account = await app.createUser();
+  const tab = await visitor.context().newPage();
+  await visitor.signIn(account.email);
+  await visitor.waitForURL("/");
+  await tab.goto("/box-calculator");
+  await nameIs(tab, "Friend box, at my store");
+  await button(tab, "Save").click();
+  await visible(button(tab, "Make shareable"));
+  assert.equal(recipesOf(account.id), "Friend box, at my store|75|5|CAD|false");
+});
+
 test("a recipe deleted in another tab can be saved as a new one", async () => {
   const { page, user } = await saveRecipe("Twice");
   app.stack.sql(`delete from public.box_recipes where user_id = '${user.id}'`);
@@ -230,6 +366,17 @@ test("the page does not move while it loads, and keeps what was typed before tha
   await visible(page.getByText("Good Deal", { exact: true }));
   assert.equal(await nameField(page).inputValue(), "Typed early");
   assert.equal(await page.getByText("C$9.99").count() > 0, true);
+
+  // The same again, now with that recipe kept in the browser.
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.continue();
+  });
+  await page.reload({ waitUntil: "commit" });
+  await nameField(page).fill("Typed again");
+  await button(page, "Typed early").click();
+  await nameIs(page, "Typed early");
+  await visible(page.getByText("Good Deal", { exact: true }));
 });
 
 test("a shared link that fails to load can be tried again", async () => {

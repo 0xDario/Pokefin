@@ -1,5 +1,5 @@
 import { convertAmount, type Currency } from "../../lib/currency";
-import { formatInteger } from "../../lib/format";
+import { formatInteger, formatMoney } from "../../lib/format";
 import {
   PRICE_MAX,
   QUANTITY_MAX,
@@ -70,10 +70,18 @@ export function shownText(typed: TypedAmount, currency: Currency, rate: number |
   return converted === null ? "" : amountText(converted);
 }
 
-/** The amount in `currency`, for the calculation. */
-export function shownAmount(typed: TypedAmount, currency: Currency, rate: number | null): number {
-  return convertAmount(amountOf(typed), typed.currency, currency, rate) ?? 0;
+/** The amount in `currency`. null when that takes an exchange rate we do not have: it is not zero. */
+export function shownAmount(
+  typed: TypedAmount,
+  currency: Currency,
+  rate: number | null
+): number | null {
+  return convertAmount(amountOf(typed), typed.currency, currency, rate);
 }
+
+/** An amount as it was typed, for a text: "US$50.00". */
+export const typedMoney = (typed: TypedAmount): string =>
+  formatMoney(amountOf(typed), typed.currency);
 
 /**
  * The form in another currency. Without a rate, amounts stay in the currency
@@ -104,6 +112,24 @@ function contentOf(form: Pick<RecipeForm, "name" | "packs" | "promo" | "retail">
 }
 
 export const isEdited = (form: RecipeForm): boolean => contentOf(form) !== form.baseline;
+
+/**
+ * Whether the recipe would be lost with the page: it was changed, or it was
+ * sent to be saved and no answer has come yet.
+ */
+export const isUnsaved = (form: RecipeForm): boolean => isEdited(form) || isUnconfirmed(form);
+
+export const isUnconfirmed = (form: RecipeForm): boolean =>
+  form.saveKey !== undefined && form.id === undefined;
+
+/** What the server stored: the recipe, and contentOf() what was sent. */
+export type SavedVersion = Pick<RecipeForm, "shareCode" | "baseline"> & { id: number };
+
+/** Only what was sent is saved: the visitor can have typed on meanwhile. */
+export const withSaved = (form: RecipeForm, saved: SavedVersion): RecipeForm => ({
+  ...form,
+  ...saved,
+});
 
 /** `form`, with what it holds now as its saved version. */
 export const asSaved = (form: RecipeForm): RecipeForm => ({ ...form, baseline: contentOf(form) });
@@ -136,12 +162,13 @@ export function formFromRecipe(recipe: BoxRecipe): RecipeForm {
 /**
  * What to save. A recipe has one currency: the one its amounts were typed in,
  * so that a look in the other one changes nothing, or `shown` when they differ.
+ * null when they differ and there is no rate to convert them with.
  */
 export function recipeFromForm(
   form: RecipeForm,
   shown: Currency,
   rate: number | null
-): BoxRecipe {
+): BoxRecipe | null {
   const { promo, retail } = form;
   let currency = shown;
   if (amountOf(retail) === 0 || amountOf(promo) === 0) {
@@ -150,26 +177,25 @@ export function recipeFromForm(
   } else if (promo.currency === retail.currency) {
     currency = retail.currency;
   }
-  return {
-    id: form.id,
-    name: form.name.trim(),
-    retailPrice: shownAmount(retail, currency, rate),
-    promoValue: shownAmount(promo, currency, rate),
-    packs: form.packs,
-    currency,
-  };
+  const retailPrice = shownAmount(retail, currency, rate);
+  const promoValue = shownAmount(promo, currency, rate);
+  if (retailPrice === null || promoValue === null) return null;
+  return { id: form.id, name: form.name.trim(), retailPrice, promoValue, packs: form.packs, currency };
 }
 
-/** Why the form cannot be saved as it is, or null. */
-export function formProblem(form: RecipeForm, recipe: BoxRecipe): string | null {
+/** Why the form cannot be saved as it is, or null. `recipe` is recipeFromForm()'s. */
+export function formProblem(form: RecipeForm, recipe: BoxRecipe | null): string | null {
   // Code points, like the database counts them.
-  const nameLength = Array.from(recipe.name).length;
+  const nameLength = Array.from(form.name.trim()).length;
   if (nameLength < 1 || nameLength > RECIPE_NAME_MAX_LEN) {
     return `Give your recipe a name of 1 to ${RECIPE_NAME_MAX_LEN} characters.`;
   }
   if (form.packs.length === 0) return "Add at least one booster pack before you save.";
   if (form.packs.length > RECIPE_PACKS_MAX) {
     return `A recipe can hold up to ${RECIPE_PACKS_MAX} different sets. Remove ${form.packs.length - RECIPE_PACKS_MAX} to save it.`;
+  }
+  if (recipe === null) {
+    return "We could not get the exchange rate, so amounts in two currencies cannot be saved together. Enter both in the same currency, or try again later.";
   }
   if (parseAmount(form.retail.text) === null || recipe.retailPrice > PRICE_MAX) {
     return `Enter a retail price between 0 and ${formatInteger(PRICE_MAX)}.`;

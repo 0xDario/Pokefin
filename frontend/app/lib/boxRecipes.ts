@@ -220,11 +220,14 @@ export function parseRecipeId(raw: string): number | null {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+export const isIdempotencyKey = (value: unknown): value is string =>
+  typeof value === "string" && UUID_RE.test(value);
+
 /** The key of a POST body. Optional: null when absent, undefined when malformed. */
 export function parseIdempotencyKey(body: unknown): string | null | undefined {
   const key = isPlainObject(body) ? body.idempotencyKey : undefined;
   if (key === undefined) return null;
-  return typeof key === "string" && UUID_RE.test(key) ? key : undefined;
+  return isIdempotencyKey(key) ? key : undefined;
 }
 
 /** Where a page of the list ends: the last recipe on it. */

@@ -735,7 +735,7 @@ describe("the recipe of a visitor who has to sign in first (box-6)", () => {
     });
     expect(hook.saveRecipe.mock.calls[0][0]).toMatchObject({ name: "My find", retailPrice: 45 });
     // Saved, so there is nothing left to keep.
-    expect(window.localStorage.getItem("pokefin.boxDraft")).toBeNull();
+    expect(Object.keys(window.localStorage).filter((key) => key.startsWith("pokefin.boxDraft"))).toEqual([]);
   });
 
   it("is not shown to another account", () => {

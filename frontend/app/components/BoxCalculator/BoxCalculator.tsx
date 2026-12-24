@@ -21,17 +21,31 @@ import { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useBoxRecipes, type RecipeFailure, type SharedRecipeResult } from "./hooks/useBoxRecipes";
 import { useEarlyInput } from "./hooks/useEarlyInput";
 import { calculateNav } from "./nav";
-import { clearDraft, readDraft, writeDraft } from "./recipeDraft";
+import {
+  clearDraft,
+  draftsFor,
+  draftsInOtherTabs,
+  holdDraft,
+  onSaveSettled,
+  readDraft,
+  settleSave,
+  writeDraft,
+  type RecipeDraft,
+} from "./recipeDraft";
 import {
   EMPTY_FORM,
   asSaved,
   formFromRecipe,
   formProblem,
   isEdited,
+  isUnconfirmed,
+  isUnsaved,
   recipeFromForm,
   shownAmount,
   shownText,
+  typedMoney,
   withCurrency,
+  withSaved,
   type RecipeForm,
 } from "./recipeForm";
 import type { BoxRecipe } from "./types";
@@ -49,14 +63,32 @@ type SharedRecipe =
   /** It arrived after the visitor had started something else. */
   | { status: "waiting"; recipe: BoxRecipe };
 
-/** Said once, until the visitor goes on. */
-type Notice =
-  | { kind: "restored" }
-  /** Unsaved changes made room for another recipe. */
-  | { kind: "replaced"; form: RecipeForm };
+interface Notice {
+  /** Said until the visitor goes on. */
+  restored?: boolean;
+  /** Unsaved changes that made room for another recipe. Offered until the visitor goes on. */
+  replaced?: RecipeDraft;
+  /** Other unsaved recipes in this browser. Offered as long as this one is open. */
+  kept?: RecipeDraft[];
+  /** The name of a kept recipe that cannot be opened here. */
+  elsewhere?: string;
+}
+
+const NEW_DRAFT: RecipeDraft = { id: "", form: EMPTY_FORM, ownerId: null, sharedCode: null };
+/** Another recipe for the form. The visitor who is here becomes its owner. */
+const newDraft = (form: RecipeForm, sharedCode: string | null = null): RecipeDraft => ({
+  id: crypto.randomUUID(),
+  form,
+  ownerId: null,
+  sharedCode,
+});
+const nameOf = (form: RecipeForm) => form.name.trim() || "Recipe without a name";
+/** Something the visitor would miss, and not only a price or a name. */
+const isWork = (form: RecipeForm) => isEdited(form) && form.packs.length > 0;
 
 const SECONDARY_BUTTON =
   "px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-lg transition-colors";
+const LINK_BUTTON = "font-medium text-[var(--pf-pokeblue)] underline";
 const PRIMARY_BUTTON =
   "px-4 py-2 text-sm font-medium bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] disabled:bg-slate-400 text-white rounded-lg transition-colors";
 
@@ -97,8 +129,14 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     loadSharedRecipe,
   } = useBoxRecipes();
 
-  const [form, setForm] = useState<RecipeForm>(EMPTY_FORM);
+  const [draft, setDraft] = useState(NEW_DRAFT);
+  const { form } = draft;
   const edited = isEdited(form);
+  const setForm = useCallback(
+    (change: (form: RecipeForm) => RecipeForm) =>
+      setDraft((current) => ({ ...current, form: change(current.form) })),
+    []
+  );
   const currency = form.amountsCurrency ?? siteCurrency;
 
   // undefined until the address has been read.
@@ -119,29 +157,49 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   // Replaces "Stop sharing" once sharing has stopped, and takes its focus.
   const makeShareableRef = useRef<HTMLButtonElement>(null);
 
-  // The form as it is now, for code that runs after an await.
-  const latestForm = useRef(form);
+  // The recipe as it is now, for code that runs after an await.
+  const latest = useRef(draft);
   useEffect(() => {
-    latestForm.current = form;
-  }, [form]);
+    latest.current = draft;
+  }, [draft]);
   // Bumped whenever the form switches to another recipe. An answer that
   // arrives after that must not touch the new form.
   const formGeneration = useRef(0);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  const hasLeft = useRef(false);
+  useEffect(() => {
+    hasLeft.current = false;
+    return () => {
+      hasLeft.current = true;
+      clearTimeout(flashTimer.current);
+    };
+  }, []);
 
-  /** The visitor changed the form. */
-  const edit = useCallback((change: (form: RecipeForm) => RecipeForm) => {
-    setForm(change);
-    setNotice(null);
+  /** What was said about the last step no longer holds; the kept recipes are still there. */
+  const goOn = useCallback(() => {
+    setNotice((current) => (current?.kept?.length ? { kept: current.kept } : null));
     setProblem(null);
   }, []);
 
+  /** The visitor changed the form. */
+  const edit = useCallback(
+    (change: (form: RecipeForm) => RecipeForm) => {
+      const newId = crypto.randomUUID();
+      setDraft((current) => ({
+        ...current,
+        id: current.id || newId,
+        form: change(current.form),
+      }));
+      goOn();
+    },
+    [goOn]
+  );
+
   /** Put another recipe in the form. Nothing that was said about the old one still holds. */
-  const replaceForm = useCallback((next: RecipeForm, nextNotice: Notice | null = null) => {
+  const show = useCallback((next: RecipeDraft, nextNotice: Notice | null = null) => {
     formGeneration.current += 1;
     clearTimeout(flashTimer.current);
-    setForm(next);
+    setDraft(next);
     setNotice(nextNotice);
     setProblem(null);
     setShared(null);
@@ -151,79 +209,184 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
 
   // ---- The recipe in progress is kept in this browser ----
 
-  // The account the form belongs to; null while nobody was signed in.
-  const formOwner = useRef<string | null>(null);
-  // Which address the draft was looked up for, and where one was written.
-  const draftReadFor = useRef<string | null | undefined>(undefined);
-  const draftWrittenFor = useRef<string | null | undefined>(undefined);
+  // The code in the address; undefined until it has been read.
+  const address = useRef<string | null | undefined>(undefined);
+  // Set when the page has to find out what to show: at the start, after going
+  // to another address, and for another account.
+  const [lookup, setLookup] = useState<{ code: string | null } | null>(null);
+  const lookedUp = useRef<typeof lookup>(null);
 
-  const handleSharedCode = useCallback((code: string | null) => {
-    setSharedCode(code);
-    setShared(code === null ? null : { status: "loading" });
-  }, []);
+  // The address changed by itself: the first look, a link, Back or Forward.
+  const handleSharedCode = useCallback(
+    (code: string | null) => {
+      if (code === address.current) return;
+      const isFirst = address.current === undefined;
+      address.current = code;
+      setSharedCode(code);
+      // At first, what was typed before the page came alive stays. Later, the
+      // recipe that was here stays kept for its own address.
+      if (isFirst) setDraft((current) => ({ ...current, sharedCode: code }));
+      else show(newDraft(EMPTY_FORM, code));
+      setShared(code === null ? null : { status: "loading" });
+      setLookup({ code });
+    },
+    [show]
+  );
 
   const receiveShared = useCallback(
     (answer: SharedRecipeResult, generation: number) => {
       if (generation !== formGeneration.current) return;
       if (answer.status !== "found") setShared(answer);
       // Do not overwrite what the visitor typed meanwhile (review F116).
-      else if (isEdited(latestForm.current)) setShared({ status: "waiting", recipe: answer.recipe });
-      else replaceForm(formFromRecipe(answer.recipe));
+      else if (isEdited(latest.current.form)) {
+        setShared({ status: "waiting", recipe: answer.recipe });
+      } else show(newDraft(formFromRecipe(answer.recipe), address.current));
     },
-    [replaceForm]
+    [show]
   );
 
-  // Once per address: the visitor's own unsaved version, or else the shared recipe.
+  // Once per lookup: what the visitor left unsaved, or else the shared recipe.
   useEffect(() => {
-    if (sharedCode === undefined || draftReadFor.current === sharedCode) return;
-    const draft = readDraft(sharedCode);
-    // Whose it is shows only when we know who is here.
-    if (draft && draft.ownerId !== null && sessionStatus === "unknown") return;
-    draftReadFor.current = sharedCode;
-    if (draft && (draft.ownerId === null || draft.ownerId === userId) && !isEdited(latestForm.current)) {
-      formOwner.current = userId;
-      replaceForm(draft.form, { kind: "restored" });
-    } else if (sharedCode !== null) {
-      const generation = (formGeneration.current += 1);
-      void loadSharedRecipe(sharedCode).then((answer) => receiveShared(answer, generation));
-    }
-  }, [sharedCode, sessionStatus, userId, loadSharedRecipe, receiveShared, replaceForm]);
+    if (!lookup || lookedUp.current === lookup) return;
+    const { code } = lookup;
+    const kept = draftsFor(code);
+    // Whose they are shows only when we know who is here.
+    if (sessionStatus === "unknown" && kept.some((other) => other.ownerId !== null)) return;
+    lookedUp.current = lookup;
+    const generation = formGeneration.current;
+    const loadShared = () => {
+      if (code === null) return;
+      void loadSharedRecipe(code).then((answer) => receiveShared(answer, generation));
+    };
+    const own = kept.filter(({ ownerId }) => ownerId === null || ownerId === userId);
+    if (own.length === 0) return loadShared();
+    draftsInOtherTabs((elsewhere) => {
+      if (hasLeft.current || generation !== formGeneration.current) return;
+      const free = own.filter(({ id }) => !elsewhere.has(id) && id !== latest.current.id);
+      if (free.length === 0) {
+        const other = own.find(({ id }) => elsewhere.has(id));
+        if (code === null && other) setNotice({ elsewhere: nameOf(other.form) });
+        loadShared();
+      } else if (isEdited(latest.current.form)) {
+        // The visitor was faster. Both recipes stay.
+        setShared(null);
+        setNotice({ kept: free });
+      } else {
+        show({ ...free[0], sharedCode: code }, { restored: true, kept: free.slice(1) });
+      }
+    });
+  }, [lookup, sessionStatus, userId, loadSharedRecipe, receiveShared, show]);
 
   // The form goes with the visitor who signs in, and stays when a session
-  // ends by itself. Nobody else gets to see it.
+  // ends by itself. Nobody else gets to see it: it waits for its owner.
+  const { ownerId } = draft;
   useEffect(() => {
-    const owner = formOwner.current;
-    if (userId !== null) {
-      if (owner !== null && owner !== userId) {
-        draftWrittenFor.current = undefined;
-        replaceForm(EMPTY_FORM);
-      }
-      formOwner.current = userId;
-    } else if (sessionStatus === "anonymous" && signedOutHere && owner !== null) {
-      draftWrittenFor.current = undefined;
-      replaceForm(EMPTY_FORM);
-      formOwner.current = null;
+    const isOthers =
+      ownerId !== null &&
+      (userId !== null ? ownerId !== userId : sessionStatus === "anonymous" && signedOutHere);
+    if (isOthers) {
+      const code = address.current ?? null;
+      show(newDraft(EMPTY_FORM, code));
+      setShared(code === null ? null : { status: "loading" });
+      setLookup({ code });
+    } else if (ownerId === null && userId !== null) {
+      setDraft((current) => ({ ...current, ownerId: userId }));
     }
-  }, [userId, sessionStatus, signedOutHere, replaceForm]);
+  }, [ownerId, userId, sessionStatus, signedOutHere, show]);
 
+  // Depends on nothing but the recipe itself, so that nobody else's name and
+  // no other address can get onto it.
   useEffect(() => {
-    if (sharedCode === undefined) return;
-    if (draftWrittenFor.current !== undefined && (!edited || draftWrittenFor.current !== sharedCode)) {
-      clearDraft(draftWrittenFor.current);
-      draftWrittenFor.current = undefined;
-    }
-    if (edited) {
-      writeDraft(sharedCode, { form, ownerId: formOwner.current });
-      draftWrittenFor.current = sharedCode;
-    }
-  }, [form, edited, sharedCode, userId]);
+    if (sharedCode === undefined || draft.id === "") return;
+    if (isUnsaved(draft.form)) writeDraft(draft);
+    else clearDraft(draft.id);
+  }, [draft, sharedCode]);
+
+  const draftId = draft.id;
+  useEffect(() => {
+    let release = holdDraft(draftId);
+    // A page that waits behind the Back button does not show anything.
+    const onHide = () => release();
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) release = holdDraft(draftId);
+    };
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", onShow);
+      release();
+    };
+  }, [draftId]);
+
+  // Also for a save that was sent before the visitor left this page and came back.
+  const savingDraft = useRef<string | null>(null);
+  useEffect(
+    () =>
+      onSaveSettled(({ draftId: savedId, saved }) => {
+        setDraft((current) =>
+          current.id === savedId ? { ...current, form: withSaved(current.form, saved) } : current
+        );
+        setNotice((current) => {
+          if (!current) return null;
+          const { restored, replaced, kept, elsewhere } = current;
+          const changes = replaced?.id === savedId ? withSaved(replaced.form, saved) : null;
+          return {
+            restored: restored && latest.current.id !== savedId,
+            replaced:
+              replaced && changes
+                ? isEdited(changes)
+                  ? { ...replaced, form: changes }
+                  : undefined
+                : replaced,
+            kept: kept?.filter(({ id }) => id !== savedId),
+            elsewhere,
+          };
+        });
+        if (savingDraft.current !== savedId) reloadRecipes();
+      }),
+    [reloadRecipes]
+  );
 
   /** The form no longer shows the shared recipe that the address names. */
   const leaveSharedLink = () => {
-    if (!sharedCode) return;
-    draftReadFor.current = null;
-    handleSharedCode(null);
+    if (!address.current) return;
+    address.current = null;
+    setSharedCode(null);
+    setShared(null);
+    setDraft((current) => ({ ...current, sharedCode: null }));
     window.history.replaceState(null, "", PAGE);
+    // The link hid the visitor's own unsaved recipes.
+    const generation = formGeneration.current;
+    draftsInOtherTabs((elsewhere) => {
+      if (hasLeft.current || generation !== formGeneration.current) return;
+      const kept = draftsFor(null).filter(
+        ({ id, ownerId: owner }) =>
+          id !== latest.current.id && !elsewhere.has(id) && (owner === null || owner === userId)
+      );
+      setNotice((current) => ({ ...current, kept }));
+    });
+  };
+
+  /** Open a recipe that waits in this browser. What is in the form then waits too. */
+  const openKept = (wanted: RecipeDraft) => {
+    draftsInOtherTabs((elsewhere) => {
+      const rest = notice?.kept?.filter(({ id }) => id !== wanted.id) ?? [];
+      const stored = elsewhere.has(wanted.id) ? null : readDraft(wanted.id);
+      if (!stored) {
+        setNotice({ kept: rest, elsewhere: nameOf(wanted.form) });
+        return;
+      }
+      const current = latest.current;
+      const waits = isWork(current.form);
+      if (!waits) clearDraft(current.id);
+      show(
+        { ...stored, sharedCode: address.current ?? null },
+        waits
+          ? { kept: [current, ...rest] }
+          : { kept: rest, replaced: isEdited(current.form) ? current : undefined }
+      );
+    });
   };
 
   // ---- Currency ----
@@ -232,7 +395,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const [seenPreference, setSeenPreference] = useState(preferredCurrency);
   if (preferredCurrency !== seenPreference) {
     setSeenPreference(preferredCurrency);
-    setForm(withCurrency(form, preferredCurrency, exchangeRate));
+    setForm((current) => withCurrency(current, preferredCurrency, exchangeRate));
   }
 
   const handleCurrencyChange = (next: Currency) => {
@@ -243,16 +406,25 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   // ---- Open, new, save, share, delete ----
 
   const switchTo = (next: RecipeForm) => {
-    const current = latestForm.current;
-    const unsaved = isEdited(current) && current.packs.length > 0;
-    replaceForm(next, unsaved ? { kind: "replaced", form: current } : null);
+    const current = latest.current;
+    clearDraft(current.id);
+    show(newDraft(next), {
+      replaced: isWork(current.form) ? current : undefined,
+      kept: notice?.kept,
+    });
     leaveSharedLink();
   };
 
   /** Say why it did not work, and let the form go on from there. */
   const reportFailure = (failure: RecipeFailure, recipeId: number | undefined) => {
-    if (failure.reason === "gone" && latestForm.current.id === recipeId) {
-      setForm((current) => ({ ...current, id: undefined, shareCode: null, baseline: "" }));
+    if (failure.reason === "gone" && latest.current.form.id === recipeId) {
+      setForm((current) => ({
+        ...current,
+        id: undefined,
+        shareCode: null,
+        saveKey: undefined,
+        baseline: "",
+      }));
     }
     // AuthContext says it, and this page starts afresh for the other account.
     if (failure.reason === "accountChanged") return;
@@ -273,20 +445,25 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const handleSave = async () => {
     const recipe = recipeFromForm(form, currency, exchangeRate);
     const refusal = formProblem(form, recipe);
-    setNotice(null);
+    goOn();
     setProblem(refusal);
-    if (refusal) return;
+    if (refusal || !recipe) return;
 
     const saveKey = form.saveKey ?? crypto.randomUUID();
-    const sent = asSaved(form);
+    const { baseline } = asSaved(form);
     setForm((current) => ({ ...current, saveKey }));
     clearTimeout(flashTimer.current);
     setCopyState("idle");
     setSaveStatus("saving");
 
-    const generation = formGeneration.current;
+    savingDraft.current = draftId;
     const result = await saveRecipe(recipe, saveKey);
-    if (generation !== formGeneration.current) {
+    if (result.ok) {
+      const { id, shareCode = null } = result.recipe;
+      settleSave({ draftId, saved: { id: id as number, shareCode, baseline } });
+    }
+    if (hasLeft.current) return;
+    if (latest.current.id !== draftId) {
       setSaveStatus("idle");
       return;
     }
@@ -295,13 +472,6 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       reportFailure(result, recipe.id);
       return;
     }
-    // Only what was sent is saved: the visitor can have typed on meanwhile.
-    setForm((current) => ({
-      ...current,
-      id: result.recipe.id,
-      shareCode: result.recipe.shareCode ?? null,
-      baseline: sent.baseline,
-    }));
     setSaveStatus("saved");
     flashTimer.current = setTimeout(() => setSaveStatus("idle"), 2000);
     leaveSharedLink();
@@ -369,7 +539,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     }
     setRecipeToDelete(null);
     if (!result.ok) reportFailure(result, undefined);
-    else if (latestForm.current.id === recipeId) replaceForm(EMPTY_FORM);
+    else if (latest.current.form.id === recipeId) {
+      clearDraft(latest.current.id);
+      show(newDraft(EMPTY_FORM), { kept: notice?.kept });
+    }
   };
 
   const closeDialog = () => {
@@ -399,7 +572,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const retailPrice = shownAmount(form.retail, currency, exchangeRate);
   const promoValue = shownAmount(form.promo, currency, exchangeRate);
   const navResult = useMemo(
-    () => calculateNav(packs, promoValue, retailPrice, getPackPrice, convertPrice),
+    () =>
+      promoValue === null || retailPrice === null
+        ? null
+        : calculateNav(packs, promoValue, retailPrice, getPackPrice, convertPrice),
     [packs, promoValue, retailPrice, getPackPrice, convertPrice]
   );
   // calculateNav refuses to value a recipe containing an unpriced pack. Say so,
@@ -408,6 +584,18 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const unpricedPacks = pricesReady
     ? packs.filter((pack) => getPackPrice(pack.setId) === null)
     : [];
+
+  const unconverted = [
+    ...(retailPrice === null ? [`the retail price of ${typedMoney(form.retail)}`] : []),
+    ...(promoValue === null ? [`the promo value of ${typedMoney(form.promo)}`] : []),
+  ].join(" and ");
+
+  /** "Your recipe stays in this browser", also a shared one that was not changed. */
+  const keepForSignUp = () => {
+    if (form.packs.length > 0 && form.id === undefined && !isUnsaved(form)) {
+      writeDraft({ ...draft, form: { ...form, baseline: "" } });
+    }
+  };
 
   const loginPath = loginPathWithNext(sharedCode ? `${PAGE}?recipe=${sharedCode}` : PAGE);
   const hasUnsavedChanges = userId !== null && form.id !== undefined && edited;
@@ -518,23 +706,55 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
             {problem}
           </p>
         )}
-        {notice?.kind === "restored" && (
+        {notice?.restored && (
           <p role="status" className="text-sm text-slate-600">
             We kept the recipe you were working on.{" "}
-            {userId !== null && `Click ${form.id === undefined ? "Save" : "Update"} to keep it in your account.`}
+            {userId !== null &&
+              (isUnconfirmed(form)
+                ? "Your last save was not confirmed. Click Save to make sure it is in your account."
+                : `Click ${form.id === undefined ? "Save" : "Update"} to keep it in your account.`)}
           </p>
         )}
-        {notice?.kind === "replaced" && (
+        {notice?.replaced && (
           <p role="status" className="text-sm text-slate-600 break-words">
-            Your changes to &ldquo;{notice.form.name.trim() || "the recipe"}&rdquo; were not saved.{" "}
+            Your changes to &ldquo;{nameOf(notice.replaced.form)}&rdquo; were not saved.{" "}
             <button
               type="button"
-              onClick={() => replaceForm(notice.form)}
-              className="font-medium text-[var(--pf-pokeblue)] underline"
+              onClick={() => {
+                const { replaced, kept } = notice;
+                if (replaced) show({ ...replaced, sharedCode: address.current ?? null }, { kept });
+              }}
+              className={LINK_BUTTON}
             >
               Bring them back
             </button>
           </p>
+        )}
+        {notice?.elsewhere && (
+          <p role="status" className="text-sm text-slate-600 break-words">
+            Your recipe &ldquo;{notice.elsewhere}&rdquo; is open in another tab, or was saved or
+            removed there.
+          </p>
+        )}
+        {notice?.kept && notice.kept.length > 0 && (
+          <div role="status" className="text-sm text-slate-600 break-words">
+            {notice.kept.length === 1
+              ? "You also have an unsaved recipe in this browser:"
+              : "You also have unsaved recipes in this browser:"}
+            <ul className="mt-1 space-y-1">
+              {notice.kept.map((other) => (
+                <li key={other.id}>
+                  <button
+                    type="button"
+                    onClick={() => openKept(other)}
+                    className={`max-w-full text-left ${LINK_BUTTON}`}
+                  >
+                    {nameOf(other.form)}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {copyState === "failed" && shareUrl && (
           <div>
@@ -559,8 +779,14 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
             void loadSharedRecipe(sharedCode).then((answer) => receiveShared(answer, generation));
           }}
           onOpen={(recipe) => {
-            const current = latestForm.current;
-            replaceForm(formFromRecipe(recipe), { kind: "replaced", form: current });
+            const current = latest.current;
+            // From now on the link stands for the shared recipe again.
+            if (isWork(current.form)) writeDraft({ ...current, sharedCode: null });
+            else clearDraft(current.id);
+            show(newDraft(formFromRecipe(recipe), sharedCode), {
+              replaced: current,
+              kept: notice?.kept,
+            });
           }}
         />
 
@@ -589,7 +815,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
               // when the answer is that nobody is signed in.
               <span className={sessionStatus === "anonymous" ? undefined : "invisible"}>
                 Saving and sharing need a free account.{" "}
-                <Link href="/auth/signup" className="font-medium text-[var(--pf-pokeblue)] underline">
+                <Link href="/auth/signup" onClick={keepForSignUp} className={LINK_BUTTON}>
                   Sign up
                 </Link>{" "}
                 or sign in: your recipe stays in this browser.
@@ -639,6 +865,12 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
           {unpricedPacks.length === 1 ? "it" : "them"} and add what{" "}
           {unpricedPacks.length === 1 ? "it is" : "they are"} worth to Promo / Extras instead.
         </div>
+      )}
+      {unconverted && (
+        <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
+          We could not get the exchange rate, so we cannot convert {unconverted}. Enter it in{" "}
+          {currency}, or try again later.
+        </p>
       )}
       {packs.length > 0 && retailPrice === 0 && unpricedPacks.length === 0 && (
         <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
@@ -733,7 +965,7 @@ function SharedRecipeStatus({
           <button
             type="button"
             onClick={() => onOpen(shared.recipe)}
-            className="font-medium text-[var(--pf-pokeblue)] underline"
+            className={LINK_BUTTON}
           >
             Open the shared recipe
           </button>
