@@ -1,3 +1,5 @@
+import type { Currency } from "../ProductPrices/types";
+
 export interface PackEntry {
   id: string; // client-side unique key
   setId: number;
@@ -11,9 +13,11 @@ export interface BoxRecipe {
   retailPrice: number;
   promoValue: number;
   packs: PackEntry[];
+  /** The currency retailPrice and promoValue were typed in (review F059). */
+  currency: Currency;
+  /** Set by the database when the recipe is public; null otherwise. */
   shareCode?: string | null;
   isPublic?: boolean;
-  userId?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }

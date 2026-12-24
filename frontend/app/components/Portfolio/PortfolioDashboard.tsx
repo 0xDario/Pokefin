@@ -2,8 +2,7 @@
 
 import { useState } from "react";
 import { usePortfolioData } from "./hooks";
-import { useAuth } from "../../context/AuthContext";
-import { deleteHolding } from "../../lib/portfolio";
+import { deleteHolding } from "../../lib/portfolioApi";
 import PortfolioSummaryCard from "./shared/PortfolioSummaryCard";
 import PortfolioChart from "./shared/PortfolioChart";
 import AllocationChart from "./shared/AllocationChart";
@@ -22,17 +21,19 @@ export default function PortfolioDashboard({
   currency = "USD",
   exchangeRate = 1.36,
 }: PortfolioDashboardProps) {
-  const { user } = useAuth();
   const {
     portfolio,
     holdings,
     summary,
     history,
     loading,
+    historyLoading,
     error,
     timeframe,
     setTimeframe,
     refresh,
+    applyHoldingSaved,
+    applyHoldingDeleted,
   } = usePortfolioData();
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -45,35 +46,24 @@ export default function PortfolioDashboard({
   };
 
   const handleDelete = async (holdingId: number) => {
-    if (!user) return;
-
     const confirmed = window.confirm(
       "Are you sure you want to delete this holding? This action cannot be undone."
     );
-
     if (!confirmed) return;
 
     setDeleteLoading(holdingId);
-    const success = await deleteHolding(holdingId, user.id);
+    const success = await deleteHolding(holdingId);
     setDeleteLoading(null);
 
     if (success) {
-      await refresh();
+      applyHoldingDeleted(holdingId);
     } else {
       alert("Failed to delete holding. Please try again.");
     }
   };
 
-  const handleAddSuccess = async () => {
-    await refresh();
-  };
-
-  const handleEditSuccess = async () => {
-    await refresh();
-  };
-
-  const handleImportSuccess = async () => {
-    await refresh();
+  const handleImportSuccess = () => {
+    refresh();
   };
 
   if (loading) {
@@ -176,6 +166,7 @@ export default function PortfolioDashboard({
         onTimeframeChange={setTimeframe}
         currency={currency}
         exchangeRate={exchangeRate}
+        loading={historyLoading}
       />
 
       {/* Holdings Table */}
@@ -187,13 +178,14 @@ export default function PortfolioDashboard({
         onDelete={handleDelete}
       />
 
-      {/* Add Modal */}
-      {portfolio && (
+      {/* Add Modal: mounted only while open, so every open starts with a
+          fresh form, a fresh idempotency key and today's date computed in
+          the browser (never during SSR). */}
+      {portfolio && isAddModalOpen && (
         <AddHoldingModal
-          portfolioId={portfolio.id}
-          isOpen={isAddModalOpen}
+          isOpen
           onClose={() => setIsAddModalOpen(false)}
-          onSuccess={handleAddSuccess}
+          onSuccess={applyHoldingSaved}
         />
       )}
 
@@ -202,13 +194,12 @@ export default function PortfolioDashboard({
         holding={editingHolding}
         isOpen={!!editingHolding}
         onClose={() => setEditingHolding(null)}
-        onSuccess={handleEditSuccess}
+        onSuccess={applyHoldingSaved}
       />
 
       {/* Import Modal */}
       {portfolio && (
         <ImportHoldingsModal
-          portfolioId={portfolio.id}
           isOpen={isImportModalOpen}
           onClose={() => setIsImportModalOpen(false)}
           onSuccess={handleImportSuccess}

@@ -208,8 +208,8 @@ export default async function Home() {
           </h1>
           <p className="mt-2 text-slate-600">
             Track market prices, returns, and trends across{" "}
-            {products.length} sealed Pokémon TCG products — refreshed hourly
-            from TCGPlayer.
+            {products.length} sealed Pokémon TCG products, with prices
+            updated daily from TCGplayer.
           </p>
 
           <form

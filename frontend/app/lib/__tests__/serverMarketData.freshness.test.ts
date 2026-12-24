@@ -30,7 +30,11 @@ jest.mock("next/cache", () => ({
   unstable_cache: (fn: (...args: unknown[]) => unknown) => fn,
 }));
 
-import { getCachedMarketProductSummaries } from "../serverMarketData";
+import { logSupabaseError } from "../logger";
+import {
+  fetchNewestPricedAtForProducts,
+  getCachedMarketProductSummaries,
+} from "../serverMarketData";
 
 type HistoryRow = {
   product_id: number;
@@ -183,5 +187,23 @@ describe("market products fallback freshness", () => {
     expect(products[0].usd_price).toBeNull();
     // The last-known date still survives the guard, for the product page.
     expect(products[0].price_recorded_at).toBe(recordedDaysAgo(95));
+  });
+});
+
+describe("fetchNewestPricedAtForProducts", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("asks nothing for no products", async () => {
+    expect(await fetchNewestPricedAtForProducts([])).toEqual(new Map());
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it("fails closed: a failed lookup dates nothing", async () => {
+    const range = async () => ({ data: null, error: { code: "57014", message: "timeout" } });
+    fromMock.mockImplementation(() => ({
+      select: () => ({ in: () => ({ gte: () => ({ order: () => ({ order: () => ({ range }) }) }) }) }),
+    }));
+    expect(await fetchNewestPricedAtForProducts([42])).toEqual(new Map());
+    expect(logSupabaseError).toHaveBeenCalledWith("server_price_freshness_failed", expect.anything());
   });
 });

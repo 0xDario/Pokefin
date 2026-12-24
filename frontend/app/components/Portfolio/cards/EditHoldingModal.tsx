@@ -1,8 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { updateHolding } from "../../../lib/portfolio";
-import { useAuth } from "../../../context/AuthContext";
+import { updateHolding } from "../../../lib/portfolioApi";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
 import {
   QUANTITY_MAX,
@@ -13,13 +12,25 @@ import {
   isValidPastDate,
   isValidPrice,
   isValidQuantity,
+  maxPurchaseDateKey,
 } from "../../../lib/validation";
 
 interface EditHoldingModalProps {
   holding: HoldingWithProduct | null;
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (holding: HoldingWithProduct) => void;
+}
+
+/**
+ * Latest date the edit form accepts: today by the viewer's and the DB's
+ * calendars (F060), or the holding's own stored date if that is later. A
+ * holding saved in the evening before this fix can carry the UTC "tomorrow";
+ * the DB accepted it, so re-saving it unchanged must not be blocked.
+ */
+function editMaxDate(storedDate: string): string {
+  const max = maxPurchaseDateKey();
+  return storedDate > max ? storedDate : max;
 }
 
 export default function EditHoldingModal({
@@ -28,7 +39,6 @@ export default function EditHoldingModal({
   onClose,
   onSuccess,
 }: EditHoldingModalProps) {
-  const { user } = useAuth();
   const [quantity, setQuantity] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
@@ -49,7 +59,7 @@ export default function EditHoldingModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holding || !user) return;
+    if (!holding) return;
 
     setError(null);
 
@@ -65,7 +75,7 @@ export default function EditHoldingModal({
       return;
     }
 
-    if (!isValidPastDate(purchaseDate)) {
+    if (!isValidPastDate(purchaseDate, editMaxDate(holding.purchase_date))) {
       setError("Please select a valid date that is not in the future");
       return;
     }
@@ -79,16 +89,15 @@ export default function EditHoldingModal({
       notes: clampNotes(notes),
     };
 
-    const result = await updateHolding(holding.id, user.id, updates);
+    const result = await updateHolding(holding.id, updates);
+    setLoading(false);
 
-    if (result) {
-      onSuccess();
+    if (result.ok) {
+      onSuccess(result.holding);
       onClose();
     } else {
-      setError("Failed to update holding. Please try again.");
+      setError(result.message);
     }
-
-    setLoading(false);
   };
 
   if (!isOpen || !holding) return null;
@@ -187,7 +196,7 @@ export default function EditHoldingModal({
               <input
                 type="date"
                 value={purchaseDate}
-                max={new Date().toISOString().split("T")[0]}
+                max={editMaxDate(holding.purchase_date)}
                 onChange={(e) => setPurchaseDate(e.target.value)}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
               />

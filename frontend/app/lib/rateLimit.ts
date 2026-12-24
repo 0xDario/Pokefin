@@ -64,17 +64,53 @@ export function rateLimit(
 }
 
 export const RATE_LIMITS = {
-  // Per-IP general limit for anything under /api/* or /auth/*
+  // Per-IP limit shared by every other /api/* request and /auth/callback.
   general: { limit: 60, windowMs: 60_000 },
-  // Tighter limit for destructive / abuse-prone endpoints
-  sensitive: { limit: 5, windowMs: 60_000 },
+  // Credential and account endpoints. proxy.ts keys this class per path,
+  // so each endpoint has its own budget per IP. 10 (not 5) so a Turnstile
+  // solve plus two typos and a retry does not lock a real user out.
+  sensitive: { limit: 10, windowMs: 60_000 },
 } as const;
 
-export function classifyRoute(pathname: string): keyof typeof RATE_LIMITS | null {
-  if (pathname.startsWith("/api/account/")) return "sensitive";
-  if (pathname.startsWith("/auth/")) return "sensitive";
-  if (pathname.startsWith("/api/")) return "general";
+export type RouteClass = keyof typeof RATE_LIMITS;
+
+// Exact paths, not a prefix: /api/auth/me is called on every page load
+// and window focus (AuthContext.tsx:75-118) and must stay "general".
+const SENSITIVE_PATHS = new Set([
+  "/api/auth/sign-in",
+  "/api/auth/sign-up",
+  "/api/auth/update-password",
+  "/api/auth/forgot-password",
+]);
+
+function normalizePath(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+}
+
+export function classifyRoute(pathname: string): RouteClass | null {
+  const path = normalizePath(pathname);
+  if (SENSITIVE_PATHS.has(path)) return "sensitive";
+  if (path.startsWith("/api/account/")) return "sensitive";
+  // Single-use PKCE code exchange: keep a per-IP ceiling, but never share
+  // a bucket with page loads.
+  if (path === "/auth/callback") return "general";
+  if (path.startsWith("/api/")) return "general";
+  // /auth/login, /auth/signup, /auth/forgot-password, /auth/reset-password
+  // are static pages. Limiting their HTML GETs and RSC prefetches only
+  // locks visitors out of login (review finding F077).
   return null;
+}
+
+/**
+ * Bucket key. Sensitive buckets are per path so a burst on one endpoint
+ * (for example sign-up) cannot starve another (sign-in). General buckets
+ * stay per IP so the 60/min budget is not multiplied by the number of
+ * /api routes.
+ */
+export function rateLimitKey(routeClass: RouteClass, pathname: string, ip: string): string {
+  return routeClass === "sensitive"
+    ? `sensitive:${normalizePath(pathname)}:${ip}`
+    : `${routeClass}:${ip}`;
 }
 
 export function clientIp(req: { headers: Headers }): string {

@@ -50,27 +50,11 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  images: {
-    remotePatterns: [
-      // Limit the next/image optimizer to specific paths on these hosts.
-      // Closes file-handling F-6 (overly broad remotePatterns).
-      {
-        protocol: "https",
-        hostname: "**.tcgplayer.com",
-        pathname: "/images/**",
-      },
-      {
-        protocol: "https",
-        hostname: "tcgplayer.com",
-        pathname: "/images/**",
-      },
-      {
-        protocol: "https",
-        hostname: "**.supabase.co",
-        pathname: "/storage/v1/object/public/**",
-      },
-    ],
-  },
+  // The Next image optimizer is disabled on purpose (commit bd29639 marked
+  // the only next/image use unoptimized). With unoptimized: true Vercel
+  // provisions no /_next/image endpoint, so nobody can make us fetch and
+  // transform arbitrary images on our quota (review finding F075).
+  images: { unoptimized: true },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

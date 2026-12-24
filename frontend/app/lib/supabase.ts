@@ -21,5 +21,5 @@ if (
 }
 
 export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey, {
-  auth: { flowType: "pkce" },
+  auth: { flowType: "pkce", detectSessionInUrl: false },
 });

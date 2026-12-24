@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchMarketProductsClient, fetchProductHistoryClient } from "../../../lib/clientMarketData";
 import { getDaysForTimeframe } from "../../../lib/marketData";
 import { logCaughtError } from "../../../lib/logger";
@@ -175,13 +175,10 @@ export function useProductData(options: UseProductDataOptions = {}) {
     []
   );
 
-  const historyLoading = useMemo(() => loadingProductIds.length > 0, [loadingProductIds]);
-
   return {
     products,
     priceHistory,
     loading,
-    historyLoading,
     loadingProductIds,
     ensureHistoryLoaded,
   };

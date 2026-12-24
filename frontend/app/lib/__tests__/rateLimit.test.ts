@@ -4,6 +4,7 @@ import {
   classifyRoute,
   clientIp,
   rateLimit,
+  rateLimitKey,
 } from "../rateLimit";
 
 describe("rateLimit", () => {
@@ -46,23 +47,51 @@ describe("rateLimit", () => {
 });
 
 describe("classifyRoute", () => {
+  it("classifies the credential endpoints as sensitive", () => {
+    for (const p of [
+      "/api/auth/sign-in",
+      "/api/auth/sign-up",
+      "/api/auth/update-password",
+      "/api/auth/forgot-password",
+    ]) {
+      expect(classifyRoute(p)).toBe("sensitive");
+    }
+  });
+  it("ignores a trailing slash", () => {
+    expect(classifyRoute("/api/auth/sign-in/")).toBe("sensitive");
+  });
   it("classifies /api/account/* as sensitive", () => {
     expect(classifyRoute("/api/account/delete")).toBe("sensitive");
     expect(classifyRoute("/api/account/export")).toBe("sensitive");
   });
-
-  it("classifies /auth/* as sensitive", () => {
-    expect(classifyRoute("/auth/login")).toBe("sensitive");
-    expect(classifyRoute("/auth/callback")).toBe("sensitive");
+  it("keeps /api/auth/me and /api/auth/sign-out general", () => {
+    expect(classifyRoute("/api/auth/me")).toBe("general");
+    expect(classifyRoute("/api/auth/sign-out")).toBe("general");
   });
-
+  it("classifies /auth/callback as general", () => {
+    expect(classifyRoute("/auth/callback")).toBe("general");
+  });
+  it("does not limit the static auth pages", () => {
+    for (const p of ["/auth/login", "/auth/signup", "/auth/forgot-password", "/auth/reset-password"]) {
+      expect(classifyRoute(p)).toBeNull();
+    }
+  });
   it("classifies other /api/* as general", () => {
     expect(classifyRoute("/api/products")).toBe("general");
   });
-
   it("does not classify non-api/auth paths", () => {
     expect(classifyRoute("/")).toBeNull();
     expect(classifyRoute("/portfolio")).toBeNull();
+  });
+});
+
+describe("rateLimitKey", () => {
+  it("keys sensitive buckets per path and IP", () => {
+    expect(rateLimitKey("sensitive", "/api/auth/sign-in", "1.2.3.4")).toBe("sensitive:/api/auth/sign-in:1.2.3.4");
+    expect(rateLimitKey("sensitive", "/api/auth/sign-in/", "1.2.3.4")).toBe("sensitive:/api/auth/sign-in:1.2.3.4");
+  });
+  it("keys general buckets per IP only", () => {
+    expect(rateLimitKey("general", "/api/products", "1.2.3.4")).toBe("general:1.2.3.4");
   });
 });
 
@@ -85,5 +114,6 @@ describe("clientIp", () => {
 describe("RATE_LIMITS sanity", () => {
   it("sensitive is tighter than general", () => {
     expect(RATE_LIMITS.sensitive.limit).toBeLessThan(RATE_LIMITS.general.limit);
+    expect(RATE_LIMITS.sensitive.limit).toBe(10);
   });
 });

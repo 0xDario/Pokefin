@@ -20,7 +20,6 @@ const CSV_ACCEPTED_MIME = new Set([
 ]);
 
 interface ImportHoldingsModalProps {
-  portfolioId: number;
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
@@ -29,7 +28,6 @@ interface ImportHoldingsModalProps {
 type ImportStep = "upload" | "preview" | "importing" | "complete";
 
 export default function ImportHoldingsModal({
-  portfolioId,
   isOpen,
   onClose,
   onSuccess,
@@ -155,7 +153,7 @@ export default function ImportHoldingsModal({
     setLoading(true);
 
     try {
-      const results = await importHoldings(portfolioId, toImport);
+      const results = await importHoldings(toImport);
       setMatchResults(
         matchResults.map((r, idx) =>
           selectedMatches.has(idx) ? results.find((res) => res.csvRow === r.csvRow) || r : r

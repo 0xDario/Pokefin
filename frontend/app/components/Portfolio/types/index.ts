@@ -61,15 +61,17 @@ export interface HoldingWithProduct extends Holding {
   products: HoldingProduct;
 }
 
-// New holding creation data
-export interface NewHolding {
-  portfolio_id: number;
+// Body of POST /api/portfolio/holdings and one row of POST /api/portfolio/import.
+// No portfolio_id: the server resolves the caller's portfolio from the session.
+export interface NewHoldingInput {
   product_id: number;
   quantity: number;
   purchase_price_usd: number;
   purchase_date: string;
-  notes?: string | null;
-  client_idempotency_key?: string;
+  notes: string | null;
+  // Minted by the CALLER once per distinct submission and reused on retry, so
+  // a retried request dedupes on portfolio_holdings_idem_uidx (migration 0003).
+  client_idempotency_key: string;
 }
 
 // Holding update data
@@ -180,6 +182,9 @@ export interface ImportMatchResult {
   importStatus: "pending" | "imported" | "skipped" | "error";
   unmatchedReason?: string;
   errorMessage?: string;
+  // Minted once when the CSV is parsed (processCollectrImport). A retry of the
+  // same preview reuses it; parsing the file again mints a new one.
+  idempotencyKey?: string;
 }
 
 export interface ImportSummary {
