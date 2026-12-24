@@ -682,6 +682,17 @@ EMPTY_ANSWER = ({"count": 0, "result": []}, None)
 BLOCKED = (None, "HTTP 403")
 
 
+class TestExpandBuckets:
+    def test_a_price_is_not_carried_across_months_without_data(self):
+        from backfill_historical_prices import MAX_CARRY_DAYS, expand_buckets_to_daily
+
+        days = [e["date"] for e in expand_buckets_to_daily(
+            [_price_bucket("2026-03-23"), _price_bucket("2026-09-01")])]
+        assert days[0] == "2026-03-23"
+        assert days[-2:] == ["2026-04-05", "2026-09-01"]
+        assert len(days) == MAX_CARRY_DAYS + 1
+
+
 class TestExtractHistoricalPricesApi:
     """A 200 with an empty result is an answer; only a failed request is not."""
 
@@ -721,6 +732,24 @@ class TestExtractHistoricalPricesApi:
         assert [e["date"] for e in entries] == ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]
 
 
+class TestCheckpointRecovery:
+    def test_a_product_that_worked_on_resume_is_no_longer_failed(self, tmp_path):
+        from backfill_historical_prices import CheckpointManager
+
+        checkpoint = CheckpointManager(str(tmp_path / "c.json"))
+        checkpoint.mark_failed(3)
+        checkpoint.mark_processed(3)
+        assert checkpoint.data['failed_products'] == []
+
+    def test_a_day_that_already_has_a_price_is_not_a_failure(self):
+        import backfill_historical_prices as bhp
+
+        with patch.object(bhp, 'supabase') as sb:
+            sb.table.return_value.insert.return_value.execute.side_effect = Exception(
+                "{'code': '23505', 'message': 'duplicate key value'}")
+            assert bhp.batch_insert_price_history([{"product_id": 1}]) == (0, 0)
+
+
 class TestRateLimiterBackoffCap:
     def test_backoff_is_capped(self):
         from backfill_historical_prices import RateLimiter, RATE_LIMIT_CONFIG
@@ -751,7 +780,7 @@ class TestRateLimiterBackoffCap:
 class TestBackfillPricesLoop:
     """backfill_prices end to end with Supabase, TCGPlayer and sleeps mocked."""
 
-    def _run(self, products, response_for, **kwargs):
+    def _run(self, products, response_for, insert_result=None, **kwargs):
         import backfill_historical_prices as bhp
 
         checkpoint = MagicMock()
@@ -765,7 +794,7 @@ class TestBackfillPricesLoop:
              patch.object(bhp, 'fetch_products_paginated', return_value=products), \
              patch.object(bhp, 'fetch_existing_price_dates', return_value=set()), \
              patch.object(bhp, 'batch_insert_price_history',
-                          side_effect=lambda entries: (len(entries), 0)) as insert, \
+                          side_effect=lambda entries: insert_result or (len(entries), 0)) as insert, \
              patch.object(bhp, '_create_session', return_value=MagicMock()), \
              patch.object(bhp, '_request_price_history',
                           side_effect=lambda session, product_id, range_key, **kw: response_for(product_id)) as request, \
@@ -816,6 +845,46 @@ class TestBackfillPricesLoop:
         checkpoint.mark_processed.assert_not_called()
         insert.assert_not_called()
         assert limiter.backoff_seconds() == bhp.RATE_LIMIT_CONFIG['max_backoff']
+
+    def test_a_refused_month_is_not_filled_with_weekly_prices(self):
+        """Weekly values copied onto recent days used to stay for good,
+        because later runs only fill days that are still empty."""
+        today = datetime.now(timezone.utc).date()
+        weekly = _price_payload([
+            _price_bucket((today - timedelta(days=age)).strftime("%Y-%m-%d")) for age in range(3, 60, 7)])
+        import backfill_historical_prices as bhp
+        month_keys = bhp.API_RANGE_CONFIG[0]["keys"]
+
+        with patch.object(bhp, '_request_price_history',
+                          side_effect=lambda session, product_id, range_key, **kw:
+                          BLOCKED if range_key in month_keys else (weekly, None)):
+            entries, ok = bhp.extract_historical_prices_api("95284", session=MagicMock())
+
+        assert ok is False
+        assert entries, "days older than the refused range are still worth storing"
+        assert max(e["date"] for e in entries) < (today - timedelta(days=30)).strftime("%Y-%m-%d")
+
+    def test_a_partial_answer_is_retried_and_marked_failed(self):
+        import backfill_historical_prices as bhp
+
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        with patch.object(bhp, 'extract_historical_prices_api',
+                          return_value=([{"date": yesterday, "price": 5.0}], False)) as extract:
+            checkpoint, _, insert, _ = self._run([self._product(3, 90003)], lambda tcg_id: EMPTY_ANSWER)
+
+        assert extract.call_count == bhp.RATE_LIMIT_CONFIG['max_retries']
+        insert.assert_called_once()
+        checkpoint.mark_failed.assert_called_once_with(3)
+        checkpoint.mark_processed.assert_not_called()
+
+    def test_a_failed_insert_is_retried_on_resume(self):
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        checkpoint, _, _, _ = self._run(
+            [self._product(3, 90003)],
+            lambda tcg_id: (_price_payload([_price_bucket(yesterday)]), None),
+            insert_result=(0, 1))
+        checkpoint.mark_failed.assert_called_once_with(3)
+        checkpoint.mark_processed.assert_not_called()
 
     def test_product_ids_limit_the_run(self):
         yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")

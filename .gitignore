@@ -20,6 +20,10 @@ price_report_*.md
 page_source.html
 *.scrape.html
 
+# Scraper run lock and log (run_scraper.sh)
+.scraper.lock
+scraper.log
+
 # Backfill checkpoint files (per-run resume state)
 backfill_sales_checkpoint_*.json
 checkpoint_*.json

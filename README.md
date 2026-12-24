@@ -21,7 +21,9 @@ A live price and market-activity dashboard for sealed Pokémon TCG products (Boo
 - 🚦 **Price/volume divergence signals** — *Demand surge*, *Thin supply*, *Distribution*, *Cooling off*
 - ➖ **Sales-window metrics** (units sold 7d/30d, volume trend) report `--`
   rather than a number when collection has gone stale, has a hole in it, or
-  never happened — so a scraper gap never reads as "zero sold". One deliberate
+  never happened — so a scraper gap never reads as "zero sold". When TCGplayer
+  itself answers that nothing sold in the last 30 days, the scraper records
+  that as 0. One deliberate
   exception: a window that simply *starts* before collection began reports the
   partial total, so a newly tracked product shows its lifetime figure instead
   of nothing.
@@ -41,8 +43,8 @@ A live price and market-activity dashboard for sealed Pokémon TCG products (Boo
 
 - **Frontend**: Next.js (React, TypeScript) + Tailwind CSS + Recharts
 - **Backend**: Supabase (PostgreSQL + Storage). Market and catalog data is read straight from PostgREST — there is no custom API layer for it. Auth and account actions do have Next.js route handlers under `frontend/app/api/` (`/api/auth/*`, `/api/account/export`, `/api/account/delete`)
-- **Data Scraper**: Python. Prices and sales volume come from TCGPlayer's `infinite-api`; Selenium is used only to extract product images
-- **Exchange Rate**: Bank of Canada API integration
+- **Data Scraper**: Python. Prices and sales volume come from TCGPlayer's `infinite-api`; product pictures come from TCGplayer's image server, and Selenium opens a product page only when that has no picture
+- **Exchange Rate**: Bank of Canada Valet API (series `FXUSDCAD`)
 - **Deployment**: Vercel
 - **Image Storage**: Supabase Storage with CDN
 
@@ -147,6 +149,44 @@ python main.py
 ./run_scraper.sh
 ```
 
+**One run at a time.** `run_scraper.sh` holds a `flock` lock on
+`.scraper.lock`. If the previous run is still going, the next one logs
+"skipping this run" and exits 0.
+
+**Exit code.** `run_scraper.sh` exits 1 when someone should look at
+`scraper.log`: TCGplayer refused, or the database did not store, half or more of
+the products that were due; Chrome was needed and could not start; or the newest
+exchange rate is more than 4 business days old (`exchange_rate_stale` in the
+log). Products without a recent price are normal and do not count.
+
+**Chrome** is only started when TCGplayer's image server does not have a
+product's picture. Run the scraper as an unprivileged user: Chrome keeps its
+sandbox unless the process is root, or `POKEFIN_CHROME_NO_SANDBOX=1` is set in
+the env file for a host whose kernel blocks the sandbox. Chrome never receives
+the `SUPABASE_*`, `SMTP_*`, `SHOPIFY_*`, `REVALIDATE_*` or other secret-looking
+variables.
+
+#### Updating the scraper host (about five minutes)
+
+Do this between two runs (runs start at 00, 04, 08, 12, 16 and 20 UTC).
+
+```bash
+cd ~/pokefin                       # wherever the repository is checked out
+git pull                           # same command, same env file, nothing to configure
+source venv/bin/activate && pip install -r requirements.txt && deactivate
+./run_scraper.sh; echo "exit code $?"
+```
+
+A good run logs "Acquired run lock" near the top and "Prices held for
+confirmation" near the end, and exits with code 0. Until migration
+`0030_price_plausibility_guard.sql` is applied, each run also logs
+"product_price_pending could not be read"; prices are still collected, but a
+price that jumps 3x or more is written without waiting for a second look. The
+order does not matter: apply 0030 before or after the update.
+
+If anything goes wrong, `git checkout <previous commit>` brings the old scraper
+back; it works with 0030 applied.
+
 ### One-time backfills
 
 Same environment requirement as above — `set -a && source ~/.config/pokefin/env && set +a` first.
@@ -200,7 +240,8 @@ Two things it needs:
 
 - **Chrome or Chromium on PATH.** The PDF is produced by `--headless
   --print-to-pdf`; without a browser the generator exits non-zero rather than
-  leaving last week's file in place.
+  leaving last week's file in place. A Chrome that does not finish within 180
+  seconds is stopped and reported the same way.
 - **Enough price history to be meaningful.** Products with fewer than 3
   distinct prices in the trailing year are treated as illiquid and excluded
   from every ranking, so a product whose price never moved cannot manufacture
@@ -268,18 +309,36 @@ To test without waiting for Friday:
    instead of drifting later each run and skipping calendar days.
 2. **Prices and sales volume** come from TCGPlayer's `infinite-api`. In the
    normal case that is one request per product — `range=month` returns the
-   latest market price *and* 30 days of daily buckets together. If that
-   response is unusable the scraper falls through `quarter`, `semi-annual`
-   and `annual` (up to four requests), and those coarser ranges yield a price
-   but **no** daily volume buckets, since only `month` is daily.
+   latest market price *and* 30 days of daily buckets together. When `month`
+   answers without a price, the scraper asks `quarter`, `semi-annual` and
+   `annual`; those yield a price but **no** daily volume buckets, since only
+   `month` is daily. When a request is *refused*, it stops there and the next
+   run asks again: a weekly figure is not today's price.
+   Three rules decide what is recorded:
+   - A price whose newest bucket is more than 14 days old is not recorded, so
+     the site shows `--` and the date of the last real price.
+   - A product whose URL pins a language (`?Language=Japanese`) only takes the
+     price and sales of that language.
+   - A price that is not a finite positive number, or is $500,000 or more, is
+     dropped. A price that moved 3x or more against the stored one is held in
+     `product_price_pending` and written only when the next run sees it again
+     (within 10%).
+   Each price's history row is written before its product row, so an
+   interrupted run never leaves a product marked updated without its history.
 3. **Listing depth** is snapshotted per product per day from TCGPlayer's
    marketplace search API (active listings, units available, lowest ask).
-4. **Selenium** extracts product images, which are uploaded to Supabase Storage
-   alongside a small WebP thumbnail used by list views.
+4. **Product pictures** come from TCGplayer's image server by product id and are
+   uploaded to Supabase Storage alongside a small WebP thumbnail used by list
+   views. A stored picture is checked every 30 days, during a price visit, and
+   uploaded only when it changed. If the image server has none, Selenium opens
+   the product page; a picture is only taken when its address names this
+   product's id, never one from the "similar products" row.
 5. **History tables** (`product_price_history`, `product_sales_history`,
    `product_listings_history`) feed trend analysis, charts, and the
    `get_market_product_volume_metrics()` RPC behind Market Pulse.
-6. **Bank of Canada API** provides daily USD→CAD exchange rates.
+6. **Bank of Canada Valet API** (series `FXUSDCAD`) provides the daily USD→CAD
+   rate; the scraper stores one row per Bank of Canada date and logs
+   `exchange_rate_stale` when the newest is more than 4 business days old.
 7. **Next.js frontend** renders it, with server-side caching on the list pages
    and per-product data fetched from PostgREST.
 

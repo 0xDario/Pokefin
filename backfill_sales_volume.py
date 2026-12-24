@@ -48,6 +48,7 @@ from urllib.parse import urlparse, parse_qs
 import requests
 from supabase import create_client
 from secrets_loader import load_supabase_credentials
+from tcgplayer_api import select_api_result
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 
@@ -204,6 +205,9 @@ class CheckpointManager:
         """Mark a product as successfully processed"""
         if product_id not in self.data['processed_products']:
             self.data['processed_products'].append(product_id)
+            # A retry that worked is no longer a failure.
+            if product_id in self.data['failed_products']:
+                self.data['failed_products'].remove(product_id)
             self.save()
 
     def mark_failed(self, product_id):
@@ -318,25 +322,6 @@ def fetch_price_history_json(session, product_id, range_key, referer=None, timeo
     except ValueError as e:
         logger.debug(f"API JSON decode failed for range={range_key}: {e}")
         return None
-
-
-def _select_api_result(data, preferred_variant=None, preferred_language=None):
-    results = data.get("result") or []
-    if not results:
-        return None
-
-    filtered = results
-    if preferred_language:
-        lang_matches = [r for r in filtered if r.get("language") == preferred_language]
-        if lang_matches:
-            filtered = lang_matches
-
-    if preferred_variant:
-        variant_matches = [r for r in filtered if r.get("variant") == preferred_variant]
-        if variant_matches:
-            filtered = variant_matches
-
-    return filtered[0] if filtered else None
 
 
 def _to_date(date_str):
@@ -454,7 +439,7 @@ def extract_sales_history_api(product_id, db_product_id, referer=None,
             all_ranges_ok = False
             continue
 
-        result = _select_api_result(
+        result = select_api_result(
             data,
             preferred_variant=preferred_variant,
             preferred_language=preferred_language,
@@ -542,7 +527,7 @@ def batch_upsert_sales_history(entries, batch_size=100):
             logger.debug(f"Batch upserted {len(batch)} records")
         except Exception as e:
             error_text = str(e)
-            if "42P01" in error_text or "does not exist" in error_text.lower():
+            if "42P01" in error_text or "PGRST205" in error_text or "does not exist" in error_text.lower():
                 logger.error(
                     f"product_sales_history table missing — apply migration "
                     f"0015_product_sales_and_listings_history.sql before "

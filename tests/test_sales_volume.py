@@ -11,7 +11,7 @@ These tests cover:
 Run with: python -m pytest tests/test_sales_volume.py -v
 """
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -186,8 +186,9 @@ class TestFetchLatestMarketDataFromApi:
         session = MagicMock()
         session.get.return_value = _make_response(200, self._api_payload(buckets))
 
-        result = fetch_latest_market_data_from_api(session, "12345")
+        result = fetch_latest_market_data_from_api(session, "12345", today=date(2026, 7, 6))
 
+        assert result["status"] == "ok"
         assert result["price"] == 147.24
         assert result["daily_buckets"] == buckets
         # Only the first (month) range should have been requested
@@ -195,7 +196,7 @@ class TestFetchLatestMarketDataFromApi:
         assert "range=month" in session.get.call_args[0][0]
 
     def test_fallback_range_returns_price_but_no_daily_buckets(self):
-        """When month fails and quarter succeeds, daily_buckets must be empty"""
+        """When month is empty and quarter has a recent price, daily_buckets must be empty"""
         from main import fetch_latest_market_data_from_api
 
         quarter_buckets = [
@@ -203,11 +204,11 @@ class TestFetchLatestMarketDataFromApi:
         ]
         session = MagicMock()
         session.get.side_effect = [
-            _make_response(500),  # month fails
+            _make_response(200, {"count": 0, "result": None}),  # month is empty
             _make_response(200, self._api_payload(quarter_buckets)),  # quarter succeeds
         ]
 
-        result = fetch_latest_market_data_from_api(session, "12345")
+        result = fetch_latest_market_data_from_api(session, "12345", today=date(2026, 7, 6))
 
         assert result["price"] == 150.00
         assert result["daily_buckets"] == []
@@ -228,13 +229,14 @@ class TestFetchLatestMarketDataFromApi:
             ])),
         ]
 
-        result = fetch_latest_market_data_from_api(session, "12345")
+        result = fetch_latest_market_data_from_api(session, "12345", today=date(2026, 7, 6))
 
         assert result["price"] == 99.99
         assert result["daily_buckets"] == []
 
-    def test_all_ranges_fail_returns_empty(self):
-        """When every range fails, price is None and daily_buckets empty"""
+    def test_refused_request_returns_no_price_and_stops_asking(self):
+        """A refusal is not an answer: no price, and no request for a coarser
+        range whose bucket would be stored as today's price."""
         from main import fetch_latest_market_data_from_api
 
         session = MagicMock()
@@ -242,8 +244,10 @@ class TestFetchLatestMarketDataFromApi:
 
         result = fetch_latest_market_data_from_api(session, "12345")
 
-        assert result == {"price": None, "daily_buckets": []}
-        assert session.get.call_count == 4  # month, quarter, semi-annual, annual
+        assert result["status"] == "refused"
+        assert result["price"] is None
+        assert result["daily_buckets"] == []
+        assert session.get.call_count == 1
 
     def test_missing_product_id_returns_empty(self):
         """Should return empty result for a falsy product id"""
@@ -253,7 +257,8 @@ class TestFetchLatestMarketDataFromApi:
 
         result = fetch_latest_market_data_from_api(session, None)
 
-        assert result == {"price": None, "daily_buckets": []}
+        assert result["price"] is None
+        assert result["daily_buckets"] == []
         session.get.assert_not_called()
 
 
@@ -415,7 +420,7 @@ class TestFetchListingsSnapshot:
 
         assert session.post.call_count == 2
         assert snapshot["active_listings"] == 0
-        assert snapshot["total_quantity_available"] is None
+        assert snapshot["total_quantity_available"] == 0
         assert snapshot["lowest_listing_price"] is None
 
     def test_genuinely_sold_out_records_zero(self):
@@ -498,7 +503,7 @@ class TestFetchListingsSnapshot:
 
         assert snapshot is not None
         assert snapshot["active_listings"] == 0
-        assert snapshot["total_quantity_available"] is None
+        assert snapshot["total_quantity_available"] == 0
         assert snapshot["lowest_listing_price"] is None
 
     def test_non_200_returns_none(self):

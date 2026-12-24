@@ -161,6 +161,23 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
+- **Migration 0030: pending apply** (WP16, review finding F083). Adds
+  `products_usd_price_sane` and `product_price_history_usd_price_sane`
+  (usd_price below 1000000, products also above 0) and the scraper-only
+  table `product_price_pending` (RLS on, no policies, no anon or
+  authenticated privileges). Owner: run block 1 of
+  `audits/remediation/sql/pipeline-owner-checks.sql` first, then replace
+  "pending apply" with "applied (YYYY-MM-DD, via Supabase MCP)" or "(...,
+  via SQL editor)". The scraper runs with or without it.
+- **WP16 and WP38 step 16 as built.** Where WP16's text and the December 2026
+  bug list differ, the code follows the bug list: a price older than 14 days
+  is not recorded, a refused request never falls back to a weekly price,
+  pictures come from TCGplayer's image server with Chrome as the fallback, and
+  `update_prices` raises `PriceRunError` when a run collected too little. The
+  history writer is `_record_price_history` (it also reconciles a same-day
+  retry), not WP16's `_insert_price_history_row`; WP21 step 8 should wrap that
+  one. `scraper_db.py` does not exist yet, so WP38's `pg_db` branches are left
+  for WP21.
 - **Migrations 0027, 0028 and 0029: applied (2026-12-24, via Supabase MCP)**
   (WP10, review findings F148, F142, F145). 0027 re-defines `get_market_product_volume_metrics`
   (`day_freshness` and `latest_listings` become one index probe per product;

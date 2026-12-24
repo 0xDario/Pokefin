@@ -101,8 +101,20 @@ def detect_variant(title: str, tags: str) -> str | None:
         return "Pokemon Center"
     if 'korean' in combined or 'korea' in combined:
         return "Korean"
+    if 'chinese' in combined or 'china' in combined:
+        return "Chinese"
 
     return None
+
+
+def language_of(variant: str | None) -> str:
+    """The card language a detected or mapped variant implies: English unless it names another."""
+    text = (variant or "").lower()
+    for word, language in (("japan", "Japanese"), ("korea", "Korean"),
+                           ("china", "Chinese"), ("chinese", "Chinese")):
+        if word in text:
+            return language
+    return "English"
 
 
 def similarity_score(s1: str, s2: str) -> float:
@@ -153,6 +165,12 @@ def find_best_match(shopify_product: dict, sku_mapping: list[dict]) -> dict | No
     best_score = 0
 
     for sku_entry in sku_mapping:
+        # A listing in one language never takes another language's SKU (review
+        # N08): a Japanese box matched to the English row of its set would be
+        # priced against the wrong market.
+        if language_of(detected_variant) != language_of(sku_entry['variant']):
+            continue
+
         score = 0
 
         # Match by set name
@@ -165,12 +183,18 @@ def find_best_match(shopify_product: dict, sku_mapping: list[dict]) -> dict | No
             type_sim = similarity_score(detected_type, sku_entry['product_type'])
             score += type_sim * 30  # Weight: 30%
 
-        # Match by variant
+        # Match by variant. A mismatch costs points (review N08): set (50) and
+        # type (30) similarity alone clear the threshold, so a standard box
+        # could take a Pokemon Center SKU.
         if detected_variant and sku_entry['variant']:
             if normalize_text(detected_variant) in normalize_text(sku_entry['variant']):
                 score += 15  # Weight: 15%
+            else:
+                score -= 15
         elif not detected_variant and not sku_entry['variant']:
             score += 10  # Bonus for both having no variant
+        else:
+            score -= 15  # One side names a variant, the other does not
 
         # Match by handle similarity
         if handle and sku_entry['shopify_handle']:
@@ -209,9 +233,6 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
     unmatched = []
     updated_rows = [header]  # Start with header
 
-    current_handle = None
-    current_match = None
-
     for row in rows:
         handle = row[handle_idx]
         title = row[title_idx]
@@ -219,7 +240,6 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
 
         # New product (has title) or continuation (same handle, no title)
         if title:  # Main product row
-            current_handle = handle
             shopify_product = {
                 'handle': handle,
                 'title': title,
@@ -242,12 +262,11 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
                 unmatched.append(shopify_product)
                 updated_rows.append(row)
         else:
-            # Image/variant row - apply same SKU as parent product
-            new_row = row.copy()
-            if current_match and handle == current_handle:
-                if len(new_row) > sku_idx and new_row[sku_idx]:
-                    new_row[sku_idx] = current_match['sku']
-            updated_rows.append(new_row)
+            # Image or variant row of the product above: left exactly as
+            # exported (review N08). Stamping the parent's SKU on every variant
+            # gave a multi-variant product duplicate SKUs, and the SKU-keyed
+            # comparisons then kept only one of those rows.
+            updated_rows.append(row)
 
     return matched, unmatched, updated_rows
 
@@ -337,7 +356,7 @@ def main():
     if args.apply:
         save_updated_csv(updated_rows, args.output)
         print(f"✓ Updated CSV saved to: {args.output}")
-        print(f"  Upload this file to Shopify to update your product SKUs.")
+        print("  Upload this file to Shopify to update your product SKUs.")
     else:
         print("DRY RUN - No file generated. Use --apply to create the updated CSV.")
 
