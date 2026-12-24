@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import SessionUnavailable from "../../components/SessionUnavailable";
 import { useAuth } from "../../context/AuthContext";
 import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../../lib/validation";
 
@@ -25,7 +26,7 @@ const labelClass =
   "block text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5";
 
 export default function ResetPasswordPage() {
-  const { user, loading: authLoading, updatePassword } = useAuth();
+  const { user, loading: authLoading, sessionStatus, refreshSession, updatePassword } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -71,15 +72,18 @@ export default function ResetPasswordPage() {
     }
   };
 
-  if (authLoading) {
-    return (
-      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)] mx-auto" />
-          <p className="mt-4 text-slate-500">Loading…</p>
+  if (sessionStatus === "unknown") {
+    if (authLoading) {
+      return (
+        <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)] mx-auto" />
+            <p className="mt-4 text-slate-500">Loading…</p>
+          </div>
         </div>
-      </div>
-    );
+      );
+    }
+    return <SessionUnavailable onRetry={refreshSession} />;
   }
 
   if (!user) {

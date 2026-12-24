@@ -49,6 +49,7 @@ jest.mock("next/link", () => {
 type MockAuth = {
   user: { id: string; email: string } | null;
   profile: { username: string } | null;
+  sessionStatus: "unknown" | "anonymous" | "authenticated";
   loading: boolean;
   signOut: jest.Mock;
 };
@@ -60,7 +61,7 @@ jest.mock("../../context/AuthContext", () => ({
 }));
 
 beforeEach(() => {
-  mockAuth = { user: null, profile: null, loading: false, signOut: jest.fn() };
+  mockAuth = { user: null, profile: null, sessionStatus: "anonymous", loading: false, signOut: jest.fn() };
 });
 
 // A real tap or mouse click dispatches mousedown, then click, and React
@@ -161,6 +162,7 @@ describe("Header user dropdown", () => {
   beforeEach(() => {
     mockAuth = {
       ...mockAuth,
+      sessionStatus: "authenticated",
       user: { id: "u1", email: "ash@example.com" },
       profile: { username: "ash" },
     };

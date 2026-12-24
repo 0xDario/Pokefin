@@ -3,11 +3,12 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import SessionUnavailable from "../components/SessionUnavailable";
 import PortfolioDashboard from "../components/Portfolio/PortfolioDashboard";
 import { fetchLatestExchangeRateClient } from "../lib/exchangeRate";
 
 export default function PortfolioPage() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, sessionStatus, refreshSession } = useAuth();
   const router = useRouter();
 
   // Currency state
@@ -31,22 +32,26 @@ export default function PortfolioPage() {
     };
   }, []);
 
-  // Redirect if not logged in
+  // proxy.ts gates /portfolio server-side; this only reacts to a session that
+  // ends while the page is open, and only on an authoritative answer.
   useEffect(() => {
-    if (!authLoading && !user) {
+    if (sessionStatus === "anonymous") {
       router.push("/auth/login?redirect=/portfolio");
     }
-  }, [authLoading, user, router]);
+  }, [sessionStatus, router]);
 
-  if (authLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-      </div>
-    );
+  if (sessionStatus === "unknown") {
+    if (authLoading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
+        </div>
+      );
+    }
+    return <SessionUnavailable onRetry={refreshSession} />;
   }
 
-  if (!user) {
+  if (sessionStatus === "anonymous" || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">

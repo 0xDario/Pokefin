@@ -42,7 +42,12 @@ function PokeballMark({ className = "w-7 h-7" }: { className?: string }) {
 }
 
 export default function Header() {
-  const { user, profile, loading, signOut } = useAuth();
+  const { user, profile, loading, sessionStatus, signOut } = useAuth();
+  // No skeleton (review F124). While the first session check is pending the
+  // signed-out buttons render invisible, so the slot keeps its width and a
+  // signed-in user never sees "Sign In" flash.
+  const signedIn = sessionStatus === "authenticated" && user !== null;
+  const authPending = loading && !signedIn;
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -139,9 +144,7 @@ export default function Header() {
 
           {/* Desktop Auth */}
           <div className="hidden md:flex items-center">
-            {loading ? (
-              <div className="w-8 h-8 rounded-full bg-slate-200 animate-pulse" />
-            ) : user ? (
+            {signedIn && user ? (
               <div className="relative" ref={dropdownRef}>
                 <button
                   ref={dropdownButtonRef}
@@ -212,7 +215,10 @@ export default function Header() {
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-3">
+              <div
+                className={`flex items-center gap-3${authPending ? " invisible" : ""}`}
+                aria-hidden={authPending ? true : undefined}
+              >
                 <Link
                   href="/auth/login"
                   className="text-sm font-semibold text-slate-700 hover:text-slate-900 px-3 py-2"
@@ -284,12 +290,7 @@ export default function Header() {
           </div>
 
           <div className="pt-4 pb-4 border-t border-slate-200 px-4">
-            {loading ? (
-              <div className="flex items-center px-3 py-2">
-                <div className="w-8 h-8 rounded-full bg-slate-200 animate-pulse" />
-                <div className="ml-3 h-4 w-24 bg-slate-200 rounded animate-pulse" />
-              </div>
-            ) : user ? (
+            {signedIn && user ? (
               <div className="space-y-1">
                 <div className="flex items-center px-3 mb-3">
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold">
@@ -322,7 +323,10 @@ export default function Header() {
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 px-3">
+              <div
+                className={`grid grid-cols-2 gap-3 px-3${authPending ? " invisible" : ""}`}
+                aria-hidden={authPending ? true : undefined}
+              >
                 <Link
                   href="/auth/login"
                   onClick={() => setMobileMenuOpen(false)}

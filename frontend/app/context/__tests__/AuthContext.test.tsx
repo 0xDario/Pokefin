@@ -1,350 +1,545 @@
 /**
- * AuthContext tests after the server-route auth refactor.
- *
- * The provider now talks to /api/auth/{me,sign-in,sign-up,sign-out,
- * update-password,forgot-password} via fetch for every session-changing operation;
- * `supabase` is only used for the profiles SELECT.
+ * AuthContext: session state from /api/auth/me (user + profile), with
+ * sessionStatus that only changes on an authoritative answer (F063),
+ * debounced focus refresh, and stable identities (F058). AuthContext must
+ * not import app/lib/supabase (F001): the mock below fails the file if it does.
  */
-
 import React from "react";
-import { render, screen, waitFor, act } from "@testing-library/react";
-import { AuthProvider, useAuth } from "../AuthContext";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  AuthProvider,
+  FOCUS_REFRESH_MIN_INTERVAL_MS,
+  ONLINE_RETRY_MIN_INTERVAL_MS,
+  useAuth,
+} from "../AuthContext";
 
-interface MockUser {
-  id: string;
-  email: string;
-  user_metadata?: { username?: string };
-}
-
-const mockMaybeSingle = jest.fn();
-const mockFrom = jest.fn();
-const mockSelect = jest.fn();
-const mockEq = jest.fn();
-
-jest.mock("../../lib/supabase", () => ({
-  supabase: {
-    from: (table: string) => mockFrom(table),
-  },
-}));
-
-beforeEach(() => {
-  jest.clearAllMocks();
-  mockFrom.mockReturnValue({ select: mockSelect });
-  mockSelect.mockReturnValue({ eq: mockEq });
-  mockEq.mockReturnValue({ maybeSingle: mockMaybeSingle });
-  mockMaybeSingle.mockResolvedValue({ data: null, error: null });
-  // Default: /api/auth/me returns no user.
-  setFetchResponse({ ok: true, json: { user: null } });
+jest.mock("../../lib/supabase", () => {
+  throw new Error("AuthContext must not import app/lib/supabase (anonymous browser client)");
 });
 
-// Minimal fetch mock helper
-type FetchResponseSpec = {
-  ok: boolean;
-  status?: number;
-  json?: unknown;
-};
+type Auth = ReturnType<typeof useAuth>;
 
 const fetchMock = jest.fn();
+let now = 1_000_000;
 
-function setFetchResponse(spec: FetchResponseSpec) {
-  fetchMock.mockResolvedValue({
-    ok: spec.ok,
-    status: spec.status ?? (spec.ok ? 200 : 400),
-    json: async () => spec.json ?? {},
-  });
+// Fresh object per call, so identity tests are meaningful.
+function jsonResponse(status: number, body: unknown) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => JSON.parse(JSON.stringify(body)),
+  };
+}
+
+const ME_SIGNED_IN = {
+  user: { id: "u1", email: "ash@example.com" },
+  profile: { id: "u1", username: "ash", email: "ash@example.com" },
+};
+
+function meCalls() {
+  return fetchMock.mock.calls.filter(([url]) => url === "/api/auth/me").length;
+}
+
+function lastCallTo(url: string) {
+  const call = [...fetchMock.mock.calls].reverse().find(([u]) => u === url);
+  if (!call) throw new Error(`no call to ${url}`);
+  return call as [string, RequestInit];
 }
 
 beforeAll(() => {
   global.fetch = fetchMock as unknown as typeof fetch;
 });
 
-function TestConsumer({ onRender }: { onRender?: (auth: ReturnType<typeof useAuth>) => void }) {
+beforeEach(() => {
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async () => jsonResponse(200, { user: null, profile: null }));
+  now = 1_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now);
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+  // Reset every test: restoreAllMocks does not undo defineProperty.
+  Object.defineProperty(window.navigator, "onLine", { configurable: true, get: () => true });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+function TestConsumer({ onRender }: { onRender?: (auth: Auth) => void }) {
   const auth = useAuth();
-  if (onRender) onRender(auth);
+  onRender?.(auth);
   return (
     <div>
-      <span data-testid="loading">{auth.loading.toString()}</span>
+      <span data-testid="loading">{String(auth.loading)}</span>
+      <span data-testid="status">{auth.sessionStatus}</span>
       <span data-testid="user">{auth.user?.email ?? "no-user"}</span>
       <span data-testid="profile">{auth.profile?.username ?? "no-profile"}</span>
     </div>
   );
 }
 
-function renderWithProvider(ui: React.ReactElement = <TestConsumer />) {
-  return render(<AuthProvider>{ui}</AuthProvider>);
+async function renderAndSettle(onRender?: (auth: Auth) => void) {
+  render(
+    <AuthProvider>
+      <TestConsumer onRender={onRender} />
+    </AuthProvider>
+  );
+  await waitFor(() => expect(screen.getByTestId("loading")).toHaveTextContent("false"));
 }
 
-async function renderWithProviderAndWait(ui: React.ReactElement = <TestConsumer />) {
-  const renderResult = renderWithProvider(ui);
-  await waitFor(() => {
-    expect(screen.getByTestId("loading")).toHaveTextContent("false");
+async function focusAfter(ms: number) {
+  now += ms;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
   });
-  return renderResult;
 }
 
-describe("AuthContext", () => {
-  describe("init via /api/auth/me", () => {
-    it("starts in loading state", () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      renderWithProvider();
-      expect(screen.getByTestId("loading")).toHaveTextContent("true");
-    });
+// Let every pending fetch/json promise settle and React apply the result.
+// A macrotask runs after all queued microtasks.
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
 
-    it("ends with no user when /api/auth/me returns null", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      await renderWithProviderAndWait();
-      expect(screen.getByTestId("user")).toHaveTextContent("no-user");
-    });
+describe("transient failures never sign the user out (F063)", () => {
+  it.each([
+    ["network error", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["503", async () => jsonResponse(503, { error: "Session check unavailable" })],
+    ["429", async () => ({ ok: false, status: 429, json: async () => { throw new Error("text/plain"); } })],
+  ])("keeps the signed-in state on %s during a focus refresh", async (_label, failure) => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    await waitFor(() => expect(screen.getByTestId("profile")).toHaveTextContent("ash"));
 
-    it("populates user when /api/auth/me returns a user", async () => {
-      const u: MockUser = { id: "user-123", email: "test@example.com" };
-      setFetchResponse({ ok: true, json: { user: u } });
-      mockMaybeSingle.mockResolvedValue({
-        data: { id: "user-123", username: "testuser", email: "test@example.com" },
-        error: null,
-      });
-      await renderWithProviderAndWait();
-      expect(screen.getByTestId("user")).toHaveTextContent("test@example.com");
-      expect(screen.getByTestId("profile")).toHaveTextContent("testuser");
-    });
+    fetchMock.mockImplementationOnce(failure as () => Promise<unknown>);
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await waitFor(() => expect(meCalls()).toBe(2));
+    await flush(); // the failure must be fully handled before we assert
 
-    it("treats a 401 from /api/auth/me as signed out", async () => {
-      setFetchResponse({ ok: false, status: 401, json: { error: "Unauthorized" } });
-      await renderWithProviderAndWait();
-      expect(screen.getByTestId("user")).toHaveTextContent("no-user");
-    });
+    expect(screen.getByTestId("status")).toHaveTextContent("authenticated");
+    expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+    expect(screen.getByTestId("profile")).toHaveTextContent("ash");
   });
 
-  describe("signIn", () => {
-    it("POSTs to /api/auth/sign-in with the CSRF header and sets user on 200", async () => {
-      // Init returns no user.
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-
-      const signedInUser: MockUser = { id: "u1", email: "user@example.com" };
-      // Next two fetches: sign-in POST + (no /api/auth/me follow-up; setUser sets directly)
-      fetchMock.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ user: signedInUser }),
-      });
-
-      let result: { error: unknown } | null = null;
-      await act(async () => {
-        result = await capturedAuth!.signIn("user@example.com", "pw", "captcha-token");
-      });
-
-      expect(result!.error).toBeNull();
-      const [url, init] = fetchMock.mock.calls.at(-1)!;
-      expect(url).toBe("/api/auth/sign-in");
-      expect((init as RequestInit).method).toBe("POST");
-      const headers = (init as RequestInit).headers as Record<string, string>;
-      expect(headers["x-pokefin-request"]).toBe("1");
-      expect(headers["Content-Type"]).toBe("application/json");
-      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-        email: "user@example.com",
-        password: "pw",
-        captchaToken: "captcha-token",
-      });
-    });
-
-    it("returns an AuthError-shaped object on non-2xx", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-
-      fetchMock.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({ error: "Invalid credentials" }),
-      });
-
-      let result: { error: { message?: string } | null } = { error: null };
-      await act(async () => {
-        result = await capturedAuth!.signIn("wrong@example.com", "bad");
-      });
-
-      expect(result.error?.message).toBe("Invalid credentials");
-    });
+  it("clears the session on an authoritative 401", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    fetchMock.mockImplementationOnce(async () => jsonResponse(401, { error: "Unauthorized" }));
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
+    expect(screen.getByTestId("user")).toHaveTextContent("no-user");
   });
 
-  describe("signUp", () => {
-    it("POSTs to /api/auth/sign-up and includes the username + captcha", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
+  it("stays unknown (not anonymous) when the very first check fails", async () => {
+    fetchMock.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+    await renderAndSettle();
+    expect(screen.getByTestId("status")).toHaveTextContent("unknown");
+  });
+});
 
-      const newUser: MockUser = { id: "u-new", email: "new@example.com" };
-      fetchMock.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ user: newUser }),
-      });
-
-      await act(async () => {
-        await capturedAuth!.signUp("new@example.com", "pw", "newuser", "captcha-x");
-      });
-
-      const [url, init] = fetchMock.mock.calls.at(-1)!;
-      expect(url).toBe("/api/auth/sign-up");
-      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-        email: "new@example.com",
-        password: "pw",
-        username: "newuser",
-        captchaToken: "captcha-x",
-      });
-    });
+describe("focus refresh debounce", () => {
+  it("ignores focus within the interval and refreshes after it", async () => {
+    await renderAndSettle();
+    expect(meCalls()).toBe(1);
+    await focusAfter(10_000);
+    expect(meCalls()).toBe(1);
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS);
+    await waitFor(() => expect(meCalls()).toBe(2));
   });
 
-  describe("signOut", () => {
-    it("POSTs to /api/auth/sign-out and clears user / profile", async () => {
-      const u: MockUser = { id: "u1", email: "test@example.com" };
-      setFetchResponse({ ok: true, json: { user: u } });
-      mockMaybeSingle.mockResolvedValue({
-        data: { id: "u1", username: "testuser", email: "test@example.com" },
-        error: null,
-      });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
+  it("does not refresh while the document is hidden", async () => {
+    await renderAndSettle();
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    expect(meCalls()).toBe(1);
+  });
+});
 
-      // Wait for the profile fetch to land so the assertion below is meaningful.
-      await waitFor(() => {
-        expect(screen.getByTestId("user")).toHaveTextContent("test@example.com");
-      });
+describe("identity stability (F058)", () => {
+  it("does not re-render consumers when /api/auth/me returns equal data", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const renders: Auth[] = [];
+    await renderAndSettle((auth) => renders.push(auth));
+    await waitFor(() => expect(screen.getByTestId("profile")).toHaveTextContent("ash"));
+    const count = renders.length;
+    const last = renders[renders.length - 1];
 
-      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await waitFor(() => expect(meCalls()).toBe(2));
+    await flush();
 
-      await act(async () => {
-        await capturedAuth!.signOut();
-      });
+    expect(renders.length).toBe(count);
+    expect(renders[renders.length - 1].user).toBe(last.user);
+    expect(renders[renders.length - 1].profile).toBe(last.profile);
+  });
+});
 
-      expect(fetchMock.mock.calls.at(-1)![0]).toBe("/api/auth/sign-out");
-      expect(screen.getByTestId("user")).toHaveTextContent("no-user");
-      expect(screen.getByTestId("profile")).toHaveTextContent("no-profile");
+describe("generation guard", () => {
+  it("a slow boot answer cannot undo a sign-in", async () => {
+    let resolveBoot!: (v: unknown) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((r) => { resolveBoot = r; }));
+    let auth!: Auth;
+    render(
+      <AuthProvider>
+        <TestConsumer onRender={(a) => { auth = a; }} />
+      </AuthProvider>
+    );
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "/api/auth/sign-in"
+        ? jsonResponse(200, { user: ME_SIGNED_IN.user })
+        : jsonResponse(200, ME_SIGNED_IN)
+    );
+    await act(async () => {
+      await auth.signIn("ash@example.com", "pw", "captcha");
     });
+    await act(async () => {
+      resolveBoot(jsonResponse(200, { user: null, profile: null }));
+    });
+    await waitFor(() => expect(screen.getByTestId("profile")).toHaveTextContent("ash"));
+    expect(screen.getByTestId("status")).toHaveTextContent("authenticated");
+  });
+});
+
+async function goOnline(ms: number) {
+  now += ms;
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+  });
+}
+
+function setVisibility(value: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => value });
+}
+
+function setOnLine(value: boolean) {
+  Object.defineProperty(window.navigator, "onLine", { configurable: true, get: () => value });
+}
+
+/** Render, settle, and hand back a getter for the latest context value. */
+async function renderAuth() {
+  let auth!: Auth;
+  await renderAndSettle((a) => { auth = a; });
+  return () => auth;
+}
+
+const status = () => screen.getByTestId("status");
+const body = (init: RequestInit) => JSON.parse(init.body as string);
+
+function expectJsonPost(init: RequestInit, method = "POST") {
+  expect(init.method).toBe(method);
+  const headers = init.headers as Record<string, string>;
+  expect(headers["x-pokefin-request"]).toBe("1");
+  expect(headers["Content-Type"]).toBe("application/json");
+}
+
+/** Answer one URL differently and /api/auth/me with `me`. */
+function route(url: string, answer: () => unknown, me: unknown = ME_SIGNED_IN) {
+  fetchMock.mockImplementation(async (u: string) => (u === url ? answer() : jsonResponse(200, me)));
+}
+
+describe("boot", () => {
+  it("goes from unknown to anonymous", async () => {
+    const seen: string[] = [];
+    await renderAndSettle((a) => seen.push(`${a.sessionStatus}:${a.loading}`));
+    expect(seen[0]).toBe("unknown:true");
+    expect(status()).toHaveTextContent("anonymous");
   });
 
-  describe("updatePassword", () => {
-    it("POSTs to /api/auth/update-password and returns null error on 200", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-
-      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) });
-
-      let result: { error: unknown } | null = null;
-      await act(async () => {
-        result = await capturedAuth!.updatePassword("newSecurePassword123");
-      });
-
-      expect(result!.error).toBeNull();
-      const [url, init] = fetchMock.mock.calls.at(-1)!;
-      expect(url).toBe("/api/auth/update-password");
-      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-        password: "newSecurePassword123",
-      });
-    });
-
-    it("includes the current password when given one", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) });
-
-      await act(async () => {
-        await capturedAuth!.updatePassword("newSecurePassword123", "oldPassword12");
-      });
-
-      const [, init] = fetchMock.mock.calls.at(-1)!;
-      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-        password: "newSecurePassword123",
-        currentPassword: "oldPassword12",
-      });
-    });
+  it("gets user and profile from one request", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    expect(status()).toHaveTextContent("authenticated");
+    expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+    expect(screen.getByTestId("profile")).toHaveTextContent("ash");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  describe("resetPassword", () => {
-    it("POSTs the email and captcha token to /api/auth/forgot-password", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) });
-
-      let result: { error: unknown } | null = null;
-      await act(async () => {
-        result = await capturedAuth!.resetPassword("reset@example.com", "captcha-r");
-      });
-
-      expect(result!.error).toBeNull();
-      const [url, init] = fetchMock.mock.calls.at(-1)!;
-      expect(url).toBe("/api/auth/forgot-password");
-      expect((init as RequestInit).method).toBe("POST");
-      const headers = (init as RequestInit).headers as Record<string, string>;
-      expect(headers["x-pokefin-request"]).toBe("1");
-      expect(headers["Content-Type"]).toBe("application/json");
-      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-        email: "reset@example.com",
-        captchaToken: "captcha-r",
-      });
-    });
-
-    it("returns the server's message on failure", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-      const message = "Too many emails requested. Please wait a few minutes and try again.";
-      fetchMock.mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({ error: message }) });
-
-      let result: { error: { message?: string } | null } = { error: null };
-      await act(async () => {
-        result = await capturedAuth!.resetPassword("reset@example.com", "captcha-r");
-      });
-
-      expect(result.error?.message).toBe(message);
-    });
+  it.each([401, 403])("treats %d as signed out", async (code) => {
+    fetchMock.mockImplementation(async () => jsonResponse(code, { error: "no" }));
+    await renderAndSettle();
+    expect(status()).toHaveTextContent("anonymous");
   });
 
-  describe("context surface", () => {
-    it("does not expose `session` (raw token object) on the hook return", async () => {
-      setFetchResponse({ ok: true, json: { user: null } });
-      let capturedAuth: ReturnType<typeof useAuth> | null = null;
-      await renderWithProviderAndWait(
-        <TestConsumer onRender={(auth) => { capturedAuth = auth; }} />
-      );
-      expect(capturedAuth).toHaveProperty("user");
-      expect(capturedAuth).toHaveProperty("profile");
-      expect(capturedAuth).not.toHaveProperty("session");
-      expect(capturedAuth).toHaveProperty("loading");
-      expect(typeof capturedAuth!.signUp).toBe("function");
-      expect(typeof capturedAuth!.signIn).toBe("function");
-      expect(typeof capturedAuth!.signOut).toBe("function");
-      expect(typeof capturedAuth!.resetPassword).toBe("function");
-      expect(typeof capturedAuth!.updatePassword).toBe("function");
-    });
+  it.each([503, 429])("stays unknown on %d", async (code) => {
+    fetchMock.mockImplementation(async () => jsonResponse(code, { error: "no" }));
+    await renderAndSettle();
+    expect(status()).toHaveTextContent("unknown");
+    expect(screen.getByTestId("user")).toHaveTextContent("no-user");
+  });
+});
 
-    it("throws if used outside an AuthProvider", () => {
-      const spy = jest.spyOn(console, "error").mockImplementation(() => {});
-      expect(() => render(<TestConsumer />)).toThrow(
-        "useAuth must be used within an AuthProvider"
-      );
-      spy.mockRestore();
+describe("later answers", () => {
+  beforeEach(() => fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN)));
+
+  it("signs out when the server says there is no user", async () => {
+    await renderAndSettle();
+    fetchMock.mockImplementationOnce(async () => jsonResponse(200, { user: null, profile: null }));
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await waitFor(() => expect(status()).toHaveTextContent("anonymous"));
+    expect(screen.getByTestId("profile")).toHaveTextContent("no-profile");
+  });
+
+  it("keeps the profile when only the profile read failed", async () => {
+    await renderAndSettle();
+    fetchMock.mockImplementationOnce(async () =>
+      jsonResponse(200, { user: ME_SIGNED_IN.user, profile: null, profileError: true })
+    );
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await flush();
+    expect(meCalls()).toBe(2);
+    expect(screen.getByTestId("profile")).toHaveTextContent("ash");
+  });
+});
+
+describe("when a refresh is sent", () => {
+  it("shares one request between two focus events in a tick", async () => {
+    await renderAndSettle();
+    let resolve!: (v: unknown) => void;
+    fetchMock.mockImplementation(() => new Promise((r) => { resolve = r; }));
+    now += FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
     });
+    expect(meCalls()).toBe(2);
+    await act(async () => resolve(jsonResponse(200, { user: null, profile: null })));
+  });
+
+  it("does not debounce an explicit refreshSession()", async () => {
+    const auth = await renderAuth();
+    now += 1_000;
+    await act(async () => { await auth().refreshSession(); });
+    expect(meCalls()).toBe(2);
+  });
+
+  it("does not refresh on focus while offline", async () => {
+    await renderAndSettle();
+    setOnLine(false);
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    expect(meCalls()).toBe(1);
+  });
+
+  it("retries as soon as the connection returns after a failed check", async () => {
+    fetchMock.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+    await renderAndSettle();
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await goOnline(ONLINE_RETRY_MIN_INTERVAL_MS - 1);
+    expect(meCalls()).toBe(1);
+    await goOnline(3_000);
+    await flush();
+    expect(meCalls()).toBe(2);
+    expect(status()).toHaveTextContent("authenticated");
+  });
+
+  it("applies the normal limit to online events after a good check", async () => {
+    await renderAndSettle();
+    await goOnline(5_000);
+    expect(meCalls()).toBe(1);
+    await goOnline(26_000);
+    expect(meCalls()).toBe(2);
+  });
+
+  it("ignores online events while hidden", async () => {
+    await renderAndSettle();
+    setVisibility("hidden");
+    await goOnline(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    expect(meCalls()).toBe(1);
+  });
+});
+
+describe("signIn", () => {
+  it("POSTs the credentials, signs in at once, then loads the profile", async () => {
+    const auth = await renderAuth();
+    let resolveMe!: (v: unknown) => void;
+    fetchMock.mockImplementation((url: string) =>
+      url === "/api/auth/sign-in"
+        ? Promise.resolve(jsonResponse(200, { user: ME_SIGNED_IN.user }))
+        : new Promise((r) => { resolveMe = r; })
+    );
+    let result: { error: unknown } | undefined;
+    await act(async () => { result = await auth().signIn("ash@example.com", "pw", "captcha"); });
+    expect(result!.error).toBeNull();
+    const [, init] = lastCallTo("/api/auth/sign-in");
+    expectJsonPost(init);
+    expect(body(init)).toEqual({ email: "ash@example.com", password: "pw", captchaToken: "captcha" });
+    expect(status()).toHaveTextContent("authenticated");
+    expect(screen.getByTestId("profile")).toHaveTextContent("no-profile");
+    await act(async () => resolveMe(jsonResponse(200, ME_SIGNED_IN)));
+    expect(screen.getByTestId("profile")).toHaveTextContent("ash");
+  });
+
+  it("returns the server's message on failure", async () => {
+    const auth = await renderAuth();
+    route("/api/auth/sign-in", () => jsonResponse(401, { error: "Incorrect email or password." }));
+    let result: { error: { message: string } | null } = { error: null };
+    await act(async () => { result = await auth().signIn("a@b.co", "bad"); });
+    expect(result.error?.message).toBe("Incorrect email or password.");
+    expect(status()).toHaveTextContent("anonymous");
+  });
+});
+
+describe("signUp", () => {
+  it("does not treat an unconfirmed account as signed in", async () => {
+    const auth = await renderAuth();
+    route("/api/auth/sign-up", () => jsonResponse(200, { user: { id: "new", email: "new@example.com" } }), {
+      user: null,
+      profile: null,
+    });
+    await act(async () => { await auth().signUp("new@example.com", "pw", "newuser", "captcha"); });
+    await flush();
+    const [, init] = lastCallTo("/api/auth/sign-up");
+    expectJsonPost(init);
+    expect(body(init)).toEqual({
+      email: "new@example.com",
+      password: "pw",
+      username: "newuser",
+      captchaToken: "captcha",
+    });
+    expect(meCalls()).toBe(2);
+    expect(status()).toHaveTextContent("anonymous");
+  });
+});
+
+describe("signOut", () => {
+  beforeEach(() => fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN)));
+
+  it("POSTs and clears the session", async () => {
+    const auth = await renderAuth();
+    await act(async () => { await auth().signOut(); });
+    expectJsonPost(lastCallTo("/api/auth/sign-out")[1]);
+    expect(status()).toHaveTextContent("anonymous");
+    expect(screen.getByTestId("user")).toHaveTextContent("no-user");
+    expect(screen.getByTestId("profile")).toHaveTextContent("no-profile");
+  });
+
+  it("clears locally even when the request fails", async () => {
+    const auth = await renderAuth();
+    route("/api/auth/sign-out", () => Promise.reject(new TypeError("Failed to fetch")));
+    await act(async () => { await auth().signOut(); });
+    expect(status()).toHaveTextContent("anonymous");
+  });
+
+  it("drops a refresh that started while signing out", async () => {
+    const auth = await renderAuth();
+    let resolveOut!: (v: unknown) => void;
+    let resolveMe!: (v: unknown) => void;
+    fetchMock.mockImplementation(
+      (url: string) =>
+        new Promise((r) => {
+          if (url === "/api/auth/sign-out") resolveOut = r;
+          else resolveMe = r;
+        })
+    );
+    await act(async () => {
+      const p = auth().signOut();
+      void auth().refreshSession();
+      resolveOut(jsonResponse(200, { ok: true }));
+      await p;
+      resolveMe(jsonResponse(200, ME_SIGNED_IN));
+    });
+    await flush();
+    expect(status()).toHaveTextContent("anonymous");
+  });
+});
+
+describe("updatePassword", () => {
+  it.each([
+    ["without the current password", ["newSecurePassword123"], { password: "newSecurePassword123" }],
+    [
+      "with the current password",
+      ["newSecurePassword123", "oldPassword12"],
+      { password: "newSecurePassword123", currentPassword: "oldPassword12" },
+    ],
+  ] as Array<[string, [string, string?], object]>)("POSTs %s", async (_label, args, expected) => {
+    const auth = await renderAuth();
+    let result: { error: unknown } | undefined;
+    await act(async () => { result = await auth().updatePassword(...args); });
+    expect(result!.error).toBeNull();
+    const [, init] = lastCallTo("/api/auth/update-password");
+    expectJsonPost(init);
+    expect(body(init)).toEqual(expected);
+    expect(status()).toHaveTextContent("anonymous");
+  });
+});
+
+describe("resetPassword", () => {
+  it("POSTs the email and captcha token", async () => {
+    const auth = await renderAuth();
+    let result: { error: unknown } | undefined;
+    await act(async () => { result = await auth().resetPassword("reset@example.com", "captcha-r"); });
+    expect(result!.error).toBeNull();
+    const [, init] = lastCallTo("/api/auth/forgot-password");
+    expectJsonPost(init);
+    expect(body(init)).toEqual({ email: "reset@example.com", captchaToken: "captcha-r" });
+  });
+
+  it("returns the server's message, or a network error", async () => {
+    const auth = await renderAuth();
+    const message = "Too many emails requested. Please wait a few minutes and try again.";
+    route("/api/auth/forgot-password", () => jsonResponse(429, { error: message }));
+    let result: { error: { message: string } | null } = { error: null };
+    await act(async () => { result = await auth().resetPassword("a@b.co", "t"); });
+    expect(result.error?.message).toBe(message);
+    route("/api/auth/forgot-password", () => Promise.reject(new TypeError("Failed to fetch")));
+    await act(async () => { result = await auth().resetPassword("a@b.co", "t"); });
+    expect(result.error?.message).toBe("Network error");
+  });
+});
+
+describe("updateUsername", () => {
+  beforeEach(() => fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN)));
+
+  async function save(answer: () => unknown) {
+    const auth = await renderAuth();
+    route("/api/profile", answer);
+    let result: { error: string | null } | undefined;
+    await act(async () => { result = await auth().updateUsername("ash_k"); });
+    return result!.error;
+  }
+
+  it("PATCHes and shows the saved name", async () => {
+    const error = await save(() => jsonResponse(200, { profile: { ...ME_SIGNED_IN.profile, username: "ash_k" } }));
+    expect(error).toBeNull();
+    const [, init] = lastCallTo("/api/profile");
+    expectJsonPost(init, "PATCH");
+    expect(body(init)).toEqual({ username: "ash_k" });
+    expect(screen.getByTestId("profile")).toHaveTextContent("ash_k");
+  });
+
+  it.each([
+    ["409", () => jsonResponse(409, { error: "Username is taken" }), "Username is taken"],
+    [
+      "429 (plain text)",
+      () => ({ ok: false, status: 429, json: async () => { throw new Error("text/plain"); } }),
+      "Too many requests. Please wait a minute and try again.",
+    ],
+    ["a network error", () => Promise.reject(new TypeError("x")), "Network error. Please try again."],
+  ])("keeps the old name on %s", async (_label, answer, message) => {
+    expect(await save(answer)).toBe(message);
+    expect(screen.getByTestId("profile").textContent).toBe("ash");
+    expect(status()).toHaveTextContent("authenticated");
+  });
+
+  it("signs out on 401", async () => {
+    expect(await save(() => jsonResponse(401, { error: "Unauthorized" }))).toBe(
+      "Your session has expired. Please sign in again."
+    );
+    expect(status()).toHaveTextContent("anonymous");
+  });
+});
+
+describe("context surface", () => {
+  it("exposes session state but never the raw session", async () => {
+    const auth = await renderAuth();
+    for (const key of ["user", "profile", "loading", "sessionStatus"]) expect(auth()).toHaveProperty(key);
+    for (const key of ["refreshSession", "updateUsername", "signUp", "signIn", "signOut", "resetPassword", "updatePassword"] as const) {
+      expect(typeof auth()[key]).toBe("function");
+    }
+    expect(auth()).not.toHaveProperty("session");
+  });
+
+  it("throws if used outside an AuthProvider", () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    expect(() => render(<TestConsumer />)).toThrow("useAuth must be used within an AuthProvider");
   });
 });

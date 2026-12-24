@@ -3,16 +3,36 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
-import { supabase } from "../lib/supabase";
+import SessionUnavailable from "../components/SessionUnavailable";
 import { AUTH_MESSAGES } from "../lib/authErrors";
-import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../lib/validation";
+import {
+  PASSWORD_HINT,
+  PASSWORD_MIN_LENGTH,
+  USERNAME_FORMAT_MESSAGE,
+  USERNAME_HINT,
+  USERNAME_MAX_LENGTH,
+  USERNAME_RE,
+  passwordProblem,
+} from "../lib/validation";
 
 export default function AccountPage() {
-  const { user, profile, loading, updatePassword, signOut } = useAuth();
+  const {
+    user,
+    profile,
+    loading,
+    sessionStatus,
+    refreshSession,
+    updatePassword,
+    updateUsername,
+    signOut,
+  } = useAuth();
   const router = useRouter();
 
   // Username update
-  const [username, setUsername] = useState("");
+  // null = untouched: show the saved username (updates when the profile loads).
+  // A string = the user's edit, which a background session refresh never overwrites.
+  const [usernameDraft, setUsernameDraft] = useState<string | null>(null);
+  const username = usernameDraft ?? profile?.username ?? "";
   const [usernameLoading, setUsernameLoading] = useState(false);
   const [usernameSuccess, setUsernameSuccess] = useState(false);
   const [usernameError, setUsernameError] = useState<string | null>(null);
@@ -33,55 +53,41 @@ export default function AccountPage() {
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  // proxy.ts already redirects anonymous requests for /account server-side.
+  // This only handles a session that ends while the page is open, and only
+  // on an authoritative answer: never on a network error, 429 or 5xx.
   useEffect(() => {
-    if (profile?.username) {
-      setUsername(profile.username);
-    }
-  }, [profile]);
-
-  // Redirect if not logged in
-  useEffect(() => {
-    if (!loading && !user) {
+    if (sessionStatus === "anonymous") {
       router.push("/auth/login");
     }
-  }, [loading, user, router]);
+  }, [sessionStatus, router]);
 
   const handleUsernameUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setUsernameError(null);
     setUsernameSuccess(false);
 
-    if (username.length < 3) {
-      setUsernameError("Username must be at least 3 characters long");
+    const candidate = username.trim();
+    if (!USERNAME_RE.test(candidate)) {
+      setUsernameError(USERNAME_FORMAT_MESSAGE);
       return;
     }
-
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      setUsernameError(
-        "Username can only contain letters, numbers, and underscores"
-      );
+    if (candidate === profile?.username) {
+      setUsernameDraft(null);
       return;
     }
 
     setUsernameLoading(true);
-
-    const { error } = await supabase
-      .from("profiles")
-      .update({ username })
-      .eq("id", user!.id);
+    const { error } = await updateUsername(candidate);
+    setUsernameLoading(false);
 
     if (error) {
-      if (error.code === "23505") {
-        setUsernameError("This username is already taken");
-      } else {
-        setUsernameError(error.message);
-      }
-    } else {
-      setUsernameSuccess(true);
-      setTimeout(() => setUsernameSuccess(false), 3000);
+      setUsernameError(error);
+      return;
     }
-
-    setUsernameLoading(false);
+    setUsernameDraft(null);
+    setUsernameSuccess(true);
+    setTimeout(() => setUsernameSuccess(false), 3000);
   };
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
@@ -179,15 +185,18 @@ export default function AccountPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-      </div>
-    );
+  if (sessionStatus === "unknown") {
+    if (loading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
+        </div>
+      );
+    }
+    return <SessionUnavailable onRetry={refreshSession} />;
   }
 
-  if (!user) {
+  if (sessionStatus === "anonymous" || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
@@ -231,13 +240,16 @@ export default function AccountPage() {
               </label>
               <input
                 id="username"
+                name="nickname"
                 type="text"
+                autoComplete="nickname"
+                maxLength={USERNAME_MAX_LENGTH}
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => setUsernameDraft(e.target.value)}
                 className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
               />
               <p className="text-xs text-slate-500 mt-1">
-                Letters, numbers, and underscores only
+                {USERNAME_HINT}
               </p>
             </div>
 
