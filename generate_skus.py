@@ -17,7 +17,8 @@ Usage:
 import argparse
 import csv
 import logging
-from datetime import datetime
+import re
+import sys
 from supabase import create_client
 from secrets_loader import load_supabase_credentials
 
@@ -166,17 +167,26 @@ def generate_sku(generation_name: str | None, set_code: str, product_type_name: 
     return "-".join(parts)
 
 
-def fetch_all_products():
-    """Fetch all products with their set, generation, and product type information."""
+def fetch_all_products(page_size: int = 500):
+    """
+    Fetch all products with their set, generation, and product type
+    information, ordered by id. The order matters: duplicate SKUs are numbered
+    in it, and an unordered read returned updated rows last, which moved the
+    numbers to other products.
+    """
     logger.info("Fetching products from database...")
 
     try:
-        response = supabase.table("products").select(
-            "id, variant, sku, "
-            "sets(id, code, name, generations(id, name)), "
-            "product_types(id, name, label)"
-        ).execute()
-        return response.data
+        products = []
+        while True:
+            page = supabase.table("products").select(
+                "id, variant, sku, active, "
+                "sets(id, code, name, generations(id, name)), "
+                "product_types(id, name, label)"
+            ).order("id").range(len(products), len(products) + page_size - 1).execute().data or []
+            products.extend(page)
+            if len(page) < page_size:
+                return products
     except Exception as e:
         error_msg = str(e)
         if "402" in error_msg or "quota" in error_msg.lower():
@@ -198,13 +208,19 @@ def fetch_product_types():
 
 
 def generate_all_skus(products: list) -> list:
-    """Generate SKUs for all products."""
+    """
+    Generate SKUs for all products.
+
+    A product keeps the SKU it has as long as that SKU still fits its set, type
+    and variant (with or without a "-2" style number), so a SKU that is already
+    printed on a label or listed in Shopify never moves to another product.
+    Only products without a fitting SKU get a new one: the plain form when it
+    is free, the next free number otherwise.
+    """
     results = []
-    sku_counts = {}  # Track duplicate SKUs
 
     for product in products:
         product_id = product["id"]
-        current_sku = product.get("sku")
         variant = product.get("variant")
 
         # Get set info
@@ -225,32 +241,57 @@ def generate_all_skus(products: list) -> list:
             logger.warning(f"Product {product_id} has no product type - skipping")
             continue
         type_name = type_info.get("name", "unknown")
-        type_label = type_info.get("label", type_name)
-
-        # Generate SKU
-        new_sku = generate_sku(generation_name, set_code, type_name, variant)
-
-        # Handle duplicates by adding a numeric suffix
-        base_sku = new_sku
-        if base_sku in sku_counts:
-            sku_counts[base_sku] += 1
-            new_sku = f"{base_sku}-{sku_counts[base_sku]}"
-        else:
-            sku_counts[base_sku] = 1
 
         results.append({
             "id": product_id,
-            "current_sku": current_sku,
-            "new_sku": new_sku,
+            "current_sku": product.get("sku"),
+            "new_sku": None,
+            "base_sku": generate_sku(generation_name, set_code, type_name, variant),
             "generation": generation_name or "Unknown",
             "set_code": set_code,
             "set_name": set_name,
-            "product_type": type_label,
+            "product_type": type_info.get("label", type_name),
             "variant": variant,
-            "needs_update": current_sku != new_sku,
         })
 
+    # The SKU column is unique, so nothing that any product holds now may be
+    # handed to another one in the same run.
+    taken = {product.get("sku") for product in products if product.get("sku")}
+
+    for result in results:
+        base = result["base_sku"]
+        current = result["current_sku"]
+        if current and re.fullmatch(rf"{re.escape(base)}(-\d+)?", current):
+            result["new_sku"] = current
+        else:
+            candidate, number = base, 1
+            while candidate in taken:
+                number += 1
+                candidate = f"{base}-{number}"
+            result["new_sku"] = candidate
+            taken.add(candidate)
+        result["needs_update"] = current != result["new_sku"]
+
     return results
+
+
+def find_twins(products: list) -> list[list[dict]]:
+    """
+    Groups of active products with the same set, type and variant. The site
+    builds a product's name from those three, so visitors see one name for
+    several different products.
+    """
+    groups: dict[tuple, list] = {}
+    for product in products:
+        if product.get("active") is False:
+            continue
+        key = (
+            (product.get("sets") or {}).get("id"),
+            (product.get("product_types") or {}).get("id"),
+            (product.get("variant") or "").strip().lower(),
+        )
+        groups.setdefault(key, []).append(product)
+    return [group for group in groups.values() if len(group) > 1]
 
 
 def apply_skus(sku_results: list) -> tuple[int, int]:
@@ -375,6 +416,15 @@ def main():
     # Print summary
     print_summary(sku_results)
 
+    for group in find_twins(products):
+        first = group[0]
+        print(
+            f"Same name on the site: products {', '.join(str(p['id']) for p in group)} are all "
+            f"{(first.get('sets') or {}).get('name')} {(first.get('product_types') or {}).get('label')}"
+            f"{' (' + first['variant'] + ')' if first.get('variant') else ''}. "
+            f"Fill in products.variant to tell them apart."
+        )
+
     # Export to CSV if requested
     if args.export:
         export_to_csv(sku_results, args.output)
@@ -385,6 +435,8 @@ def main():
         print("Applying SKU updates to database...")
         updated, errors = apply_skus(sku_results)
         print(f"Updated: {updated}, Errors: {errors}")
+        if errors:
+            sys.exit(f"{errors} SKU(s) were not stored, see the errors above. Run this again to retry them.")
     else:
         print("DRY RUN - No changes made. Use --apply to update the database.")
         print("Use --export to generate a CSV for Shopify import.")

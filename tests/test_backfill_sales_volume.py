@@ -68,3 +68,57 @@ class TestRateLimiter:
         waited = sleep.call_args[0][0]
         cap = bsv.RATE_LIMIT_CONFIG['max_backoff']
         assert cap < waited <= bsv.RATE_LIMIT_CONFIG['max_delay'] + cap
+
+
+class TestBackfillSalesVolumeLoop:
+    """backfill_sales_volume end to end with Supabase, TCGplayer and sleeps mocked."""
+
+    ROWS = [{"product_id": 1, "bucket_date": "2026-11-16", "granularity": "week"}]
+
+    def _run(self, answers, tmp_path, stored=(1, 0), **kwargs):
+        """answers: {product id: (rows, whether every range answered)}. Returns (finished, products asked)."""
+        products = [{"id": i, "url": f"https://www.tcgplayer.com/product/{i}", "variant": None, "sets": None}
+                    for i in answers]
+        asked = []
+
+        def extract(db_product_id, **kw):
+            asked.append(db_product_id)
+            return answers[db_product_id]
+
+        with patch.object(bsv, "fetch_products_paginated", return_value=products), \
+             patch.object(bsv, "extract_sales_history_api", side_effect=extract), \
+             patch.object(bsv, "batch_upsert_sales_history", return_value=stored), \
+             patch.object(bsv, "_create_session", return_value=MagicMock()), \
+             patch("time.sleep"):
+            finished = bsv.backfill_sales_volume(checkpoint_file=str(tmp_path / "checkpoint.json"), **kwargs)
+        return finished, list(dict.fromkeys(asked))
+
+    def test_a_good_run_is_complete(self, tmp_path, caplog):
+        with caplog.at_level("INFO"):
+            finished, _ = self._run({1: (self.ROWS, True), 2: ([], True)}, tmp_path)
+        assert finished is True
+        assert "backfill complete" in caplog.text
+
+    def test_one_failed_product_is_not_a_complete_run(self, tmp_path, caplog):
+        with caplog.at_level("INFO"):
+            finished, _ = self._run({1: (self.ROWS, True), 2: ([], False)}, tmp_path)
+        assert finished is False
+        assert "1 product(s) failed: 2" in caplog.text
+        assert "backfill complete" not in caplog.text
+
+    def test_a_blocked_run_stops_after_five_products(self, tmp_path, caplog):
+        finished, asked = self._run({i: ([], False) for i in range(20, 27)}, tmp_path, end_idx=7)
+        assert finished is False
+        assert asked == [20, 21, 22, 23, 24]
+        assert "2 of 7 products not visited" in caplog.text
+        assert "backfill_sales_volume.py --forward --resume" in caplog.text
+
+    def test_a_database_that_stores_nothing_stops_the_run_too(self, tmp_path):
+        finished, asked = self._run({i: (self.ROWS, True) for i in range(1, 9)}, tmp_path, stored=(0, 1))
+        assert finished is False
+        assert len(asked) == 5
+
+    def test_failures_that_are_not_in_a_row_do_not_stop_it(self, tmp_path):
+        finished, asked = self._run({i: (self.ROWS, i % 5 == 0) for i in range(1, 13)}, tmp_path)
+        assert finished is False
+        assert len(asked) == 12

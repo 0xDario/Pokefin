@@ -12,7 +12,15 @@ Usage:
   python compare_prices.py --export alerts.csv             # Export alerts to CSV
   python compare_prices.py --show-usd                      # Show USD prices alongside CAD
   python compare_prices.py --shopify-source api            # Pull Shopify prices via Admin API
-  python compare_prices.py --shopify-source api --shopify-domain my-store.myshopify.com --shopify-token shpat_xxx
+  SHOPIFY_ADMIN_API_TOKEN=... python compare_prices.py --shopify-source api --shopify-domain my-store.myshopify.com
+
+The Shopify Admin API token is read from SHOPIFY_ADMIN_API_TOKEN in the
+environment (or the local secretsFile.py), never from the command line: argv
+is visible to every local user via ps and is saved in shell history. To keep
+it out of history too, type it at a prompt:
+  read -rs SHOPIFY_ADMIN_API_TOKEN && export SHOPIFY_ADMIN_API_TOKEN
+This script only reads products, so a custom-app token with read_products
+scope is enough.
 """
 
 import argparse
@@ -20,12 +28,12 @@ import csv
 import logging
 import os
 import requests
-from datetime import datetime
 from supabase import create_client
 from secrets_loader import (
     load_shopify_credentials,
     load_supabase_credentials,
 )
+from update_shopify_skus import OPTION_COLUMNS, variant_title
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 try:
@@ -49,10 +57,10 @@ logger = logging.getLogger(__name__)
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
-def _get_shopify_credentials(domain_arg: str | None, token_arg: str | None, api_version_arg: str | None) -> tuple[str, str, str]:
-    """Resolve Shopify credentials from CLI args, environment, or secrets."""
+def _get_shopify_credentials(domain_arg: str | None, api_version_arg: str | None) -> tuple[str, str, str]:
+    """Resolve Shopify credentials. The token comes from the environment or secretsFile.py only."""
     domain = (domain_arg or os.getenv("SHOPIFY_STORE_DOMAIN") or SHOPIFY_STORE_DOMAIN or "").strip()
-    token = (token_arg or os.getenv("SHOPIFY_ADMIN_API_TOKEN") or SHOPIFY_ADMIN_API_TOKEN or "").strip()
+    token = (os.getenv("SHOPIFY_ADMIN_API_TOKEN") or SHOPIFY_ADMIN_API_TOKEN or "").strip()
     api_version = (api_version_arg or os.getenv("SHOPIFY_API_VERSION") or SHOPIFY_API_VERSION or "2024-07").strip()
     return domain, token, api_version
 
@@ -60,11 +68,16 @@ def _get_shopify_credentials(domain_arg: str | None, token_arg: str | None, api_
 def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dict:
     """Fetch Shopify products with SKUs and prices via Admin API."""
     if not domain or not token:
-        raise ValueError("Shopify domain/token missing. Set them via args, env vars, or secretsFile.py")
+        raise ValueError(
+            "Shopify domain/token missing. Set SHOPIFY_STORE_DOMAIN (or --shopify-domain) and "
+            "SHOPIFY_ADMIN_API_TOKEN in the environment, or in secretsFile.py"
+        )
 
     logger.info("Fetching Shopify products via Admin API...")
 
     products: dict[str, dict] = {}
+    # sku -> titles of every variant that carried it (review N08).
+    duplicate_titles: dict[str, list[str]] = {}
     headers = {
         "X-Shopify-Access-Token": token,
         "Accept": "application/json",
@@ -81,9 +94,10 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
         response.raise_for_status()
         payload = response.json()
         for product in payload.get("products", []):
-            title = (product.get("title") or "").strip()
+            product_title = (product.get("title") or "").strip()
             handle = (product.get("handle") or "").strip()
             for variant in product.get("variants", []):
+                title = variant_title(product_title, (variant.get(f"option{n}") for n in (1, 2, 3)))
                 sku = (variant.get("sku") or "").strip()
                 price_str = (variant.get("price") or "").strip()
                 cost_str = (variant.get("cost") or "").strip()
@@ -99,6 +113,8 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
                         cost = float(cost_str)
                     except ValueError:
                         cost = None
+                if sku in products:
+                    duplicate_titles.setdefault(sku, [products[sku]["title"]]).append(title or sku)
                 products[sku] = {
                     "sku": sku,
                     "title": title or sku,
@@ -111,8 +127,24 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
         url = next_url
         params = None
 
+    warn_about_repeated_skus(duplicate_titles)
     logger.info(f"Fetched {len(products)} Shopify products with SKUs via API")
     return products
+
+
+def warn_about_repeated_skus(duplicate_titles: dict[str, list[str]]) -> None:
+    """
+    Products are keyed by SKU, so all but the last listing with a given SKU
+    silently drop out of the comparison. Say so.
+    """
+    if duplicate_titles:
+        logger.warning(
+            f"{len(duplicate_titles)} SKU(s) are used more than once in Shopify; only the last "
+            "listing or variant of each is compared. Give every one its own SKU: "
+            + "; ".join(
+                f"{sku} ({', '.join(titles)})" for sku, titles in sorted(duplicate_titles.items())
+            )
+        )
 
 
 def _raise_shopify_http_error(response: requests.Response, domain: str, api_version: str) -> None:
@@ -160,22 +192,28 @@ def fetch_exchange_rate() -> tuple[float, str]:
 
 
 def load_shopify_products(filepath: str) -> dict:
-    """Load Shopify products with SKUs and prices."""
+    """Load every variant with a SKU and a price from a Shopify export."""
     products = {}
+    titles: dict[str, str] = {}
+    duplicate_titles: dict[str, list[str]] = {}
 
-    with open(filepath, 'r', encoding='utf-8') as f:
+    with open(filepath, 'r', encoding='utf-8-sig') as f:
         reader = csv.DictReader(f)
 
         for row in reader:
-            sku = row.get('Variant SKU', '').strip()
-            title = row.get('Title', '').strip()
-            price_str = row.get('Variant Price', '').strip()
-            cost_str = row.get('Cost per item', '').strip()
-            handle = row.get('Handle', '').strip()
+            sku = (row.get('Variant SKU') or '').strip()
+            price_str = (row.get('Variant Price') or '').strip()
+            cost_str = (row.get('Cost per item') or '').strip()
+            handle = (row.get('Handle') or '').strip()
 
-            # Skip rows without SKU or title (image rows)
-            if not sku or not title:
+            # Only the first variant's row has the listing's title.
+            if (row.get('Title') or '').strip():
+                titles[handle] = row['Title'].strip()
+
+            # Image rows have no SKU
+            if not sku:
                 continue
+            title = variant_title(titles.get(handle) or handle or sku, (row.get(name) for name in OPTION_COLUMNS))
 
             # Parse price
             try:
@@ -188,6 +226,8 @@ def load_shopify_products(filepath: str) -> dict:
                 cost = None
 
             if sku and price is not None:
+                if sku in products:
+                    duplicate_titles.setdefault(sku, [products[sku]['title']]).append(title)
                 products[sku] = {
                     'sku': sku,
                     'title': title,
@@ -196,36 +236,35 @@ def load_shopify_products(filepath: str) -> dict:
                     'handle': handle,
                 }
 
+    warn_about_repeated_skus(duplicate_titles)
     return products
 
 
 def fetch_pokefin_prices() -> dict:
-    """Fetch current market prices from Pokéfin database."""
+    """
+    Market prices from Pokéfin, keyed by SKU: active products only, and only a
+    price the website itself would show (review N08). get_market_product_summaries
+    withholds a price recorded more than 14 days ago; such a product comes back
+    with market_price None and is reported under "no market price" instead of
+    being compared against a months-old number. price_date is the day the
+    newest price was recorded.
+    """
     logger.info("Fetching market prices from Pokéfin...")
 
     try:
-        response = supabase.table("products").select(
-            "id, sku, usd_price, last_updated, "
-            "sets(name, code), "
-            "product_types(name, label)"
-        ).not_.is_("sku", "null").execute()
-
-        products = {}
-        for row in response.data:
-            sku = row.get('sku')
-            if sku:
-                set_info = row.get('sets') or {}
-                type_info = row.get('product_types') or {}
-
-                products[sku] = {
-                    'sku': sku,
-                    'market_price': row.get('usd_price'),
-                    'last_updated': row.get('last_updated'),
-                    'set_name': set_info.get('name', 'Unknown'),
-                    'product_type': type_info.get('label') or type_info.get('name', 'Unknown'),
-                }
-
-        return products
+        response = supabase.rpc("get_market_product_summaries", {}).execute()
+        return {
+            row["sku"]: {
+                'sku': row["sku"],
+                'market_price': row.get('usd_price'),
+                'price_date': (row.get('price_recorded_at') or '')[:10] or None,
+                'last_updated': row.get('last_updated'),
+                'set_name': row.get('set_name') or 'Unknown',
+                'product_type': row.get('product_type_label') or row.get('product_type_name') or 'Unknown',
+            }
+            for row in response.data or []
+            if row.get('sku')
+        }
 
     except Exception as e:
         error_msg = str(e)
@@ -284,6 +323,7 @@ def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate
                 'set_name': pokefin.get('set_name'),
                 'product_type': pokefin.get('product_type'),
                 'last_updated': pokefin.get('last_updated'),
+                'price_date': pokefin.get('price_date'),
             }
 
             results['matched'].append(comparison)
@@ -351,6 +391,8 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
     print("PRICE COMPARISON REPORT - Shopify (CAD) vs Market (USD → CAD)")
     print("=" * 100)
     print(f"Exchange Rate:            1 USD = {exchange_rate:.4f} CAD")
+    print("Market prices:            the website's current price; one older than 14 days")
+    print("                          counts as no market price (same rule as the website)")
     print(f"Total matched by SKU:     {len(matched)}")
     print(f"Below market (>{threshold_pct}%):    {len(below)}")
     print(f"Above market (>{threshold_pct}%):    {len(above)}")
@@ -385,14 +427,14 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} {market_usd_str} "
                     f"{market_cad_str} {diff_str} {diff_pct_str}  "
-                    f"{item['title'][:25]}"
+                    f"{item['title']}"
                 )
             else:
                 market_cad_str = _fmt_currency(item['market_price_cad'], 12)
                 diff_pct_str = f"{item['difference_pct']:>7.1f}%"
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} "
-                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title'][:30]}"
+                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title']}"
                 )
 
     # Info: Above market
@@ -421,14 +463,14 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} {market_usd_str} "
                     f"{market_cad_str} {diff_str} {diff_pct_str}  "
-                    f"{item['title'][:25]}"
+                    f"{item['title']}"
                 )
             else:
                 market_cad_str = _fmt_currency(item['market_price_cad'], 12)
                 diff_pct_str = f"+{item['difference_pct']:>6.1f}%" if item['difference_pct'] >= 0 else f"{item['difference_pct']:>7.1f}%"
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} "
-                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title'][:30]}"
+                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title']}"
                 )
 
         if len(above) > 10:
@@ -485,7 +527,7 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
             shopify_price_str = _fmt_currency(item['shopify_price'], 10)
             shopify_cost_str = _fmt_currency(item.get('shopify_cost'), 10)
             print(
-                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title'][:45]}"
+                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title']}"
             )
 
     # No market price
@@ -495,8 +537,9 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
         for item in no_price:
             shopify_price_str = _fmt_currency(item['shopify_price'], 10)
             shopify_cost_str = _fmt_currency(item.get('shopify_cost'), 10)
+            last_priced = f"last priced {item['price_date']}" if item.get('price_date') else "never priced"
             print(
-                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title'][:40]}"
+                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title']}  ({last_priced})"
             )
 
     if matched:
@@ -563,7 +606,7 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
         writer.writerow([
             'SKU', 'Title', 'Shopify Price', 'Shopify Cost', 'Shopify Profit',
             'Market Price (USD)', 'Market Price', 'Market Profit',
-            'Difference', 'Difference (%)', 'Status', 'Set', 'Product Type', 'Exchange Rate'
+            'Difference', 'Difference (%)', 'Status', 'Set', 'Product Type', 'Exchange Rate', 'Price Date'
         ])
 
         for item in sorted(results['matched'], key=lambda x: x['difference_pct']):
@@ -590,6 +633,7 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
                 item.get('set_name', ''),
                 item.get('product_type', ''),
                 f"{exchange_rate:.4f}",
+                item.get('price_date') or '',
             ])
 
         # Add unmatched
@@ -600,14 +644,9 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
                 f"{item['shopify_price']:.2f}",
                 f"{item.get('shopify_cost'):.2f}" if item.get('shopify_cost') is not None else '',
                 f"{_calculate_profit(item['shopify_price'], item.get('shopify_cost')):.2f}" if item.get('shopify_cost') is not None else '',
-                '',
-                '',
-                '',
-                '',
+                *[''] * 5,  # market price, market profit and difference columns
                 'NO MATCH',
-                '',
-                '',
-                '',
+                *[''] * 4,
             ])
 
     logger.info(f"Exported price comparison to: {filepath}")
@@ -634,9 +673,11 @@ def main():
         "--shopify-domain",
         help="Shopify store domain (e.g., my-store.myshopify.com)."
     )
+    # Removed option, kept hidden only to fail with a clear message instead
+    # of argparse echoing the token back in an "unrecognized arguments" error.
     parser.add_argument(
         "--shopify-token",
-        help="Shopify Admin API access token (shpat_...)."
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--shopify-api-version",
@@ -659,6 +700,12 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.shopify_token is not None:
+        parser.error(
+            "--shopify-token was removed because command-line arguments are "
+            "visible to other users and saved in shell history. Set "
+            "SHOPIFY_ADMIN_API_TOKEN in the environment instead."
+        )
 
     # Fetch exchange rate first
     exchange_rate, rate_date = fetch_exchange_rate()
@@ -667,7 +714,6 @@ def main():
     if args.shopify_source == "api":
         domain, token, api_version = _get_shopify_credentials(
             args.shopify_domain,
-            args.shopify_token,
             args.shopify_api_version,
         )
         shopify_products = fetch_shopify_products_api(domain, token, api_version)

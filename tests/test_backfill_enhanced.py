@@ -682,6 +682,17 @@ EMPTY_ANSWER = ({"count": 0, "result": []}, None)
 BLOCKED = (None, "HTTP 403")
 
 
+class TestExpandBuckets:
+    def test_a_price_is_not_carried_across_months_without_data(self):
+        from backfill_historical_prices import MAX_CARRY_DAYS, expand_buckets_to_daily
+
+        days = [e["date"] for e in expand_buckets_to_daily(
+            [_price_bucket("2026-03-23"), _price_bucket("2026-09-01")])]
+        assert days[0] == "2026-03-23"
+        assert days[-2:] == ["2026-04-05", "2026-09-01"]
+        assert len(days) == MAX_CARRY_DAYS + 1
+
+
 class TestExtractHistoricalPricesApi:
     """A 200 with an empty result is an answer; only a failed request is not."""
 
@@ -721,6 +732,24 @@ class TestExtractHistoricalPricesApi:
         assert [e["date"] for e in entries] == ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]
 
 
+class TestCheckpointRecovery:
+    def test_a_product_that_worked_on_resume_is_no_longer_failed(self, tmp_path):
+        from backfill_historical_prices import CheckpointManager
+
+        checkpoint = CheckpointManager(str(tmp_path / "c.json"))
+        checkpoint.mark_failed(3)
+        checkpoint.mark_processed(3)
+        assert checkpoint.data['failed_products'] == []
+
+    def test_a_day_that_already_has_a_price_is_not_a_failure(self):
+        import backfill_historical_prices as bhp
+
+        with patch.object(bhp, 'supabase') as sb:
+            sb.table.return_value.insert.return_value.execute.side_effect = Exception(
+                "{'code': '23505', 'message': 'duplicate key value'}")
+            assert bhp.batch_insert_price_history([{"product_id": 1}]) == (0, 0)
+
+
 class TestRateLimiterBackoffCap:
     def test_backoff_is_capped(self):
         from backfill_historical_prices import RateLimiter, RATE_LIMIT_CONFIG
@@ -751,11 +780,13 @@ class TestRateLimiterBackoffCap:
 class TestBackfillPricesLoop:
     """backfill_prices end to end with Supabase, TCGPlayer and sleeps mocked."""
 
-    def _run(self, products, response_for, **kwargs):
+    def _run(self, products, response_for, insert_result=None, **kwargs):
         import backfill_historical_prices as bhp
 
         checkpoint = MagicMock()
-        checkpoint.is_processed.return_value = False
+        done = set()
+        checkpoint.mark_processed.side_effect = done.add
+        checkpoint.is_processed.side_effect = done.__contains__
         checkpoint.checkpoint_file = "checkpoint_test.json"
         checkpoint.data = {'stats': {'total_inserted': 0, 'total_failed': 0, 'total_skipped': 0}}
         limiter = bhp.RateLimiter()
@@ -765,12 +796,12 @@ class TestBackfillPricesLoop:
              patch.object(bhp, 'fetch_products_paginated', return_value=products), \
              patch.object(bhp, 'fetch_existing_price_dates', return_value=set()), \
              patch.object(bhp, 'batch_insert_price_history',
-                          side_effect=lambda entries: (len(entries), 0)) as insert, \
+                          side_effect=lambda entries: insert_result or (len(entries), 0)) as insert, \
              patch.object(bhp, '_create_session', return_value=MagicMock()), \
              patch.object(bhp, '_request_price_history',
                           side_effect=lambda session, product_id, range_key, **kw: response_for(product_id)) as request, \
              patch('time.sleep'):
-            bhp.backfill_prices(**kwargs)
+            self.finished = bhp.backfill_prices(**kwargs)
 
         return checkpoint, limiter, insert, request
 
@@ -805,6 +836,53 @@ class TestBackfillPricesLoop:
         assert insert.call_args[0][0][0]["product_id"] == 503
         checkpoint.mark_failed.assert_not_called()
 
+    def test_a_stopped_run_does_not_call_itself_complete(self, caplog):
+        with caplog.at_level("INFO"):
+            self._run([self._product(i, 90000 + i) for i in range(1, 21)], lambda tcg_id: BLOCKED)
+        assert self.finished is False
+        assert "stopped early: 15 of 20 products not visited" in caplog.text
+        assert "Backfill Complete" not in caplog.text
+
+        self._run([self._product(229, 95284)], lambda tcg_id: EMPTY_ANSWER)
+        assert self.finished is True
+
+    def test_a_few_blocked_products_are_not_a_complete_run(self, caplog):
+        """--products with fewer ids than the stop limit used to end with exit code 0."""
+        with caplog.at_level("INFO"):
+            self._run([self._product(i, 90000 + i) for i in (20, 21, 22)], lambda tcg_id: BLOCKED,
+                      product_ids=[20, 21, 22])
+        assert self.finished is False
+        assert "3 product(s) failed: 20, 21, 22" in caplog.text
+        assert "backfill_historical_prices.py --products 20,21,22 --resume checkpoint_test.json" in caplog.text
+        assert "Backfill Complete" not in caplog.text
+
+    @pytest.mark.parametrize("scope, flags", [
+        ({"product_ids": [20, 21]}, "--products 20,21 --gaps-only"), ({}, "--gaps-only"),
+        ({"start_idx": 0, "end_idx": 2}, "--forward --gaps-only"),
+        ({"start_idx": 0, "end_idx": 2, "reverse": True}, "--reverse --gaps-only"),
+    ])
+    def test_the_resume_command_of_a_gaps_only_run_keeps_the_flag(self, scope, flags, caplog):
+        """Without it the resumed run asks for all four ranges of every product that is left."""
+        self._run([self._product(i, 90000 + i) for i in (20, 21)], lambda tcg_id: BLOCKED, gaps_only=True, **scope)
+        assert f"backfill_historical_prices.py {flags} --resume checkpoint_test.json" in caplog.text
+
+    def test_an_unknown_product_id_is_not_a_complete_run(self, caplog):
+        self._run([self._product(20, 90020)], lambda tcg_id: EMPTY_ANSWER, product_ids=[20, 999])
+        assert self.finished is False
+        assert "not found in products table: [999]" in caplog.text
+
+    def test_an_interrupted_run_is_not_a_complete_run(self, caplog):
+        def response_for(tcg_id):
+            if tcg_id == "90002":
+                raise KeyboardInterrupt
+            return EMPTY_ANSWER
+
+        with caplog.at_level("INFO"):
+            self._run([self._product(i, 90000 + i) for i in (1, 2, 3)], response_for)
+        assert self.finished is False
+        assert "2 of 3 products not visited" in caplog.text
+        assert "Backfill Complete" not in caplog.text and "product(s) failed" not in caplog.text
+
     def test_blocked_requests_are_retried_then_the_run_stops(self):
         import backfill_historical_prices as bhp
 
@@ -816,6 +894,46 @@ class TestBackfillPricesLoop:
         checkpoint.mark_processed.assert_not_called()
         insert.assert_not_called()
         assert limiter.backoff_seconds() == bhp.RATE_LIMIT_CONFIG['max_backoff']
+
+    def test_a_refused_month_is_not_filled_with_weekly_prices(self):
+        """Weekly values copied onto recent days used to stay for good,
+        because later runs only fill days that are still empty."""
+        today = datetime.now(timezone.utc).date()
+        weekly = _price_payload([
+            _price_bucket((today - timedelta(days=age)).strftime("%Y-%m-%d")) for age in range(3, 60, 7)])
+        import backfill_historical_prices as bhp
+        month_keys = bhp.API_RANGE_CONFIG[0]["keys"]
+
+        with patch.object(bhp, '_request_price_history',
+                          side_effect=lambda session, product_id, range_key, **kw:
+                          BLOCKED if range_key in month_keys else (weekly, None)):
+            entries, ok = bhp.extract_historical_prices_api("95284", session=MagicMock())
+
+        assert ok is False
+        assert entries, "days older than the refused range are still worth storing"
+        assert max(e["date"] for e in entries) < (today - timedelta(days=30)).strftime("%Y-%m-%d")
+
+    def test_a_partial_answer_is_retried_and_marked_failed(self):
+        import backfill_historical_prices as bhp
+
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        with patch.object(bhp, 'extract_historical_prices_api',
+                          return_value=([{"date": yesterday, "price": 5.0}], False)) as extract:
+            checkpoint, _, insert, _ = self._run([self._product(3, 90003)], lambda tcg_id: EMPTY_ANSWER)
+
+        assert extract.call_count == bhp.RATE_LIMIT_CONFIG['max_retries']
+        insert.assert_called_once()
+        checkpoint.mark_failed.assert_called_once_with(3)
+        checkpoint.mark_processed.assert_not_called()
+
+    def test_a_failed_insert_is_retried_on_resume(self):
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        checkpoint, _, _, _ = self._run(
+            [self._product(3, 90003)],
+            lambda tcg_id: (_price_payload([_price_bucket(yesterday)]), None),
+            insert_result=(0, 1))
+        checkpoint.mark_failed.assert_called_once_with(3)
+        checkpoint.mark_processed.assert_not_called()
 
     def test_product_ids_limit_the_run(self):
         yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")

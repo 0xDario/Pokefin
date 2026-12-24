@@ -7,7 +7,6 @@ These tests cover:
 - fetch_products_paginated(batch_size=500)
 - batch_insert_price_history(entries, batch_size=100)
 - fetch_products_needing_update(...)
-- _flush_price_history_batch(batch)
 
 Run with: python -m pytest tests/test_new_functions.py -v
 """
@@ -306,14 +305,13 @@ class TestFetchProductsNeedingUpdate:
             {"id": 1, "url": "https://example.com/1", "usd_price": None},
             {"id": 2, "url": "https://example.com/2", "last_updated": None},
         ]
-        mock_supabase.table.return_value.select.return_value.or_.return_value.range.return_value.execute.return_value = mock_response
+        mock_supabase.table.return_value.select.return_value.or_.return_value.order.return_value.range.return_value.execute.return_value = mock_response
 
         from main import fetch_products_needing_update
 
         price_interval_ago = datetime.now(timezone.utc) - timedelta(hours=24)
-        twenty_four_hours_ago = datetime.now(timezone.utc) - timedelta(hours=24)
 
-        result = fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago)
+        result = fetch_products_needing_update(price_interval_ago)
 
         assert len(result) == 2
 
@@ -324,14 +322,13 @@ class TestFetchProductsNeedingUpdate:
         batch2 = [{"id": i} for i in range(501, 601)]  # 100 items
 
         responses = [MagicMock(data=batch1), MagicMock(data=batch2)]
-        mock_supabase.table.return_value.select.return_value.or_.return_value.range.return_value.execute.side_effect = responses
+        mock_supabase.table.return_value.select.return_value.or_.return_value.order.return_value.range.return_value.execute.side_effect = responses
 
         from main import fetch_products_needing_update
 
         price_interval_ago = datetime.now(timezone.utc) - timedelta(hours=24)
-        twenty_four_hours_ago = datetime.now(timezone.utc) - timedelta(hours=24)
 
-        result = fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago, batch_size=500)
+        result = fetch_products_needing_update(price_interval_ago, batch_size=500)
 
         assert len(result) == 600
 
@@ -340,14 +337,13 @@ class TestFetchProductsNeedingUpdate:
         """Should handle empty response"""
         mock_response = MagicMock()
         mock_response.data = []
-        mock_supabase.table.return_value.select.return_value.or_.return_value.range.return_value.execute.return_value = mock_response
+        mock_supabase.table.return_value.select.return_value.or_.return_value.order.return_value.range.return_value.execute.return_value = mock_response
 
         from main import fetch_products_needing_update
 
         price_interval_ago = datetime.now(timezone.utc) - timedelta(hours=24)
-        twenty_four_hours_ago = datetime.now(timezone.utc) - timedelta(hours=24)
 
-        result = fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago)
+        result = fetch_products_needing_update(price_interval_ago)
 
         assert result == []
 
@@ -356,15 +352,14 @@ class TestFetchProductsNeedingUpdate:
         """Should construct correct OR filter"""
         mock_response = MagicMock()
         mock_response.data = []
-        mock_chain = mock_supabase.table.return_value.select.return_value.or_.return_value.range.return_value
+        mock_chain = mock_supabase.table.return_value.select.return_value.or_.return_value.order.return_value.range.return_value
         mock_chain.execute.return_value = mock_response
 
         from main import fetch_products_needing_update
 
         price_interval_ago = datetime(2024, 12, 15, 10, 0, 0, tzinfo=timezone.utc)
-        twenty_four_hours_ago = datetime(2024, 12, 15, 10, 0, 0, tzinfo=timezone.utc)
 
-        fetch_products_needing_update(price_interval_ago, twenty_four_hours_ago)
+        fetch_products_needing_update(price_interval_ago)
 
         # Check that or_ was called with correct filter
         or_call = mock_supabase.table.return_value.select.return_value.or_
@@ -373,81 +368,6 @@ class TestFetchProductsNeedingUpdate:
         assert "last_updated.is.null" in or_filter
         assert "usd_price.is.null" in or_filter
         assert "image_url.is.null" in or_filter
-
-
-class TestFlushPriceHistoryBatch:
-    """Tests for _flush_price_history_batch function in main.py"""
-
-    @patch('main.supabase')
-    def test_flush_price_history_batch_success(self, mock_supabase):
-        """Should batch insert price history entries"""
-        mock_supabase.table.return_value.insert.return_value.execute.return_value = MagicMock()
-
-        from main import _flush_price_history_batch
-
-        batch = [
-            {"product_id": 1, "usd_price": 10.0},
-            {"product_id": 2, "usd_price": 20.0},
-        ]
-
-        success, failed = _flush_price_history_batch(batch)
-
-        mock_supabase.table.assert_called_with("product_price_history")
-        assert success == 2
-        assert failed == 0
-
-    @patch('main.supabase')
-    def test_flush_price_history_batch_empty(self, mock_supabase):
-        """Should handle empty batch"""
-        from main import _flush_price_history_batch
-
-        success, failed = _flush_price_history_batch([])
-
-        assert success == 0
-        assert failed == 0
-        mock_supabase.table.return_value.insert.assert_not_called()
-
-    @patch('main.supabase')
-    def test_flush_price_history_batch_fallback_on_failure(self, mock_supabase):
-        """Should fall back to individual inserts on batch failure"""
-        mock_supabase.table.return_value.insert.return_value.execute.side_effect = [
-            Exception("Batch failed"),  # Batch fails
-            MagicMock(),  # Individual 1
-            MagicMock(),  # Individual 2
-        ]
-
-        from main import _flush_price_history_batch
-
-        batch = [
-            {"product_id": 1, "usd_price": 10.0},
-            {"product_id": 2, "usd_price": 20.0},
-        ]
-
-        success, failed = _flush_price_history_batch(batch)
-
-        # Should have called insert 3 times (1 batch + 2 individual)
-        assert mock_supabase.table.return_value.insert.call_count == 3
-        assert success == 2
-        assert failed == 0
-
-    @patch('main.supabase')
-    def test_flush_price_history_batch_handles_individual_failure(self, mock_supabase):
-        """Should handle individual insert failures gracefully"""
-        mock_supabase.table.return_value.insert.return_value.execute.side_effect = [
-            Exception("Batch failed"),
-            Exception("Individual 1 failed"),
-            MagicMock(),  # Individual 2 succeeds
-        ]
-
-        from main import _flush_price_history_batch
-
-        batch = [
-            {"product_id": 1, "usd_price": 10.0},
-            {"product_id": 2, "usd_price": 20.0},
-        ]
-
-        # Should not raise exception
-        _flush_price_history_batch(batch)
 
 
 class TestPaginationEdgeCases:
@@ -631,9 +551,12 @@ class TestUpdatePricesHistoryOrdering:
         with patch.object(main, "fetch_products_needing_update", return_value=[product]), \
              patch.object(main, "create_driver", return_value=(MagicMock(), None)), \
              patch.object(main, "cleanup_driver"), \
-             patch.object(main, "get_price_and_image_from_url", return_value={"price": 6.5, "image_url": None}), \
+             patch.object(main, "fetch_product_market_data", return_value={"status": "ok", "price": 6.5}), \
              patch.object(main.time, "sleep"):
-            main.update_prices()
+            try:
+                main.update_prices()
+            except main.PriceRunError:
+                assert history_fails and not todays_row
         return calls
 
     @patch('main.supabase')

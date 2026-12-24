@@ -95,3 +95,8 @@ def test_never_logs_the_secret(configured, caplog):
 )
 def test_should_revalidate_site(rate_stored, prices_ok, updated_count, expected):
     assert hook.should_revalidate_site(rate_stored, prices_ok, updated_count) is expected
+
+
+@pytest.mark.parametrize("prices_ok", [True, False])
+def test_sales_and_listings_alone_are_worth_a_refresh(prices_ok):
+    assert hook.should_revalidate_site(False, prices_ok, 0, history_rows=5) is prices_ok
