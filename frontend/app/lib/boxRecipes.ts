@@ -21,7 +21,7 @@ export const RECIPE_CURRENCIES: readonly RecipeCurrency[] = ["USD", "CAD"];
 export const BOX_RECIPE_COLUMNS =
   "id, name, retail_price, promo_value, packs, currency, share_code, is_public, created_at, updated_at";
 
-/** Upper bound on one user's recipe list; the UI shows a short scroll list. */
+/** Recipes per answer of GET /api/box-recipes; "Load more" asks for the next ones. */
 export const BOX_RECIPES_LIST_LIMIT = 100;
 
 /** Mirrors CHECK box_recipes_share_code_format (review F131). */
@@ -46,6 +46,13 @@ export interface BoxRecipeRow {
   updated_at: string;
 }
 
+/** The answer of GET /api/box-recipes, most recently updated first. */
+export interface RecipePage {
+  recipes: BoxRecipeRow[];
+  /** How many older recipes come after these. */
+  remaining: number;
+}
+
 /** What the get_shared_recipe RPC returns: no id, no owner, no share code. */
 export interface SharedRecipeRow {
   name: string;
@@ -63,6 +70,12 @@ export interface RecipeWriteBody {
   packs?: { setId: number; quantity: number }[];
   currency?: RecipeCurrency;
   isPublic?: boolean;
+  /**
+   * POST only: names this recipe, whatever the number of attempts it takes to
+   * save it. A second POST with the same key updates the first one's recipe
+   * instead of adding a copy (migration 0050).
+   */
+  idempotencyKey?: string;
 }
 
 /**
@@ -203,4 +216,38 @@ export function parseRecipeId(raw: string): number | null {
   if (!/^[1-9]\d{0,15}$/.test(raw)) return null;
   const id = Number(raw);
   return Number.isSafeInteger(id) ? id : null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The key of a POST body. Optional: null when absent, undefined when malformed. */
+export function parseIdempotencyKey(body: unknown): string | null | undefined {
+  const key = isPlainObject(body) ? body.idempotencyKey : undefined;
+  if (key === undefined) return null;
+  return typeof key === "string" && UUID_RE.test(key) ? key : undefined;
+}
+
+/** Where a page of the list ends: the last recipe on it. */
+export interface RecipeCursor {
+  updatedAt: string;
+  id: number;
+}
+
+/** The query string that asks for the recipes after `last`. */
+export function recipeCursorQuery(last: { updated_at: string; id: number }): string {
+  return new URLSearchParams({ before: last.updated_at, beforeId: String(last.id) }).toString();
+}
+
+// Exactly what PostgREST prints for a timestamptz. It goes into a filter
+// string, so nothing else may pass.
+const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** The cursor of a list request: null for the first page, undefined when malformed. */
+export function parseRecipeCursor(params: URLSearchParams): RecipeCursor | null | undefined {
+  const updatedAt = params.get("before");
+  const rawId = params.get("beforeId");
+  if (updatedAt === null && rawId === null) return null;
+  const id = parseRecipeId(rawId ?? "");
+  if (id === null || !TIMESTAMP_RE.test(updatedAt ?? "")) return undefined;
+  return { updatedAt: updatedAt as string, id };
 }

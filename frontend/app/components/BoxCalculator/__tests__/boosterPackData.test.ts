@@ -43,3 +43,15 @@ it("lists each set once, newest release first", () => {
   expect(data.sets.map((s) => s.id)).toEqual([3, 2, 1]);
   expect(data.prices).toHaveLength(4);
 });
+
+it("names the sets that have products but no booster pack, by name", () => {
+  const box = { id: 2, name: "booster_box" };
+  const data = buildBoosterPackData([
+    makeProduct(4, { product_types: box }),
+    makeProduct(3, { product_types: box }),
+    // Has a pack as well, listed after its box.
+    makeProduct(1, { product_types: box }),
+    makeProduct(1),
+  ]);
+  expect(data.untracked).toEqual([{ id: 3, name: "Set 3" }, { id: 4, name: "Set 4" }]);
+});

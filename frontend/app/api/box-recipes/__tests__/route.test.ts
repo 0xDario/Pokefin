@@ -16,7 +16,7 @@ jest.mock("../../../lib/routeSupabase", () => ({
 }));
 
 import { GET, POST } from "../route";
-import { BOX_RECIPE_COLUMNS } from "../../../lib/boxRecipes";
+import { BOX_RECIPE_COLUMNS, recipeCursorQuery } from "../../../lib/boxRecipes";
 
 const USER = { id: "u1", email: "ash@example.com" };
 const ROW = {
@@ -42,7 +42,7 @@ const BODY = {
 /** A chainable query builder whose terminal call resolves to `result`. */
 function builder(result: unknown) {
   const b: Record<string, jest.Mock> = {};
-  for (const m of ["select", "eq", "order", "insert", "update", "delete"]) {
+  for (const m of ["select", "eq", "or", "order", "insert", "update", "delete"]) {
     b[m] = jest.fn(() => b);
   }
   b.limit = jest.fn(() => Promise.resolve(result));
@@ -51,8 +51,8 @@ function builder(result: unknown) {
   return b;
 }
 
-function get(headers: Record<string, string> = { "x-pokefin-request": "1" }) {
-  return new NextRequest("http://localhost:3000/api/box-recipes", { headers });
+function get(headers: Record<string, string> = { "x-pokefin-request": "1" }, query = "") {
+  return new NextRequest(`http://localhost:3000/api/box-recipes${query}`, { headers });
 }
 
 function post(body: unknown, headers: Record<string, string> = {}) {
@@ -78,18 +78,48 @@ afterEach(() => jest.restoreAllMocks());
 
 describe("GET /api/box-recipes", () => {
   it("lists the caller's recipes with an explicit column list and a limit", async () => {
-    const b = builder({ data: [ROW], error: null });
+    const b = builder({ data: [ROW], count: 1, error: null });
     mockFrom.mockReturnValue(b);
     const res = await GET(get());
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(await res.json()).toEqual({ recipes: [ROW] });
+    expect(await res.json()).toEqual({ recipes: [ROW], remaining: 0 });
     expect(mockFrom).toHaveBeenCalledWith("box_recipes");
-    expect(b.select).toHaveBeenCalledWith(BOX_RECIPE_COLUMNS);
-    expect(b.select).not.toHaveBeenCalledWith("*");
+    expect(b.select).toHaveBeenCalledWith(BOX_RECIPE_COLUMNS, { count: "exact" });
     expect(b.eq).toHaveBeenCalledWith("user_id", "u1");
     expect(b.order).toHaveBeenCalledWith("updated_at", { ascending: false });
     expect(b.limit).toHaveBeenCalledWith(100);
+    expect(b.or).not.toHaveBeenCalled();
+  });
+
+  const HEADERS = { "x-pokefin-request": "1" };
+
+  it("gives the page after a recipe, and says how many are left (box-14)", async () => {
+    const b = builder({ data: [ROW], count: 11, error: null });
+    mockFrom.mockReturnValue(b);
+    const last = { ...ROW, updated_at: "2026-09-01T00:00:00.123456+00:00" };
+    const res = await GET(get(HEADERS, `?${recipeCursorQuery(last)}`));
+    expect(await res.json()).toEqual({ recipes: [ROW], remaining: 10 });
+    expect(b.or).toHaveBeenCalledWith(
+      'updated_at.lt."2026-09-01T00:00:00.123456+00:00",and(updated_at.eq."2026-09-01T00:00:00.123456+00:00",id.lt.3)'
+    );
+  });
+
+  it.each([
+    "?before=2026-09-01T00:00:00Z",
+    "?beforeId=3",
+    `?beforeId=3&before=${encodeURIComponent('2026-09-01T00:00:00Z",user_id.neq."x')}`,
+    "?beforeId=3)&before=2026-09-01T00:00:00Z",
+  ])("refuses the cursor %s", async (query) => {
+    expect((await GET(get(HEADERS, query))).status).toBe(400);
+    expect(mockFrom).not.toHaveBeenCalled();
+  });
+
+  it("refuses to hand out the recipes of an account the page does not show", async () => {
+    const res = await GET(get({ ...HEADERS, "x-pokefin-account": "u2" }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("accountChanged");
+    expect(mockFrom).not.toHaveBeenCalled();
   });
 
   it("requires the app header but not Origin (browsers omit Origin on same-origin GET)", async () => {
@@ -161,5 +191,49 @@ describe("POST /api/box-recipes", () => {
     const res = await POST(post(BODY));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Could not save recipe. Please try again." });
+  });
+
+  describe("with an idempotency key (resilience-20)", () => {
+    const KEY = "0b9f7a52-3c3f-4b54-9a63-2f6f0f3a1c11";
+    /** Answers one insert after the other, then the update. */
+    const answers = (...results: unknown[]) => {
+      const builders = results.map(builder);
+      for (const b of builders) mockFrom.mockReturnValueOnce(b);
+      return builders;
+    };
+
+    it("stores the key with the recipe", async () => {
+      const [insert] = answers({ data: ROW, error: null });
+      expect((await POST(post({ ...BODY, idempotencyKey: KEY }))).status).toBe(201);
+      expect(insert.insert.mock.calls[0][0]).toMatchObject({ client_idempotency_key: KEY });
+    });
+
+    // 54000: the account is full, and this recipe is the one that filled it.
+    it.each(["23505", "54000"])("updates the recipe that an earlier attempt saved, and leaves its sharing alone (%s)", async (code) => {
+      const [, update] = answers({ data: null, error: { code } }, { data: ROW, error: null });
+      const res = await POST(post({ ...BODY, idempotencyKey: KEY }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ recipe: ROW });
+      expect(update.update.mock.calls[0][0]).toMatchObject({ name: "ETB", currency: "CAD" });
+      expect(update.update.mock.calls[0][0]).not.toHaveProperty("is_public");
+      expect(update.eq).toHaveBeenCalledWith("user_id", "u1");
+      expect(update.eq).toHaveBeenCalledWith("client_idempotency_key", KEY);
+    });
+
+    it.each(["PGRST204", "42703"])("saves without it before migration 0050 (%s)", async (code) => {
+      const [, second] = answers({ data: null, error: { code } }, { data: ROW, error: null });
+      expect((await POST(post({ ...BODY, idempotencyKey: KEY }))).status).toBe(201);
+      expect(second.insert.mock.calls[0][0]).not.toHaveProperty("client_idempotency_key");
+    });
+
+    it("fails when the account is full of other recipes", async () => {
+      answers({ data: null, error: { code: "54000" } }, { data: null, error: null });
+      expect((await POST(post({ ...BODY, idempotencyKey: KEY }))).ok).toBe(false);
+    });
+
+    it("refuses a key that is not one", async () => {
+      expect((await POST(post({ ...BODY, idempotencyKey: "x" }))).status).toBe(400);
+      expect(mockGetUser).not.toHaveBeenCalled();
+    });
   });
 });

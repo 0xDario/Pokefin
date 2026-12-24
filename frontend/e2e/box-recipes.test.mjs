@@ -17,17 +17,27 @@ const recipesOf = (userId) =>
   app.stack.sql(`select name || '|' || retail_price || '|' || promo_value || '|' || currency || '|' || is_public
                  from public.box_recipes where user_id = '${userId}' order by id`);
 
-/** Sign in, build a one-pack recipe and save it. */
-async function saveRecipe(name = "ETB test") {
-  const user = await app.createUser();
+async function addPacks(page, quantity = 1) {
+  // The option's label ends with the current pack price.
+  const option = page.locator("select option").filter({ hasText: "Destined Rivals" });
+  await page.locator("select").selectOption(await option.getAttribute("value"));
+  await page.getByLabel("Qty:").fill(String(quantity));
+  await button(page, "Add Packs").click();
+}
+
+async function signedIn(user) {
   const page = await app.newPage();
   await page.signIn(user.email);
   await page.waitForURL("/");
   await page.goto("/box-calculator");
-  // The option's label ends with the current pack price.
-  const option = page.locator("select option").filter({ hasText: "Destined Rivals" });
-  await page.locator("select").selectOption(await option.getAttribute("value"));
-  await button(page, "Add Packs").click();
+  return page;
+}
+
+/** Sign in, build a one-pack recipe and save it. */
+async function saveRecipe(name = "ETB test") {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+  await addPacks(page);
   await nameField(page).fill(name);
   const [promo, retail] = [page.getByPlaceholder("0.00").nth(0), page.getByPlaceholder("0.00").nth(1)];
   await promo.fill("5");
@@ -51,9 +61,179 @@ test("a recipe can be saved, reloaded, changed and deleted", async () => {
   await visible(page.getByText("ETB renamed"));
   assert.equal(recipesOf(user.id), "ETB renamed|75|5|CAD|false");
 
+  // Deleting asks first. The first try fails, and says so.
+  await page.route("**/api/box-recipes/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
   await page.getByTitle("Delete recipe").click();
-  await page.getByText("ETB renamed").waitFor({ state: "detached" });
+  const dialog = page.getByRole("dialog", { name: "Delete this recipe?" });
+  await visible(dialog.getByText(/ETB renamed/));
+  assert.equal(recipesOf(user.id), "ETB renamed|75|5|CAD|false");
+  await dialog.getByRole("button", { name: "Delete recipe" }).click();
+  await visible(dialog.getByText("Could not delete this recipe. Please try again."));
+  await dialog.getByRole("button", { name: "Delete recipe" }).click();
+  await visible(page.getByText("You have no saved recipes yet."));
   assert.equal(recipesOf(user.id), "");
+  // The row is gone; the keyboard goes on from the list.
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Saved recipes");
+});
+
+test("a recipe built without an account is still there after signing in, and after signing up", async () => {
+  const page = await app.newPage();
+  await page.goto("/box-calculator");
+  await visible(page.getByText(/Saving and sharing need a free account/));
+  await addPacks(page, 4);
+  await nameField(page).fill("Found in a store");
+  await page.getByLabel(/^Retail/).pressSequentially("45,99");
+  const user = await app.createUser();
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("**/box-calculator");
+  await visible(page.getByText(/We kept the recipe you were working on/));
+  await button(page, "Save").click();
+  await visible(button(page, "Make shareable"));
+  assert.equal(recipesOf(user.id), "Found in a store|45.99|0|CAD|false");
+  // Saved, so a reload starts with an empty form.
+  await page.reload();
+  await visible(button(page, "Show saved recipes (1)"));
+  assert.equal(await nameField(page).inputValue(), "My Collection Box");
+
+  // The link in the confirmation email opens in a new tab.
+  const visitor = await app.newPage();
+  await visitor.goto("/box-calculator");
+  await addPacks(visitor, 2);
+  await nameField(visitor).fill("Before my account");
+  await visitor.getByRole("link", { name: "Sign up", exact: true }).first().click();
+  await visitor.waitForURL("**/auth/signup");
+  await visitor.close();
+  const tab = await visitor.context().newPage();
+  await tab.goto("/box-calculator");
+  await tab.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Before my account");
+});
+
+test("saving again after a lost answer keeps one recipe, with the last values", async () => {
+  const user = await app.createUser();
+  const page = await signedIn(user);
+  await addPacks(page);
+  await nameField(page).fill("Lost answer");
+  await page.route("**/api/box-recipes", async (route) => {
+    await route.fetch(); // it reaches the database
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  await button(page, "Save").click();
+  await visible(page.getByText("We couldn't reach Pokéfin. Check your connection and try again."));
+  assert.equal(recipesOf(user.id), "Lost answer|0|0|CAD|false");
+  await page.getByLabel(/^Retail/).fill("80");
+  await button(page, "Save").click();
+  await visible(button(page, "Make shareable"));
+  assert.equal(recipesOf(user.id), "Lost answer|80|0|CAD|false");
+  await visible(button(page, "Show saved recipes (1)"));
+});
+
+test("a recipe deleted in another tab can be saved as a new one", async () => {
+  const { page, user } = await saveRecipe("Twice");
+  app.stack.sql(`delete from public.box_recipes where user_id = '${user.id}'`);
+  await page.getByLabel(/^Retail/).fill("70");
+  await visible(page.getByText(/Unsaved changes/));
+  await button(page, "Update").click();
+  await visible(page.getByText(/This recipe was deleted in another tab/));
+  await button(page, "Save").click();
+  await visible(button(page, "Make shareable"));
+  assert.equal(recipesOf(user.id), "Twice|70|5|CAD|false");
+});
+
+test("when the session has ended, the recipe waits for the visitor to sign in again", async () => {
+  const { page, user } = await saveRecipe("Expired");
+  await page.context().clearCookies();
+  await page.getByLabel(/^Retail/).fill("70");
+  await button(page, "Update").click();
+  await visible(page.getByText(/You are no longer signed in, so this was not done/));
+  assert.equal(recipesOf(user.id), "Expired|75|5|CAD|false");
+  await page.getByRole("link", { name: "Sign in to save" }).click();
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("**/box-calculator");
+  await button(page, "Update").click();
+  await visible(button(page, "Saved!"));
+  assert.equal(recipesOf(user.id), "Expired|70|5|CAD|false");
+});
+
+test("every saved recipe can be reached and opened with the keyboard, also past the first 100", async () => {
+  const user = await app.createUser();
+  // Without triggers: more than an account can save now, as one that is older
+  // than the limit can have.
+  app.stack.sql(
+    `set session_replication_role = replica;
+     insert into public.box_recipes (user_id, name, retail_price, promo_value, packs, currency, updated_at)
+     select '${user.id}', case when g = 1 then repeat('X', 200) else 'Bulk ' || g end, g, 0,
+       '[{"set_id": 1, "quantity": 2}]', 'CAD', now() - (g / 4) * interval '1 minute' from generate_series(1, 110) g`
+  );
+  const page = await signedIn(user);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button(page, "Show saved recipes (110)").click();
+  // The longest name wraps and leaves the delete button in view.
+  const trash = await page.getByRole("button", { name: /^Delete recipe X/ }).boundingBox();
+  assert.ok(trash.x + trash.width <= 390, JSON.stringify(trash));
+  await button(page, "Load more (10 left)").press("Enter");
+  await visible(page.getByText("Bulk 110", { exact: true }));
+  const rows = page.getByRole("group", { name: "Saved recipes" }).getByRole("listitem");
+  assert.equal(new Set(await rows.allInnerTexts()).size, 110);
+  await page.getByRole("button", { name: /^Bulk 110/ }).press("Enter");
+  await page.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Bulk 110");
+});
+
+test("the page does not move while it loads, and keeps what was typed before that", async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+    const page = await app.newPage({ viewport });
+    await page.addInitScript(() => {
+      window.moved = 0;
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) window.moved += entry.value;
+      }).observe({ type: "layout-shift", buffered: true });
+    });
+    await page.goto("/box-calculator", { waitUntil: "networkidle" });
+    await visible(page.getByRole("link", { name: "Sign in to save" }));
+    const moved = await page.evaluate(() => window.moved);
+    assert.ok(moved < 0.01, `${viewport.width} px: ${moved}`);
+  }
+
+  // The fields are in the HTML. Hold the scripts back, and type first.
+  const page = await app.newPage();
+  let letScriptsThrough;
+  const held = new Promise((resolve) => (letScriptsThrough = resolve));
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto("/box-calculator", { waitUntil: "commit" });
+  await nameField(page).fill("Typed early");
+  await page.getByLabel(/^Retail/).fill("9.99");
+  await page.locator("select").selectOption({ index: 1 });
+  await page.getByLabel("Qty:").fill("3");
+  letScriptsThrough();
+  await visible(page.getByRole("link", { name: "Sign in to save" }));
+  await button(page, "Add Packs").click();
+  await visible(page.getByText("Good Deal", { exact: true }));
+  assert.equal(await nameField(page).inputValue(), "Typed early");
+  assert.equal(await page.getByText("C$9.99").count() > 0, true);
+});
+
+test("a shared link that fails to load can be tried again", async () => {
+  const { page, user } = await saveRecipe("Try twice");
+  await button(page, "Make shareable").click();
+  await visible(button(page, "Copy share link"));
+  const code = app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`);
+  const visitor = await app.newPage();
+  await visitor.route("**/rest/v1/rpc/get_shared_recipe", (route) => route.abort(), { times: 1 });
+  await visitor.goto(`/box-calculator?recipe=${code}`);
+  await visible(visitor.getByText("We could not load the shared recipe."));
+  await button(visitor, "Try again").click();
+  await visitor.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Try twice");
+  // "New" leaves the link, also in the address.
+  await button(visitor, "New").click();
+  await visitor.waitForURL("**/box-calculator");
+  assert.equal(await nameField(visitor).inputValue(), "My Collection Box");
 });
 
 test("a shared recipe opens for a logged-out visitor until sharing stops", async () => {
