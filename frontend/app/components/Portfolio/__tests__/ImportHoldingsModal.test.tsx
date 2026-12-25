@@ -276,6 +276,19 @@ describe("the preview", () => {
     expect(screen.getByText("1 × US$0.00, bought Jun 8, 2025")).toBeInTheDocument();
   });
 
+  it("asks about a cost of 0 as well, which Collectr writes when nobody typed one", async () => {
+    const { onImport } = open();
+    await preview(SPARKS, { ...RIVALS, cost: "0.0000" });
+    expect(button("Import 1 row")).toBeEnabled();
+    expect(screen.getByText(/The file says the cost is 0/)).toBeInTheDocument();
+    const choice = within(screen.getByRole("group", { name: "1 row has no cost, or a cost of 0. Save it with" }));
+    fireEvent.click(choice.getByLabelText("today's market price"));
+    expect(screen.getByText("The file has no cost for it, so it gets today's market price.")).toBeInTheDocument();
+    fireEvent.click(choice.getByLabelText("a cost of 0"));
+    await press("Import 2 rows");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 400 }, { purchase_price_native: 0 }]);
+  });
+
   it("asks once how to read dates that can mean two days", async () => {
     open();
     await preview({ ...SPARKS, date: "6/8/2025" }, { ...RIVALS, date: "7/8/2025" });

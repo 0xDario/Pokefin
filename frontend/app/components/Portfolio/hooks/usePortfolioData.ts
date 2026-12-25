@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
+import { startImportRun, useImportEndings, useImportRun, type ImportRun } from "../../../lib/importRun";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
   addHolding as sendNewHolding,
@@ -17,6 +18,7 @@ import {
 import { NO_DAILY_RATES, toMoneyView, type MoneyView } from "../../../lib/purchaseCurrency";
 import { logCaughtError } from "../../../lib/logger";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
+import type { SessionNotice } from "../../../lib/sessionNotice";
 import type {
   HoldingWithProduct,
   NewHoldingInput,
@@ -62,12 +64,14 @@ interface UsePortfolioDataReturn {
   /**
    * Save the rows of an import. `onAnswer` gets the results as they arrive. A
    * failure can leave a part of the rows saved, so the holdings are loaded again
-   * in any case.
+   * in any case. It goes on when the page is left: see `importRun`.
    */
   importHoldings: (
     rows: NewHoldingInput[],
     onAnswer: (results: ImportRowResult[]) => void
   ) => Promise<PortfolioApiError | null>;
+  /** This account's last import, also one that was started before the page was left. */
+  importRun: ImportRun | null;
 }
 
 const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
@@ -81,6 +85,14 @@ const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
 
 const UNCLEAR_ADD_MESSAGE =
   "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice.";
+/** What to say when a write is stopped. By default, that nothing was changed. */
+type StopTexts = { session?: SessionNotice; account?: string };
+/** An import can have saved a part, now or in an earlier attempt. */
+const IMPORT_STOPPED: StopTexts = {
+  session: "import_stopped",
+  account:
+    "You signed in to another account in this browser, so your import stopped. Any rows saved before that are in the account you started with. This page now shows the other account.",
+};
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
 type CoreState =
@@ -124,7 +136,7 @@ function loadErrorMessage(err: unknown): string {
 /**
  * Two independent loads, each cancelled by its effect cleanup:
  *  - portfolio + holdings: one GET /api/portfolio per user, repeated only by
- *    refresh(). A timeframe click never refetches them (F144).
+ *    refresh() and when an import ends. A timeframe click never refetches them (F144).
  *  - history: keyed on portfolio id, timeframe and the holdings array it is
  *    computed from. Aborting the previous request means a slow 1Y response can
  *    never land after a later 7D one (F053). A range already computed for the
@@ -151,6 +163,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const [timeframe, setTimeframe] = useState<PortfolioTimeframe>("1M");
   const loadInFlight = useRef(false);
+  const importRun = useImportRun(userId);
+  const importEndings = useImportEndings();
 
   useEffect(() => {
     if (userId === null) return;
@@ -179,7 +193,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       }
     );
     return () => controller.abort();
-  }, [userId, reloadToken, accountHeaders, accountChanged, refreshSession]);
+  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession]);
 
   const current = core !== null && core.userId === userId ? core : null;
   const data = current?.status === "ready" ? current.data : null;
@@ -294,7 +308,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const write = useCallback(
     async <T,>(
       send: (account: Record<string, string>) => Promise<T>,
-      apply: (answer: T) => void
+      apply: (answer: T) => void,
+      stopped: StopTexts = {}
     ): Promise<PortfolioApiError | null> => {
       try {
         apply(await send(accountHeaders()));
@@ -304,8 +319,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
           logCaughtError("portfolio_write_failed", err);
           return new PortfolioApiError(WRITE_FAILED_MESSAGE, 0);
         }
-        if (err.reason === "signedOut") sessionEnded();
-        if (err.reason === "accountChanged") accountChanged();
+        if (err.reason === "signedOut") sessionEnded(stopped.session);
+        if (err.reason === "accountChanged") accountChanged(stopped.account);
         // It may have been saved all the same: show what the server has.
         if (err.reason === "unclear") refresh();
         return err;
@@ -338,11 +353,17 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   );
   const importHoldings = useCallback(
     async (rows: NewHoldingInput[], onAnswer: (results: ImportRowResult[]) => void) => {
-      const failure = await write((account) => importHoldingRows(rows, account, onAnswer), () => {});
-      refresh();
+      if (userId === null) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, 401, "signedOut");
+      const run = startImportRun(userId, rows.length);
+      const report = (results: ImportRowResult[]) => {
+        run.answered(results);
+        onAnswer(results);
+      };
+      const failure = await write((account) => importHoldingRows(rows, account, report), () => {}, IMPORT_STOPPED);
+      run.ended(failure);
       return failure;
     },
-    [write, refresh]
+    [userId, write]
   );
 
   return {
@@ -366,5 +387,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     updateHolding,
     deleteHolding,
     importHoldings,
+    importRun,
   };
 }

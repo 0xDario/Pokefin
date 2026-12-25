@@ -38,6 +38,12 @@ describe("the values of a row", () => {
     expect(rowValues(item({ date: "6/8/2025", cost: "" }), {}, choices)).toMatchObject({
       date: "2025-08-06", cost: 12.5, isCostFilled: true,
     });
+    // Collectr writes 0 when nobody typed a cost.
+    for (const cost of ["0", "0.0000", "$0.00", "0,00"]) {
+      expect(rowValues(item({ cost }), {}, choices)).toMatchObject({ cost: 12.5, isCostFilled: true });
+      expect(rowValues(item({ cost })).cost).toBeNull();
+      expect(rowValues(item({ cost }), { cost: "0" }).cost).toBe(0);
+    }
     // Not for a cost that is there but cannot be read.
     expect(rowValues(item({ cost: "free" }), {}, choices).cost).toBeNull();
   });
@@ -47,6 +53,7 @@ it.each<[Fields, object, RegExp[]]>([
   [{}, {}, []],
   [{ quantity: "", cost: "", date: "" }, {}, [/no quantity/, /no cost/]],
   [{ quantity: "0" }, {}, [/you have 0/]],
+  [{ cost: "0" }, {}, [/The file says the cost is 0.*or 0 for a gift/]],
   [{ quantity: "2.5", cost: "-5", date: "2099-01-01" }, {}, [/quantity "2.5"/, /cost "-5"/, /date "2099-01-01"/]],
   [{ date: "6/8/2025" }, {}, [/Choose at the top how to read the date 6\/8\/2025/]],
   [{}, { quantity: "", cost: "-1", date: "" }, [/whole number of 1 or more/, /what you paid/, /today at the latest/]],

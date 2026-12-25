@@ -536,6 +536,14 @@ describe("a change that is refused because the session has ended", () => {
     expect(auth().sessionNotice).toBe("nothing_changed");
   });
 
+  it("says what an import that was going on needs, if there was one", async () => {
+    const auth = await signedIn();
+    route("/none", expired, NOBODY);
+    await act(async () => { auth().sessionEnded("import_stopped"); });
+    await flush();
+    expect(auth().sessionNotice).toBe("import_stopped");
+  });
+
   it("does not claim that nothing was changed after a password change without an answer", async () => {
     const auth = await signedIn();
     route("/api/auth/update-password", () => Promise.reject(new TypeError("Failed to fetch")), ME_SIGNED_IN);

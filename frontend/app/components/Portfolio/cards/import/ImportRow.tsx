@@ -46,7 +46,7 @@ function remarks({ item, edit, values, problems, inPortfolio, outcome }: Preview
     );
   }
   if (values.isCostFilled) {
-    list.push(`The file has no cost, so it gets ${values.cost === 0 ? "0" : "today's market price"}.`);
+    list.push(`The file has no cost for it, so it gets ${values.cost === 0 ? "0" : "today's market price"}.`);
   }
   if (values.isToday) list.push("The file has no date, so it gets today's.");
   if (isNoteCut(item)) list.push("The note is too long, so its end will be cut off.");

@@ -35,7 +35,7 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
   for (const row of rows) groups[groupOf(row)].push(row);
   const saved = rows.filter(({ inPortfolio, isSaved }) => inPortfolio !== null && !isSaved).length;
   const unclearDate = data.items.find(({ dateReadings }) => dateReadings !== null)?.dateText;
-  const withoutCost = rows.filter(({ item }) => item.costText === "" && item.match !== "other").length;
+  const withoutCost = rows.filter(({ item }) => item.isCostMissing && item.match !== "other").length;
   const { cards, otherGames } = data.leftOut;
   const leftOut = [
     cards > 0 && count(cards, "single card", "single cards"),
@@ -73,7 +73,7 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
         )}
         {withoutCost > 0 && (
           <Choice
-            legend={`${count(withoutCost, "row has", "rows have")} no cost. Save ${withoutCost === 1 ? "it" : "them"} with`}
+            legend={`${count(withoutCost, "row has", "rows have")} no cost, or a cost of 0. Save ${withoutCost === 1 ? "it" : "them"} with`}
             options={[
               { value: "market" as const, label: "today's market price" },
               { value: "zero" as const, label: "a cost of 0" },

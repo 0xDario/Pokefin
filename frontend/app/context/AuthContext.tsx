@@ -53,10 +53,10 @@ interface AuthContextType {
   accountDeleted: () => void;
   /** Headers for a request that acts on the account this page is showing. */
   accountHeaders: () => Record<string, string>;
-  /** The server refused with 409: say that another account is signed in now, and show it. */
-  accountChanged: () => void;
-  /** The server refused with 401: find out, and say on the login form that nothing was changed. */
-  sessionEnded: () => void;
+  /** The server refused with 409: say that another account is signed in now, and show it. `text`: when "nothing was changed" may not be true. */
+  accountChanged: (text?: string) => void;
+  /** The server refused with 401: find out, and say on the login form that nothing was changed, or what `notice` says. */
+  sessionEnded: (notice?: SessionNotice) => void;
   /** Send the confirmation email of a sign-up again. */
   resendConfirmation: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   resetPassword: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
@@ -420,11 +420,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return id ? { [ACCOUNT_HEADER]: id } : {};
   }, []);
 
-  const sessionEnded = useCallback(() => void startRefresh("nothing_changed"), [startRefresh]);
+  const sessionEnded = useCallback(
+    (notice: SessionNotice = "nothing_changed") => void startRefresh(notice),
+    [startRefresh]
+  );
 
   // Said here, not on the page: the page starts afresh for the other account.
-  const accountChanged = useCallback(() => {
-    setNotice({ tone: "alert", text: AUTH_MESSAGES.accountChanged });
+  const accountChanged = useCallback((text: string = AUTH_MESSAGES.accountChanged) => {
+    setNotice({ tone: "alert", text });
     void startRefresh();
   }, [startRefresh]);
 

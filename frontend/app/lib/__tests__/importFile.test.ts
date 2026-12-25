@@ -18,7 +18,7 @@ it("reads a Collectr export", () => {
     line: 2, portfolio: "Sealed Product", category: "Pokemon", set: "Destined Rivals",
     productName: "Destined Rivals Booster Box", variance: "Normal", looksLikeCard: false,
     quantityText: "10", costText: "352.0680", dateText: "2025-06-08",
-    quantity: 10, cost: 352.068, date: "2025-06-08", dateReadings: null, marketPrice: 538.64, notes: "",
+    quantity: 10, cost: 352.068, isCostMissing: false, date: "2025-06-08", dateReadings: null, marketPrice: 538.64, notes: "",
   });
   expect(rows[1]).toMatchObject({ line: 3, portfolio: "Main" });
   expect([currency, pricesAsOf]).toEqual([null, "2025-12-29"]);
@@ -85,11 +85,18 @@ describe("rows (F003)", () => {
 describe("costs", () => {
   it.each([
     ["1,234.56", 1234.56], ["1,234", 1234], ["$352.07", 352.07], ["US$ 1,000.50", 1000.5], ["C$99", 99], ["352.07 CAD", 352.07],
-    ["352,07", 352.07], ["1.234,56", 1234.56], ["1 234,56 $", 1234.56], ["0", 0], [".5", 0.5],
+    ["352,07", 352.07], ["1.234,56", 1234.56], ["1 234,56 $", 1234.56], [".5", 0.5],
     ["", null], ["free", null], ["-5", null], ["2000000", null], ["€50", null], ["1,2,3", null], ["1.2.3", null], ["Infinity", null],
   ])("reads %j as %s", (cost, expected) => {
     expect(first({ cost, price: "" }).cost).toBe(expected);
   });
+
+  it.each([["", true], ["0", true], ["0.0000", true], ["$0.00", true], ["0,00", true], ["free", false], ["0.5", false]])(
+    "knows that %j is no cost: %s",
+    (cost, isCostMissing) => {
+      expect(first({ cost, price: "" })).toMatchObject({ isCostMissing, cost: cost === "0.5" ? 0.5 : null });
+    }
+  );
 
   it("reads a comma by what the rest of the file does with it", () => {
     const csv = "Product Name;Set;Quantity;Average Cost Paid\nBox;Set;1;1,234\nBox;Set;1,500;352,07";

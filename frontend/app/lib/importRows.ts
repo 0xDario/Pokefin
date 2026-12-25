@@ -35,7 +35,7 @@ export type RowValues = {
   date: string | null;
   /** The file has no date, so the holding gets today's. */
   isToday: boolean;
-  /** The file has no cost, so the holding gets the one chosen for such rows. */
+  /** The file has no cost, or 0, so the holding gets the one chosen for such rows. */
   isCostFilled: boolean;
 };
 
@@ -58,7 +58,7 @@ export function rowValues(
 ): RowValues {
   const product = edit.product === undefined ? item.product : edit.product;
   const quantity = edit.quantity === undefined ? item.quantity : typedNumber(edit.quantity);
-  const filledCost = edit.cost === undefined && item.costText === "" && product ? missingCost(product) : null;
+  const filledCost = edit.cost === undefined && item.isCostMissing && product ? missingCost(product) : null;
   const cost = edit.cost === undefined ? (item.cost ?? filledCost) : typedNumber(amountDigits(edit.cost, currency));
   const isToday = edit.date === undefined && item.dateText === "";
   const fromFile = item.dateReadings && dateOrder ? item.dateReadings[dateOrder] : item.date;
@@ -92,6 +92,7 @@ export function rowProblems(
       problems.push(`The costs of this file are in ${currency}. Enter the cost in ${currency}.`);
     } else if (edit.cost !== undefined) problems.push("Enter what you paid for one, such as 129.99, or 0 for a gift.");
     else if (item.costText === "") problems.push("The file has no cost. Enter what you paid for one, or 0 for a gift.");
+    else if (item.isCostMissing) problems.push("The file says the cost is 0. Enter what you paid for one, or 0 for a gift.");
     else problems.push(`We can't use the cost "${item.costText}". Enter what you paid for one.`);
   }
   if (values.date === null) {
