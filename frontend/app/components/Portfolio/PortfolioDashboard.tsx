@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { usePortfolioData } from "./hooks";
+import { clearImportRun, type ImportRun } from "../../lib/importRun";
 import { holdingName } from "../../lib/portfolio";
 import PortfolioSummaryCard from "./shared/PortfolioSummaryCard";
 import PortfolioChart from "./shared/PortfolioChart";
@@ -10,6 +11,7 @@ import HoldingsTable from "./cards/HoldingsTable";
 import AddHoldingModal from "./cards/AddHoldingModal";
 import EditHoldingModal from "./cards/EditHoldingModal";
 import ImportHoldingsModal from "./cards/ImportHoldingsModal";
+import { LeftImportNotice } from "./cards/import/ImportNotice";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
 
@@ -33,6 +35,7 @@ export default function PortfolioDashboard() {
     updateHolding,
     deleteHolding,
     importHoldings,
+    importRun,
   } = usePortfolioData();
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -48,12 +51,24 @@ export default function PortfolioDashboard() {
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
 
+  // An import from before the visitor left this page, or from before the session
+  // ended. Its dialog is gone.
+  const leftImport = importDialog === "closed" ? importRun : null;
+  // Another one next to it would add the rows that it has yet to save twice.
+  const isLeftImportRunning = leftImport !== null && leftImport.end === null;
+  const leftImportAtOpen = useRef<ImportRun | null>(null);
+
   const closeImport = () => {
     setImportDialog("closed");
+    // Seen, unless the dialog was opened and closed without an import.
+    if (importRun && (importDialog === "closed" || importRun !== leftImportAtOpen.current)) {
+      clearImportRun(importRun.userId);
+    }
     // Gives the focus back when the pressed button was part of the notice.
-    if (importDialog === "behind") importButtonRef.current?.focus();
+    if (importDialog !== "open") importButtonRef.current?.focus();
   };
   const showImport = () => {
+    if (importDialog === "closed") leftImportAtOpen.current = importRun;
     // The dialog returns the focus here. The notice will be gone by then.
     importButtonRef.current?.focus();
     setImportDialog("open");
@@ -121,7 +136,8 @@ export default function PortfolioDashboard() {
         <button
           ref={importButtonRef}
           onClick={showImport}
-          className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium rounded-lg transition-colors"
+          disabled={isLeftImportRunning}
+          className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium rounded-lg transition-colors disabled:opacity-50"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -155,6 +171,8 @@ export default function PortfolioDashboard() {
           </button>
         </div>
       )}
+
+      {leftImport && <LeftImportNotice run={leftImport} onClose={closeImport} />}
 
       {/* Import: mounted only while open, like the Add Modal, or while an import
           goes on behind the page. Here, because its notice belongs on top. */}

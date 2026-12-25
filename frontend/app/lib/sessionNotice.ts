@@ -4,12 +4,15 @@
  * - "session_ended": nothing was going on, as far as we know. Also the
  *   `?notice=` code with which proxy.ts sends a visitor to the form.
  * - "nothing_changed": the visitor had just asked for something, and it was refused.
+ * - "import_stopped": the same, during an import that may have saved a part.
  * - "password_unclear": the same, after a password change that got no answer.
  */
 export const SESSION_NOTICES = {
   session_ended: "Your session has ended. Sign in to continue.",
   nothing_changed:
     "Your session has ended, so nothing was saved or changed. Sign in to try again.",
+  import_stopped:
+    "Your session ended before your import was done. Sign in and import the file again to add what is missing. Rows you already have are recognised.",
   password_unclear:
     "Your session has ended. Your earlier password change may have been saved, so if your old password is refused, try the new one.",
 } as const;

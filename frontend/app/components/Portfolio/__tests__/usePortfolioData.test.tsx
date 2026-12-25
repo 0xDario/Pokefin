@@ -23,6 +23,9 @@ jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 import * as api from "../../../lib/portfolioApi";
 import { logCaughtError } from "../../../lib/logger";
 import { currencyWrapper } from "../../../lib/testing/currency";
+import { clearImportRun } from "../../../lib/importRun";
+import type { ImportRowResult } from "../../../lib/portfolioInput";
+import { SESSION_NOTICES } from "../../../lib/sessionNotice";
 import { usePortfolioData } from "../hooks/usePortfolioData";
 
 const { PortfolioApiError } = api;
@@ -57,6 +60,7 @@ const payload = (...holdings: HoldingWithProduct[]) => ({ portfolio: PORTFOLIO, 
 
 beforeEach(() => {
   jest.clearAllMocks();
+  clearImportRun("user-1");
   for (const mock of [addMock, updateMock, deleteMock]) mock.mockReset();
   fetchPortfolioMock.mockResolvedValue(payload(holding(1)));
 });
@@ -341,11 +345,13 @@ describe("an import", () => {
   it("is sent for the account on screen, passes the answers on and loads the holdings again", async () => {
     const result = await ready();
     const onAnswer = jest.fn();
-    importMock.mockResolvedValue([]);
+    const results = [{ index: 0, status: "imported" as const }];
+    importMock.mockImplementation(async (_rows, _account, answer) => answer(results));
     let failure;
     await act(async () => { failure = await result.current.importHoldings(rows, onAnswer); });
     expect(failure).toBeNull();
-    expect(importMock).toHaveBeenCalledWith(rows, { "x-pokefin-account": "user-1" }, onAnswer);
+    expect(importMock).toHaveBeenCalledWith(rows, { "x-pokefin-account": "user-1" }, expect.any(Function));
+    expect(onAnswer).toHaveBeenCalledWith(results);
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
   });
 
@@ -357,6 +363,68 @@ describe("an import", () => {
     await act(async () => { failure = await result.current.importHoldings(rows, jest.fn()); });
     expect(failure).toBe(problem);
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("that a lost session or another account stops never says that nothing was saved", async () => {
+    const result = await ready();
+    const stopWith = async (problem: Error) => {
+      importMock.mockImplementation(async (_rows, _account, answer) => {
+        answer([{ index: 0, status: "imported" }]);
+        throw problem;
+      });
+      await act(async () => { await result.current.importHoldings(rows, jest.fn()); });
+    };
+    await stopWith(new PortfolioApiError("Session expired", 401, "signedOut"));
+    expect(mockAuth.sessionEnded).toHaveBeenCalledWith("import_stopped");
+    expect(SESSION_NOTICES.import_stopped).not.toMatch(/nothing was saved/);
+    fetchPortfolioMock.mockClear();
+    await stopWith(new PortfolioApiError("Other account", 409, "accountChanged"));
+    // It would be refused as well, and replace the notice.
+    expect(fetchPortfolioMock).not.toHaveBeenCalled();
+    expect(mockAuth.accountChanged).toHaveBeenCalledWith(expect.stringMatching(/rows saved before that are in the account you started with/));
+  });
+
+  it("goes on after the page is left, and is known to the next one", async () => {
+    historyMock.mockResolvedValue([]);
+    const first = renderHook(() => usePortfolioData());
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    let answer!: (results: ImportRowResult[]) => void;
+    let fail!: (problem: Error) => void;
+    importMock.mockImplementation((_rows, _account, onAnswer) => {
+      answer = onAnswer;
+      return new Promise((_resolve, reject) => { fail = reject; });
+    });
+    act(() => void first.result.current.importHoldings([rows[0], rows[0], rows[0]], jest.fn()));
+    first.unmount();
+    const { result } = renderHook(() => usePortfolioData());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.importRun).toMatchObject({ total: 3, saved: 0, failed: 0, end: null });
+    act(() => answer([{ index: 0, status: "imported" }, { index: 1, status: "error", error: "No" }]));
+    expect(result.current.importRun).toMatchObject({ saved: 1, failed: 1, end: null });
+    fetchPortfolioMock.mockClear();
+    const problem = new PortfolioApiError("Too many requests.", 429);
+    await act(async () => fail(problem));
+    expect(result.current.importRun).toMatchObject({ saved: 1, failed: 1, end: { problem } });
+    // What the first page loaded came before the last rows.
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+    act(() => clearImportRun("user-1"));
+    expect(result.current.importRun).toBeNull();
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("is nobody else's business", async () => {
+    const result = await ready();
+    importMock.mockResolvedValue([]);
+    await act(async () => { await result.current.importHoldings(rows, jest.fn()); });
+    expect(result.current.importRun).not.toBeNull();
+    mockAuth.user = { id: "user-2" };
+    try {
+      const other = renderHook(() => usePortfolioData());
+      await waitFor(() => expect(other.result.current.loading).toBe(false));
+      expect(other.result.current.importRun).toBeNull();
+    } finally {
+      mockAuth.user = { id: "user-1" };
+    }
   });
 });
 

@@ -30,8 +30,13 @@ const mockHookState = {
   addHolding: jest.fn(),
   updateHolding: jest.fn(),
   deleteHolding: jest.fn(),
+  importRun: null as ImportRun | null,
 };
 jest.mock("../hooks", () => ({ usePortfolioData: () => mockHookState }));
+jest.mock("../../../lib/importRun", () => ({
+  ...jest.requireActual("../../../lib/importRun"),
+  clearImportRun: jest.fn(),
+}));
 jest.mock("../shared/PortfolioSummaryCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/PortfolioChart", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/AllocationChart", () => ({ __esModule: true, default: () => null }));
@@ -65,6 +70,8 @@ jest.mock("../cards/HoldingsTable", () => ({
   },
 }));
 
+import { clearImportRun, type ImportRun } from "../../../lib/importRun";
+import { PortfolioApiError } from "../../../lib/portfolioApi";
 import PortfolioDashboard from "../PortfolioDashboard";
 
 const deleteHoldingMock = mockHookState.deleteHolding;
@@ -73,6 +80,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockHookState.holdings = [mockHolding];
   mockHookState.outdated = false;
+  mockHookState.importRun = null;
 });
 
 it("confirms in a dialog, then deletes", async () => {
@@ -159,4 +167,52 @@ it("keeps an import that goes on after its dialog was closed, until it is closed
   expect(importButton).toHaveFocus();
   press("Import");
   expect(screen.getByTestId("import")).toHaveTextContent("open 2");
+});
+
+describe("an import whose dialog is gone, because the page was left or the session ended", () => {
+  const RUN: ImportRun = { userId: "u1", total: 600, saved: 500, failed: 0, end: null };
+  const show = (run: Partial<ImportRun>) => {
+    mockHookState.importRun = { ...RUN, ...run };
+    return render(<PortfolioDashboard />);
+  };
+  const stopped = (reason: PortfolioApiError["reason"], message = "") => ({ problem: new PortfolioApiError(message, 0, reason) });
+
+  it("is shown while it runs, and no other can start next to it", () => {
+    show({});
+    expect(screen.getByRole("status")).toHaveTextContent("Importing 500 of 600… Keep Pokéfin open until it is done.");
+    expect(screen.queryByRole("button", { name: /Close/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
+  });
+
+  it.each<[string, Partial<ImportRun>, RegExp]>([
+    ["well", { saved: 600, end: { problem: null } }, /^Import complete\. 600 holdings added to your portfolio\.$/],
+    ["with failed rows", { saved: 598, failed: 2, end: { problem: null } }, /^598 of 600 rows were imported\. 2 failed\. Import the file again/],
+    ["refused", { end: stopped("refused", "Too many requests.") }, /500 of 600 rows were saved\. The reason: Too many requests\. Import the file again to add what is missing/],
+    ["without an answer", { end: stopped("unclear") }, /500 of 600 rows were saved\. Then we got no answer, so a few more may be saved/],
+    ["with the session", { end: stopped("signedOut", "Please sign in again.") }, /500 of 600 rows were saved\. Your session had ended\. Import the file again/],
+    ["with another account", { end: stopped("accountChanged") }, /500 of 600 rows were saved\. Another account had signed in/],
+  ])("says how it ended: %s", (_how, run, text) => {
+    show(run);
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    fireEvent.click(screen.getByRole("button", { name: "Close this message" }));
+    expect(clearImportRun).toHaveBeenCalledTimes(1);
+    expect(clearImportRun).toHaveBeenCalledWith("u1");
+    expect(screen.getByRole("button", { name: "Import" })).toHaveFocus();
+  });
+
+  it("stays on the page when the dialog is only opened and closed, until another import has run", () => {
+    const { rerender } = show({ end: stopped("unclear") });
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    press("Import");
+    expect(screen.queryByRole("status")).toBeNull();
+    press("onClose");
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(clearImportRun).not.toHaveBeenCalled();
+    press("Import");
+    mockHookState.importRun = { ...RUN, saved: 100, total: 100, end: { problem: null } };
+    rerender(<PortfolioDashboard />);
+    press("onClose");
+    expect(clearImportRun).toHaveBeenCalledTimes(1);
+    expect(clearImportRun).toHaveBeenCalledWith("u1");
+  });
 });

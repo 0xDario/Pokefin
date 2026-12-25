@@ -1,4 +1,5 @@
 import { formatInteger } from "../../../../lib/format";
+import { importRunText, type ImportRun } from "../../../../lib/importRun";
 import type { ImportPreviewState } from "./useImportPreview";
 
 interface ImportNoticeProps {
@@ -26,9 +27,35 @@ export default function ImportNotice({ view, preview, onShow, onClose }: ImportN
         : `${formatInteger(imported)} of ${formatInteger(total)} ${total === 1 ? "row was" : "rows were"} imported. ${formatInteger(failed.length)} failed.`));
 
   return (
+    <Notice
+      text={text}
+      isWarning={!isRunning && !isClean}
+      onShow={isClean ? undefined : onShow}
+      showLabel={isRunning ? "Show" : "See the rows"}
+      onClose={isRunning ? undefined : onClose}
+    />
+  );
+}
+
+/** The same for an import whose dialog is gone, because the visitor left the page or the session ended. */
+export function LeftImportNotice({ run, onClose }: { run: ImportRun; onClose: () => void }) {
+  const isWarning = run.end !== null && (run.end.problem !== null || run.failed > 0);
+  return <Notice text={importRunText(run)} isWarning={isWarning} onClose={run.end ? onClose : undefined} />;
+}
+
+interface NoticeProps {
+  text: string;
+  isWarning: boolean;
+  onShow?: () => void;
+  showLabel?: string;
+  onClose?: () => void;
+}
+
+function Notice({ text, isWarning, onShow, showLabel, onClose }: NoticeProps) {
+  return (
     <div
       className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
-        isRunning || isClean ? "border-slate-200 bg-white text-slate-700" : "border-amber-200 bg-amber-50 text-amber-900"
+        isWarning ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-white text-slate-700"
       }`}
     >
       {/* Stays mounted from the start to the end, so that screen readers announce the change. */}
@@ -36,13 +63,13 @@ export default function ImportNotice({ view, preview, onShow, onClose }: ImportN
         {text}
       </p>
       <div className="flex gap-2">
-        {!isClean && (
+        {onShow && (
           <button type="button" onClick={onShow} className={BUTTON}>
-            {isRunning ? "Show" : "See the rows"}
+            {showLabel}
             <span className="sr-only"> of the import</span>
           </button>
         )}
-        {!isRunning && (
+        {onClose && (
           <button type="button" onClick={onClose} className={BUTTON}>
             Close<span className="sr-only"> this message</span>
           </button>

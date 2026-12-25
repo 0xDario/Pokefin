@@ -42,6 +42,8 @@ export type CollectrRow = {
   quantity: number | null;
   /** What one unit cost, in the currency of the file. */
   cost: number | null;
+  /** Nothing or 0, which Collectr writes when nobody typed a cost. */
+  isCostMissing: boolean;
   date: string | null;
   /** Set when the date can be read in two ways and the file does not say which. */
   dateReadings: DateReadings | null;
@@ -233,6 +235,7 @@ export function readCollectrFile(text: string): ReadResult {
     const readings = typeof date === "object" ? date : null;
     const isUnclear = order === null && readings !== null && readings.mdy !== null && readings.dmy !== null;
     const [quantityText, costText] = [cell(record, "quantity", 40), cell(record, "cost", 40)];
+    const cost = price(costText);
     const rarity = cell(record, "rarity");
     return {
       line,
@@ -249,7 +252,8 @@ export function readCollectrFile(text: string): ReadResult {
       costText,
       dateText: cell(record, "date", 40),
       quantity: parseQuantity(quantityText, comma),
-      cost: price(costText),
+      cost: cost === 0 ? null : cost,
+      isCostMissing: costText === "" || cost === 0,
       date:
         typeof date === "string" ? date
         : readings === null || isUnclear ? null
