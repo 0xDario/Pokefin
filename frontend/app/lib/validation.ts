@@ -86,7 +86,8 @@ export function clampNotes(notes: string | null | undefined): string | null {
   if (!notes) return null;
   const trimmed = notes.trim();
   if (!trimmed) return null;
-  return trimmed.slice(0, NOTES_MAX_LEN);
+  // Half an emoji, as the cut can leave behind, or a NUL makes Postgres refuse the whole row.
+  return trimmed.slice(0, NOTES_MAX_LEN).replace(/\p{Surrogate}|\0/gu, "") || null;
 }
 
 /**

@@ -10,6 +10,7 @@ const mockHolding = {
   },
 } as unknown as HoldingWithProduct;
 
+let mockMounts = 0;
 const mockHookState = {
   portfolio: { id: 7, user_id: "u1", name: "My Portfolio", created_at: "", updated_at: "" },
   holdings: [mockHolding],
@@ -36,7 +37,22 @@ jest.mock("../shared/PortfolioChart", () => ({ __esModule: true, default: () => 
 jest.mock("../shared/AllocationChart", () => ({ __esModule: true, default: () => null }));
 jest.mock("../cards/AddHoldingModal", () => ({ __esModule: true, default: () => null }));
 jest.mock("../cards/EditHoldingModal", () => ({ __esModule: true, default: () => null }));
-jest.mock("../cards/ImportHoldingsModal", () => ({ __esModule: true, default: () => null }));
+jest.mock("../cards/ImportHoldingsModal", () => {
+  const React = jest.requireActual<typeof import("react")>("react");
+  // Counts its mounts: an import that goes on behind the page must not lose its state.
+  function ImportStub(props: Record<"onHide" | "onShow" | "onClose", () => void> & { isOpen: boolean }) {
+    const [mount] = React.useState(() => (mockMounts += 1));
+    return React.createElement(
+      "div",
+      { "data-testid": "import" },
+      `${props.isOpen ? "open" : "behind"} ${mount}`,
+      ...(["onHide", "onShow", "onClose"] as const).map((name) =>
+        React.createElement("button", { key: name, onClick: props[name] }, name)
+      )
+    );
+  }
+  return { __esModule: true, default: ImportStub };
+});
 jest.mock("../cards/HoldingsTable", () => ({
   __esModule: true,
   default: ({ holdings, onDelete }: { holdings: unknown[]; onDelete: (holding: unknown) => void }) => {
@@ -119,4 +135,28 @@ it("keeps the page and offers a retry when a refresh failed", () => {
   fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(mockHookState.refresh).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "Delete row 1" })).toBeInTheDocument();
+});
+
+it("keeps an import that goes on after its dialog was closed, until it is closed for good", () => {
+  render(<PortfolioDashboard />);
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const importButton = screen.getByRole("button", { name: "Import" });
+  press("Import");
+  expect(screen.getByTestId("import")).toHaveTextContent("open 1");
+  press("onHide");
+  expect(screen.getByTestId("import")).toHaveTextContent("behind 1");
+  // Import leads back to the one that runs instead of starting another.
+  press("Import");
+  expect(screen.getByTestId("import")).toHaveTextContent("open 1");
+  press("onHide");
+  press("onShow");
+  expect(screen.getByTestId("import")).toHaveTextContent("open 1");
+  expect(importButton).toHaveFocus();
+  press("onHide");
+  importButton.blur();
+  press("onClose");
+  expect(screen.queryByTestId("import")).toBeNull();
+  expect(importButton).toHaveFocus();
+  press("Import");
+  expect(screen.getByTestId("import")).toHaveTextContent("open 2");
 });

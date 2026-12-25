@@ -287,6 +287,8 @@ Why each part is shaped this way:
 
 ### Step 2. `migrations/0036_export_includes_box_recipe_currency.sql` (new; WP06 residual)
 
+> Delivered, together with `migrations/0053_export_everything_readable.sql`, which replaces the function with a full body that keeps this key.
+
 Exact content:
 
 ```sql
@@ -1205,6 +1207,8 @@ Nothing else changes. The signatures of all exported functions stay the same, so
 
 ### Step 10. Collectr import: `app/lib/importRows.ts` (new) and `app/lib/import.ts` (N01)
 
+> **Delivered by the import lane (December 2026), differently.** The matcher written below reads only `products.variant`, but the catalogue keeps "Pokemon Center" and "Ultra-Premium" in the product type: run against the 328 real products it could not tick one Pokemon Center ETB. The import now uses `app/compare/titleMatch.ts`. The file is read in `app/lib/importFile.ts`, the rules of the preview are in `app/lib/importRows.ts`, and the dialog's parts in `app/components/Portfolio/cards/import/`. It imports from every portfolio, asks for the currency of the costs (WP36 step 11) and recognises rows that are in the portfolio already. Do not apply this step.
+
 10a. New file `app/lib/importRows.ts`. Pure helpers shared by `import.ts` and the modal. A separate module on purpose: WP14's `PortfolioModals.a11y.test.tsx` replaces `lib/import` with a mock that lists a fixed set of exports, so the modal must not take new helpers from there.
 
 ```ts
@@ -1516,6 +1520,8 @@ with
 Nothing else in `importHoldings` changes (an empty `dateAdded` still falls back to `maxPurchaseDateKey()`).
 
 ### Step 11. `app/components/Portfolio/cards/ImportHoldingsModal.tsx`: picker, variant, needs-cost (N01)
+
+> Delivered with step 10. Do not apply this step.
 
 Locate each edit by the quoted code (WP05, WP07, WP14 and WP15 moved lines).
 

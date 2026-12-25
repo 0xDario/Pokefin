@@ -78,6 +78,12 @@ describe("clampNotes", () => {
     const long = "a".repeat(NOTES_MAX_LEN + 100);
     expect(clampNotes(long)).toHaveLength(NOTES_MAX_LEN);
   });
+  it("leaves nothing that the database refuses: half an emoji or a NUL", () => {
+    const start = "a".repeat(NOTES_MAX_LEN - 1);
+    expect(clampNotes(`${start}\u{1F600} more`)).toBe(start);
+    expect(clampNotes("a\0b \uDE00 \u{1F600}")).toBe("ab  \u{1F600}");
+    expect(clampNotes("\uD83D")).toBeNull();
+  });
 });
 
 describe("isValidPastDate", () => {

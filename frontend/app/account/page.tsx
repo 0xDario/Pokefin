@@ -452,7 +452,8 @@ function AccountSettings({ user }: { user: User }) {
             Your data
           </h2>
           <p className="text-sm text-slate-600 mb-4">
-            Download a copy of the records we hold about you as a JSON file.
+            Download everything we hold about you as a JSON file: your profile, portfolio, box
+            recipes, account events, sign-in log and open sessions.
           </p>
           <FormError error={exportError} />
           <button
