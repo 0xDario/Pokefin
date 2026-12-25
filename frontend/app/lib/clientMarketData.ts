@@ -9,6 +9,7 @@ import {
 } from "../components/ProductPrices/types";
 import {
   getDaysForTimeframe,
+  getHistoryRowLimit,
   getHistoryStartDate,
   groupHistoryRowsByProduct,
   mapMarketSummaryRowToProduct,
@@ -266,17 +267,13 @@ export async function fetchMarketProductsClient(): Promise<Product[]> {
  * Chunking: PostgREST silently truncates a response at the API "Max rows"
  * setting (1000 on this project), with no error. The unique index
  * product_price_history_product_day_uidx (migration 0003) allows at most one
- * row per product per UTC day. getHistoryStartDate reaches back days + 2
- * LOCAL days and converts local midnight to a UTC date, so depending on the
- * viewer's time zone the window spans up to requestedDays + 4 UTC dates, i.e.
- * one product contributes at most requestedDays + 4 rows. Chunks are sized so
- * a chunk fits one page; the page loop is a safety net, not the plan.
+ * row per product per UTC day, so one product contributes at most
+ * getHistoryRowLimit rows. Chunks are sized so a chunk fits one page; the page
+ * loop is a safety net, not the plan.
  */
 const HISTORY_BATCH_WINDOW_MS = 100;
 const HISTORY_PAGE_SIZE = 1000;
 const HISTORY_MAX_PAGES = 10;
-// Upper bound on rows per product beyond requestedDays (see above).
-const HISTORY_EXTRA_DAYS = 4;
 
 type HistoryRow = { product_id: number; usd_price: number; recorded_at: string };
 
@@ -293,12 +290,9 @@ const pendingHistoryByTimeframe = new Map<
 >();
 let historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-function historyIdsPerRequest(requestedDays: number): number {
-  // 7D: 90, 1M: 29, 3M: 10, 6M: 5, 1Y: 2.
-  return Math.max(
-    1,
-    Math.floor(HISTORY_PAGE_SIZE / (requestedDays + HISTORY_EXTRA_DAYS))
-  );
+function historyIdsPerRequest(timeframe: ChartTimeframe): number {
+  // 7D: 62, 1M: 25, 3M: 9, 6M: 5, 1Y: 2.
+  return Math.max(1, Math.floor(HISTORY_PAGE_SIZE / getHistoryRowLimit(timeframe)));
 }
 
 function readFreshHistory(
@@ -383,7 +377,7 @@ function flushHistoryQueue(): void {
   for (const [timeframe, waiters] of batches) {
     const requestedDays = getDaysForTimeframe(timeframe);
     const ids = Array.from(waiters.keys());
-    const chunkSize = historyIdsPerRequest(requestedDays);
+    const chunkSize = historyIdsPerRequest(timeframe);
 
     for (let start = 0; start < ids.length; start += chunkSize) {
       const chunk = ids.slice(start, start + chunkSize);

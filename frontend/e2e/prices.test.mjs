@@ -177,7 +177,7 @@ test("price lines load in one request, and only an opened chart loads the chart 
   const page = await app.newPage({ viewport: { width: 1280, height: 1600 } });
   const seen = watchCharts(page);
   await page.goto("/prices", { waitUntil: "networkidle" });
-  // All six cards are near the viewport, and one 3M request holds ten.
+  // All six cards are near the viewport, and one 3M request holds nine.
   for (const id of [1, 2, 3, 4, 5, 6]) await lineDrawn(card(page, id));
   assert.equal(seen.history.length, 1, seen.history.join("\n"));
   assert.equal(seen.library, 0);

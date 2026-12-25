@@ -1,4 +1,5 @@
-export {};
+import type { ChartTimeframe } from "../../components/ProductPrices/types";
+import { getReturnPercent, rangePoints, toDailyPoints } from "../marketMath";
 
 const fromMock = jest.fn();
 
@@ -76,7 +77,7 @@ it("answers 25 cards at 3M with three chunked queries", async () => {
   const results = await Promise.all(pending);
 
   expect(fromMock).toHaveBeenCalledTimes(3);
-  expect(inCalls.map((chunk) => chunk.length)).toEqual([10, 10, 5]);
+  expect(inCalls.map((chunk) => chunk.length)).toEqual([9, 9, 7]);
   results.forEach((history, index) => {
     expect(history).toHaveLength(3);
     expect(history.every((entry) => Math.floor(entry.usd_price / 100) === ids[index])).toBe(true);
@@ -183,8 +184,8 @@ it("fails only the products in the failed chunk, and a retry queries again", asy
   await jest.advanceTimersByTimeAsync(100);
   const statuses = (await pending).map((result) => result.status);
   expect(statuses).toEqual([
-    ...Array(10).fill("rejected"),
-    ...Array(2).fill("fulfilled"),
+    ...Array(9).fill("rejected"),
+    ...Array(3).fill("fulfilled"),
   ]);
   expect(fromMock).toHaveBeenCalledTimes(2);
 
@@ -193,4 +194,90 @@ it("fails only the products in the failed chunk, and a retry queries again", asy
   await jest.advanceTimersByTimeAsync(100);
   await expect(retry).resolves.toHaveLength(3);
   expect(fromMock).toHaveBeenCalledTimes(3);
+});
+
+describe("a hole in the prices where the range starts", () => {
+  const dayBefore = (days: number) =>
+    new Date(Date.UTC(2026, 11, 25 - days)).toISOString().slice(0, 10);
+
+  /** Answers like the database: the rows from the asked day on, 1000 a page. */
+  function mockTable(rows: Row[]) {
+    fromMock.mockImplementation(() => {
+      let found = rows;
+      const builder = {
+        select: () => builder,
+        in: (_column: string, ids: number[]) => {
+          inCalls.push(ids);
+          found = found.filter((row) => ids.includes(row.product_id));
+          return builder;
+        },
+        gte: (_column: string, day: string) => {
+          found = found.filter((row) => row.recorded_at >= day);
+          return builder;
+        },
+        order: () => builder,
+        range: (from: number, to: number) => {
+          rangeCalls.push([from, to]);
+          return Promise.resolve({ data: found.slice(from, to + 1), error: null });
+        },
+      };
+      return builder;
+    });
+  }
+
+  // Early and late in the UTC day, when a visitor's own date is another one.
+  const instants = ["2026-12-25T00:30:00Z", "2026-12-25T12:00:00Z", "2026-12-25T23:30:00Z"];
+  const ranges: [ChartTimeframe, number, number][] = [
+    ["7D", 7, 7],
+    ["1M", 30, 7],
+    ["3M", 90, 14],
+    ["6M", 180, 14],
+    ["1Y", 365, 14],
+  ];
+
+  it.each(ranges)("%s opened directly starts at the price its return starts from", async (range, days, reach) => {
+    for (const instant of instants) {
+      jest.resetModules();
+      jest.setSystemTime(new Date(instant));
+      const { fetchProductHistoryClient } = await import("../clientMarketData");
+      // 100 at the oldest day a return may start from, then 80 rising to 90.
+      mockTable(
+        [
+          [days + reach + 1, 500],
+          [days + reach, 100],
+          [days - 5, 80],
+          [0, 90],
+        ].map(([ago, usd]) => ({ product_id: 53, usd_price: usd, recorded_at: `${dayBefore(ago)}T04:00:00` }))
+      );
+      const pending = fetchProductHistoryClient(53, range);
+      await jest.advanceTimersByTimeAsync(100);
+      const history = await pending;
+
+      const now = new Date();
+      expect(getReturnPercent(history, days, now)).toBeCloseTo(-10, 6);
+      const { points, fromStart } = rangePoints(toDailyPoints(history), days, now);
+      expect(fromStart).toBe(true);
+      expect(points.map((point) => point.price)).toEqual([100, 80, 90]);
+    }
+  });
+
+  it.each(ranges)("a full batch at %s still fits in one page", async (range) => {
+    jest.setSystemTime(new Date(instants[0]));
+    const { fetchProductHistoryClient } = await import("../clientMarketData");
+    const ids = Array.from({ length: 70 }, (_, index) => index + 1);
+    mockTable(
+      ids.flatMap((id) =>
+        Array.from({ length: 400 }, (_, ago) => ({
+          product_id: id,
+          usd_price: 1,
+          recorded_at: `${dayBefore(ago)}T04:00:00`,
+        }))
+      )
+    );
+    const pending = ids.map((id) => fetchProductHistoryClient(id, range));
+    await jest.advanceTimersByTimeAsync(100);
+    await Promise.all(pending);
+    expect(inCalls.length).toBeGreaterThan(1);
+    expect(rangeCalls.every(([from]) => from === 0)).toBe(true);
+  });
 });

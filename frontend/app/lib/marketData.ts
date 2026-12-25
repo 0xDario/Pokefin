@@ -6,6 +6,8 @@ import {
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
 import { parseRecordedAt } from "./format";
+import { DAY_MS, returnAnchorToleranceDays } from "./marketMath";
+import { utcMidnightMs } from "./marketPulse";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 
 export type MarketSummaryRow = {
@@ -79,14 +81,20 @@ export function getDaysForTimeframe(timeframe: ChartTimeframe): number {
   return TIMEFRAME_TO_DAYS[timeframe];
 }
 
+/**
+ * First UTC day to read for a chart of this range: far enough back for the
+ * price its return starts from (marketMath.rangePoints), and a day more in case
+ * midnight UTC passes while the page is open.
+ */
 export function getHistoryStartDate(timeframe: ChartTimeframe): string {
-  const now = new Date();
-  const startDate = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - getDaysForTimeframe(timeframe) - 2
-  );
-  return startDate.toISOString().split("T")[0];
+  const days = getDaysForTimeframe(timeframe);
+  return toDateKey(utcMidnightMs() - (days + returnAnchorToleranceDays(days) + 1) * DAY_MS);
+}
+
+/** The most price rows one product has between getHistoryStartDate and today. */
+export function getHistoryRowLimit(timeframe: ChartTimeframe): number {
+  const days = getDaysForTimeframe(timeframe);
+  return days + returnAnchorToleranceDays(days) + 2;
 }
 
 export type VolumeSeriesPoint = {
@@ -101,6 +109,10 @@ export type VolumeSeriesPoint = {
 // chart would render its first ~60 days as zero even though backfilled
 // weekly rows cover them — 3M and up must take the weekly merge path.
 const DAILY_VOLUME_MAX_DAYS = 35;
+
+function toDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
 
 function toLocalDateKey(d: Date): string {
   const yyyy = d.getFullYear();

@@ -157,7 +157,7 @@ export function percentChange(from: number, to: number): number | null {
  * RETURN_ANCHORS in serverMarketData.ts: without them a hole in the history
  * would show a 60-day change as a one-month return. 1D has no limit.
  */
-function anchorToleranceDays(days: number): number {
+export function returnAnchorToleranceDays(days: number): number {
   if (days <= 1) return Infinity;
   return days <= 30 ? 7 : 14;
 }
@@ -170,7 +170,8 @@ function utcDayKeyBefore(referenceDate: Date, days: number): string {
 /**
  * The daily prices a range of `days` covers, oldest first. The range begins
  * with the price a return over those days starts from: the newest one recorded
- * on or before its first day, if that is recent enough (anchorToleranceDays).
+ * on or before its first day, if that is recent enough
+ * (returnAnchorToleranceDays).
  * A line drawn from these points cannot disagree with the return beside it.
  *
  * `fromStart` is false when there is no such price: the product is younger
@@ -183,7 +184,7 @@ export function rangePoints(
   referenceDate: Date = new Date()
 ): { points: DailyPoint[]; fromStart: boolean } {
   const firstDay = utcDayKeyBefore(referenceDate, days);
-  const oldestStart = utcDayKeyBefore(referenceDate, days + anchorToleranceDays(days));
+  const oldestStart = utcDayKeyBefore(referenceDate, days + returnAnchorToleranceDays(days));
   let start = points.findIndex((point) => point.dateKey > firstDay);
   if (start === -1) start = points.length;
   const fromStart = start > 0 && points[start - 1].dateKey >= oldestStart;
@@ -195,7 +196,7 @@ export function rangePoints(
  * before (the UTC date of `referenceDate`) minus `days`. Null when the newest
  * reading is itself on or before that day (no current point to measure to),
  * when no reading is old enough or the closest one is too old for the window
- * (anchorToleranceDays), or when the past price is not positive.
+ * (returnAnchorToleranceDays), or when the past price is not positive.
  * History must be oldest first.
  */
 export function getReturnPercent(
@@ -222,7 +223,7 @@ export function getReturnPercent(
     const key = recordedAtDateKey(history[i].recorded_at);
     if (key !== null && key <= targetKey) {
       const gapDays = (Date.parse(targetKey) - Date.parse(key)) / DAY_MS;
-      return gapDays <= anchorToleranceDays(days)
+      return gapDays <= returnAnchorToleranceDays(days)
         ? percentChange(history[i].usd_price, latestEntry.usd_price)
         : null;
     }

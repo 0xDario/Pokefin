@@ -19,6 +19,11 @@ INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
   SELECT p.id, CASE WHEN d < 5 THEN p.usd_price ELSE (ARRAY[100, 100, 200, 6])[p.id - 4] END,
          (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
   FROM public.products p, generate_series(0, 40) d WHERE p.id > 4;
+-- The booster box has no prices from 7 to 12 days ago, and was cheaper after that.
+DELETE FROM public.product_price_history WHERE product_id = 7
+  AND recorded_at::date BETWEEN (now() AT TIME ZONE 'utc')::date - 12 AND (now() AT TIME ZONE 'utc')::date - 7;
+UPDATE public.product_price_history SET usd_price = 180 WHERE product_id = 7
+  AND recorded_at::date BETWEEN (now() AT TIME ZONE 'utc')::date - 6 AND (now() AT TIME ZONE 'utc')::date - 5;
 `;
 
 let app;
@@ -268,6 +273,33 @@ test("a card never shows one chart range as another", async () => {
     await pick("7D");
     await visible(card.getByText("7D:"));
     assert.equal(await points(), 8);
+    await page.context().close();
+  }
+});
+
+test("a line agrees with the return beside it when prices are missing at the start of the range", async () => {
+  for (const width of [390, 1280]) {
+    const page = await app.newPage({ viewport: { width, height: 900 } });
+    await page.goto("/prices?view=flat&chart=7D&q=battle");
+    const card = page.locator(".pf-card-flat").filter({ has: page.locator('a[href="/product/7"]') });
+    const line = async () => {
+      const polyline = card.locator("polyline");
+      await polyline.waitFor({ state: "attached" });
+      return [await polyline.getAttribute("stroke"), await polyline.getAttribute("points")];
+    };
+    await visible(card.getByText("-5.00%"));
+    const direct = await line();
+    // From the 200 of 13 days ago, down, not from the 180 of 6 days ago, up.
+    assert.equal(direct[0], "#e11d48");
+    assert.equal(direct[1].split(" ").length, 8);
+
+    if (width === 390) await page.getByRole("button", { name: /^Filters/ }).click();
+    await page.getByRole("radio", { name: "1Y" }).click();
+    await visible(card.getByText("Loading chart…"));
+    await visible(card.getByRole("button", { name: "Show full chart" }));
+    await page.getByRole("radio", { name: "7D" }).click();
+    await visible(card.getByText("7D:"));
+    assert.deepEqual(await line(), direct);
     await page.context().close();
   }
 });
