@@ -3,24 +3,37 @@ import { formatDateOnly, formatMoney } from "../lib/format";
 import type { SortValue } from "../lib/sorting";
 import type { SortableColumn } from "../components/SortableTable/SortableTable";
 import IntentLink from "../components/IntentLink";
-import { getPriceStatus, type ComparisonRow, type MatchedBy, type PriceStatus, type RowStatus } from "./compareMath";
+import { calculateProfit, getPriceStatus, type ComparisonRow, type MatchedBy, type PriceStatus, type RowStatus } from "./compareMath";
 
 // Page convention: missing values render as an em dash character.
 const MISSING = "\u2014";
 
-/** Prints a CAD amount in the visitor's currency. */
-export type FormatCad = (cad: number | null, signed?: boolean) => string;
+/** Prints CAD amounts in the visitor's currency. */
+export type CadFormat = {
+  amount: (cad: number | null) => string;
+  /** With a "+" when it is more than nothing. */
+  signed: (cad: number | null) => string;
+  /** How much more the first amount is than the second. */
+  gap: (cad: number | null, less: number | null) => string;
+};
 
 // Shopify prices, costs and every derived figure of a row are CAD; only
 // marketPriceUsd is USD. Without a rate CAD amounts stay in CAD.
-export function createFormatCad(currency: Currency, exchangeRate: number | null): FormatCad {
-  return (cad, signed = false) => {
-    const inUsd = currency === "USD" && exchangeRate !== null;
-    const value = inUsd && cad !== null ? cad / exchangeRate : cad;
-    const print = (withSign: boolean) =>
-      formatMoney(value, inUsd ? "USD" : "CAD", { signed: withSign, missing: MISSING });
-    // A gap under half a cent is no gap: "C$0.00", not "+C$0.00".
-    return print(signed && /[1-9]/.test(print(false)));
+export function createCadFormat(currency: Currency, exchangeRate: number | null): CadFormat {
+  const rate = currency === "USD" ? exchangeRate : null;
+  const print = (value: number | null, signed = false) =>
+    formatMoney(value, rate === null ? "CAD" : "USD", { signed, missing: MISSING });
+  const shown = (cad: number | null) => (cad === null || rate === null ? cad : cad / rate);
+  // A gap under half a cent is no gap: "C$0.00", not "+C$0.00".
+  const printSigned = (value: number | null) => print(value, /[1-9]/.test(print(value)));
+  // Two converted amounts, each rounded, have to give the difference beside them:
+  // US$69.56 less US$27.82 is US$41.74.
+  const asPrinted = (cad: number | null) =>
+    cad === null || rate === null ? cad : Number(print(shown(cad)).replace(/[^\d.-]/g, ""));
+  return {
+    amount: (cad) => print(shown(cad)),
+    signed: (cad) => printSigned(shown(cad)),
+    gap: (cad, less) => printSigned(calculateProfit(asPrinted(cad), asPrinted(less))),
   };
 }
 
@@ -183,12 +196,12 @@ const RIGHT_STRONG = "px-3 py-3 text-right font-semibold text-slate-900";
 // The title column takes what the others leave. The minWidthClassName values in
 // CompareDashboard.tsx are the sum of these widths plus 14rem for the title.
 export function buildCompareColumns({
-  formatCad,
+  money,
   showUsd,
   thresholdPct,
   onChoose,
 }: {
-  formatCad: FormatCad;
+  money: CadFormat;
   showUsd: boolean;
   thresholdPct: number;
   onChoose: ChooseProduct;
@@ -196,8 +209,8 @@ export function buildCompareColumns({
   const columns: Column<CompareSortKey>[] = [
     skuColumn(),
     titleColumn(onChoose),
-    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
-    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
+    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => money.amount(row.shopifyPrice)),
+    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => money.amount(row.shopifyCost)),
   ];
   if (showUsd) {
     columns.push(
@@ -205,9 +218,9 @@ export function buildCompareColumns({
     );
   }
   columns.push(
-    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => formatCad(row.marketPriceCad)),
+    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => money.amount(row.marketPriceCad)),
     moneyColumn("difference", "Diff", RIGHT_STRONG, (row) =>
-      formatCad(row.difference, true),
+      money.gap(row.shopifyPrice, row.marketPriceCad),
       SIGNED_WIDTH
     ),
     {
@@ -238,19 +251,19 @@ export function buildCompareColumns({
 }
 
 export function buildShopifyMarginColumns({
-  formatCad,
+  money,
   onChoose,
 }: {
-  formatCad: FormatCad;
+  money: CadFormat;
   onChoose: ChooseProduct;
 }): Column<ShopifyMarginSortKey>[] {
   return [
     skuColumn(),
     titleColumn(onChoose),
-    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
-    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
+    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => money.amount(row.shopifyPrice)),
+    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => money.amount(row.shopifyCost)),
     moneyColumn("shopifyProfit", "Profit", RIGHT_STRONG, (row) =>
-      formatCad(row.shopifyProfit, true),
+      money.gap(row.shopifyPrice, row.shopifyCost),
       SIGNED_WIDTH
     ),
     {
@@ -266,11 +279,11 @@ export function buildShopifyMarginColumns({
 }
 
 export function buildMarketMarginColumns({
-  formatCad,
+  money,
   showUsd,
   onChoose,
 }: {
-  formatCad: FormatCad;
+  money: CadFormat;
   showUsd: boolean;
   onChoose: ChooseProduct;
 }): Column<MarketMarginSortKey>[] {
@@ -292,14 +305,14 @@ export function buildMarketMarginColumns({
     );
   }
   columns.push(
-    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => formatCad(row.marketPriceCad)),
-    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => formatCad(row.shopifyCost)),
+    moneyColumn("marketPriceCad", "Market", RIGHT, (row) => money.amount(row.marketPriceCad)),
+    moneyColumn("shopifyCost", "Cost", RIGHT_MUTED, (row) => money.amount(row.shopifyCost)),
     moneyColumn("marketProfit", "Profit", RIGHT_STRONG, (row) =>
-      formatCad(row.marketProfit, true),
+      money.gap(row.marketPriceCad, row.shopifyCost),
       SIGNED_WIDTH
     ),
     moneyColumn("marketProfitPerDay", "Profit / Day", RIGHT_MUTED, (row) =>
-      formatCad(row.marketProfitPerDay, true),
+      money.signed(row.marketProfitPerDay),
       SIGNED_WIDTH
     ),
     {
@@ -332,11 +345,11 @@ const CAN_CHOOSE: readonly RowStatus[] = ["check", "leftOut", "unmatched"];
 
 /** The rows missing from the comparison, why, and what the seller can do about it. */
 export function buildNotComparedColumns({
-  formatCad,
+  money,
   onChoose,
   onAccept,
 }: {
-  formatCad: FormatCad;
+  money: CadFormat;
   onChoose: ChooseProduct;
   /** The seller agrees with the suggestion. */
   onAccept: ChooseProduct;
@@ -388,7 +401,7 @@ export function buildNotComparedColumns({
       ),
     },
     skuColumn(),
-    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => formatCad(row.shopifyPrice)),
+    moneyColumn("shopifyPrice", "Shopify", RIGHT, (row) => money.amount(row.shopifyPrice)),
     {
       id: "reason",
       label: "Status",
