@@ -18,7 +18,7 @@ export default function RecentlyReleased({
   initialVolumeMetrics,
 }: RecentlyReleasedProps) {
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
-  const { priceHistory, historyLoadingStore, ensureHistoryLoaded } =
+  const { priceHistory, historyDays, historyLoadingStore, ensureHistoryLoaded } =
     useProductData({ initialProducts });
 
   const grouped = useMemo(
@@ -46,6 +46,7 @@ export default function RecentlyReleased({
                   viewMode="flat"
                   chartTimeframe="3M"
                   history={priceHistory[product.id]}
+                  historyDays={historyDays[product.id]}
                   historyLoadingStore={historyLoadingStore}
                   onLoadChart={ensureHistoryLoaded}
                   unitsSold30d={

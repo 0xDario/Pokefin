@@ -371,6 +371,31 @@ test("on a phone, the closed filters cannot be reached with the keyboard", async
   await trigger.waitFor({ state: "hidden" });
 });
 
+test("the filters do not move under the finger while the panel opens", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  // A press on Done gives it the focus, and the browser scrolls to what has it.
+  // If the button moves between press and release, there is no click.
+  const tops = await page.evaluate(async () => {
+    const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent.startsWith(name));
+    const frame = () => new Promise(requestAnimationFrame);
+    button("Filters").click();
+    while (getComputedStyle(button("Done")).visibility !== "visible") await frame();
+    const seen = [];
+    const start = performance.now();
+    while (performance.now() - start < 500) {
+      button("Filters").focus();
+      button("Done").focus();
+      seen.push(Math.round(button("Done").getBoundingClientRect().top));
+      await frame();
+    }
+    return [...new Set(seen)];
+  });
+  assert.equal(tops.length, 1, `Done was at ${tops}`);
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByPlaceholder(/^Search by name/).waitFor({ state: "hidden" });
+});
+
 /** Holds every script file until release() is called, so the page is only its HTML. */
 async function holdScripts(page) {
   let release;

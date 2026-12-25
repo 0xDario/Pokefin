@@ -162,6 +162,34 @@ function anchorToleranceDays(days: number): number {
   return days <= 30 ? 7 : 14;
 }
 
+/** "YYYY-MM-DD" of the UTC day `days` before the UTC day of `referenceDate`. */
+function utcDayKeyBefore(referenceDate: Date, days: number): string {
+  return new Date(utcMidnightMs(referenceDate) - days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * The daily prices a range of `days` covers, oldest first. The range begins
+ * with the price a return over those days starts from: the newest one recorded
+ * on or before its first day, if that is recent enough (anchorToleranceDays).
+ * A line drawn from these points cannot disagree with the return beside it.
+ *
+ * `fromStart` is false when there is no such price: the product is younger
+ * than the range, or its history has a hole there. The points then begin with
+ * the first price inside the range.
+ */
+export function rangePoints(
+  points: readonly DailyPoint[],
+  days: number,
+  referenceDate: Date = new Date()
+): { points: DailyPoint[]; fromStart: boolean } {
+  const firstDay = utcDayKeyBefore(referenceDate, days);
+  const oldestStart = utcDayKeyBefore(referenceDate, days + anchorToleranceDays(days));
+  let start = points.findIndex((point) => point.dateKey > firstDay);
+  if (start === -1) start = points.length;
+  const fromStart = start > 0 && points[start - 1].dateKey >= oldestStart;
+  return { points: points.slice(fromStart ? start - 1 : start), fromStart };
+}
+
 /**
  * N-day return: newest reading vs the newest reading whose UTC date is on or
  * before (the UTC date of `referenceDate`) minus `days`. Null when the newest
@@ -183,9 +211,7 @@ export function getReturnPercent(
   // UTC calendar days, `day <= current_date - N` (review F122). Not
   // `now - N x 24h`: before the day's scrape an instant comparison rejected
   // the anchor-day row the RPC uses and fell back to an older one.
-  const targetKey = new Date(utcMidnightMs(referenceDate) - days * DAY_MS)
-    .toISOString()
-    .slice(0, 10);
+  const targetKey = utcDayKeyBefore(referenceDate, days);
 
   // The newest reading must fall after the target day, or there is no "now"
   // to measure to, and the loop below would return a flat 0% against itself.

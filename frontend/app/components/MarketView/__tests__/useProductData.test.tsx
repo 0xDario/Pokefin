@@ -131,6 +131,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     });
     expect(fetchHistoryMock).toHaveBeenCalledTimes(1);
     expect(result.current.priceHistory[475]).toHaveLength(2);
+    expect(result.current.historyDays[475]).toBe(30);
 
     // Wider range -> must refetch.
     await act(async () => {
@@ -138,6 +139,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     });
     expect(fetchHistoryMock).toHaveBeenCalledTimes(2);
     expect(result.current.priceHistory[475]).toHaveLength(10);
+    expect(result.current.historyDays[475]).toBe(365);
 
     // Narrower range afterwards -> served from the widened cache.
     await act(async () => {

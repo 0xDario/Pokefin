@@ -122,6 +122,7 @@ export default function ProductPrices({
   const {
     products,
     priceHistory,
+    historyDays,
     loading,
     historyLoadingStore,
     ensureHistoryLoaded,
@@ -302,6 +303,7 @@ export default function ProductPrices({
               viewMode="flat"
               chartTimeframe={chartTimeframe}
               history={priceHistory[product.id]}
+              historyDays={historyDays[product.id]}
               historyLoadingStore={historyLoadingStore}
               unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
               onLoadChart={ensureHistoryLoaded}
@@ -334,6 +336,7 @@ export default function ProductPrices({
                     viewMode="grouped"
                     chartTimeframe={chartTimeframe}
                     history={priceHistory[product.id]}
+                    historyDays={historyDays[product.id]}
                     historyLoadingStore={historyLoadingStore}
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
@@ -367,6 +370,7 @@ export default function ProductPrices({
                     showSetAsPrimary
                     chartTimeframe={chartTimeframe}
                     history={priceHistory[product.id]}
+                    historyDays={historyDays[product.id]}
                     historyLoadingStore={historyLoadingStore}
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
@@ -387,6 +391,7 @@ export default function ProductPrices({
     groupedProductsByType,
     chartTimeframe,
     priceHistory,
+    historyDays,
     historyLoadingStore,
     volumeMetrics,
     ensureHistoryLoaded,

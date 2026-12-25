@@ -133,7 +133,9 @@ export default function ControlBar({
           inner element so the collapsed row is truly 0px tall. `invisible`
           while closed keeps the collapsed controls out of the tab order;
           visibility is in the transition list so it flips only after the
-          close animation. */}
+          close animation. Clipped, not overflow-hidden: that box can still be
+          scrolled, so a press on "Done" during the opening moved the button
+          from under the finger and was lost. */}
       <div
         id={panelId}
         className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out md:visible md:grid-rows-[1fr] md:opacity-100 md:transition-none ${
@@ -142,7 +144,7 @@ export default function ControlBar({
             : "invisible grid-rows-[0fr] opacity-0"
         }`}
       >
-        <div className="min-h-0 min-w-0 overflow-hidden md:overflow-visible">
+        <div className="min-h-0 min-w-0 overflow-clip md:overflow-visible">
           <div className="pt-3 md:pt-0">
             <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:gap-x-5 md:gap-y-3">
               <GenerationFilter

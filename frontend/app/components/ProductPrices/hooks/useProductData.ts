@@ -28,6 +28,9 @@ function sameProductList(a: Product[], b: Product[]): boolean {
 export function useProductData(options: UseProductDataOptions = {}) {
   const initialProducts = options.initialProducts ?? EMPTY_PRODUCTS;
   const [priceHistory, setPriceHistory] = useState<Record<number, PriceHistoryEntry[]>>({});
+  // How many days each of those histories was loaded for. Set together with it,
+  // so no render sees a history with the days of another one.
+  const [historyDays, setHistoryDays] = useState<Record<number, number>>({});
   const [fetchedProducts, setFetchedProducts] = useState<Product[] | null>(null);
   const [fetchingProducts, setFetchingProducts] = useState(
     initialProducts.length === 0
@@ -150,6 +153,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
             };
             priceHistoryRef.current = nextHistory;
             setPriceHistory(nextHistory);
+            setHistoryDays(historyRangesRef.current);
           }
 
           return history;
@@ -193,6 +197,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
   return {
     products,
     priceHistory,
+    historyDays,
     loading,
     historyLoadingStore,
     ensureHistoryLoaded,

@@ -194,9 +194,75 @@ test("a chart range the visitor has left does not change what the cards say", as
 
   const late3M = await openAndPick1Y(fail);
   await visible(again.first());
-  await Promise.all(late3M.map((route) => route.continue()));
-  await card.locator("polyline").waitFor({ state: "attached" });
+  await Promise.all(
+    late3M.map(async (route) => {
+      const answered = page.waitForEvent("requestfinished", (request) => request === route.request());
+      await route.continue();
+      await answered;
+    })
+  );
+  await page.waitForTimeout(500);
   await visible(card.getByRole("button", { name: "Load chart again" }));
+  await visible(card.getByText("Chart did not load"));
+  assert.equal(await card.locator("polyline").count(), 0, "the 3M line under a picked 1Y");
+  // The 3M that came is kept, and shown once it is picked.
+  await page.getByRole("radio", { name: "3M" }).click();
+  await card.locator("polyline").waitFor({ state: "attached" });
+  assert.equal(await card.getByRole("button", { name: "Load chart again" }).count(), 0);
+});
+
+test("a card never shows one chart range as another", async () => {
+  for (const width of [390, 1280]) {
+    const page = await app.newPage({ viewport: { width, height: 900 } });
+    const held = [];
+    let holding = false;
+    await page.route("**/rest/v1/product_price_history*", (route) =>
+      holding ? void held.push(route) : route.fallback()
+    );
+    const answer = async (how) => {
+      while (held.length === 0) await page.waitForTimeout(50);
+      await page.waitForTimeout(300);
+      holding = false;
+      await Promise.all(held.splice(0).map(how));
+    };
+    const pick = (range) => page.getByRole("radio", { name: range }).click();
+
+    // 40 days of prices, 6 dollars up five days ago.
+    await page.goto("/prices?view=flat&chart=3M&q=rapid");
+    const card = page.locator(".pf-card-flat");
+    await card.getByRole("button", { name: "Show full chart" }).click();
+    const figures = card.getByText(/^ROI: /);
+    await visible(figures);
+    if (width === 390) await page.getByRole("button", { name: /^Filters/ }).click();
+    const { height } = await card.boundingBox();
+
+    const expectLoading = async () => {
+      await visible(card.getByRole("button", { name: "Loading chart…" }));
+      assert.equal(await figures.isVisible(), false, "figures of another range");
+      assert.equal(await card.locator("polyline").count(), 0, "line of another range");
+      assert.ok(Math.abs((await card.boundingBox()).height - height) < 30, "the card jumps while loading");
+    };
+    holding = true;
+    await pick("1Y");
+    await expectLoading();
+    await answer((route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+    await visible(card.getByText("Chart did not load"));
+
+    holding = true;
+    await card.getByRole("button", { name: "Load chart again" }).click();
+    await expectLoading();
+    await answer((route) => route.continue());
+    await visible(card.getByRole("button", { name: "Hide chart" }));
+    await visible(figures);
+
+    // The year is still loaded, but the line is the week's.
+    const points = async () => (await card.locator("polyline").getAttribute("points")).split(" ").length;
+    assert.equal(await points(), 41);
+    await pick("7D");
+    await visible(card.getByText("7D:"));
+    assert.equal(await points(), 8);
+    await page.context().close();
+  }
 });
 
 test("every item of the phone menu can be reached on a low screen", async () => {
