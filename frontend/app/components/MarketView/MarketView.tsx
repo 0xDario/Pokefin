@@ -1,12 +1,16 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import {
-  Fragment,
+  Suspense,
   useCallback,
   useDeferredValue,
   useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
   useMemo,
+  useReducer,
+  useRef,
   useState,
 } from "react";
 import ControlBar from "../ProductPrices/controls/ControlBar";
@@ -14,79 +18,44 @@ import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useCurrency } from "../../context/CurrencyContext";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import { utcMidnightMs } from "../../lib/marketPulse";
-import { formatDateOnly, formatMoney } from "../../lib/format";
+import { compareSortValues } from "../../lib/sorting";
+import {
+  createDebouncedSearchWriter,
+  getLocationSearch,
+  useLocationSearch,
+  useNavigationCount,
+  watchLinkClicks,
+} from "../../lib/locationSearch";
+import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
 import {
   filterProducts,
   getAvailableGenerations,
 } from "../ProductPrices/utils/filtering";
-import {
-  ChartTimeframe,
-  Product,
-  VolumeMetricsSummary,
-} from "../ProductPrices/types";
-import ProductImage from "../ProductPrices/shared/ProductImage";
-import ExpansionTypeBadge from "../ProductPrices/shared/ExpansionTypeBadge";
-import VariantBadge from "../ProductPrices/shared/VariantBadge";
-// Must import through ChartBundle (never "../PriceChart" directly) so Recharts
-// stays in the single shared async chunk instead of forking a second copy.
-const PriceChart = dynamic(
-  () => import("../charts/ChartBundle").then((m) => m.PriceChart),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="h-[200px] w-full animate-pulse rounded-md border border-slate-200 bg-slate-100" />
-    ),
-  }
-);
+import type { Product, VolumeMetricsSummary } from "../ProductPrices/types";
+import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
+import LocationSearchSignal from "../LocationSearchSignal";
 import NoResults from "../NoResults";
 import StickyHeaderTable from "../StickyHeaderTable";
-import MiniSparkline from "./MiniSparkline";
-import { useLoadingProductIds } from "../ProductPrices/hooks/historyLoadingStore";
+import { DAY_MS, createMarketRowsBuilder, getReleaseMs } from "./buildRows";
 import {
-  DAY_MS,
-  RETURN_WINDOWS,
-  buildMarketRows,
-  getReleaseMs,
-  type ReturnWindowLabel,
-} from "./buildRows";
+  KEY_COLUMNS,
+  MARKET_COLUMNS,
+  RETURN_1M_COLUMN,
+  SORTABLE_COLUMNS,
+  columnById,
+} from "./columns";
+import MarketTableRow, { MARKET_CHART_RANGE } from "./MarketTableRow";
 import {
-  compareSortValues,
-  getDefaultSortDirection,
-  type SortDirection,
-  type SortValue,
-} from "./sorting";
+  AGE_FILTER_OPTIONS,
+  MARKET_NO_FILTERS,
+  MARKET_URL_KEYS,
+  parseMarketQuery,
+  serializeMarketState,
+  type MarketUrlState,
+} from "./urlState";
 
-type SortKey =
-  | "product"
-  | "set"
-  | "price"
-  | "release_date"
-  | "days_since_release"
-  | "price_per_day"
-  | "cagr"
-  | "max_drawdown"
-  | "volatility_30d"
-  | "return_7d"
-  | "return_1m"
-  | "return_3m"
-  | "return_6m"
-  | "return_1y"
-  | "vol_30d"
-  | "vol_trend";
-
-// Return-window labels that are part of the "key columns" view. Other windows
-// (6M, 1Y) only show when "Show all columns" is toggled on.
-const KEY_RETURN_WINDOWS = new Set<ReturnWindowLabel>(["7D", "1M", "3M"]);
-
-const AGE_FILTER_OPTIONS = [
-  { label: "All Ages", value: "all", minDays: 0 },
-  { label: "1 Month+", value: "1m", minDays: 30 },
-  { label: "3 Months+", value: "3m", minDays: 90 },
-  { label: "6 Months+", value: "6m", minDays: 180 },
-  { label: "1 Year+", value: "1y", minDays: 365 },
-] as const;
-
-type AgeFilterValue = (typeof AGE_FILTER_OPTIONS)[number]["value"];
+// As on /prices: one history write per typed word, and a copied link is current.
+const URL_WRITE_DEBOUNCE_MS = 250;
 
 interface MarketViewProps {
   initialProducts?: Product[];
@@ -98,89 +67,10 @@ interface MarketViewProps {
 // renders instead of handing useProductData a fresh array every time.
 const EMPTY_PRODUCTS: Product[] = [];
 
-function renderReturnValue(value: number | null) {
-  if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-500">--</span>;
-  }
-
-  const sign = value > 0 ? "+" : "";
-  const colorClass =
-    value > 0
-      ? "text-[var(--pf-gain-text)]"
-      : value < 0
-      ? "text-[var(--pf-loss-text)]"
-      : "text-slate-500";
-
-  return (
-    <span className={`font-semibold ${colorClass}`}>
-      {sign}
-      {value.toFixed(2)}%
-    </span>
-  );
-}
-
-// Volatility is a size, not a gain or a loss: no sign and no gain/loss colour
-// (the product page renders it the same way).
-function renderVolatilityValue(value: number | null) {
-  if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-500">--</span>;
-  }
-  return <span className="font-semibold text-slate-700">{value.toFixed(2)}%</span>;
-}
-
-// Module-level (not closures) so the memoised table body below has no unstable
-// dependencies.
-function renderProductCell(product: Product) {
-  const productType =
-    product.product_types?.label ||
-    product.product_types?.name ||
-    "Unknown Type";
-  const setName = product.sets?.name || "Unknown Set";
-
-  return (
-    <div className="flex items-center gap-3">
-      <ProductImage
-        imageUrl={product.image_url}
-        productName={`${setName} ${productType}`}
-        className="w-14 h-14 rounded-lg border border-slate-200 bg-white"
-        preferThumbnail
-      />
-      <div>
-        <div className="text-sm font-semibold text-slate-900">
-          {productType}
-        </div>
-        <div className="text-xs text-slate-500">{setName}</div>
-        <div className="mt-1 flex flex-wrap gap-1">
-          <ExpansionTypeBadge type={product.sets?.expansion_type} />
-          {product.variant && <VariantBadge variant={product.variant} />}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function renderSetCell(product: Product) {
-  const setName = product.sets?.name || "Unknown Set";
-  const setCode = product.sets?.code || "N/A";
-  const generation = product.sets?.generations?.name || "Unknown";
-
-  return (
-    <div className="space-y-1">
-      <div className="text-sm font-medium text-slate-800">{setName}</div>
-      <div className="text-xs text-slate-500">
-        {generation} / {setCode}
-        {product.sets?.era_number ? ` / ${product.sets.era_number}` : ""}
-      </div>
-    </div>
-  );
-}
-
 export default function MarketView({
   initialProducts = EMPTY_PRODUCTS,
   initialVolumeMetrics,
 }: MarketViewProps) {
-  const [chartTimeframe, setChartTimeframe] =
-    useState<ChartTimeframe>("1Y");
   const {
     products,
     priceHistory,
@@ -188,13 +78,76 @@ export default function MarketView({
     historyLoadingStore,
     ensureHistoryLoaded,
   } = useProductData({ initialProducts });
-  const loadingProductIds = useLoadingProductIds(historyLoadingStore);
   const { currency, convertPrice, formatPrice } = useCurrency();
   // Session-cached, referentially stable Record keyed by product_id.
   const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
 
-  const [selectedGeneration, setSelectedGeneration] = useState("all");
-  const [searchTerm, setSearchTerm] = useState("");
+  // The visitor's choices live in the query string, the way ProductPrices
+  // (/prices) keeps its own; the comments there explain each step. "" on the
+  // server and during hydration, so the prerendered table is the default one.
+  const locationSearch = useLocationSearch();
+  const navigationCount = useNavigationCount();
+  const hydrated = useHydrated();
+  const [urlState, setUrlState] = useState(() => parseMarketQuery(locationSearch));
+  const { gen: selectedGeneration, age: ageFilter, q: searchTerm, sort: sortId, dir: sortDirection } = urlState;
+  const showAllColumns = urlState.cols === "all";
+  // Whether the search text comes from the keyboard rather than from the URL.
+  const [typing, setTyping] = useState(false);
+
+  // URL -> state: the first render after hydration, a link to this page, Back.
+  const [appliedUrl, setAppliedUrl] = useState({ search: locationSearch, navigationCount });
+  if (appliedUrl.search !== locationSearch || appliedUrl.navigationCount !== navigationCount) {
+    setAppliedUrl({ search: locationSearch, navigationCount });
+    const fromUrl = parseMarketQuery(locationSearch);
+    if (serializeMarketState(fromUrl) !== serializeMarketState(urlState)) {
+      setUrlState(fromUrl);
+      setTyping(false);
+    }
+  }
+
+  // State -> URL, for changes by the visitor only.
+  const [urlWriter] = useState(() =>
+    createDebouncedSearchWriter(MARKET_URL_KEYS, URL_WRITE_DEBOUNCE_MS)
+  );
+  useEffect(() => urlWriter.cancel, [urlWriter]);
+  useEffect(() => watchLinkClicks(urlWriter), [urlWriter]);
+
+  const updateUrlState = (patch: Partial<MarketUrlState>) => {
+    const next = { ...urlState, ...patch };
+    setUrlState(next);
+    if (patch.q !== undefined) setTyping(true);
+    urlWriter.schedule(serializeMarketState(next));
+  };
+
+  // Before the first paint after hydration: apply the URL, keep what the
+  // visitor entered or clicked while React was not running yet, and show the
+  // table again where hideUnfilteredResults hid it.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const [, renderAgain] = useReducer((count: number) => count + 1, 0);
+  const finishHydration = useEffectEvent(() => {
+    if (hydrated || !rootRef.current) return;
+    renderAgain();
+    const entered = readEnteredValues<"gen" | "age" | "q" | "sort">(rootRef.current, urlState);
+    if (Object.keys(entered).length > 0) {
+      const search = getLocationSearch();
+      setAppliedUrl({ search, navigationCount });
+      const fromUrl = parseMarketQuery(search);
+      updateUrlState({
+        ...fromUrl,
+        ...entered,
+        // On Back and on a reload the browser may have put the URL's own column
+        // back into the list. That is no new choice: the direction stays.
+        ...(entered.sort &&
+          entered.sort !== fromUrl.sort && { dir: columnById(entered.sort).sort!.first }),
+      });
+      setTyping(false);
+    }
+    resultsRef.current?.removeAttribute("data-url-pending");
+    replayEarlyClicks(rootRef.current);
+  });
+  useLayoutEffect(() => finishHydration(), []);
+
   // The search field renders `searchTerm`, which updates at discrete priority,
   // so every keystroke paints immediately and no characters are dropped.
   // Filtering + sorting + rendering ~300 rows keys off the deferred copy and
@@ -203,17 +156,18 @@ export default function MarketView({
   // startTransition pair) is the right fit here because there is exactly one
   // source of truth to defer and no imperative event to wrap.
   const deferredSearchTerm = useDeferredValue(searchTerm);
-  const isSearchPending = deferredSearchTerm !== searchTerm;
-  const [ageFilter, setAgeFilter] = useState<AgeFilterValue>("all");
-  const [sortKey, setSortKey] = useState<SortKey>("release_date");
-  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [expandedProductId, setExpandedProductId] = useState<number | null>(
-    null
-  );
-  const [showAllColumns, setShowAllColumns] = useState(false);
+  const filterTerm = typing ? deferredSearchTerm : searchTerm;
+  const isSearchPending = filterTerm !== searchTerm;
+  // Any number of charts can be open. Closing one because another is opened
+  // would move the row that was just pressed, often out of sight.
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(new Set());
 
-  // Total visible columns drives colSpan on the expanded chart row.
-  const visibleColumnCount = showAllColumns ? 19 : 10;
+  const columns = showAllColumns ? MARKET_COLUMNS : KEY_COLUMNS;
+  const sortColumn = columnById(sortId);
+  const sortFieldId = useId();
+  // Row objects stay the same while their product's data does, for
+  // memo(MarketTableRow).
+  const [buildRows] = useState(createMarketRowsBuilder);
 
   const ageFilterMinDays = useMemo(() => {
     return (
@@ -230,7 +184,7 @@ export default function MarketView({
     const baseFiltered = filterProducts(products, {
       selectedGeneration,
       selectedProductType: "all",
-      searchTerm: deferredSearchTerm,
+      searchTerm: filterTerm,
     });
 
     if (ageFilterMinDays === 0) {
@@ -249,114 +203,49 @@ export default function MarketView({
       );
       return daysSinceRelease >= ageFilterMinDays;
     });
-  }, [products, selectedGeneration, deferredSearchTerm, ageFilterMinDays]);
+  }, [products, selectedGeneration, filterTerm, ageFilterMinDays]);
 
   const rows = useMemo(
     () =>
-      buildMarketRows(
+      buildRows(
         filteredProducts,
         priceHistory,
         volumeMetrics,
         convertPrice,
         utcMidnightMs()
       ),
-    [filteredProducts, priceHistory, convertPrice, volumeMetrics]
+    [buildRows, filteredProducts, priceHistory, convertPrice, volumeMetrics]
   );
 
-  useEffect(() => {
-    if (expandedProductId !== null) {
-      void ensureHistoryLoaded(expandedProductId, chartTimeframe);
-    }
-  }, [chartTimeframe, ensureHistoryLoaded, expandedProductId]);
-
   const sortedRows = useMemo(() => {
-    const getSortValue = (
-      row: (typeof rows)[number],
-      key: SortKey
-    ): SortValue => {
-      const productType =
-        row.product.product_types?.label ||
-        row.product.product_types?.name ||
-        "Unknown Type";
-      const setName = row.product.sets?.name || "Unknown Set";
-      const variant = row.product.variant || "";
-
-      switch (key) {
-        case "product":
-          return `${productType} ${variant}`.trim().toLowerCase();
-        case "set":
-          return setName.toLowerCase();
-        case "price":
-          return row.price;
-        case "release_date":
-          return row.releaseMs;
-        case "days_since_release":
-          return row.daysSinceRelease;
-        case "price_per_day":
-          return row.pricePerDay;
-        case "cagr":
-          return row.cagr;
-        case "max_drawdown":
-          return row.maxDrawdown;
-        case "volatility_30d":
-          return row.volatility30d;
-        case "return_7d":
-          return row.returns["7D"];
-        case "return_1m":
-          return row.returns["1M"];
-        case "return_3m":
-          return row.returns["3M"];
-        case "return_6m":
-          return row.returns["6M"];
-        case "return_1y":
-          return row.returns["1Y"];
-        case "vol_30d":
-          return row.unitsSold30d;
-        case "vol_trend":
-          return row.volumeTrend;
-        default:
-          return null;
-      }
-    };
-
+    const valueOf = sortColumn.sort!.value;
     // compareSortValues resolves missing ("--") values BEFORE applying the
     // direction flip, so they always sink to the bottom of the table.
     return [...rows].sort((rowA, rowB) =>
-      compareSortValues(
-        getSortValue(rowA, sortKey),
-        getSortValue(rowB, sortKey),
-        sortDirection
-      )
+      compareSortValues(valueOf(rowA), valueOf(rowB), sortDirection)
     );
-  }, [rows, sortKey, sortDirection]);
+  }, [rows, sortColumn, sortDirection]);
 
-  const toggleExpanded = useCallback(
-    (productId: number) => {
-      setExpandedProductId((prev) => {
-        const next = prev === productId ? null : productId;
-        if (next !== null) {
-          void ensureHistoryLoaded(next, chartTimeframe);
-        }
-        return next;
-      });
-    },
-    [chartTimeframe, ensureHistoryLoaded]
+  const loadHistory = useCallback(
+    (productId: number) => void ensureHistoryLoaded(productId, MARKET_CHART_RANGE),
+    [ensureHistoryLoaded]
   );
 
-  const handleSort = (key: SortKey) => {
-    if (sortKey === key) {
-      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
-      return;
-    }
+  const toggleExpanded = useCallback(
+    (productId: number, open: boolean) => {
+      setExpandedIds((current) => {
+        const next = new Set(current);
+        if (open) next.add(productId);
+        else next.delete(productId);
+        return next;
+      });
+      if (open) loadHistory(productId);
+    },
+    [loadHistory]
+  );
 
-    setSortKey(key);
-    setSortDirection(getDefaultSortDirection(key));
-  };
-
-  const getSortIndicator = (key: SortKey) => {
-    if (sortKey !== key) return "";
-    return sortDirection === "asc" ? " ^" : " v";
-  };
+  const sortBy = (id: string) => updateUrlState({ sort: id, dir: columnById(id).sort!.first });
+  const flipSort = () => updateUrlState({ dir: sortDirection === "asc" ? "desc" : "asc" });
 
   // The ~300 table rows are the expensive part of this component. Building them
   // inside a useMemo means the *urgent* keystroke render (which only changes
@@ -367,177 +256,33 @@ export default function MarketView({
   const tableBody = useMemo(
     () => (
       <tbody>
-        {sortedRows.map((row, index) => {
-          const {
-            product,
-            history,
-            returns,
-            daysSinceRelease,
-            pricePerDay,
-            cagr,
-            maxDrawdown,
-            volatility30d,
-            unitsSold30d,
-            volumeTrend,
-          } = row;
-          const isExpanded = expandedProductId === product.id;
-
-          return (
-            <Fragment key={product.id}>
-              <tr className="group border-t border-slate-100 hover:bg-slate-50">
-                <td className="sticky left-0 z-10 w-14 bg-white px-3 py-4 text-slate-500 group-hover:bg-slate-50">
-                  {index + 1}
-                </td>
-                <td className="sticky left-14 z-10 bg-white px-3 py-4 group-hover:bg-slate-50">
-                  {renderProductCell(product)}
-                </td>
-                <td className="px-3 py-4">{renderSetCell(product)}</td>
-                <td className="px-3 py-4 text-right font-semibold text-slate-900">
-                  {/* Wide enough for "US$1,234.56": the column keeps its width
-                      when the shared CAD page switches to USD. */}
-                  <span className="inline-block min-w-[5.5rem]">
-                    {formatPrice(product.usd_price)}
-                  </span>
-                </td>
-                {showAllColumns && (
-                  <td className="px-3 py-4 text-right text-slate-600 whitespace-nowrap">
-                    {formatDateOnly(product.sets?.release_date)}
-                  </td>
-                )}
-                {showAllColumns && (
-                  <td className="px-3 py-4 text-right text-slate-600">
-                    {daysSinceRelease ?? "--"}
-                  </td>
-                )}
-                {showAllColumns && (
-                  <td className="px-3 py-4 text-right text-slate-600">
-                    {formatMoney(pricePerDay, currency)}
-                  </td>
-                )}
-                {showAllColumns && (
-                  <td className="px-3 py-4 text-right">
-                    {renderReturnValue(cagr)}
-                  </td>
-                )}
-                {showAllColumns && (
-                  <td className="px-3 py-4 text-right">
-                    {renderReturnValue(
-                      maxDrawdown === null ? null : maxDrawdown * -1
-                    )}
-                  </td>
-                )}
-                {showAllColumns && (
-                  <td className="px-3 py-4 text-right">
-                    {renderVolatilityValue(volatility30d)}
-                  </td>
-                )}
-                {RETURN_WINDOWS.map((window) => {
-                  if (!showAllColumns && !KEY_RETURN_WINDOWS.has(window.label)) {
-                    return null;
-                  }
-                  return (
-                    <td key={window.label} className="px-3 py-4 text-right">
-                      {renderReturnValue(returns[window.label])}
-                    </td>
-                  );
-                })}
-                <td className="px-3 py-4 text-right">
-                  {unitsSold30d !== null ? (
-                    <span className="font-semibold text-slate-700 tabular-nums">
-                      {unitsSold30d}
-                    </span>
-                  ) : (
-                    <span className="text-slate-500">--</span>
-                  )}
-                </td>
-                <td className="px-3 py-4 text-right">
-                  {renderReturnValue(volumeTrend)}
-                </td>
-                {showAllColumns && (
-                  <td className="px-3 py-4">
-                    <div className="flex justify-end">
-                      {history && history.length > 1 ? (
-                        <MiniSparkline history={history} />
-                      ) : loadingProductIds.includes(product.id) ? (
-                        <span className="text-xs text-slate-500">Loading…</span>
-                      ) : (
-                        <span className="text-xs text-slate-500">Open chart</span>
-                      )}
-                    </div>
-                  </td>
-                )}
-                <td className="px-3 py-4 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleExpanded(product.id)}
-                    className="rounded-md border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-                    aria-expanded={isExpanded}
-                  >
-                    {isExpanded ? "Hide" : "Show"}
-                  </button>
-                </td>
-              </tr>
-              {isExpanded && (
-                <tr className="bg-slate-50">
-                  <td colSpan={visibleColumnCount} className="px-6 py-5">
-                    {loadingProductIds.includes(product.id) ? (
-                      <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-500">
-                        Loading price history…
-                      </div>
-                    ) : history && history.length > 1 ? (
-                      <div className="rounded-lg border border-slate-200 bg-white p-4">
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                          <div>
-                            <div className="text-sm font-semibold text-slate-800">
-                              Price history
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              Showing {chartTimeframe} range
-                            </div>
-                          </div>
-                          {product.url && (
-                            <a
-                              href={product.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-xs font-semibold text-[var(--pf-pokeblue)] hover:underline"
-                            >
-                              View on TCGplayer &gt;
-                            </a>
-                          )}
-                        </div>
-                        <div className="mt-3">
-                          <PriceChart
-                            data={history}
-                            range={chartTimeframe}
-                            height={220}
-                            releaseDate={product.sets?.release_date}
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="rounded-lg border border-dashed border-slate-200 bg-white p-4 text-sm text-slate-500">
-                        Price history not available yet.
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              )}
-            </Fragment>
-          );
-        })}
+        {sortedRows.map((row, index) => (
+          <MarketTableRow
+            key={row.product.id}
+            row={row}
+            rank={index + 1}
+            columns={columns}
+            phoneColumn={sortColumn.phoneLabel ? sortColumn : RETURN_1M_COLUMN}
+            isExpanded={expandedIds.has(row.product.id)}
+            historyLoadingStore={historyLoadingStore}
+            onToggle={toggleExpanded}
+            onRetry={loadHistory}
+            currency={currency}
+            formatPrice={formatPrice}
+          />
+        ))}
       </tbody>
     ),
     [
       sortedRows,
-      expandedProductId,
-      showAllColumns,
-      visibleColumnCount,
-      loadingProductIds,
+      expandedIds,
+      columns,
+      sortColumn,
+      historyLoadingStore,
       currency,
-      chartTimeframe,
       formatPrice,
       toggleExpanded,
+      loadHistory,
     ]
   );
 
@@ -545,238 +290,156 @@ export default function MarketView({
   const showNoResults = !loading && products.length > 0 && rows.length === 0;
 
   return (
-    <div className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
+    <div ref={rootRef} className="min-h-screen bg-[var(--pf-bg)] md:p-6">
+      <EarlyClickRecorder />
+      {/* In its own boundary: it must not keep the table out of the static HTML. */}
+      <Suspense fallback={null}>
+        <LocationSearchSignal />
+      </Suspense>
       <div className="space-y-4 md:space-y-6">
         <ControlBar
           selectedGeneration={selectedGeneration}
           availableGenerations={availableGenerations}
-          onGenerationChange={setSelectedGeneration}
+          onGenerationChange={(gen) => updateUrlState({ gen })}
           searchTerm={searchTerm}
-          onSearchChange={setSearchTerm}
+          onSearchChange={(q) => updateUrlState({ q })}
           selectedAgeFilter={ageFilter}
           ageFilterOptions={AGE_FILTER_OPTIONS.map((option) => ({
             label: option.label,
             value: option.value,
           }))}
-          onAgeFilterChange={(value) => setAgeFilter(value as AgeFilterValue)}
-          chartTimeframe={chartTimeframe}
-          onChartTimeframeChange={setChartTimeframe}
+          onAgeFilterChange={(age) => updateUrlState({ age })}
+          chartTimeframe={MARKET_CHART_RANGE}
+          onChartTimeframeChange={() => {}}
           showChartTimeframe={false}
           showProductTypeFilter={false}
         />
 
-        {ageFilter !== "all" && (
-          <div className="text-xs text-slate-500 -mt-3">
-            Products without a valid release date are excluded when a minimum
-            age filter is active.
-          </div>
-        )}
+        <div ref={resultsRef} suppressHydrationWarning className="space-y-4 md:space-y-6">
+          {!hydrated && (
+            <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(MARKET_URL_KEYS) }} />
+          )}
 
-        {/* The count and the table both read from the deferred search term, so
-            they always agree; aria-busy is the only signal that a transition is
-            still in flight (no visual flicker mid-transition). */}
-        <div
-          className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-sm text-slate-600"
-          aria-busy={isSearchPending}
-        >
-          <div>Found {rows.length} products</div>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setShowAllColumns((prev) => !prev)}
-              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
-              aria-pressed={showAllColumns}
-            >
-              {showAllColumns ? "Show key columns" : "Show all columns"}
-            </button>
-            <div className="text-xs text-slate-500">
-              Click a column header to sort.
+          {ageFilter !== "all" && (
+            <div className="text-xs text-slate-500 -mt-3">
+              Products without a valid release date are excluded when a minimum
+              age filter is active.
+            </div>
+          )}
+
+          {/* The count and the table both read from the deferred search term, so
+              they always agree; aria-busy is the only signal that a transition is
+              still in flight (no visual flicker mid-transition). */}
+          <div
+            className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-sm text-slate-600"
+            aria-busy={isSearchPending}
+          >
+            <div>
+              Found {rows.length} {rows.length === 1 ? "product" : "products"}
+            </div>
+            {/* On a phone the column headers are gone, so this does their job. */}
+            <div className="flex items-center gap-2 md:hidden">
+              <label htmlFor={sortFieldId} className="shrink-0 font-semibold text-slate-700">
+                Sort by
+              </label>
+              <select
+                id={sortFieldId}
+                data-url-key="sort"
+                value={sortId}
+                // Never flipSort: a choice made while the page loads arrives
+                // here after finishHydration has already applied it.
+                onChange={(event) => sortBy(event.target.value)}
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900"
+              >
+                {SORTABLE_COLUMNS.map((column) => (
+                  <option key={column.id} value={column.id}>
+                    {column.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={flipSort}
+                aria-label={sortDirection === "asc" ? "Lowest first" : "Highest first"}
+                className="min-h-11 min-w-11 rounded-lg border border-slate-300 bg-white text-slate-700"
+              >
+                {sortDirection === "asc" ? "▲" : "▼"}
+              </button>
+            </div>
+            <div className="hidden items-center gap-3 md:flex">
+              <button
+                type="button"
+                onClick={() => updateUrlState({ cols: showAllColumns ? "key" : "all" })}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+                aria-pressed={showAllColumns}
+              >
+                {showAllColumns ? "Show key columns" : "Show all columns"}
+              </button>
+              <div className="text-xs text-slate-500">
+                Click a column header to sort.
+              </div>
             </div>
           </div>
-        </div>
 
-        {loading && <div className="text-slate-600">Loading products…</div>}
+          {loading && <div className="text-slate-600">Loading products…</div>}
 
-        {showNoResults && (
-          <NoResults
-            query={deferredSearchTerm.trim()}
-            onClearFilters={() => {
-              setSelectedGeneration("all");
-              setSearchTerm("");
-              setAgeFilter("all");
-            }}
-          />
-        )}
+          {showNoResults && (
+            <NoResults
+              query={filterTerm.trim()}
+              onClearFilters={() => updateUrlState(MARKET_NO_FILTERS)}
+            />
+          )}
 
-        {!loading && !showNoResults && (
-          <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
-            <StickyHeaderTable>
-              <table className={`${showAllColumns ? "min-w-[1440px]" : "min-w-[900px]"} w-full text-sm`}>
-                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <th className="sticky left-0 z-20 w-14 bg-slate-50 px-3 py-3 text-left">#</th>
-                    <th className="sticky left-14 z-20 bg-slate-50 px-3 py-3 text-left">
-                      <button
-                        type="button"
-                        onClick={() => handleSort("product")}
-                        className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                      >
-                        Product{getSortIndicator("product")}
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 text-left">
-                      <button
-                        type="button"
-                        onClick={() => handleSort("set")}
-                        className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                      >
-                        Set{getSortIndicator("set")}
-                      </button>
-                    </th>
-                    <th
-                      className="px-3 py-3 text-right"
-                      aria-sort={
-                        sortKey === "price"
-                          ? sortDirection === "asc"
-                            ? "ascending"
-                            : "descending"
-                          : "none"
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleSort("price")}
-                        className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                      >
-                        Price{getSortIndicator("price")}
-                      </button>
-                    </th>
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleSort("release_date")}
-                          className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                        >
-                          Release{getSortIndicator("release_date")}
-                        </button>
-                      </th>
-                    )}
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleSort("days_since_release")}
-                          className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                        >
-                          Days Since{getSortIndicator("days_since_release")}
-                        </button>
-                      </th>
-                    )}
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleSort("price_per_day")}
-                          className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                        >
-                          Price/Day{getSortIndicator("price_per_day")}
-                        </button>
-                      </th>
-                    )}
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleSort("cagr")}
-                          className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                        >
-                          CAGR{getSortIndicator("cagr")}
-                        </button>
-                      </th>
-                    )}
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleSort("max_drawdown")}
-                          className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                        >
-                          Max DD{getSortIndicator("max_drawdown")}
-                        </button>
-                      </th>
-                    )}
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleSort("volatility_30d")}
-                          title="Annualised volatility: standard deviation of daily price changes over the last 30 priced days, times the square root of 365. Set Analytics shows the daily figure, about 19 times smaller for the same price swings."
-                          className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                        >
-                          Vol 30D (ann.){getSortIndicator("volatility_30d")}
-                        </button>
-                      </th>
-                    )}
-                    {RETURN_WINDOWS.map((window) => {
-                      if (!showAllColumns && !KEY_RETURN_WINDOWS.has(window.label)) {
-                        return null;
-                      }
-                      const sortKeyForWindow =
-                        window.label === "7D"
-                          ? "return_7d"
-                          : window.label === "1M"
-                          ? "return_1m"
-                          : window.label === "3M"
-                          ? "return_3m"
-                          : window.label === "6M"
-                          ? "return_6m"
-                          : "return_1y";
-                      return (
+          {!loading && !showNoResults && (
+            <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+              <StickyHeaderTable className="@container rounded-xl">
+                <table className={`${showAllColumns ? "md:min-w-[1440px]" : "lg:min-w-[900px]"} w-full table-fixed text-sm md:table-auto`}>
+                  <thead className="hidden bg-slate-50 text-xs uppercase tracking-wide text-slate-500 md:table-header-group">
+                    {/* Of the headers clicked early, only the last one counts. */}
+                    <tr data-click-group>
+                      <th className="sticky left-0 z-20 w-14 min-w-14 bg-slate-50 px-3 py-3 text-left">#</th>
+                      {columns.map((column) => (
                         <th
-                          key={window.label}
-                          className="px-3 py-3 text-right"
+                          key={column.id}
+                          className={`bg-slate-50 px-3 py-3 ${column.align === "right" ? "text-right" : "text-left"} ${
+                            column.id === "product" ? "sticky left-14 z-20" : ""
+                          } ${column.headerClassName ?? ""}`}
+                          aria-sort={
+                            !column.sort
+                              ? undefined
+                              : sortId !== column.id
+                                ? "none"
+                                : sortDirection === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                          }
                         >
-                          <button
-                            type="button"
-                            onClick={() => handleSort(sortKeyForWindow)}
-                            className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                          >
-                            {window.label}
-                            {getSortIndicator(sortKeyForWindow)}
-                          </button>
+                          {column.sort ? (
+                            <button
+                              type="button"
+                              onClick={() => (sortId === column.id ? flipSort() : sortBy(column.id))}
+                              title={column.title}
+                              className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
+                            >
+                              {column.label}
+                              {sortId === column.id && (
+                                <span aria-hidden="true"> {sortDirection === "asc" ? "▲" : "▼"}</span>
+                              )}
+                            </button>
+                          ) : (
+                            column.label
+                          )}
                         </th>
-                      );
-                    })}
-                    <th className="px-3 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleSort("vol_30d")}
-                        className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                      >
-                        Vol (30d){getSortIndicator("vol_30d")}
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleSort("vol_trend")}
-                        className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
-                      >
-                        Vol Δ{getSortIndicator("vol_trend")}
-                      </button>
-                    </th>
-                    {showAllColumns && (
-                      <th className="px-3 py-3 text-right">Last 7D</th>
-                    )}
-                    <th className="px-3 py-3 text-right">Chart</th>
-                  </tr>
-                </thead>
-                {tableBody}
-              </table>
-            </StickyHeaderTable>
-          </div>
-        )}
+                      ))}
+                      <th className="px-3 py-3 text-right">Chart</th>
+                    </tr>
+                  </thead>
+                  {tableBody}
+                </table>
+              </StickyHeaderTable>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -194,7 +194,7 @@ for (const width of [320, 390, 1440]) {
     // 40 days of prices in the 3M range.
     await card(page, 5).scrollIntoViewIfNeeded();
     await card(page, 5).getByRole("button", { name: "Show full chart" }).click();
-    const labels = [/^Only \d+d of data$/, /^ROI:/, /^CAGR:/, /^Max DD:/];
+    const labels = [/^Only \d+d of data$/, /^Return since /, /^Max DD since /];
     const boxes = [];
     for (const label of labels) {
       const text = card(page, 5).getByText(label);

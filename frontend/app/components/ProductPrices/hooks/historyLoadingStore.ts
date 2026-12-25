@@ -7,9 +7,8 @@ import { useSyncExternalStore } from "react";
  * range on screen failed to load.
  *
  * Deliberately NOT React state in useProductData: a state update there
- * re-rendered the whole /prices card list twice per card (F070). Components
- * subscribe to exactly what they show: a card to its own id
- * (useIsHistoryLoading), MarketView to the whole list (useLoadingProductIds).
+ * re-rendered the whole /prices card list twice per card (F070). A card or
+ * table row subscribes to its own product id.
  */
 export type HistoryLoadingStore = {
   subscribe: (listener: () => void) => () => void;
@@ -75,7 +74,6 @@ export function createHistoryLoadingStore(): HistoryLoadingStore {
 
 const noopSubscribe = () => () => {};
 const alwaysFalse = () => false;
-const noIds = () => NO_IDS;
 
 /** True while `productId` has a history request in flight. Server render: false. */
 export function useIsHistoryLoading(
@@ -99,9 +97,4 @@ export function useHasHistoryFailed(
     store ? () => store.hasFailed(productId) : alwaysFalse,
     alwaysFalse
   );
-}
-
-/** Every product with a request in flight. Re-renders the caller on any change. */
-export function useLoadingProductIds(store: HistoryLoadingStore): readonly number[] {
-  return useSyncExternalStore(store.subscribe, store.getLoadingIds, noIds);
 }

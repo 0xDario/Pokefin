@@ -5,9 +5,11 @@ import {
   isListingsSnapshotFresh,
   isPriceFresh,
   getPriorUnitsSold30d,
+  getPulseMissingReason,
   getPulseSignal,
   getUnitsSoldWindow,
   getVolumeTrendPercent,
+  getVolumeWindowAnchorKey,
   PULSE_SIGNAL_META,
 } from "../marketPulse";
 import type {
@@ -31,7 +33,7 @@ function makeSale(
   };
 }
 
-// Monday, July 6 2026, constructed as a LOCAL date.
+// Monday, July 6 2026. Local noon is the same UTC day in every zone CI uses.
 const REFERENCE_DATE = new Date(2026, 6, 6, 12, 0, 0);
 
 describe("getVolumeTrendPercent", () => {
@@ -201,25 +203,27 @@ describe("getUnitsSoldWindow", () => {
     // Contiguous: TCGPlayer writes an explicit zero bucket on a no-sale day,
     // so a fully-collected window has a row for every date.
     const sales = [
-      makeSale("2026-06-30", 4),
-      makeSale("2026-07-01", 2),
+      makeSale("2026-06-29", 4),
+      makeSale("2026-06-30", 2),
+      makeSale("2026-07-01", 0),
       makeSale("2026-07-02", 0),
       makeSale("2026-07-03", 0),
       makeSale("2026-07-04", 0),
-      makeSale("2026-07-05", 0),
-      makeSale("2026-07-06", 3),
-      // Outside a 7-day window ending 2026-07-06 (starts 2026-06-30).
-      makeSale("2026-06-29", 100),
+      makeSale("2026-07-05", 3),
+      // Today's partial bucket: outside the window, which ends yesterday.
+      makeSale("2026-07-06", 50),
+      // Outside a 7-day window ending 2026-07-05 (starts 2026-06-29).
+      makeSale("2026-06-28", 100),
     ];
 
     expect(getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE)).toBe(9);
   });
 
   it("applies offsetDays to shift the window into the past", () => {
-    // Prior 30d window: 2026-05-08 .. 2026-06-06. Fill it contiguously with
-    // 1/day, so the expected sum is exactly 30.
+    // Prior 30d window: 2026-05-07 .. 2026-06-05 (anchor 2026-07-05). Fill it
+    // contiguously with 1/day, so the expected sum is exactly 30.
     const sales = [makeSale("2026-07-06", 3)];
-    for (let d = new Date(2026, 4, 8); d <= new Date(2026, 5, 6); d.setDate(d.getDate() + 1)) {
+    for (let d = new Date(2026, 4, 7); d <= new Date(2026, 5, 5); d.setDate(d.getDate() + 1)) {
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       sales.push(makeSale(key, 1));
     }
@@ -227,11 +231,12 @@ describe("getUnitsSoldWindow", () => {
     expect(getUnitsSoldWindow(sales, 30, 30, REFERENCE_DATE)).toBe(30);
   });
 
-  it("ignores week rows and does not count a null quantity as data", () => {
+  it("ignores week rows", () => {
     const sales = [
-      makeSale("2026-07-06", null),
       makeSale("2026-07-05", 2),
-      makeSale("2026-07-06", 50, "week"),
+      // Today's partial bucket: it sets the anchor (2026-07-05) and is outside the window.
+      makeSale("2026-07-06", 1),
+      makeSale("2026-07-05", 50, "week"),
     ];
 
     expect(getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE)).toBe(2);
@@ -272,7 +277,9 @@ describe("getUnitsSoldWindow", () => {
       makeSale("2026-07-04", 6),
     ];
 
-    expect(getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE)).toBe(10);
+    // 2026-07-04 is the partial bucket of the last visit, two days ago: still
+    // fresh, but the window ends the day before it (2026-07-03).
+    expect(getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE)).toBe(4);
   });
 
   it("returns null when a day is missing from the middle of the window", () => {
@@ -321,32 +328,35 @@ describe("getUnitsSoldWindow", () => {
     // Only three days of history: there is deliberately no "window start must
     // be covered" condition, so this is a real 3-day total, not null.
     const sales = [
-      makeSale("2026-07-04", 2),
-      makeSale("2026-07-05", 3),
-      makeSale("2026-07-06", 4),
+      makeSale("2026-07-03", 2),
+      makeSale("2026-07-04", 3),
+      makeSale("2026-07-05", 4),
+      // Today's partial bucket: outside the window, which ends yesterday.
+      makeSale("2026-07-06", 1),
     ];
 
     expect(getUnitsSoldWindow(sales, 30, 0, REFERENCE_DATE)).toBe(9);
   });
 
   it("measures staleness against the window end, not today", () => {
-    // Prior-30d window ends 2026-06-06. Day rows stop at 2026-07-06, which is
+    // Prior-30d window ends 2026-06-05. Day rows stop at 2026-07-06, which is
     // fresh relative to that window end, so the sum is trustworthy.
-    const sales = [makeSale("2026-06-01", 7), makeSale("2026-07-06", 3)];
+    const sales = [makeSale("2026-06-05", 7), makeSale("2026-07-06", 3)];
 
     expect(getUnitsSoldWindow(sales, 30, 30, REFERENCE_DATE)).toBe(7);
   });
 });
 
 describe("getPriorUnitsSold30d", () => {
-  // Prior-30d window for REFERENCE_DATE (2026-07-06): 2026-05-08..2026-06-06.
-  // Weekly fallback window: bucket_date in 2026-05-04..2026-05-31.
+  // Prior-30d window for REFERENCE_DATE (2026-07-06, anchor 2026-07-05):
+  // 2026-05-07..2026-06-05.
+  // Weekly fallback window: bucket_date in 2026-05-03..2026-05-30.
 
-  /** Consecutive day rows ending 2026-06-06 (the prior-window end). */
-  function priorWindowDayRows(count: number, quantity: number) {
+  /** `count` consecutive day rows of `quantity` ending on this day. */
+  function dayRowsEnding(end: Date, count: number, quantity: number) {
     const rows: SalesHistoryEntry[] = [];
     for (let back = count - 1; back >= 0; back -= 1) {
-      const d = new Date(2026, 5, 6 - back);
+      const d = new Date(end.getFullYear(), end.getMonth(), end.getDate() - back);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
         2,
         "0"
@@ -355,13 +365,16 @@ describe("getPriorUnitsSold30d", () => {
     }
     return rows;
   }
+  /** The prior window's last `count` days. */
+  const priorWindowDayRows = (count: number, quantity: number) =>
+    dayRowsEnding(new Date(2026, 5, 5), count, quantity);
+  /** A complete current window and today's partial bucket: without them there is no trend. */
+  const currentWindow = [...dayRowsEnding(new Date(2026, 6, 5), 30, 1), makeSale("2026-07-06", 1)];
 
   it("falls back to scaled week rows when day rows don't cover the window", () => {
     const sales = [
-      // Day rows exist only for the last 30 days (launch state), so the
-      // day-based prior sum is 0.
-      makeSale("2026-07-06", 3),
-      makeSale("2026-06-15", 2),
+      // Day rows exist only for the last 30 days (launch state).
+      ...currentWindow,
       // Four backfilled Monday week buckets inside the fallback window.
       makeSale("2026-05-04", 7, "week"),
       makeSale("2026-05-11", 7, "week"),
@@ -380,6 +393,7 @@ describe("getPriorUnitsSold30d", () => {
     const sales = [
       // 30 of 30 prior-window days covered, summing to exactly 30.
       ...priorWindowDayRows(30, 1),
+      ...currentWindow,
       // Week rows summing to 56 -> scaled 60. The old GREATEST rule would
       // have returned 60 and inflated the trend denominator; coverage is
       // complete, so the exact daily sum must win.
@@ -395,6 +409,7 @@ describe("getPriorUnitsSold30d", () => {
   it("accepts 28 of 30 covered days as complete enough", () => {
     const sales = [
       ...priorWindowDayRows(28, 1),
+      ...currentWindow,
       makeSale("2026-05-04", 14, "week"),
       makeSale("2026-05-11", 14, "week"),
       makeSale("2026-05-18", 14, "week"),
@@ -409,6 +424,7 @@ describe("getPriorUnitsSold30d", () => {
       // Only 10 of 30 days covered, but summing high (100). A partial daily
       // sum must not beat the weekly estimate just because it is larger.
       ...priorWindowDayRows(10, 10),
+      ...currentWindow,
       makeSale("2026-05-04", 7, "week"),
       makeSale("2026-05-11", 7, "week"),
       makeSale("2026-05-18", 7, "week"),
@@ -418,10 +434,32 @@ describe("getPriorUnitsSold30d", () => {
     expect(getPriorUnitsSold30d(sales, REFERENCE_DATE)).toBe(30);
   });
 
-  it("uses the partial day sum when there are no week rows at all", () => {
-    const sales = priorWindowDayRows(10, 10);
+  it("gives no baseline from a partial window", () => {
+    // A set released 48 days ago has sales for 18 of the prior 30 days. Set
+    // against a full month, falling sales would read as growth.
+    const sales = [...priorWindowDayRows(18, 10), ...currentWindow];
+    expect(getPriorUnitsSold30d(sales, REFERENCE_DATE)).toBeNull();
+  });
 
-    expect(getPriorUnitsSold30d(sales, REFERENCE_DATE)).toBe(100);
+  it("gives no baseline while the current window is incomplete", () => {
+    const sales = [
+      ...priorWindowDayRows(30, 1),
+      // Collection stopped and began again: 20 days of the last 30.
+      ...dayRowsEnding(new Date(2026, 6, 6), 21, 1),
+    ];
+    expect(getPriorUnitsSold30d(sales, REFERENCE_DATE)).toBeNull();
+  });
+
+  it("gives no baseline when the prior window starts before the release", () => {
+    // TCGplayer can return zeros from before the release: complete, and nothing sold.
+    const days = [...priorWindowDayRows(30, 1), ...currentWindow];
+    expect(getPriorUnitsSold30d(days, REFERENCE_DATE, "2026-05-07")).toBe(30);
+    expect(getPriorUnitsSold30d(days, REFERENCE_DATE, "2026-05-08")).toBeNull();
+
+    // The weekly estimate reaches further back, to 2026-05-03.
+    const weeks = [4, 11, 18, 25].map((d) => makeSale(`2026-05-${String(d).padStart(2, "0")}`, 7, "week"));
+    expect(getPriorUnitsSold30d([...weeks, ...currentWindow], REFERENCE_DATE, "2026-05-03")).toBe(30);
+    expect(getPriorUnitsSold30d([...weeks, ...currentWindow], REFERENCE_DATE, "2026-05-07")).toBeNull();
   });
 
   it("requires all four weekly buckets before scaling the fallback", () => {
@@ -429,6 +467,7 @@ describe("getPriorUnitsSold30d", () => {
     // scaled 30/28 on that basis; scaling three would understate the trend
     // denominator and inflate the trend.
     const threeOfFour = [
+      ...currentWindow,
       makeSale("2026-05-04", 7, "week"),
       makeSale("2026-05-11", 7, "week"),
       makeSale("2026-05-18", 7, "week"),
@@ -441,6 +480,7 @@ describe("getPriorUnitsSold30d", () => {
 
   it("ignores a weekly bucket whose quantity failed to parse", () => {
     const sales = [
+      ...currentWindow,
       makeSale("2026-05-04", 7, "week"),
       makeSale("2026-05-11", 7, "week"),
       makeSale("2026-05-18", 7, "week"),
@@ -452,8 +492,115 @@ describe("getPriorUnitsSold30d", () => {
   it("returns null when neither source has data", () => {
     expect(getPriorUnitsSold30d([], REFERENCE_DATE)).toBeNull();
     expect(
-      getPriorUnitsSold30d([makeSale("2026-06-01", 5, "week")], REFERENCE_DATE)
+      getPriorUnitsSold30d([...currentWindow, makeSale("2026-06-01", 5, "week")], REFERENCE_DATE)
     ).toBeNull();
+  });
+});
+
+describe("volume windows end on the last complete day (review N02)", () => {
+  /**
+   * Steady demand of 10 units a day, last collected `lag` days ago. As in
+   * production, the newest bucket is the partial day of that last visit
+   * (4 units so far) and every older bucket was corrected to its full 10.
+   */
+  function steadySales(lag: number): SalesHistoryEntry[] {
+    const rows: SalesHistoryEntry[] = [];
+    for (let back = 75; back >= lag; back -= 1) {
+      const key = new Date(Date.UTC(2026, 6, 6 - back)).toISOString().slice(0, 10);
+      rows.push(makeSale(key, back === lag ? 4 : 10));
+    }
+    return rows;
+  }
+
+  it.each([0, 1, 2, 3])("steady demand last collected %i day(s) ago gives a full week and a 0%% trend", (lag) => {
+    const sales = steadySales(lag);
+    const units30d = getUnitsSoldWindow(sales, 30, 0, REFERENCE_DATE);
+    const prior = getPriorUnitsSold30d(sales, REFERENCE_DATE);
+    expect(getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE)).toBe(70);
+    expect(units30d).toBe(300);
+    expect(prior).toBe(300);
+    expect(getVolumeTrendPercent(units30d, prior)).toBe(0);
+  });
+
+  it("still withholds a window once collection is more than 3 days behind", () => {
+    expect(getUnitsSoldWindow(steadySales(4), 7, 0, REFERENCE_DATE)).toBeNull();
+  });
+
+  it("anchors on the day before the newest bucket, never later than yesterday", () => {
+    expect(getVolumeWindowAnchorKey(steadySales(0), REFERENCE_DATE)).toBe("2026-07-05");
+    expect(getVolumeWindowAnchorKey(steadySales(1), REFERENCE_DATE)).toBe("2026-07-04");
+    expect(getVolumeWindowAnchorKey(steadySales(3), REFERENCE_DATE)).toBe("2026-07-02");
+    expect(getVolumeWindowAnchorKey(steadySales(5), REFERENCE_DATE)).toBe("2026-07-05"); // stale
+    expect(getVolumeWindowAnchorKey([], REFERENCE_DATE)).toBe("2026-07-05");
+    // A bucket dated after today (a clock ahead of ours) never moves the end past yesterday.
+    expect(getVolumeWindowAnchorKey([makeSale("2026-07-08", 4)], REFERENCE_DATE)).toBe("2026-07-05");
+  });
+
+  // A hole at either end of a window was summed over, while the same hole one
+  // day further in was not.
+  const withoutDay = (key: string) =>
+    steadySales(0).map((row) => (row.bucket_date === key ? { ...row, quantity_sold: null } : row));
+  const figures = (sales: SalesHistoryEntry[]) => [
+    getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE),
+    getUnitsSoldWindow(sales, 30, 0, REFERENCE_DATE),
+    getPriorUnitsSold30d(sales, REFERENCE_DATE),
+  ];
+
+  it.each([
+    ["the last day of every window", "2026-07-05", [null, null, null]],
+    ["the day before it", "2026-07-04", [null, null, null]],
+    ["the first of the 7 days", "2026-06-29", [null, null, null]],
+    ["the day before the 7 days", "2026-06-28", [70, null, null]],
+    ["the first of the 30 days", "2026-06-06", [70, null, null]],
+    ["the last of the 30 days before", "2026-06-05", [70, 300, null]],
+    ["the first of the 30 days before", "2026-05-07", [70, 300, null]],
+    ["a day before all of them", "2026-05-06", [70, 300, 300]],
+  ])("gives no total over a hole on %s", (_name, key, expected) => {
+    expect(figures(withoutDay(key))).toEqual(expected);
+    expect(figures(steadySales(0).filter((row) => row.bucket_date !== key))).toEqual(expected);
+  });
+
+  it("has no complete day while the only bucket is the partial one", () => {
+    expect(figures([makeSale("2026-07-06", 4)])).toEqual([null, null, null]);
+  });
+
+  it("counts UTC days, like the SQL", () => {
+    // 9 pm in Toronto on July 5 is July 6 in UTC.
+    expect(getVolumeWindowAnchorKey(steadySales(0), new Date("2026-07-06T01:00:00Z"))).toBe("2026-07-05");
+  });
+});
+
+describe("getPulseMissingReason", () => {
+  const sales = [makeSale("2026-07-06", 3)];
+  const all = {
+    hasPrice: true, priceReturn30d: 5, unitsSold30d: 42, unitsSoldPrior30d: 40,
+    salesHistory: sales, daysSinceRelease: 400, referenceDate: REFERENCE_DATE,
+  };
+  const noTotals = { unitsSold30d: null, unitsSoldPrior30d: null };
+
+  it("is null when both inputs exist", () => {
+    expect(getPulseMissingReason(all)).toBeNull();
+  });
+
+  it.each([
+    ["no price", { hasPrice: false, priceReturn30d: null }, /current price/, /sales/],
+    ["a product priced for 20 days", { priceReturn30d: null }, /price from a month ago/, /sales/],
+    ["no sales data", { ...noTotals, salesHistory: [] }, /^There are no recent sales figures\.$/, /price/],
+    ["sales data that stopped", { ...noTotals, salesHistory: [makeSale("2026-07-01", 3)] }, /^There are no recent sales figures\.$/, /price/],
+    ["a day without sales data", noTotals, /^Some days of the last 30 have no sales figures, so there is no 30-day total\.$/, /recent/],
+    ["sales data that could not be read", { ...noTotals, salesHistory: null }, /^The sales figures could not be loaded\. Try again in a few minutes\.$/, /recent/],
+    ["a new product", { unitsSoldPrior30d: null, daysSinceRelease: 45 }, /two full 30-day periods.*so far/, /price/],
+    ["an old product with a hole", { unitsSoldPrior30d: null }, /two full 30-day periods.*some of those days have none/, /so far/],
+    ["nothing sold before", { unitsSoldPrior30d: 0 }, /Nothing sold in the 30 days before/, /price/],
+  ])("names what is missing: %s", (_name, missing, expected, notBlamed) => {
+    const reason = getPulseMissingReason({ ...all, ...missing });
+    expect(reason).toMatch(expected);
+    expect(reason).not.toMatch(notBlamed);
+  });
+
+  it("names both when both are missing", () => {
+    const reason = getPulseMissingReason({ ...all, hasPrice: false, priceReturn30d: null, unitsSold30d: 0, unitsSoldPrior30d: 0 });
+    expect(reason).toMatch(/current price.*Nothing sold/);
   });
 });
 

@@ -31,9 +31,9 @@ test("cards still show prices, and the true day a stale product was last priced"
 test("the product page gives the same day", async () => {
   const page = await app.newPage();
   await page.goto("/product/2");
-  await visible(page.getByText("No current price — last recorded Jun 9, 2025"));
+  await visible(page.getByText("No current price, last recorded Jun 9, 2025"));
   await page.goto("/product/3");
-  await visible(page.getByText("No current price — this product has never been priced"));
+  await visible(page.getByText("No current price: this product has never been priced"));
 });
 
 test("the returns are complete too", async () => {

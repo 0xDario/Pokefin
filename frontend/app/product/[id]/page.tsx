@@ -4,21 +4,28 @@ import { notFound } from "next/navigation";
 import CardRinkPromo from "../../components/CardRinkPromo";
 import IntentLink from "../../components/IntentLink";
 import Price from "../../components/Price";
+import SignedPercent from "../../components/SignedPercent";
 import { ExchangeRateNote } from "../../components/ProductPrices/controls/CurrencySelector";
 import ProductImage from "../../components/ProductPrices/shared/ProductImage";
 import ExpansionTypeBadge from "../../components/ProductPrices/shared/ExpansionTypeBadge";
 import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge";
 import VariantBadge from "../../components/ProductPrices/shared/VariantBadge";
 import {
+  RETURN_WINDOW_DAYS,
   daysSinceUtcMs,
   getHistoryMetrics,
+  getTrackedGrowth,
   perDay,
+  rangePoints,
   releaseDateUtcMs,
+  toDailyPoints,
 } from "../../lib/marketMath";
 import {
   getDaysOfSupply,
   isListingsSnapshotFresh,
+  isPriceFresh,
   getPriorUnitsSold30d,
+  getPulseMissingReason,
   getPulseSignal,
   getUnitsSoldWindow,
   getVolumeTrendPercent,
@@ -36,6 +43,7 @@ import {
   buildProductJsonLd,
   buildProductMetadata,
   getListingsOffer,
+  getProductDisplayName,
   getProductLabel,
   parseProductId,
   PRODUCT_NOT_FOUND_METADATA,
@@ -64,32 +72,6 @@ export const revalidate = 86400;
 export async function generateStaticParams(): Promise<Array<{ id: string }>> {
   const products = await getCachedMarketProductSummaries().catch(() => []);
   return products.slice(0, 1).map(({ id }) => ({ id: String(id) }));
-}
-
-function ReturnValue({
-  value,
-  signed = true,
-}: {
-  value: number | null;
-  signed?: boolean;
-}) {
-  if (value === null || Number.isNaN(value)) {
-    return <span className="text-slate-500">--</span>;
-  }
-  const sign = signed && value > 0 ? "+" : "";
-  const tone = !signed
-    ? "text-slate-900"
-    : value > 0
-    ? "text-[var(--pf-gain-text)]"
-    : value < 0
-    ? "text-[var(--pf-loss-text)]"
-    : "text-slate-500";
-  return (
-    <span className={`font-bold tabular-nums ${tone}`}>
-      {sign}
-      {value.toFixed(2)}%
-    </span>
-  );
 }
 
 const PULSE_TONE_CLASSES: Record<PulseTone, string> = {
@@ -150,7 +132,12 @@ export default async function ProductPage({
   const detail = await getCachedProductDetail(productId);
   if (!detail) notFound();
 
-  const { product, history, salesHistory, listings, siblings } = detail;
+  const { product, firstPrice, listings, siblings } = detail;
+  // Null means the read failed. The page then says so instead of calling the
+  // product one without prices or sales.
+  const historyFailed = detail.history === null;
+  const history = detail.history ?? [];
+  const salesHistory = detail.salesHistory ?? [];
 
   const setName = product.sets?.name ?? "Unknown Set";
   const setCode = product.sets?.code ?? "N/A";
@@ -170,21 +157,24 @@ export default async function ProductPage({
     return perDay(price > 0 ? price : null, daysSinceRelease);
   });
 
-  // Gated like the seven return tiles beside it. CAGR's end point is the
-  // newest history row — the exact value the hero above renders as "--" — so
-  // computing it here would put the withheld price back on screen as a rate.
-  // Max drawdown and volatility are not gated: those describe the recorded
-  // series instead of measuring from it to today, the same split 0023 uses.
-  const metrics = getHistoryMetrics(history);
-  const cagr = derivedFromPrice(product, () => metrics.cagr);
-  const maxDrawdown = metrics.maxDrawdown;
-  // Annualised, like /market; the tile and the note under the grid say so.
-  const volatility = metrics.volatility30d;
+  // Gated like the five return tiles beside it: its end point is the newest
+  // history row, the exact value the hero above renders as "--". Max drawdown
+  // and volatility are not gated: those describe the recorded series instead
+  // of measuring from it to today, the same split 0023 uses.
+  const { cagr, maxDrawdown, volatility30d } = getHistoryMetrics(history, firstPrice);
+  // With less than a year of prices there is no yearly rate, so this tile
+  // shows the plain change and the day it is measured from.
+  const growth = derivedFromPrice(product, () => getTrackedGrowth(firstPrice, history));
+  const year = rangePoints(toDailyPoints(history), RETURN_WINDOW_DAYS["1Y"]);
 
   // Market Pulse: sales volume vs price over the trailing 30 days.
   const unitsSold7d = getUnitsSoldWindow(salesHistory, 7);
   const unitsSold30d = getUnitsSoldWindow(salesHistory, 30);
-  const unitsSoldPrior30d = getPriorUnitsSold30d(salesHistory);
+  const unitsSoldPrior30d = getPriorUnitsSold30d(
+    salesHistory,
+    new Date(),
+    product.sets?.release_date
+  );
   const volumeTrend = getVolumeTrendPercent(unitsSold30d, unitsSoldPrior30d);
   // A stale snapshot describes a market that no longer exists, so treat it as
   // no data rather than presenting old depth as current (and deriving
@@ -200,10 +190,16 @@ export default async function ProductPage({
   const priceReturn30d = product.returns?.["1M"] ?? null;
   const pulseSignal = getPulseSignal(priceReturn30d, volumeTrend);
   const pulseMeta = pulseSignal ? PULSE_SIGNAL_META[pulseSignal] : null;
-  // A null signal means "below thresholds" only when both inputs exist;
-  // with either input missing there is no basis for a verdict, and showing
-  // "Stable" would misread as a neutral market signal.
-  const hasPulseInputs = priceReturn30d !== null && volumeTrend !== null;
+  // No signal means "Stable" only when both inputs exist. With either one
+  // missing there is no basis for a verdict, so say which it is.
+  const pulseMissing = getPulseMissingReason({
+    hasPrice: hasCurrentPrice(product),
+    priceReturn30d,
+    salesHistory: detail.salesHistory,
+    unitsSold30d,
+    unitsSoldPrior30d,
+    daysSinceRelease,
+  });
 
   // Same gate as the JSON-LD offers: current price and a listings snapshot at
   // most 3 days old. Null hides the line below and omits `offers`.
@@ -233,7 +229,7 @@ export default async function ProductPage({
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <ProductImage
             imageUrl={product.image_url}
-            productName={`${setName} ${label}`}
+            productName={getProductDisplayName(product)}
             className="w-full h-72"
             priority
           />
@@ -264,12 +260,16 @@ export default async function ProductPage({
               reason the listings guard keeps its snapshot date. */}
           {!hasCurrentPrice(product) && (
             <p className="mt-1 text-xs text-slate-500">
-              {product.price_recorded_at
-                ? `No current price — last recorded ${formatRecordedDate(
+              {isPriceFresh(product.price_recorded_at)
+                ? // Recorded recently, so it is not old: the scraper stored it and
+                  // then could not update the product. Its next run repairs that.
+                  "The latest price is still being checked. It should be back within a few hours."
+                : product.price_recorded_at
+                ? `No current price, last recorded ${formatRecordedDate(
                     product.price_recorded_at
                   )}`
                 : product.price_recorded_at === null
-                ? "No current price — this product has never been priced"
+                ? "No current price: this product has never been priced"
                 : "No current price"}
             </p>
           )}
@@ -314,33 +314,53 @@ export default async function ProductPage({
         <h2 className="text-sm font-semibold text-slate-900 mb-3">Return Metrics</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
           <MetricTile label="7D">
-            <ReturnValue value={product.returns?.["7D"] ?? null} />
+            <SignedPercent value={product.returns?.["7D"]} className="font-bold" />
           </MetricTile>
           <MetricTile label="1M">
-            <ReturnValue value={product.returns?.["1M"] ?? null} />
+            <SignedPercent value={product.returns?.["1M"]} className="font-bold" />
           </MetricTile>
           <MetricTile label="3M">
-            <ReturnValue value={product.returns?.["3M"] ?? null} />
+            <SignedPercent value={product.returns?.["3M"]} className="font-bold" />
           </MetricTile>
           <MetricTile label="6M">
-            <ReturnValue value={product.returns?.["6M"] ?? null} />
+            <SignedPercent value={product.returns?.["6M"]} className="font-bold" />
           </MetricTile>
           <MetricTile label="1Y">
-            <ReturnValue value={product.returns?.["1Y"] ?? null} />
+            <SignedPercent value={product.returns?.["1Y"]} className="font-bold" />
           </MetricTile>
-          <MetricTile label="CAGR">
-            <ReturnValue value={cagr} />
-          </MetricTile>
-          <MetricTile label="Max Drawdown">
-            <ReturnValue
-              value={maxDrawdown === null ? null : maxDrawdown * -1}
-            />
+          {growth && growth.cagr === null ? (
+            <MetricTile label={`Since ${formatDateOnly(growth.since)}`}>
+              <SignedPercent value={growth.changePercent} className="font-bold" />
+            </MetricTile>
+          ) : (
+            <MetricTile label="CAGR">
+              <SignedPercent value={derivedFromPrice(product, () => cagr)} className="font-bold" />
+            </MetricTile>
+          )}
+          <MetricTile
+            label={
+              year.fromStart || year.points.length === 0
+                ? "Max Drawdown 1Y"
+                : `Max Drawdown since ${formatDateOnly(year.points[0].dateKey)}`
+            }
+          >
+            <SignedPercent value={maxDrawdown === null ? null : -maxDrawdown} className="font-bold" />
           </MetricTile>
           <MetricTile label="Volatility 30D (annualised)">
-            <ReturnValue value={volatility} signed={false} />
+            {volatility30d === null ? (
+              <span className="text-slate-500">--</span>
+            ) : (
+              <span className="font-bold tabular-nums text-slate-900">{volatility30d.toFixed(2)}%</span>
+            )}
           </MetricTile>
         </div>
+        {historyFailed && (
+          <p className="mt-3 text-xs text-slate-600">
+            Growth, drawdown and volatility could not be loaded. Try again in a few minutes.
+          </p>
+        )}
         <p className="mt-3 text-xs text-slate-500">
+          {growth?.cagr != null && `CAGR is the yearly growth since ${formatDateOnly(growth.since)}, the first recorded price. `}
           Volatility is annualised: the standard deviation of daily price
           changes over the last 30 priced days, times the square root of 365.
           Volatility on the Set Analytics page is the daily figure.
@@ -358,23 +378,17 @@ export default async function ProductPage({
                 : PULSE_TONE_CLASSES.neutral
             }`}
           >
-            {pulseMeta ? pulseMeta.label : hasPulseInputs ? "Stable" : "No signal"}
+            {pulseMeta ? pulseMeta.label : pulseMissing ? "No signal" : "Stable"}
           </span>
-          {pulseMeta ? (
-            <span className="text-xs text-slate-500">{pulseMeta.description}</span>
-          ) : (
-            !hasPulseInputs && (
-              <span className="text-xs text-slate-500">
-                Not enough volume history yet
-              </span>
-            )
+          {(pulseMeta || pulseMissing) && (
+            <span className="text-xs text-slate-500">{pulseMeta?.description ?? pulseMissing}</span>
           )}
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           <MetricTile label="Units sold (7d)">{formatCount(unitsSold7d)}</MetricTile>
           <MetricTile label="Units sold (30d)">{formatCount(unitsSold30d)}</MetricTile>
           <MetricTile label="Volume trend">
-            <ReturnValue value={volumeTrend} />
+            <SignedPercent value={volumeTrend} className="font-bold" />
           </MetricTile>
           <MetricTile label="Active listings">
             {formatCount(activeListings)}
@@ -407,9 +421,13 @@ export default async function ProductPage({
       {/* Price chart */}
       <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 md:p-5 shadow-sm">
         <ProductDetailChart
-          history={history}
+          productId={product.id}
+          history={detail.history}
           releaseDate={product.sets?.release_date}
           salesHistory={salesHistory}
+          returns={product.returns}
+          maxDrawdown1Y={maxDrawdown}
+          priceWithheld={!hasCurrentPrice(product)}
         />
       </section>
 
@@ -428,13 +446,18 @@ export default async function ProductPage({
               >
                 <ProductImage
                   imageUrl={sib.image_url}
-                  productName={getProductLabel(sib)}
+                  productName={getProductDisplayName(sib)}
                   className="w-full h-28"
                   preferThumbnail
                 />
                 <div className="mt-2 text-xs font-semibold text-slate-900 leading-tight group-hover:text-[var(--pf-pokeball)] transition-colors line-clamp-2">
                   {getProductLabel(sib)}
                 </div>
+                {sib.variant && (
+                  <div className="mt-1">
+                    <VariantBadge variant={sib.variant} />
+                  </div>
+                )}
                 <div className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
                   <Price usd={sib.usd_price} />
                 </div>

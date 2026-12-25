@@ -1,4 +1,4 @@
-import { buildMarketRow, buildMarketRows, getReleaseMs } from "../buildRows";
+import { buildMarketRow, buildMarketRows, createMarketRowsBuilder, getReleaseMs } from "../buildRows";
 import type { PriceHistoryEntry, Product, ProductVolumeMetrics } from "../../ProductPrices/types";
 
 const TODAY = Date.UTC(2026, 8, 25); // 2026-09-25, 90 days after 2026-06-27
@@ -44,9 +44,6 @@ describe("buildMarketRow", () => {
     expect(row.daysSinceRelease).toBe(90);
     expect(row.price).toBe(120);
     expect(row.pricePerDay).toBeCloseTo(120 / 90);
-    expect(row.cagr).toBeCloseTo((Math.pow(1.2, 365 / 90) - 1) * 100);
-    expect(row.maxDrawdown).toBeCloseTo(20);
-    expect(row.volatility30d).toBeCloseTo(35 * Math.sqrt(365));
     expect(row.unitsSold30d).toBe(30);
     expect(row.volumeTrend).toBeCloseTo(50);
   });
@@ -64,8 +61,9 @@ describe("buildMarketRow", () => {
   });
 
   it("measures nothing up to today for a product without a current price", () => {
+    const historyMetrics = { cagr: 12.5, maxDrawdown: 20, volatility30d: 9, last7Days: [] };
     const row = buildMarketRow(
-      makeProduct({ usd_price: null, returns: serverReturns }),
+      makeProduct({ usd_price: null, returns: serverReturns, historyMetrics }),
       history,
       volume,
       identity,
@@ -76,20 +74,20 @@ describe("buildMarketRow", () => {
     expect(row.pricePerDay).toBeNull();
     expect(row.cagr).toBeNull();
     // These describe the recorded series, not a move up to today.
-    expect(row.maxDrawdown).toBeCloseTo(20);
-    expect(row.volatility30d).not.toBeNull();
+    expect(row.maxDrawdown).toBe(20);
+    expect(row.volatility30d).toBe(9);
   });
 
-  it("uses the server's history figures before and after the chart loads the history", () => {
-    const historyMetrics = { cagr: 12.5, maxDrawdown: 30, volatility30d: null };
+  it("shows the same history figures before and after the chart loads the history", () => {
+    // A value that appeared with the chart gave one row a figure in a column of
+    // blanks and, sorted by that column, threw it out of view.
+    const historyMetrics = { cagr: 12.5, maxDrawdown: 30, volatility30d: null, last7Days: [] };
     for (const loaded of [undefined, history]) {
       const row = buildMarketRow(makeProduct({ historyMetrics }), loaded, volume, identity, TODAY);
-      expect(row).toMatchObject(historyMetrics);
+      expect(row).toMatchObject({ cagr: 12.5, maxDrawdown: 30, volatility30d: null });
+      const without = buildMarketRow(makeProduct(), loaded, volume, identity, TODAY);
+      expect(without).toMatchObject({ cagr: null, maxDrawdown: null, volatility30d: null });
     }
-    const stale = buildMarketRow(
-      makeProduct({ usd_price: null, historyMetrics }), undefined, volume, identity, TODAY
-    );
-    expect(stale).toMatchObject({ cagr: null, maxDrawdown: 30 });
   });
 
   it("has no sales figures without volume data", () => {
@@ -131,5 +129,34 @@ describe("buildMarketRows", () => {
     expect(rows[0].unitsSold30d).toBe(30);
     expect(rows[1].history).toBeUndefined();
     expect(rows[1].unitsSold30d).toBeNull();
+  });
+});
+
+describe("createMarketRowsBuilder", () => {
+  const products = [makeProduct({ id: 1 }), makeProduct({ id: 2 }), makeProduct({ id: 3 })];
+  const volumes = { 1: volume };
+
+  it("hands back the same row until something about its product changes", () => {
+    const build = createMarketRowsBuilder();
+    const before = build(products, {}, volumes, identity, TODAY);
+    expect(before).toEqual(buildMarketRows(products, {}, volumes, identity, TODAY));
+
+    // The history of product 2 arrives.
+    const after = build(products, { 2: history }, volumes, identity, TODAY);
+    expect(after.map((row, i) => row === before[i])).toEqual([true, false, true]);
+    expect(after[1].history).toBe(history);
+
+    // Filtering and sorting reuse the rows too.
+    expect(build([products[2], products[0]], { 2: history }, volumes, identity, TODAY)).toEqual([after[2], after[0]]);
+  });
+
+  it("rebuilds every row for another currency or day", () => {
+    const build = createMarketRowsBuilder();
+    const before = build(products, {}, volumes, identity, TODAY);
+    const inCad = build(products, {}, volumes, (usd) => usd * 1.4, TODAY);
+    expect(inCad.some((row, i) => row === before[i])).toBe(false);
+    expect(inCad[0].price).toBeCloseTo(168);
+    const tomorrow = build(products, {}, volumes, identity, TODAY + 86_400_000);
+    expect(tomorrow[0].daysSinceRelease).toBe(91);
   });
 });

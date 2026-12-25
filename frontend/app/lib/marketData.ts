@@ -6,7 +6,7 @@ import {
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
 import { parseRecordedAt } from "./format";
-import { DAY_MS, returnAnchorToleranceDays } from "./marketMath";
+import { DAY_MS, dateKeyUtcMs, returnAnchorToleranceDays } from "./marketMath";
 import { utcMidnightMs } from "./marketPulse";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 
@@ -114,39 +114,23 @@ function toDateKey(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function toLocalDateKey(d: Date): string {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-// Date-only strings must be parsed via split, never new Date("YYYY-MM-DD"),
-// which is UTC midnight and shifts a day in negative-offset timezones.
-function parseLocalDateKey(dateKey: string): Date {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
-
-function getMondayOfWeek(d: Date): Date {
-  const offset = (d.getDay() + 6) % 7; // 0 for Monday, 6 for Sunday
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - offset);
+function mondayOfWeek(ms: number): number {
+  return ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS; // Sunday is 0
 }
 
 /**
- * Build a sales-volume series aligned to the chart's local-date calendar.
+ * Build a sales-volume series on the chart's calendar: UTC days, from `days`
+ * days ago up to today.
  * Short timeframes (<= DAILY_VOLUME_MAX_DAYS) get one point per day from
  * granularity='day' rows; longer timeframes get Monday-week-start buckets
  * that prefer summed day rows and fall back to the TCGPlayer 'week' row
- * (whose bucket_dates are Mondays). Volume is never forward-filled.
+ * (whose bucket_dates are Mondays).
  *
- * Coverage handling: buckets BETWEEN covered buckets are zero-filled (a
- * genuinely no-sales day inside the collected range is real — TCGPlayer writes
- * explicit zero buckets). The series is TRIMMED at the newest covered bucket
- * instead of being zero-filled up to today: an absent bucket past the end of
- * collection means "no data", and rendering it as a 0 bar reads as a demand
- * collapse. When nothing in the window is covered the series is empty and the
- * caller renders the no-volume layout.
+ * Only days and weeks with a figure get a point. TCGplayer sends an explicit 0
+ * for a day without a sale, so a missing day, or one whose quantity could not
+ * be read (null), is unknown: a 0 there would say "0 sold" where Market Pulse
+ * says that the figure is missing. When nothing in the window has a figure the
+ * series is empty and the caller renders the no-volume layout.
  */
 export function buildVolumeSeries(
   sales: SalesHistoryEntry[],
@@ -154,119 +138,74 @@ export function buildVolumeSeries(
   referenceDate: Date = new Date()
 ): VolumeSeriesPoint[] {
   const days = getDaysForTimeframe(timeframe);
-  const today = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate()
-  );
-  const startDate = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate() - days + 1
-  );
+  const todayMs = utcMidnightMs(referenceDate);
+  const startMs = todayMs - days * DAY_MS;
 
   if (days <= DAILY_VOLUME_MAX_DAYS) {
-    const startKey = toLocalDateKey(startDate);
-    const endKey = toLocalDateKey(today);
+    const startKey = toDateKey(startMs);
+    const endKey = toDateKey(todayMs);
 
     const volumeByDay = new Map<string, number>();
-    for (const entry of sales) {
-      if (entry.granularity !== "day") continue;
-      if (entry.bucket_date < startKey || entry.bucket_date > endKey) continue;
-      volumeByDay.set(
-        entry.bucket_date,
-        (volumeByDay.get(entry.bucket_date) ?? 0) + (entry.quantity_sold ?? 0)
-      );
+    for (const { granularity, bucket_date, quantity_sold } of sales) {
+      if (granularity !== "day" || quantity_sold === null) continue;
+      if (bucket_date < startKey || bucket_date > endKey) continue;
+      volumeByDay.set(bucket_date, (volumeByDay.get(bucket_date) ?? 0) + quantity_sold);
     }
 
-    // Trim to the covered span rather than zero-filling the window. Days
-    // before collection started and after it ends have no data, and a 0 bar
-    // there would claim "nothing sold" where nothing was ever recorded.
-    // Gaps *inside* the span stay zero-filled: TCGPlayer writes explicit
-    // zero buckets, so a missing day inside the span is a genuine no-sale.
-    let firstCoveredKey: string | null = null;
-    let lastCoveredKey: string | null = null;
-    for (const key of volumeByDay.keys()) {
-      if (lastCoveredKey === null || key > lastCoveredKey) lastCoveredKey = key;
-      if (firstCoveredKey === null || key < firstCoveredKey) firstCoveredKey = key;
-    }
-    if (lastCoveredKey === null || firstCoveredKey === null) return [];
-
-    const result: VolumeSeriesPoint[] = [];
-    const cursor = parseLocalDateKey(firstCoveredKey);
-    while (cursor <= today) {
-      const key = toLocalDateKey(cursor);
-      if (key > lastCoveredKey) break;
-      result.push({
-        date: key,
-        volume: volumeByDay.get(key) ?? 0,
-        isWeekly: false,
-      });
-      cursor.setDate(cursor.getDate() + 1);
-    }
-    return result;
+    return [...volumeByDay]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([date, volume]) => ({ date, volume, isWeekly: false }));
   }
 
-  const firstMonday = getMondayOfWeek(startDate);
-  const lastMonday = getMondayOfWeek(today);
-  const firstMondayKey = toLocalDateKey(firstMonday);
-  const lastMondayKey = toLocalDateKey(lastMonday);
+  const firstMonday = mondayOfWeek(startMs);
+  const lastMonday = mondayOfWeek(todayMs);
 
-  const daySumByWeek = new Map<string, number>();
-  const weekRowByWeek = new Map<string, number>();
-  for (const entry of sales) {
-    const weekKey = toLocalDateKey(
-      getMondayOfWeek(parseLocalDateKey(entry.bucket_date))
-    );
-    if (weekKey < firstMondayKey || weekKey > lastMondayKey) continue;
-    if (entry.granularity === "day") {
-      daySumByWeek.set(
-        weekKey,
-        (daySumByWeek.get(weekKey) ?? 0) + (entry.quantity_sold ?? 0)
-      );
-    } else if (!weekRowByWeek.has(weekKey)) {
-      weekRowByWeek.set(weekKey, entry.quantity_sold ?? 0);
+  const daysByWeek = new Map<number, Map<number, number>>();
+  const weekRowByWeek = new Map<number, number>();
+  let firstDayMs = Infinity;
+  let lastDayMs = -Infinity;
+  for (const { granularity, bucket_date, quantity_sold } of sales) {
+    const bucketMs = dateKeyUtcMs(bucket_date);
+    if (bucketMs === null || quantity_sold === null) continue;
+    const week = mondayOfWeek(bucketMs);
+    if (week < firstMonday || week > lastMonday) continue;
+    if (granularity === "day") {
+      const weekDays = daysByWeek.get(week) ?? new Map<number, number>();
+      weekDays.set(bucketMs, (weekDays.get(bucketMs) ?? 0) + quantity_sold);
+      daysByWeek.set(week, weekDays);
+      firstDayMs = Math.min(firstDayMs, bucketMs);
+      lastDayMs = Math.max(lastDayMs, bucketMs);
+    } else if (!weekRowByWeek.has(week)) {
+      weekRowByWeek.set(week, quantity_sold);
     }
   }
-
-  // Trim to the covered span at BOTH ends, same reasoning as the daily path:
-  // weeks before this product's first collected bucket never had data, and a
-  // run of 0 bars at the left edge reads as a demand collapse that never
-  // happened. Products whose history starts mid-window are the common case.
-  let firstCoveredWeekKey: string | null = null;
-  let lastCoveredWeekKey: string | null = null;
-  for (const key of [...daySumByWeek.keys(), ...weekRowByWeek.keys()]) {
-    if (lastCoveredWeekKey === null || key > lastCoveredWeekKey) {
-      lastCoveredWeekKey = key;
-    }
-    if (firstCoveredWeekKey === null || key < firstCoveredWeekKey) {
-      firstCoveredWeekKey = key;
-    }
-  }
-  if (lastCoveredWeekKey === null || firstCoveredWeekKey === null) return [];
 
   const result: VolumeSeriesPoint[] = [];
-  const cursor = parseLocalDateKey(firstCoveredWeekKey);
-  while (cursor <= lastMonday) {
-    const key = toLocalDateKey(cursor);
-    if (key > lastCoveredWeekKey) break;
-    const daySum = daySumByWeek.get(key);
-    const weekRow = weekRowByWeek.get(key);
-    // Day rows only cover ~30 trailing days, so the week at the edge of daily
-    // coverage has a partial day sum alongside a complete week row — take the
-    // larger of the two rather than letting a partial sum shadow the full week.
-    const volume =
-      daySum !== undefined && weekRow !== undefined
-        ? Math.max(daySum, weekRow)
-        : daySum ?? weekRow ?? 0;
+  for (let week = firstMonday; week <= lastMonday; week += 7 * DAY_MS) {
+    const weekDays = daysByWeek.get(week);
+    const weekRow = weekRowByWeek.get(week);
+    let volume = weekRow;
+    if (weekDays) {
+      // The first and the last week of daily figures can be cut short. Any
+      // other day without a figure leaves the week without a total, unless
+      // TCGplayer's own figure for the week is there.
+      const expectedDays =
+        (Math.min(week + 6 * DAY_MS, lastDayMs) - Math.max(week, firstDayMs)) / DAY_MS + 1;
+      if (weekRow !== undefined || weekDays.size === expectedDays) {
+        // A cut-short sum can stand beside a complete week row, so take the
+        // larger of the two.
+        const daySum = [...weekDays.values()].reduce((sum, units) => sum + units, 0);
+        volume = Math.max(daySum, weekRow ?? 0);
+      }
+    }
+    if (volume === undefined) continue;
     result.push({
       // The first Monday can precede the chart window; clamp it to the window
       // start so the calendar merge in PriceChart doesn't drop the bucket.
-      date: cursor < startDate ? toLocalDateKey(startDate) : key,
+      date: toDateKey(Math.max(week, startMs)),
       volume,
       isWeekly: true,
     });
-    cursor.setDate(cursor.getDate() + 7);
   }
   return result;
 }

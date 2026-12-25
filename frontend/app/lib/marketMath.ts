@@ -11,7 +11,7 @@
  * both compute the same thing (population std-dev, drawdown only against a
  * positive running peak). Keep them in step.
  */
-import { parseRecordedAt, recordedAtDateKey } from "./format";
+import { recordedAtDateKey } from "./format";
 import { utcMidnightMs } from "./marketPulse";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -37,13 +37,13 @@ export const PRODUCT_VOLATILITY_LOOKBACK_POINTS = 30;
 /**
  * Set Analytics fallback (serverMarketData, used only when the SQL
  * get_set_analytics read fails). The short window feeds volatility and the
- * short trend, the long window feeds max drawdown and the long trend. Calendar
- * days, the same windows as get_market_product_metrics in
- * migrations/0028_bounded_market_metrics.sql; marketMath.test.ts pins them to
- * that file.
+ * short trend, the long window (a 1Y range, see rangePoints) feeds max
+ * drawdown and the long trend. The same windows as get_market_product_metrics
+ * in migrations/0054_market_return_windows.sql; marketMath.test.ts pins them
+ * to that file.
  */
 export const SET_FALLBACK_SHORT_WINDOW_DAYS = 90;
-export const SET_FALLBACK_LONG_WINDOW_DAYS = 366;
+export const SET_FALLBACK_LONG_WINDOW_DAYS = 365;
 
 /** Return windows used across the site, in calendar days. */
 export const RETURN_WINDOW_DAYS = {
@@ -153,12 +153,13 @@ export function percentChange(from: number, to: number): number | null {
 
 /**
  * How many days before its target day a return's past price may be recorded.
- * The same limits as get_market_product_returns (migration 0028) and
+ * The same limits as get_market_product_returns (migration 0054) and
  * RETURN_ANCHORS in serverMarketData.ts: without them a hole in the history
- * would show a 60-day change as a one-month return. 1D has no limit.
+ * would show a 60-day change as a one-month return. 1D compares with the day
+ * before and nothing older.
  */
 export function returnAnchorToleranceDays(days: number): number {
-  if (days <= 1) return Infinity;
+  if (days <= 1) return 0;
   return days <= 30 ? 7 : 14;
 }
 
@@ -171,8 +172,8 @@ function utcDayKeyBefore(referenceDate: Date, days: number): string {
  * The daily prices a range of `days` covers, oldest first. The range begins
  * with the price a return over those days starts from: the newest one recorded
  * on or before its first day, if that is recent enough
- * (returnAnchorToleranceDays).
- * A line drawn from these points cannot disagree with the return beside it.
+ * (returnAnchorToleranceDays). Charts, drawdowns and sparklines all use this,
+ * so none of them can disagree with the return beside it.
  *
  * `fromStart` is false when there is no such price: the product is younger
  * than the range, or its history has a hole there. The points then begin with
@@ -196,7 +197,8 @@ export function rangePoints(
  * before (the UTC date of `referenceDate`) minus `days`. Null when the newest
  * reading is itself on or before that day (no current point to measure to),
  * when no reading is old enough or the closest one is too old for the window
- * (returnAnchorToleranceDays), or when the past price is not positive.
+ * (returnAnchorToleranceDays), or when the past price is not positive. A 1D
+ * return therefore needs a price from today and one from yesterday.
  * History must be oldest first.
  */
 export function getReturnPercent(
@@ -234,7 +236,9 @@ export function getReturnPercent(
 
 /**
  * Compound annual growth between two prices at two instants. Null when a
- * price is not positive or the span is not positive.
+ * price is not positive or the span is shorter than a year: raising a few
+ * days of movement to a yearly rate printed figures like +393% for a 2.66%
+ * week.
  */
 export function cagrPercent(
   startPrice: number,
@@ -244,56 +248,85 @@ export function cagrPercent(
 ): number | null {
   if (!(startPrice > 0) || !(endPrice > 0)) return null;
   if (startMs === null || endMs === null) return null;
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
-    return null;
-  }
   const years = (endMs - startMs) / (DAYS_PER_YEAR * DAY_MS);
+  if (!(years >= 1) || !Number.isFinite(years)) return null;
   return (Math.pow(endPrice / startPrice, 1 / years) - 1) * 100;
 }
 
-/** CAGR from the oldest to the newest history row. */
-export function getCagrPercent(history: readonly HistoryRow[] | undefined): number | null {
-  if (!history || history.length < 2) return null;
-  const first = history[0];
-  const last = history[history.length - 1];
-  return cagrPercent(
-    first.usd_price,
-    last.usd_price,
-    parseRecordedAt(first.recorded_at).getTime(),
-    parseRecordedAt(last.recorded_at).getTime()
-  );
+/** A change since a product's first recorded price, per year once there is a year of it. */
+export interface TrackedGrowth {
+  /** UTC day of the first recorded price. */
+  since: string;
+  changePercent: number | null;
+  /** Null when less than a year has been recorded. */
+  cagr: number | null;
 }
 
 /**
- * Largest peak-to-trough fall of a price series, as a positive percent
- * (25 means the price fell 25% from a prior peak). 0 for a series that never
- * fell. Null for fewer than 2 prices. A non-positive peak is skipped, like
- * the SQL's `WHEN running_peak > 0`.
+ * Growth from a product's first recorded price to the newest one in `history`.
+ * Counted in UTC days, so a scrape at another hour does not cut a year short.
+ * Null without two different days to measure between.
  */
-export function maxDrawdownPercent(prices: readonly number[]): number | null {
-  if (prices.length < 2) return null;
-
-  let peak = prices[0];
-  let maxDrawdown = 0;
-
-  for (const price of prices) {
-    if (price > peak) {
-      peak = price;
-      continue;
-    }
-    if (!(peak > 0)) continue;
-    const drawdown = ((price - peak) / peak) * 100;
-    if (drawdown < maxDrawdown) maxDrawdown = drawdown;
-  }
-
-  return Math.abs(maxDrawdown);
+export function getTrackedGrowth(
+  first: HistoryRow | null | undefined,
+  history: readonly HistoryRow[] | undefined
+): TrackedGrowth | null {
+  const last = history?.[history.length - 1];
+  const since = recordedDayKey(first?.recorded_at);
+  const until = recordedDayKey(last?.recorded_at);
+  if (!first || !last || since === null || until === null || since >= until) return null;
+  return {
+    since,
+    changePercent: percentChange(first.usd_price, last.usd_price),
+    cagr: cagrPercent(first.usd_price, last.usd_price, dateKeyUtcMs(since), dateKeyUtcMs(until)),
+  };
 }
 
-/** Max drawdown over the daily series. */
+/** The largest fall in a price series, and where it began and ended. */
+export interface Drawdown {
+  /** Positive: 25 means the price fell 25% from a prior peak. 0 if it never fell. */
+  percent: number;
+  peakIndex: number;
+  troughIndex: number;
+}
+
+/**
+ * Largest peak-to-trough fall of a price series. Null for fewer than 2 prices.
+ * A non-positive peak is skipped, like the SQL's `WHEN running_peak > 0`.
+ */
+export function findMaxDrawdown(prices: readonly number[]): Drawdown | null {
+  if (prices.length < 2) return null;
+
+  let peakIndex = 0;
+  const max: Drawdown = { percent: 0, peakIndex: 0, troughIndex: 0 };
+
+  prices.forEach((price, index) => {
+    const peak = prices[peakIndex];
+    if (price > peak) {
+      peakIndex = index;
+      return;
+    }
+    if (!(peak > 0)) return;
+    const percent = ((peak - price) / peak) * 100;
+    if (percent > max.percent) Object.assign(max, { percent, peakIndex, troughIndex: index });
+  });
+
+  return max;
+}
+
+/** findMaxDrawdown's percent alone. */
+export function maxDrawdownPercent(prices: readonly number[]): number | null {
+  return findMaxDrawdown(prices)?.percent ?? null;
+}
+
+/** Max drawdown over a range (rangePoints) of the daily series. */
 export function getMaxDrawdownPercent(
-  history: readonly HistoryRow[] | undefined
+  history: readonly HistoryRow[] | undefined,
+  days: number,
+  referenceDate: Date = new Date()
 ): number | null {
-  return maxDrawdownPercent(toDailyPoints(history).map((point) => point.price));
+  const { points } = rangePoints(toDailyPoints(history), days, referenceDate);
+  return maxDrawdownPercent(points.map((point) => point.price));
 }
 
 /**
@@ -345,7 +378,9 @@ export function getVolatilityPercent(
 
 /** The figures a product's own price history gives, however old its last price is. */
 export interface HistoryMetrics {
+  /** Since the first recorded price. Null until a year has been recorded. */
   cagr: number | null;
+  /** Over the last year (a 1Y range). */
   maxDrawdown: number | null;
   /** Annualised. */
   volatility30d: number | null;
@@ -353,19 +388,31 @@ export interface HistoryMetrics {
 
 /**
  * CAGR, max drawdown and volatility as the Market table and the product page
- * show them. `history` is one product's last year of prices, oldest first.
- * CAGR runs up to the newest price, so callers withhold it with that price;
- * the other two describe the recorded series and stay.
+ * show them. `history` is one product's last year of prices, oldest first, and
+ * `first` its first price ever recorded. CAGR runs up to the newest price, so
+ * callers withhold it with that price; the other two describe the recorded
+ * series and stay.
  */
 export function getHistoryMetrics(
-  history: readonly HistoryRow[] | undefined
+  history: readonly HistoryRow[] | undefined,
+  first: HistoryRow | null | undefined,
+  referenceDate: Date = new Date()
 ): HistoryMetrics {
   return {
-    cagr: getCagrPercent(history),
-    maxDrawdown: getMaxDrawdownPercent(history),
+    cagr: getTrackedGrowth(first, history)?.cagr ?? null,
+    maxDrawdown: getMaxDrawdownPercent(history, RETURN_WINDOW_DAYS["1Y"], referenceDate),
     volatility30d: getVolatilityPercent(history, {
       lookbackPoints: PRODUCT_VOLATILITY_LOOKBACK_POINTS,
       unit: "annualised",
     }),
   };
+}
+
+/** The prices of a range, for a sparkline. Same start as the return over those days. */
+export function getRangePrices(
+  history: readonly HistoryRow[] | undefined,
+  days: number,
+  referenceDate: Date = new Date()
+): number[] {
+  return rangePoints(toDailyPoints(history), days, referenceDate).points.map((point) => point.price);
 }

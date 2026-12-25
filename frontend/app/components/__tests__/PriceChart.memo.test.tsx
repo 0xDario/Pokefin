@@ -1,7 +1,7 @@
 /**
- * PriceChart after WP18 (F073, F005): the currency toggle must not re-parse
- * the history, the investor chips must not change with the currency (they are
- * percentages of the charted series), and a CSS height class must replace the
+ * PriceChart after WP18 (F073, F005): the currency toggle must not re-read the
+ * history, the figures above the chart must not change with the currency (they
+ * are percentages), and a CSS height class must replace the
  * JS height so phones do not render twice.
  */
 type AxisProps = { ticks: number[]; tickFormatter: (tick: number) => string; width: number };
@@ -31,16 +31,16 @@ jest.mock("recharts", () => {
   };
 });
 
-jest.mock("../../lib/format", () => {
-  const actual = jest.requireActual("../../lib/format");
-  return { ...actual, parseRecordedAt: jest.fn(actual.parseRecordedAt) };
+jest.mock("../../lib/marketMath", () => {
+  const actual = jest.requireActual("../../lib/marketMath");
+  return { ...actual, toDailyPoints: jest.fn(actual.toDailyPoints) };
 });
 
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import PriceChart from "../PriceChart";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
-import { parseRecordedAt } from "../../lib/format";
+import { toDailyPoints } from "../../lib/marketMath";
 import { currencyWrapper } from "../../lib/testing/currency";
 
 function isoDaysAgo(days: number): string {
@@ -49,26 +49,27 @@ function isoDaysAgo(days: number): string {
   return `${d.toISOString().split("T")[0]}T09:00:00`;
 }
 
-// 1M window, no downsampling: 100 for ~10 days, 120 for ~8, then 90.
-// ROI 100 -> 90 = -10%, max drawdown 120 -> 90 = 25%, in any zone.
+// 40 days: 100 at the start of the 1M range, 120 for a while, then 90.
+// Return 100 -> 90 = -10%, max drawdown 120 -> 90 = 25%, in any zone.
 const DATA = [
-  { usd_price: 100, recorded_at: isoDaysAgo(20) },
+  { usd_price: 150, recorded_at: isoDaysAgo(40) },
+  { usd_price: 100, recorded_at: isoDaysAgo(30) },
   { usd_price: 120, recorded_at: isoDaysAgo(10) },
   { usd_price: 90, recorded_at: isoDaysAgo(2) },
 ];
 
 describe("PriceChart memoisation and chips", () => {
   beforeEach(() => {
-    (parseRecordedAt as jest.Mock).mockClear();
+    (toDailyPoints as jest.Mock).mockClear();
   });
 
-  it("shows range ROI and drawdown of the charted series", () => {
+  it("shows the return and the drawdown of the range", () => {
     render(<PriceChart data={DATA} range="1M" />);
-    expect(screen.getByText("ROI: -10.00%")).toBeInTheDocument();
-    expect(screen.getByText("Max DD: -25.00%")).toBeInTheDocument();
+    expect(screen.getByText("1M return: -10.00%")).toBeInTheDocument();
+    expect(screen.getByText("Max DD 1M: -25.00%")).toBeInTheDocument();
   });
 
-  it("does not re-parse the history or change the chips on a currency toggle", () => {
+  it("does not read the history again or change the figures on a currency toggle", () => {
     render(
       <>
         <PriceChart data={DATA} range="1M" />
@@ -76,17 +77,17 @@ describe("PriceChart memoisation and chips", () => {
       </>,
       { wrapper: currencyWrapper("USD", 1.5) }
     );
-    const parsesAfterMount = (parseRecordedAt as jest.Mock).mock.calls.length;
-    expect(parsesAfterMount).toBeGreaterThan(0);
+    const readsAfterMount = (toDailyPoints as jest.Mock).mock.calls.length;
+    expect(readsAfterMount).toBeGreaterThan(0);
 
     const tick = () => screen.getByTestId("price-axis").firstChild!.textContent;
     expect(tick()).toMatch(/^US\$/);
     fireEvent.click(screen.getByRole("button", { name: /CAD/ }));
     expect(tick()).toMatch(/^C\$/);
 
-    expect((parseRecordedAt as jest.Mock).mock.calls.length).toBe(parsesAfterMount);
-    expect(screen.getByText("ROI: -10.00%")).toBeInTheDocument();
-    expect(screen.getByText("Max DD: -25.00%")).toBeInTheDocument();
+    expect((toDailyPoints as jest.Mock).mock.calls.length).toBe(readsAfterMount);
+    expect(screen.getByText("1M return: -10.00%")).toBeInTheDocument();
+    expect(screen.getByText("Max DD 1M: -25.00%")).toBeInTheDocument();
   });
 
   it("uses the height class instead of an inline height when given", () => {
@@ -107,7 +108,7 @@ describe("PriceChart memoisation and chips", () => {
     const wrapper = screen.getByTestId("responsive-container").parentElement!;
     expect(wrapper).toHaveClass("h-[150px]");
     expect(wrapper.style.height).toBe("");
-    expect(wrapper).not.toContainElement(screen.getByText("ROI: -10.00%"));
+    expect(wrapper).not.toContainElement(screen.getByText("1M return: -10.00%"));
   });
 });
 

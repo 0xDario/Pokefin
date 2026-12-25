@@ -35,22 +35,28 @@ type RecordedElement = HTMLElement & { earlyClicks?: Element[] };
 /**
  * The buttons to click for the visitor. One per group, the last one: nothing
  * reacted, so a second click on "Filters" or "Price" is impatience, not a
- * wish to undo the first.
+ * wish to undo the first. A group is the buttons with the same parent, or
+ * everything in the nearest element with data-click-group.
  */
 function takeEarlyClicks(root: RecordedElement): HTMLElement[] {
+  const groupOf = (control: Element) => control.closest("[data-click-group]") ?? control.parentElement;
   const lastInGroup = new Map<Element | null, HTMLElement>();
   for (const target of root.earlyClicks ?? []) {
-    const button = target.closest("button");
-    if (button) lastInGroup.set(button.parentElement, button);
+    const control = target.closest<HTMLElement>("button, select");
+    if (!control) continue;
+    // Deleted first, so that the groups are in the order of their last click.
+    lastInGroup.delete(groupOf(control));
+    lastInGroup.set(groupOf(control), control);
   }
   delete root.earlyClicks;
   // A click while React is starting makes it finish at once and then handles
   // that click itself. What came before it in the same group is outdated.
   const current = window.event?.target;
-  if (current instanceof Element) {
-    lastInGroup.delete(current.closest("button")?.parentElement ?? null);
-  }
-  return Array.from(lastInGroup.values());
+  const currentControl = current instanceof Element ? current.closest("button, select") : null;
+  if (currentControl) lastInGroup.delete(groupOf(currentControl));
+  // A list needs no click, its choice is in its value. It only outdates what
+  // was clicked before it.
+  return Array.from(lastInGroup.values()).filter((control) => control.tagName === "BUTTON");
 }
 
 /** Call it from a layout effect that runs once, with the element watched. */

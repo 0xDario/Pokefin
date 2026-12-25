@@ -10,7 +10,13 @@ import VariantBadge from "../shared/VariantBadge";
 import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
-import { Product, PriceHistoryEntry, ChartTimeframe, ViewMode } from "../types";
+import {
+  Product,
+  PriceHistoryEntry,
+  ProductReturnMetrics,
+  ChartTimeframe,
+  ViewMode,
+} from "../types";
 import {
   type HistoryLoadingStore,
   useHasHistoryFailed,
@@ -152,16 +158,26 @@ function FullChart({
   range,
   loading,
   releaseDate,
+  returns,
+  priceWithheld,
 }: {
   history: PriceHistoryEntry[];
   range: ChartTimeframe;
   loading: boolean;
   releaseDate?: string;
+  returns?: ProductReturnMetrics | null;
+  priceWithheld: boolean;
 }) {
   return (
     <div className="relative">
       <div className={loading ? "invisible" : undefined}>
-        <LazyPriceChart data={history} range={range} releaseDate={releaseDate} />
+        <LazyPriceChart
+          data={history}
+          range={range}
+          releaseDate={releaseDate}
+          returns={returns}
+          priceWithheld={priceWithheld}
+        />
       </div>
       {loading && (
         <div className="absolute inset-0 animate-pulse rounded-md border border-slate-200 bg-slate-100" />
@@ -180,11 +196,11 @@ function CardSparkline({
   failed,
 }: {
   product: Product;
-  prices?: PriceHistoryEntry[];
+  prices?: readonly number[];
   failed: boolean;
 }) {
   if (prices === undefined ? !failed : prices.length > 1) {
-    return <MiniSparkline history={prices} days={prices?.length} />;
+    return <MiniSparkline prices={prices} />;
   }
   let text = "Chart did not load";
   if (prices?.length === 1) {
@@ -234,12 +250,12 @@ const ProductCard = memo(function ProductCard({
   // A shorter history means that the picked range is about to be asked for.
   const historyLoading =
     !rangeLoaded && !historyFailed && (requestRunning || history !== undefined);
-  const rangePrices = useMemo((): PriceHistoryEntry[] | undefined => {
+  const rangePrices = useMemo((): number[] | undefined => {
     if (!rangeLoaded) return undefined;
     const { points, fromStart } = rangePoints(toDailyPoints(history), rangeDays);
     // Only the price from before the range: nothing was recorded in it.
     if (fromStart && points.length === 1) return [];
-    return points.map(({ dateKey, price }) => ({ recorded_at: dateKey, usd_price: price }));
+    return points.map((point) => point.price);
   }, [history, rangeLoaded, rangeDays]);
   // One press is enough for every card that failed: they failed together, and
   // the requests go out together.
@@ -397,6 +413,8 @@ const ProductCard = memo(function ProductCard({
                 range={drawnRange}
                 loading={historyLoading}
                 releaseDate={product.sets?.release_date}
+                returns={product.returns}
+                priceWithheld={!hasCurrentPrice(product)}
               />
             )}
           </div>
@@ -517,6 +535,8 @@ const ProductCard = memo(function ProductCard({
                 range={drawnRange}
                 loading={historyLoading}
                 releaseDate={product.sets?.release_date}
+                returns={product.returns}
+                priceWithheld={!hasCurrentPrice(product)}
               />
             )}
           </div>
