@@ -7,7 +7,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useCurrency } from "../../context/CurrencyContext";
 import { convertUsd, type Currency } from "../../lib/currency";
 import { logCaughtError } from "../../lib/logger";
-import { loginPathWithNext } from "../../lib/redirects";
+import { loginPathWithNext, signupPathWithNext } from "../../lib/redirects";
 import { RECIPE_NAME_MAX_LEN } from "../../lib/validation";
 import CurrencySelector from "../ProductPrices/controls/CurrencySelector";
 import ConfirmDialog from "../ui/ConfirmDialog";
@@ -771,7 +771,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     return () => document.removeEventListener("click", keep, true);
   }, [userId, draft, form, sharedCode]);
 
-  const loginPath = loginPathWithNext(sharedCode ? `${PAGE}?recipe=${sharedCode}` : PAGE);
+  const thisPage = sharedCode ? `${PAGE}?recipe=${sharedCode}` : PAGE;
+  const loginPath = loginPathWithNext(thisPage);
+  const signupPath = signupPathWithNext(thisPage);
   const hasUnsavedChanges = userId !== null && form.id !== undefined && edited;
 
   useEarlyInput(nameRef, (name) => edit((current) => ({ ...current, name })));
@@ -1013,7 +1015,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
               // when the answer is that nobody is signed in.
               <span className={sessionStatus === "anonymous" ? undefined : "invisible"}>
                 Saving and sharing need a free account.{" "}
-                <Link href="/auth/signup" className={LINK_BUTTON}>
+                <Link href={signupPath} className={LINK_BUTTON}>
                   Sign up
                 </Link>{" "}
                 or sign in: your recipe stays in this browser.

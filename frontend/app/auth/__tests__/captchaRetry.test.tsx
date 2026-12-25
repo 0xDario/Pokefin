@@ -77,6 +77,6 @@ it.each([
   act(() => mockSolve("token-2"));
   fireEvent.click(button());
   await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
-  const tokens = (call as jest.Mock).mock.calls.map((args) => args.at(-1));
+  const tokens = (call as jest.Mock).mock.calls.map((args) => args.filter((arg: string) => arg.startsWith("token-")).join());
   expect(tokens).toEqual(["token-1", "token-2"]);
 });

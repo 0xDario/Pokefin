@@ -231,7 +231,7 @@ All probes should return the expected 401/403/429/redirect results.
   chart's ALL range start at the first priced day. The site works before and
   after both: until 0051, a price in CAD is refused with a message and costs in
   CAD use today's rate, with a note.
-- **Migration 0031_user_table_write_limits: pending apply** (WP21, review
+- **Migration 0031_user_table_write_limits: applied (2026-12-24, via Supabase MCP)** (WP21, review
   finding F133). A signed-in user can only change their own username, cannot
   write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
   recipes. Requests sent straight to PostgREST are covered too. Unlike WP21's

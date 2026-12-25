@@ -44,7 +44,8 @@ interface AuthContextType {
   loading: boolean;
   /** Re-check the session now (not debounced). Never signs out on a transient failure. Resolves to whether the server answered. */
   refreshSession: () => Promise<boolean>;
-  signUp: (email: string, password: string, username: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
+  /** `returnTo`: the page that the link in the confirmation email leads to. */
+  signUp: (email: string, password: string, username: string, captchaToken?: string, returnTo?: string) => Promise<{ error: AuthError | null }>;
   signIn: (email: string, password: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   /** On failure the visitor stays signed in and is told so. */
   signOut: () => Promise<{ error: string | null }>;
@@ -449,10 +450,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signUp = useCallback(
-    async (email: string, password: string, username: string, captchaToken?: string) => {
+    async (email: string, password: string, username: string, captchaToken?: string, returnTo?: string) => {
       const { error } = await post(
         "/api/auth/sign-up",
-        { email, password, username, captchaToken },
+        { email, password, username, captchaToken, next: returnTo },
         "We couldn't create your account. Please try again."
       );
       if (error) return { error };

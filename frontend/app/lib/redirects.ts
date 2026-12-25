@@ -51,12 +51,14 @@ export function safeReturnToPath(raw: string | null | undefined): string {
 }
 
 /**
- * The login URL for a client-side auth gate, carrying the page to return to
- * in `next` (the same parameter proxy.ts sets). A target that would be
- * rejected after sign-in is dropped here too.
+ * A sign-in page's address, carrying the page to return to in `next` (the same
+ * parameter proxy.ts sets). A target that would be rejected after sign-in is
+ * dropped here too.
  */
-export function loginPathWithNext(returnTo: string): string {
+export function withNext(authPath: string, returnTo: string | null | undefined): string {
   const target = safeReturnToPath(returnTo);
-  if (target === "/") return "/auth/login";
-  return `/auth/login?next=${encodeURIComponent(target)}`;
+  return target === "/" ? authPath : `${authPath}?next=${encodeURIComponent(target)}`;
 }
+
+export const loginPathWithNext = (returnTo: string) => withNext("/auth/login", returnTo);
+export const signupPathWithNext = (returnTo: string) => withNext("/auth/signup", returnTo);
