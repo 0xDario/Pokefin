@@ -1,8 +1,9 @@
 /**
- * How far this tab's last import is, or how it ended. Kept outside the
+ * How far each account's last import in this tab is, or how it ended. Kept outside the
  * portfolio page: the import goes on when the visitor leaves the page, and
  * stops when the session ends, and in both cases the dialog that would have
- * said so is gone.
+ * said so is gone. By account, because an answer for one can still arrive when
+ * another is signed in.
  */
 import { useSyncExternalStore } from "react";
 import { formatInteger } from "./format";
@@ -19,7 +20,7 @@ export type ImportRun = {
   end: { problem: PortfolioApiError | null } | null;
 };
 
-let current: ImportRun | null = null;
+const runs = new Map<string, ImportRun>();
 let endings = 0;
 const listeners = new Set<() => void>();
 
@@ -28,9 +29,13 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-function show(run: ImportRun | null): void {
-  current = run;
+function notify(): void {
   for (const listener of listeners) listener();
+}
+
+function show(run: ImportRun): void {
+  runs.set(run.userId, run);
+  notify();
 }
 
 export function startImportRun(userId: string, total: number) {
@@ -53,12 +58,14 @@ export function startImportRun(userId: string, total: number) {
 }
 
 /** The visitor has seen how it ended. */
-export const clearImportRun = (): void => show(null);
+export function clearImportRun(userId: string): void {
+  if (runs.delete(userId)) notify();
+}
 
 /** The last import of this account in this tab, or null. */
 export function useImportRun(userId: string | null): ImportRun | null {
-  const run = useSyncExternalStore(subscribe, () => current, () => null);
-  return run !== null && run.userId === userId ? run : null;
+  const read = () => (userId === null ? null : (runs.get(userId) ?? null));
+  return useSyncExternalStore(subscribe, read, () => null);
 }
 
 /** Goes up when an import ends: what was loaded before that is out of date. */

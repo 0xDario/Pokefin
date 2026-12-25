@@ -61,7 +61,9 @@ export default function PortfolioDashboard() {
   const closeImport = () => {
     setImportDialog("closed");
     // Seen, unless the dialog was opened and closed without an import.
-    if (importDialog === "closed" || importRun !== leftImportAtOpen.current) clearImportRun();
+    if (importRun && (importDialog === "closed" || importRun !== leftImportAtOpen.current)) {
+      clearImportRun(importRun.userId);
+    }
     // Gives the focus back when the pressed button was part of the notice.
     if (importDialog !== "open") importButtonRef.current?.focus();
   };

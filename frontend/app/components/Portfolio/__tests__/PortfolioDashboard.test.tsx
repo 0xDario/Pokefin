@@ -196,6 +196,7 @@ describe("an import whose dialog is gone, because the page was left or the sessi
     expect(screen.getByRole("status")).toHaveTextContent(text);
     fireEvent.click(screen.getByRole("button", { name: "Close this message" }));
     expect(clearImportRun).toHaveBeenCalledTimes(1);
+    expect(clearImportRun).toHaveBeenCalledWith("u1");
     expect(screen.getByRole("button", { name: "Import" })).toHaveFocus();
   });
 
@@ -212,5 +213,6 @@ describe("an import whose dialog is gone, because the page was left or the sessi
     rerender(<PortfolioDashboard />);
     press("onClose");
     expect(clearImportRun).toHaveBeenCalledTimes(1);
+    expect(clearImportRun).toHaveBeenCalledWith("u1");
   });
 });

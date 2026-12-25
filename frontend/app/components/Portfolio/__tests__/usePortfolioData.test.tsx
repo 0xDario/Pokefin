@@ -60,7 +60,7 @@ const payload = (...holdings: HoldingWithProduct[]) => ({ portfolio: PORTFOLIO, 
 
 beforeEach(() => {
   jest.clearAllMocks();
-  clearImportRun();
+  clearImportRun("user-1");
   for (const mock of [addMock, updateMock, deleteMock]) mock.mockReset();
   fetchPortfolioMock.mockResolvedValue(payload(holding(1)));
 });
@@ -407,7 +407,7 @@ describe("an import", () => {
     expect(result.current.importRun).toMatchObject({ saved: 1, failed: 1, end: { problem } });
     // What the first page loaded came before the last rows.
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
-    act(() => clearImportRun());
+    act(() => clearImportRun("user-1"));
     expect(result.current.importRun).toBeNull();
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
   });
