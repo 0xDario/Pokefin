@@ -131,6 +131,74 @@ test("on a phone the currency changes without opening the filters", async () => 
   }
 });
 
+test("a press in the header before the page's scripts have arrived is kept", async () => {
+  for (const width of [390, 1280]) {
+    for (const path of ["/prices", "/market", "/", "/product/1"]) {
+      const page = await app.newPage({ viewport: { width, height: 844 } });
+      let release;
+      const held = new Promise((r) => (release = r));
+      await page.route("**/_next/static/**/*.js*", async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.goto(path, { waitUntil: "commit" });
+      const header = page.getByRole("banner");
+      // Twice: nothing happened the first time.
+      await header.getByRole("button", { name: "USD" }).click();
+      await header.getByRole("button", { name: "USD" }).click();
+      if (width === 390) {
+        await openMenu(page);
+        await openMenu(page);
+      }
+      release();
+      await visible(header.getByRole("button", { name: "USD", pressed: true }));
+      await visible(page.getByText("US$540.00").first());
+      if (width === 390) await visible(page.locator("#mobile-nav").getByRole("link", { name: "Prices" }));
+      await page.context().close();
+    }
+  }
+});
+
+test("a chart range the visitor has left does not change what the cards say", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+  const fail = (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+  const card = page.locator(".pf-card-grouped").first();
+  const again = page.getByRole("button", { name: "Load chart again" });
+
+  // Holds the requests for the 3M that /prices opens with; the ones after them
+  // are for 1Y.
+  async function openAndPick1Y(answer1Y) {
+    const held = [];
+    let holding = true;
+    await page.unrouteAll();
+    await page.route("**/rest/v1/product_price_history*", (route) =>
+      holding ? void held.push(route) : answer1Y(route)
+    );
+    await page.goto("/prices");
+    await page.waitForFunction(() => document.querySelector(".pf-card-grouped button")?.textContent === "Loading chart…");
+    while (held.length === 0) await page.waitForTimeout(50);
+    await page.waitForTimeout(500);
+    holding = false;
+    await page.getByRole("radio", { name: "1Y" }).click();
+    return held;
+  }
+
+  const slow3M = await openAndPick1Y((route) => route.fallback());
+  await card.getByRole("button", { name: "Show full chart" }).click();
+  const chart = card.getByRole("button", { name: "Hide chart" });
+  await visible(chart);
+  await Promise.all(slow3M.map(fail));
+  await page.waitForTimeout(500);
+  await visible(chart);
+  assert.equal(await again.count(), 0);
+
+  const late3M = await openAndPick1Y(fail);
+  await visible(again.first());
+  await Promise.all(late3M.map((route) => route.continue()));
+  await card.locator("polyline").waitFor({ state: "attached" });
+  await visible(card.getByRole("button", { name: "Load chart again" }));
+});
+
 test("every item of the phone menu can be reached on a low screen", async () => {
   const user = await app.createUser();
   const page = await app.newPage({ viewport: { width: 667, height: 320 } });

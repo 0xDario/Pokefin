@@ -455,7 +455,7 @@ test("a tap that comes while the page is still loading its own script is kept", 
   const holding = new Promise((r) => (found = r));
   await page.route("**/_next/static/**/*.js*", async (route) => {
     const response = await route.fetch();
-    if ((await response.text()).includes("root.earlyClicks")) {
+    if ((await response.text()).includes("data-url-pending")) {
       found();
       await held;
     }

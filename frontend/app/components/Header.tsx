@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { EarlyClickRecorder, replayEarlyClicks } from "./EarlyClicks";
 import { CurrencySwitch } from "./ProductPrices/controls/CurrencySelector";
 
 const NAV_LINKS = [
@@ -51,12 +52,16 @@ export default function Header() {
   const authPending = loading && !signedIn;
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const dropdownButtonRef = useRef<HTMLButtonElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const pathname = usePathname();
+
+  // The currency and the menu button are on screen before they work.
+  useLayoutEffect(() => replayEarlyClicks(headerRef.current), []);
 
   // A menu belongs to the page it was opened on. Back, for one, changes the
   // page without a click on any of its links. Adjusted during render, so the
@@ -118,7 +123,12 @@ export default function Header() {
     pathname === href || (href !== "/" && pathname?.startsWith(href));
 
   return (
-    <header data-site-header className="sticky top-0 z-50 bg-white border-b border-slate-200 shadow-[0_1px_0_rgba(15,23,42,0.04)]">
+    <header
+      ref={headerRef}
+      data-site-header
+      className="sticky top-0 z-50 bg-white border-b border-slate-200 shadow-[0_1px_0_rgba(15,23,42,0.04)]"
+    >
+      <EarlyClickRecorder />
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
           {/* Logo */}

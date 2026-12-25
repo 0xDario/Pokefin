@@ -143,13 +143,28 @@ function FullChartToggle({
 // MiniSparkline draws its pulsing placeholder for any history it cannot make a
 // line of. On a card that placeholder means "loading", so what will not come
 // gets another answer.
-function CardSparkline({ history, failed }: { history?: PriceHistoryEntry[]; failed: boolean }) {
+function CardSparkline({
+  product,
+  history,
+  failed,
+}: {
+  product: Product;
+  history?: PriceHistoryEntry[];
+  failed: boolean;
+}) {
   if (history === undefined ? !failed : history.length > 1) {
     return <MiniSparkline history={history} days={365} />;
   }
+  let text = "Chart did not load";
+  if (history?.length === 1) {
+    text = "Only one price in this range";
+  } else if (history) {
+    // null: it never had a price. A priced product leaves the date out.
+    text = product.price_recorded_at === null ? "No chart yet" : "No prices in this range";
+  }
   return (
     <span className="flex h-10 w-24 items-center text-[11px] leading-tight text-slate-500">
-      {history === undefined ? "Chart did not load" : "No chart yet"}
+      {text}
     </span>
   );
 }
@@ -293,7 +308,7 @@ const ProductCard = memo(function ProductCard({
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               <Price usd={product.usd_price} />
             </p>
-            <CardSparkline history={history} failed={historyFailed} />
+            <CardSparkline product={product} history={history} failed={historyFailed} />
           </div>
           <StalePriceNote product={product} />
 
@@ -403,7 +418,7 @@ const ProductCard = memo(function ProductCard({
 
             <div className="text-left @sm:text-right @sm:ml-2">
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
-                <CardSparkline history={history} failed={historyFailed} />
+                <CardSparkline product={product} history={history} failed={historyFailed} />
                 {/* Sized by the column too: "US$11,850.00" is wider than one of
                     three cards on a 1024px screen, and wider still in the fallback
                     font, before the web font has loaded. */}

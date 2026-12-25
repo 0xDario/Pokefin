@@ -3,8 +3,8 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Which products have a price-history request in flight, and whose last one
- * failed.
+ * Which products have a price-history request in flight, and for which the
+ * range on screen failed to load.
  *
  * Deliberately NOT React state in useProductData: a state update there
  * re-rendered the whole /prices card list twice per card (F070). Components
@@ -16,9 +16,10 @@ export type HistoryLoadingStore = {
   isLoading: (productId: number) => boolean;
   /** Same array identity until the set changes (useSyncExternalStore needs that). */
   getLoadingIds: () => readonly number[];
+  /** Also forgets an earlier failure. */
   start: (productId: number) => void;
   finish: (productId: number) => void;
-  /** The last request failed, so an empty history says nothing about the product. */
+  /** The picked range did not load, so an empty history says nothing about the product. */
   fail: (productId: number) => void;
   hasFailed: (productId: number) => boolean;
   /** What was asked for is here after all, from another request. */
@@ -49,9 +50,9 @@ export function createHistoryLoadingStore(): HistoryLoadingStore {
     isLoading: (productId) => loading.has(productId),
     getLoadingIds: () => snapshot,
     start(productId) {
-      if (loading.has(productId)) return;
+      const hadFailed = failed.delete(productId);
+      if (loading.has(productId) && !hadFailed) return;
       loading.add(productId);
-      failed.delete(productId);
       emit();
     },
     finish(productId) {
@@ -88,7 +89,7 @@ export function useIsHistoryLoading(
   );
 }
 
-/** True when `productId`'s last history request failed. Server render: false. */
+/** True when the picked range of `productId` did not load. Server render: false. */
 export function useHasHistoryFailed(
   store: HistoryLoadingStore | undefined,
   productId: number

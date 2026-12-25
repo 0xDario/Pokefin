@@ -66,6 +66,10 @@ export function useProductData(options: UseProductDataOptions = {}) {
   // recorded here even when its history came back EMPTY, which is what stops
   // zero-history products from refetching forever.
   const historyRangesRef = useRef<Record<number, number>>({});
+  // The timeframe (in days) asked for last, per product: the one on screen.
+  // Only what happens to that one is a failure or the end of one. An answer for
+  // a timeframe the visitor has left can come at any time after it.
+  const wantedDaysRef = useRef(new Map<number, number>());
   const inFlightRef = useRef(new Map<string, Promise<PriceHistoryEntry[]>>());
 
   useEffect(() => {
@@ -102,6 +106,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
     async (productId: number, timeframe: ChartTimeframe) => {
       const requestedDays = getDaysForTimeframe(timeframe);
       const loadedDays = historyRangesRef.current[productId];
+      wantedDaysRef.current.set(productId, requestedDays);
 
       // Keyed off the loaded RANGE, not `history.length > 0`: a product with a
       // legitimately empty history must still count as loaded. A strictly
@@ -111,6 +116,10 @@ export function useProductData(options: UseProductDataOptions = {}) {
         return priceHistoryRef.current[productId] ?? EMPTY_HISTORY;
       }
 
+      // Before the check below: a press on "Load chart again" shows at once, also
+      // when this range is already on its way.
+      historyLoadingStore.start(productId);
+
       // Collapse concurrent requests for the same product+range (React 19
       // StrictMode runs effects twice in development).
       const inFlightKey = `${productId}:${requestedDays}`;
@@ -119,12 +128,12 @@ export function useProductData(options: UseProductDataOptions = {}) {
         return pending;
       }
 
-      historyLoadingStore.start(productId);
-
       const request = (async () => {
         try {
           const history = await fetchProductHistoryClient(productId, timeframe);
-          historyLoadingStore.clearFailure(productId);
+          if (requestedDays >= (wantedDaysRef.current.get(productId) ?? 0)) {
+            historyLoadingStore.clearFailure(productId);
+          }
 
           // A wider range may have landed while this request was in flight;
           // never clobber it with the narrower result.
@@ -146,7 +155,12 @@ export function useProductData(options: UseProductDataOptions = {}) {
           return history;
         } catch (error) {
           logCaughtError("product_history_load_failed", error);
-          historyLoadingStore.fail(productId);
+          // Of a range that is no longer picked, or that came with a wider one,
+          // nothing is missing on screen.
+          const loaded = historyRangesRef.current[productId] ?? 0;
+          if (requestedDays === wantedDaysRef.current.get(productId) && loaded < requestedDays) {
+            historyLoadingStore.fail(productId);
+          }
           return EMPTY_HISTORY;
         } finally {
           inFlightRef.current.delete(inFlightKey);

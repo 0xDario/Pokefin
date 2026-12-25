@@ -152,12 +152,23 @@ describe.each(["flat", "grouped"] as const)("%s card: when the history cannot be
     expect(screen.getByRole("button", { name: "Load chart again" })).toBeInTheDocument();
   });
 
-  it("has an answer for a product with one day of prices", () => {
+  // price_recorded_at: null when the product never had a price, a date when its
+  // price is too old, left out when it has one.
+  it.each([
+    ["a product that never had a price", { usd_price: null, price_recorded_at: null }, [], "No chart yet"],
+    [
+      "a product last priced before the picked range",
+      { usd_price: null, price_recorded_at: "2026-05-08T04:00:00" },
+      [],
+      "No prices in this range",
+    ],
+    ["a product with one day of prices", {}, HISTORY.slice(0, 1), "Only one price in this range"],
+  ])("has an answer for %s", (_name, product, history, text) => {
     const { container } = render(
-      <ProductCard {...baseProps} viewMode={viewMode} product={makeProduct()} history={HISTORY.slice(0, 1)} />
+      <ProductCard {...baseProps} viewMode={viewMode} product={{ ...makeProduct(), ...product }} history={history} />
     );
     expect(skeleton(container)).toBeNull();
-    expect(screen.getByText("No chart yet")).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
   });
 });
 
