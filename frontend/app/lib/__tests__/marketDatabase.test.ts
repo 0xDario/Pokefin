@@ -1,7 +1,7 @@
 /** @jest-environment node */
 jest.mock("server-only", () => ({}));
 
-import { limitedFetch, MAX_OPEN_READS } from "../marketDatabase";
+import { createMarketDataSupabaseClient, limitedFetch, MAX_OPEN_READS } from "../marketDatabase";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -54,4 +54,20 @@ it("gives every request a time limit, and keeps the caller's own", async () => {
   await limitedFetch("x", { signal });
   expect(signals[0]).toBeInstanceOf(AbortSignal);
   expect(signals[1]).toBe(signal);
+});
+
+it("answers at once when the database is down, whatever Retry-After says", async () => {
+  const fetchMock = jest.fn(async () =>
+    Response.json(
+      { code: "PGRST001", message: "Database connection error" },
+      { status: 503, headers: { "Retry-After": "32" } }
+    )
+  );
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  const startedAt = Date.now();
+  const { error, status } = await createMarketDataSupabaseClient().from("products").select("id");
+  expect(status).toBe(503);
+  expect(error?.code).toBe("PGRST001");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(Date.now() - startedAt).toBeLessThan(2_000);
 });

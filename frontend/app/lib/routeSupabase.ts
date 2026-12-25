@@ -4,6 +4,7 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { createAuthFetch } from "./authFetch";
 import { hardenCookieOptions } from "./cookieOptions";
+import { NO_LIBRARY_RETRIES } from "./requests";
 import { supabaseAnonKey, supabaseUrl } from "./supabaseEnv";
 
 /**
@@ -20,6 +21,7 @@ export async function createRouteSupabaseClient() {
   const cookieStore = await cookies();
   const { authFetch, keepsSession } = createAuthFetch();
   return createServerClient(supabaseUrl(), supabaseAnonKey(), {
+    db: NO_LIBRARY_RETRIES,
     global: { fetch: authFetch },
     auth: {
       // Puts sb_flow_id in every email link, so that /auth/callback finds the

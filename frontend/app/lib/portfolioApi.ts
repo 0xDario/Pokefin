@@ -8,6 +8,7 @@ import type {
 import { ACCOUNT_CHANGED_CODE } from "./accountHeader";
 import { AUTH_MESSAGES } from "./authErrors";
 import { IMPORT_MAX_ROWS_PER_REQUEST, type ImportRowResult } from "./portfolioInput";
+import { withTimeLimit } from "./requests";
 import { BLOCKED_REQUEST_MESSAGE, NETWORK_ERROR_MESSAGE } from "./userMessages";
 
 /**
@@ -84,13 +85,7 @@ async function request<T>(
     signal?: AbortSignal;
   } = {}
 ): Promise<T> {
-  // Not AbortSignal.any: Safari has it only since 17.4.
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  const timer = setTimeout(stop, REQUEST_TIMEOUT_MS);
-  if (signal?.aborted) stop();
-  signal?.addEventListener("abort", stop);
-  try {
+  const send = async (limit: AbortSignal): Promise<T> => {
     const res = await fetch(`/api/portfolio${path}`, {
       method,
       headers: {
@@ -100,17 +95,17 @@ async function request<T>(
       },
       credentials: "same-origin",
       cache: "no-store",
-      signal: controller.signal,
+      signal: limit,
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     if (!res.ok) throw await readFailure(res, fallback);
     return (await res.json()) as T;
+  };
+  try {
+    return await withTimeLimit(REQUEST_TIMEOUT_MS, send, signal);
   } catch (error) {
     if (error instanceof PortfolioApiError || signal?.aborted) throw error;
     throw new PortfolioApiError(NETWORK_ERROR_MESSAGE, 0, "unclear");
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", stop);
   }
 }
 

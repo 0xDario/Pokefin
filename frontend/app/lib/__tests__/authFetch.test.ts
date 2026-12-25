@@ -92,8 +92,12 @@ it("does not wait for ever", async () => {
   expect(refreshCalls()).toBe(1);
 });
 
-it("leaves database requests alone", async () => {
-  fetchMock.mockResolvedValue(json(200, []));
-  await createAuthFetch().authFetch(`${URL_BASE}/rest/v1/profiles`, { method: "GET" });
-  expect(fetchMock).toHaveBeenCalledWith(`${URL_BASE}/rest/v1/profiles`, { method: "GET" });
+it("passes database requests on once, with a time limit", async () => {
+  const answer = json(503, { code: "PGRST001" });
+  fetchMock.mockResolvedValue(answer);
+  const res = await createAuthFetch().authFetch(`${URL_BASE}/rest/v1/profiles`, { method: "GET" });
+  expect(res).toBe(answer);
+  expect(fetchMock.mock.calls).toEqual([
+    [`${URL_BASE}/rest/v1/profiles`, { method: "GET", signal: expect.any(AbortSignal) }],
+  ]);
 });
