@@ -14,7 +14,6 @@ const answer = (status: number, body: unknown = {}) => ({
 });
 const INPUT = { product_id: 42 } as NewHoldingInput;
 const HOLDING = { id: 5 };
-const NETWORK = "Network error. Check your connection and try again.";
 
 it("identifies every request as coming from the app", async () => {
   fetchMock.mockResolvedValue(answer(200, { results: [] }));
@@ -45,26 +44,71 @@ it("fetchPortfolio throws with the status", async () => {
   });
 });
 
-it("addHolding tells saved, already saved and failed apart", async () => {
-  for (const [status, name] of [[201, "inserted"], [200, "duplicate"]] as const) {
-    fetchMock.mockResolvedValueOnce(answer(status, { status: name, holding: HOLDING }));
-    expect(await addHolding(INPUT)).toEqual({ status: name, holding: HOLDING });
-  }
-  fetchMock.mockResolvedValueOnce(answer(400, { error: "X" }));
-  expect(await addHolding(INPUT)).toEqual({ status: "error", message: "X" });
-  fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  expect(await addHolding(INPUT)).toEqual({ status: "error", message: NETWORK });
+it.each([[201, "inserted"], [200, "duplicate"]])("addHolding returns the holding of a %i (%s)", async (status, name) => {
+  fetchMock.mockResolvedValue(answer(status, { status: name, holding: HOLDING }));
+  expect(await addHolding(INPUT)).toEqual(HOLDING);
 });
 
-it("updateHolding and deleteHolding report failure", async () => {
-  fetchMock.mockResolvedValueOnce(answer(200, { holding: HOLDING }));
-  expect(await updateHolding(5, { quantity: 1 })).toEqual({ ok: true, holding: HOLDING });
-  fetchMock.mockResolvedValueOnce(answer(404, { error: "Holding not found" }));
-  expect(await updateHolding(5, { quantity: 1 })).toEqual({ ok: false, message: "Holding not found" });
-  fetchMock.mockResolvedValueOnce(answer(404));
-  expect(await deleteHolding(5)).toBe(false);
-  fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  expect(await deleteHolding(5)).toBe(false);
+it("names the account the page shows", async () => {
+  fetchMock.mockResolvedValue(answer(200, { results: [] }));
+  const account = { "x-pokefin-account": "user-1" };
+  await fetchPortfolio(undefined, account);
+  await addHolding(INPUT, account);
+  await updateHolding(5, { quantity: 1 }, account);
+  await deleteHolding(5, account);
+  await importHoldingRows([INPUT], account);
+  for (const [, init] of fetchMock.mock.calls) expect(init.headers).toMatchObject(account);
+});
+
+it.each([
+  [400, { error: "X" }, "refused", "X"],
+  [401, {}, "signedOut", "Your session has expired. Please sign in again."],
+  [409, { error: "Other account", code: "accountChanged" }, "accountChanged", "Other account"],
+  [429, {}, "refused", "Too many requests. Please wait a minute and try again."],
+  [503, { error: "Unavailable" }, "refused", "Unavailable"],
+  [503, null, "unclear", "We couldn't add this holding. Please try again."],
+  [500, { error: "boom" }, "unclear", "We couldn't add this holding. Please try again."],
+])("addHolding explains a %i", async (status, body, reason, message) => {
+  fetchMock.mockResolvedValue(answer(status, body));
+  await expect(addHolding(INPUT)).rejects.toMatchObject({ status, reason, message });
+});
+
+it("a request without an answer may have been carried out", async () => {
+  fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+  const lost = { reason: "unclear", message: "We couldn't reach Pokéfin. Check your connection and try again." };
+  await expect(addHolding(INPUT)).rejects.toMatchObject(lost);
+  await expect(deleteHolding(5)).rejects.toMatchObject(lost);
+});
+
+it("gives up on a request that gets stuck", async () => {
+  jest.useFakeTimers();
+  fetchMock.mockImplementation(
+    (_url, { signal }: { signal: AbortSignal }) =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))))
+  );
+  const failure = fetchPortfolio().catch((error: unknown) => error);
+  jest.advanceTimersByTime(30_000);
+  expect(await failure).toMatchObject({ reason: "unclear" });
+  jest.useRealTimers();
+});
+
+it("passes on the caller's own abort", async () => {
+  const controller = new AbortController();
+  fetchMock.mockImplementation(async (_url, { signal }: { signal: AbortSignal }) => {
+    controller.abort();
+    expect(signal.aborted).toBe(true);
+    throw new DOMException("aborted", "AbortError");
+  });
+  await expect(fetchPortfolio(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("a holding that is already gone counts as deleted, but cannot be changed", async () => {
+  fetchMock.mockResolvedValue(answer(404, { error: "Holding not found" }));
+  await expect(deleteHolding(5)).resolves.toBeUndefined();
+  await expect(updateHolding(5, { quantity: 1 })).rejects.toMatchObject({
+    reason: "gone",
+    message: "This holding was already deleted, in another tab or on another device.",
+  });
 });
 
 describe("importHoldingRows", () => {

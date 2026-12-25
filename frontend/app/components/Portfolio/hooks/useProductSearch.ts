@@ -9,6 +9,8 @@ interface UseProductSearchReturn {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
   results: ProductSearchResult[];
+  /** How many products match; `results` holds the best of them. */
+  total: number;
   loading: boolean;
   error: string | null;
   /** Search the same text again after a failure. */
@@ -18,6 +20,7 @@ interface UseProductSearchReturn {
 type SearchResponse = {
   query: string;
   results: ProductSearchResult[];
+  total: number;
   error: string | null;
 };
 
@@ -41,8 +44,8 @@ export function useProductSearch(): UseProductSearchReturn {
     let cancelled = false;
     const timer = setTimeout(() => {
       searchProducts(searchQuery).then(
-        (results) => {
-          if (!cancelled) setResponse({ query: searchQuery, results, error: null });
+        ({ products, total }) => {
+          if (!cancelled) setResponse({ query: searchQuery, results: products, total, error: null });
         },
         (err: unknown) => {
           if (!cancelled) {
@@ -51,6 +54,7 @@ export function useProductSearch(): UseProductSearchReturn {
             setResponse({
               query: searchQuery,
               results: [],
+              total: 0,
               error: "Search failed. Please try again.",
             });
           }
@@ -75,6 +79,7 @@ export function useProductSearch(): UseProductSearchReturn {
     searchQuery,
     setSearchQuery,
     results: current?.results ?? NO_RESULTS,
+    total: current?.total ?? 0,
     loading: active && current === null,
     error: current?.error ?? null,
     retry,

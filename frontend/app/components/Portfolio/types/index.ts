@@ -1,4 +1,6 @@
 // Core types for Portfolio components
+import type { Currency } from "../../../lib/currency";
+import type { DailyRates, DayRate, PurchasePriceInput } from "../../../lib/purchaseCurrency";
 
 export interface Portfolio {
   id: number;
@@ -13,7 +15,12 @@ export interface Holding {
   portfolio_id: number;
   product_id: number;
   quantity: number;
+  /** What one unit cost in US dollars; converted by the database when it was paid in CAD. */
   purchase_price_usd: number;
+  /** The currency it was paid in. Absent before migration 0051, which means USD. */
+  purchase_currency?: Currency;
+  /** What one unit cost in CAD, as entered. Null for a USD purchase. */
+  purchase_price_native?: number | null;
   purchase_date: string;
   notes: string | null;
   created_at: string;
@@ -63,27 +70,26 @@ export interface HoldingWithProduct extends Holding {
 
 // Body of POST /api/portfolio/holdings and one row of POST /api/portfolio/import.
 // No portfolio_id: the server resolves the caller's portfolio from the session.
-export interface NewHoldingInput {
+export type NewHoldingInput = PurchasePriceInput & {
   product_id: number;
   quantity: number;
-  purchase_price_usd: number;
   purchase_date: string;
   notes: string | null;
   // Minted by the CALLER once per distinct submission and reused on retry, so
   // a retried request dedupes on portfolio_holdings_idem_uidx (migration 0003).
   client_idempotency_key: string;
-}
+};
 
-// Holding update data
-export interface UpdateHolding {
+/** The fields to change. A price always comes with its currency. */
+export type UpdateHolding = {
   quantity?: number;
-  purchase_price_usd?: number;
   purchase_date?: string;
   notes?: string | null;
-}
+} & (PurchasePriceInput | { purchase_currency?: never });
 
-// Portfolio summary metrics
+// Portfolio summary metrics, in `currency`
 export interface PortfolioSummary {
+  currency: Currency;
   total_cost_basis: number;
   // Cost basis of the priced holdings only — the denominator gain/loss is
   // measured against, so that excluding an unpriced holding from the value
@@ -99,17 +105,39 @@ export interface PortfolioSummary {
   // valuation above covers only part of the portfolio and must say so.
   unpriced_holdings_count: number;
   unique_products_count: number;
+  // How many of unique_products_count have a current price.
+  priced_products_count: number;
+  // How the costs that were paid in the other currency were converted, or null
+  // when there are none.
+  converted_costs: {
+    paid_in: Currency;
+    // Set when something was bought before our first exchange rate.
+    earliest_rate_date: string | null;
+    // The past rates could not be loaded, so today's was used.
+    at_latest_rate: boolean;
+  } | null;
 }
 
-// Individual holding performance metrics
+// Individual holding performance metrics, in `currency`
 export interface HoldingPerformance {
   holding_id: number;
+  currency: Currency;
   cost_basis: number;
   current_value: number | null;
   gain_loss: number | null;
+  // Null as well for something that cost nothing: a return on zero is undefined.
   gain_loss_percent: number | null;
   purchase_price: number;
+  // The rate the purchase price was converted with, or null when it was not.
+  converted_at: DayRate | null;
   current_price: number | null;
+}
+
+/** GET /api/portfolio. `daily_rates` is empty when the past exchange rates could not be read. */
+export interface PortfolioPayload {
+  portfolio: Portfolio;
+  holdings: HoldingWithProduct[];
+  daily_rates: DailyRates;
 }
 
 // Historical portfolio value point

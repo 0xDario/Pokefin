@@ -11,27 +11,13 @@ import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import HoldingsTable from "../cards/HoldingsTable";
 import type { HoldingWithProduct } from "../types";
-import { currencyWrapper } from "../../../lib/testing/currency";
+import { USD_VIEW, type MoneyView } from "../../../lib/purchaseCurrency";
 
-// Mock the portfolio library
-jest.mock("../../../lib/portfolio", () => ({
-  calculateHoldingPerformance: jest.fn((holding) => {
-    const costBasis = holding.quantity * holding.purchase_price_usd;
-    const currentPrice = holding.products?.usd_price ?? 0;
-    const currentValue = holding.quantity * currentPrice;
-    const gainLoss = currentValue - costBasis;
-    const gainLossPercent = costBasis > 0 ? (gainLoss / costBasis) * 100 : 0;
-    return {
-      holding_id: holding.id,
-      cost_basis: costBasis,
-      current_value: currentValue,
-      gain_loss: gainLoss,
-      gain_loss_percent: gainLossPercent,
-      purchase_price: holding.purchase_price_usd,
-      current_price: currentPrice,
-    };
-  }),
-}));
+const CAD_VIEW: MoneyView = {
+  currency: "CAD",
+  latestRate: { rate: 1.36, date: "2026-09-25" },
+  dailyRates: [["2024-01-01", 1.36]],
+};
 
 // Helper to create a mock HoldingWithProduct
 function createMockHolding(overrides: {
@@ -118,6 +104,7 @@ describe("HoldingsTable", () => {
     it("should render the holdings count in header", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -130,6 +117,7 @@ describe("HoldingsTable", () => {
     it("should render all sort buttons", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -146,6 +134,7 @@ describe("HoldingsTable", () => {
     it("should render all holding cards", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -162,6 +151,7 @@ describe("HoldingsTable", () => {
     it("should display empty state message when no holdings", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={[]}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -177,6 +167,7 @@ describe("HoldingsTable", () => {
     it("should not display sort buttons in empty state", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={[]}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -192,6 +183,7 @@ describe("HoldingsTable", () => {
     it("should sort holdings alphabetically by name when Name button clicked (desc first)", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -214,6 +206,7 @@ describe("HoldingsTable", () => {
     it("should toggle sort direction when Name button clicked twice", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -247,6 +240,7 @@ describe("HoldingsTable", () => {
     it("should sort holdings by value descending when Value button clicked", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -269,6 +263,7 @@ describe("HoldingsTable", () => {
     it("should toggle value sort direction when clicked twice", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -301,6 +296,7 @@ describe("HoldingsTable", () => {
     it("should sort by gain/loss descending when G/L button clicked", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -327,6 +323,7 @@ describe("HoldingsTable", () => {
     it("should sort by gain/loss percent descending when G/L % button clicked", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -351,6 +348,7 @@ describe("HoldingsTable", () => {
     it("should sort by purchase date descending by default", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -370,6 +368,7 @@ describe("HoldingsTable", () => {
     it("should toggle date sort direction when Date button clicked", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -392,7 +391,7 @@ describe("HoldingsTable", () => {
   describe("Sort button styling", () => {
     it("keeps the same button and keyboard focus after sorting (review F056)", () => {
       render(
-        <HoldingsTable holdings={testHoldings} onEdit={mockOnEdit} onDelete={mockOnDelete} />
+        <HoldingsTable view={USD_VIEW} holdings={testHoldings} onEdit={mockOnEdit} onDelete={mockOnDelete} />
       );
       const valueButton = screen.getByRole("button", { name: /Value/ });
       valueButton.focus();
@@ -406,6 +405,7 @@ describe("HoldingsTable", () => {
     it("should highlight active sort button", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -420,6 +420,7 @@ describe("HoldingsTable", () => {
     it("should show sort direction indicator on active button", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -434,6 +435,7 @@ describe("HoldingsTable", () => {
     it("should update active button when different sort is selected", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={testHoldings}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -464,11 +466,11 @@ describe("HoldingsTable", () => {
     it("should pass currency prop to holding cards", () => {
       render(
         <HoldingsTable
+          view={CAD_VIEW}
           holdings={[testHoldings[0]]}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
-        />,
-        { wrapper: currencyWrapper("CAD") }
+        />
       );
 
       // Check that CAD formatting is applied (there will be multiple elements)
@@ -478,6 +480,7 @@ describe("HoldingsTable", () => {
     it("should pass onEdit handler to holding cards", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={[testHoldings[0]]}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -493,6 +496,7 @@ describe("HoldingsTable", () => {
     it("should pass onDelete handler to holding cards", () => {
       render(
         <HoldingsTable
+          view={USD_VIEW}
           holdings={[testHoldings[0]]}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
@@ -502,7 +506,7 @@ describe("HoldingsTable", () => {
       const deleteButton = screen.getByTitle("Delete");
       fireEvent.click(deleteButton);
 
-      expect(mockOnDelete).toHaveBeenCalledWith(testHoldings[0].id);
+      expect(mockOnDelete).toHaveBeenCalledWith(testHoldings[0]);
     });
   });
 });

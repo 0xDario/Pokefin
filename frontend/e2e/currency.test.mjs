@@ -115,7 +115,7 @@ const cutOff = (page) =>
     const found = [];
     // The page behind an open dialog is inert.
     const root = document.querySelector("dialog[open]") ?? document.body;
-    for (const field of root.querySelectorAll('input[type="number"]')) {
+    for (const field of root.querySelectorAll('input[type="number"], input[inputmode="decimal"]')) {
       const over = field.scrollWidth - field.clientWidth;
       if (over > 0) found.push(`${field.value} by ${over} px in its field`);
     }
@@ -202,7 +202,7 @@ for (const font of FONTS) {
     }
 
     await page.getByRole("button", { name: /^Edit/ }).first().click();
-    const price = page.getByLabel(/^Purchase Price/);
+    const price = page.getByLabel(/^Price Each/);
     assert.equal(await price.inputValue(), "12500.50");
     await fits(page, [320, 340, 360, 390, 640], "the edit dialog");
     await page.keyboard.press("Escape");

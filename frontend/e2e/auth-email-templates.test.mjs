@@ -69,6 +69,23 @@ test("a confirmation link opened on another device signs in there", async () => 
   assert.equal(await phone.getByLabel("Password").count(), 0);
 });
 
+test("someone who signs up to save something comes back to it", async () => {
+  const page = await app.newPage();
+  await page.goto("/auth/login?next=%2Fbox-calculator");
+  await page.getByRole("link", { name: "Sign up", exact: true }).click();
+  await page.waitForURL("**/auth/signup?next=%2Fbox-calculator");
+  await page.getByLabel("Username").fill("morty");
+  await page.getByLabel("Email").fill("morty@example.com");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByLabel("Confirm Password").fill(PASSWORD);
+  await page.locator('form button[type="submit"]').click();
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+  await page.goto((await app.stack.mailTo("morty@example.com")).links[0]);
+  await page.getByRole("button", { name: "Confirm email" }).click();
+  await page.waitForURL("/box-calculator");
+  await visible(inHeader(page, /morty/));
+});
+
 test("a reset link opened on another device changes the password", async () => {
   const user = await app.createUser("jasmine");
   const link = await requestReset(user.email);

@@ -1,10 +1,13 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { calculatePortfolioSummary } from "../../../lib/portfolio";
+import { USD_VIEW } from "../../../lib/purchaseCurrency";
 import PortfolioChart from "../shared/PortfolioChart";
 
-const EMPTY = "No historical data available yet";
+const SUMMARY = calculatePortfolioSummary([]);
+const EMPTY = "Add a holding to see what your collection is worth over time.";
 
 it.each([true, false])("says there is no data only once loading is done (loading: %s)", (loading) => {
-  render(<PortfolioChart data={[]} loading={loading} timeframe="1M" onTimeframeChange={jest.fn()} />);
+  render(<PortfolioChart view={USD_VIEW} summary={SUMMARY} data={[]} loading={loading} timeframe="1M" onTimeframeChange={jest.fn()} />);
   expect(screen.getByRole("heading", { name: "Portfolio Value" })).toBeInTheDocument();
   expect(screen.queryByText(EMPTY) === null).toBe(loading);
 });
@@ -13,7 +16,7 @@ describe("when the chart request failed", () => {
   const show = (error: "failed" | "session-expired") => {
     const onRetry = jest.fn();
     const onTimeframeChange = jest.fn();
-    render(<PortfolioChart data={[]} error={error} onRetry={onRetry} timeframe="1Y" onTimeframeChange={onTimeframeChange} />);
+    render(<PortfolioChart view={USD_VIEW} summary={SUMMARY} data={[]} error={error} onRetry={onRetry} timeframe="1Y" onTimeframeChange={onTimeframeChange} />);
     return { onRetry, onTimeframeChange };
   };
 

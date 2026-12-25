@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { RETURN_COOKIE, RETURN_MAX_AGE_SECONDS } from "../../../lib/authCookies";
+import { hardenCookieOptions } from "../../../lib/cookieOptions";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
 import { authMessage, mapAuthError, passwordRefusal } from "../../../lib/authErrors";
+import { safeReturnToPath } from "../../../lib/redirects";
 import { authCallbackUrl } from "../../../lib/siteUrl";
 import { isValidUsername } from "../../../lib/validation";
 
@@ -13,7 +16,8 @@ import { isValidUsername } from "../../../lib/validation";
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
   if (csrf) return csrf;
-  const tooLarge = rejectIfBodyTooLarge(req, 4096);
+  // A captcha token has up to 2 KB, and so has the address to return to.
+  const tooLarge = rejectIfBodyTooLarge(req, 8192);
   if (tooLarge) return tooLarge;
 
   let body: {
@@ -21,6 +25,7 @@ export async function POST(req: NextRequest) {
     password?: unknown;
     username?: unknown;
     captchaToken?: unknown;
+    next?: unknown;
   } | null;
   try {
     body = await req.json();
@@ -83,5 +88,12 @@ export async function POST(req: NextRequest) {
 
   // Never the returned user: for an address that already has an account it is a
   // made-up one that can be told from a real one.
-  return NextResponse.json({ ok: true });
+  const res = NextResponse.json({ ok: true });
+  // Also without a target: one from an earlier attempt must not come back.
+  const returnTo = safeReturnToPath(typeof body.next === "string" ? body.next : null);
+  res.cookies.set(RETURN_COOKIE, returnTo === "/" ? "" : returnTo, {
+    ...hardenCookieOptions({ path: "/auth" }),
+    maxAge: returnTo === "/" ? 0 : RETURN_MAX_AGE_SECONDS,
+  });
+  return res;
 }

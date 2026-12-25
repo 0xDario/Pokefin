@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
 import BoxCalculator from "../components/BoxCalculator/BoxCalculator";
 import { buildBoosterPackData } from "../components/BoxCalculator/boosterPackData";
 import CardRinkPromo from "../components/CardRinkPromo";
@@ -33,10 +32,7 @@ export default async function BoxCalculatorPage() {
           Build a recipe for any collection box and see if it&apos;s a good deal based on today&apos;s market prices.
         </p>
       </div>
-      {/* Suspense stays: BoxCalculator reads useSearchParams (?recipe=). */}
-      <Suspense fallback={<div className="max-w-4xl mx-auto"><div className="h-64 bg-slate-100 rounded-xl animate-pulse" /></div>}>
-        <BoxCalculator initialPackData={products ? buildBoosterPackData(products) : undefined} />
-      </Suspense>
+      <BoxCalculator initialPackData={products ? buildBoosterPackData(products) : undefined} />
       <CardRinkPromo />
     </main>
   );

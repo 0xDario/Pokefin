@@ -9,14 +9,11 @@ import { logCaughtError } from "../../../lib/logger";
 const LOAD_FAILED = "Failed to load portfolio history";
 
 /**
- * GET /api/portfolio/history?days=N: the caller's portfolio value history,
- * N + 1 daily points ending today (UTC), as { points: PortfolioHistoryPoint[] }.
- * Computed by the get_portfolio_history RPC (migration 0029, finding F145)
- * instead of paging every price row to the browser.
- *
- * 501 means the RPC is not deployed yet; lib/portfolio.ts then computes the
- * chart in the browser as before. Remove that branch once 0029 is confirmed
- * applied in production.
+ * GET /api/portfolio/history?days=N: the caller's portfolio value history in
+ * USD, N + 1 daily points ending today (UTC), as { points: PortfolioHistoryPoint[] }.
+ * days=all starts at the first day with a priced holding. Computed by the
+ * get_portfolio_history RPC (migration 0029, finding F145) instead of paging
+ * every price row to the browser.
  */
 export async function GET(req: NextRequest) {
   const forbidden = rejectIfNotAppRequest(req);
@@ -27,13 +24,10 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = await createRouteSupabaseClient();
-    const auth = await requireRouteUser(supabase);
+    const auth = await requireRouteUser(supabase, req);
     if (auth.response) return auth.response;
 
     const result = await loadPortfolioHistory(supabase, auth.user.id, days.value);
-    if (result.status === "rpc_missing") {
-      return jsonNoStore({ error: "Portfolio history is not available yet" }, 501);
-    }
     if (result.status === "error") return jsonNoStore({ error: LOAD_FAILED }, 500);
     return jsonNoStore({ points: result.points });
   } catch (error) {

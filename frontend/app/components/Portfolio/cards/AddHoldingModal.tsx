@@ -5,38 +5,33 @@ import ProductSearchSelect from "../shared/ProductSearchSelect";
 import Dialog from "../../ui/Dialog";
 import FormAlert from "../../ui/FormAlert";
 import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
-import { addHolding } from "../../../lib/portfolioApi";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
-import { formatInteger } from "../../../lib/format";
-import type { HoldingWithProduct, ProductSearchResult } from "../types";
-import {
-  QUANTITY_MAX,
-  QUANTITY_MIN,
-  PRICE_MAX,
-  PRICE_MIN,
-  clampNotes,
-  isValidPastDate,
-  isValidPrice,
-  isValidQuantity,
-  maxPurchaseDateKey,
-} from "../../../lib/validation";
+import { maxPurchaseDateKey } from "../../../lib/validation";
+import type { Currency } from "../../../lib/currency";
+import { currentPriceIn, toPurchasePriceInput, type MoneyView } from "../../../lib/purchaseCurrency";
+import HoldingFields from "./HoldingFields";
+import { parseHoldingForm, type HoldingFormValues } from "./holdingForm";
+import type { WriteResult } from "../hooks/usePortfolioData";
+import type { NewHoldingInput, ProductSearchResult } from "../types";
 
 interface AddHoldingModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (holding: HoldingWithProduct) => void;
+  onAdd: (holding: NewHoldingInput) => WriteResult;
+  view: MoneyView;
 }
 
-export default function AddHoldingModal({
-  isOpen,
-  onClose,
-  onSuccess,
-}: AddHoldingModalProps) {
+export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHoldingModalProps) {
   const [selectedProduct, setSelectedProduct] = useState<ProductSearchResult | null>(null);
-  const [quantity, setQuantity] = useState("1");
-  const [purchasePrice, setPurchasePrice] = useState("");
-  const [purchaseDate, setPurchaseDate] = useState(() => maxPurchaseDateKey());
-  const [notes, setNotes] = useState("");
+  const [values, setValues] = useState<HoldingFormValues>(() => ({
+    quantity: "1",
+    price: "",
+    currency: view.currency,
+    date: maxPurchaseDateKey(),
+    notes: "",
+  }));
+  // A price somebody typed is what they paid, and stays. Until then the form suggests the market price.
+  const [isPriceTyped, setIsPriceTyped] = useState(false);
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
   const [error, setError] = useState<string | null>(null);
@@ -47,28 +42,35 @@ export default function AddHoldingModal({
   // values are never swallowed as a "duplicate" of an earlier attempt. The
   // modal unmounts on close, so the next holding never inherits this key.
   const attemptRef = useRef<{ signature: string; key: string } | null>(null);
-  const fieldId = useId();
-  const productInputId = `${fieldId}-product`;
-  const productLabelId = `${fieldId}-product-label`;
-  const quantityId = `${fieldId}-quantity`;
-  const priceId = `${fieldId}-price`;
-  const dateId = `${fieldId}-date`;
-  const notesId = `${fieldId}-notes`;
+  const productInputId = useId();
+  const productLabelId = useId();
   const productInputRef = useRef<HTMLInputElement>(null);
 
-  // Pre-fill purchase price when a product is selected.
-  //
-  // The else branch matters: the freshness guard nulls the price of a product
-  // it cannot value, and without clearing, switching from a priced product to
-  // an unpriced one leaves the FIRST product's price in the field, which then
-  // saves as the new holding's cost basis. A wrong number written to the
-  // portfolio is worse than an empty field the user has to fill in.
-  // Done in the selection handler rather than an effect, so no state is set
-  // during an effect (react-hooks/set-state-in-effect).
+  /** The product's market price today, in the currency it is paid in. */
+  const marketPrice = (product: ProductSearchResult, currency: Currency): string => {
+    if (!hasCurrentPrice(product)) return "";
+    const { latestRate, dailyRates } = view;
+    if (currency === "USD") return currentPriceIn(product.usd_price, { ...view, currency })!.toFixed(2);
+    return latestRate ? currentPriceIn(product.usd_price, { currency, latestRate, dailyRates })!.toFixed(2) : "";
+  };
+
+  const suggest = (price: string) => setValues((current) => ({ ...current, price }));
+
+  // A product without a current price empties the suggestion: the price of the
+  // product chosen before would be saved as what this one cost.
   const handleProductSelect = (product: ProductSearchResult | null) => {
     setSelectedProduct(product);
-    if (!product) return; // clearing the product keeps the typed price, as before
-    setPurchasePrice(hasCurrentPrice(product) ? (product.usd_price as number).toFixed(2) : "");
+    if (!product || (isPriceTyped && values.price !== "")) return;
+    setIsPriceTyped(false);
+    suggest(marketPrice(product, values.currency));
+  };
+
+  const handleChange = (change: Partial<HoldingFormValues>) => {
+    setValues((current) => ({ ...current, ...change }));
+    if (change.price !== undefined) setIsPriceTyped(true);
+    if (change.currency && selectedProduct && !isPriceTyped) {
+      suggest(marketPrice(selectedProduct, change.currency));
+    }
   };
 
   // Closing the dialog unmounts it, also while a save is still running. The
@@ -89,50 +91,30 @@ export default function AddHoldingModal({
       setError("Please select a product");
       return;
     }
-
-    const qty = parseInt(quantity, 10);
-    if (!isValidQuantity(qty)) {
-      setError(`Quantity must be a whole number between ${QUANTITY_MIN} and ${QUANTITY_MAX}`);
+    const parsed = parseHoldingForm(values);
+    if (!parsed.ok) {
+      setError(parsed.error);
       return;
     }
 
-    const price = parseFloat(purchasePrice);
-    if (!isValidPrice(price)) {
-      setError(`Purchase price must be between ${PRICE_MIN} and ${formatInteger(PRICE_MAX)}`);
-      return;
-    }
-
-    if (!isValidPastDate(purchaseDate, maxPurchaseDateKey())) {
-      setError("Please select a valid date that is not in the future");
-      return;
-    }
-
-    const cleanNotes = clampNotes(notes);
-    const signature = JSON.stringify([selectedProduct.id, qty, price, purchaseDate, cleanNotes]);
-    let attempt = attemptRef.current;
-    if (attempt === null || attempt.signature !== signature) {
-      attempt = { signature, key: crypto.randomUUID() };
-      attemptRef.current = attempt;
+    const { quantity, price, date, notes } = parsed.value;
+    const holding = {
+      product_id: selectedProduct.id,
+      quantity,
+      ...toPurchasePriceInput(price, values.currency),
+      purchase_date: date,
+      notes,
+    };
+    const signature = JSON.stringify(holding);
+    if (attemptRef.current?.signature !== signature) {
+      attemptRef.current = { signature, key: crypto.randomUUID() };
     }
 
     setLoading(true);
-    const result = await addHolding({
-      product_id: selectedProduct.id,
-      quantity: qty,
-      purchase_price_usd: price,
-      purchase_date: purchaseDate,
-      notes: cleanNotes,
-      client_idempotency_key: attempt.key,
-    });
+    const problem = await onAdd({ ...holding, client_idempotency_key: attemptRef.current.key });
     setLoading(false);
-
-    if (result.status === "error") {
-      setError(result.message);
-      return;
-    }
-    // "inserted" and "duplicate" are both success: the holding is saved.
-    onSuccess(result.holding);
-    if (mountedRef.current) onClose();
+    if (problem) setError(problem);
+    else if (mountedRef.current) onClose();
   };
 
   if (!isOpen) return null;
@@ -140,7 +122,6 @@ export default function AddHoldingModal({
   return (
     <Dialog open={isOpen} onClose={onClose} title="Add Holding" initialFocusRef={productInputRef}>
       <form onSubmit={handleSubmit} className="p-4 space-y-4">
-        {/* Product Selection */}
         <div>
           <label id={productLabelId} htmlFor={productInputId} className="block text-sm font-medium text-slate-700 mb-1">
             Product
@@ -154,75 +135,10 @@ export default function AddHoldingModal({
           />
         </div>
 
-        {/* Quantity and Price Row. On a phone the price gets the wider part, and
-            on the narrowest ones its own line, so that "US$ 12500.50" fits. */}
-        <div className="grid gap-4 min-[360px]:grid-cols-[2fr_3fr] sm:grid-cols-2">
-          <div>
-            <label htmlFor={quantityId} className="block text-sm font-medium text-slate-700 mb-1">
-              Quantity
-            </label>
-            <input
-              id={quantityId}
-              type="number"
-              min="1"
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
-            />
-          </div>
-          <div>
-            <label htmlFor={priceId} className="block text-sm font-medium text-slate-700 mb-1">
-              Purchase Price (USD)
-            </label>
-            <div className="relative">
-              <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">US$</span>
-              <input
-                id={priceId}
-                type="number"
-                step="0.01"
-                min="0"
-                value={purchasePrice}
-                onChange={(e) => setPurchasePrice(e.target.value)}
-                className="w-full pl-12 pr-2 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
-              />
-            </div>
-          </div>
-        </div>
+        <HoldingFields values={values} onChange={handleChange} view={view} />
 
-        {/* Purchase Date */}
-        <div>
-          <label htmlFor={dateId} className="block text-sm font-medium text-slate-700 mb-1">
-            Purchase Date
-          </label>
-          <input
-            id={dateId}
-            type="date"
-            value={purchaseDate}
-            max={maxPurchaseDateKey()}
-            onChange={(e) => setPurchaseDate(e.target.value)}
-            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900"
-          />
-        </div>
-
-        {/* Notes */}
-        <div>
-          <label htmlFor={notesId} className="block text-sm font-medium text-slate-700 mb-1">
-            Notes (optional)
-          </label>
-          <textarea
-            id={notesId}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            rows={2}
-            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 resize-none placeholder:text-slate-500"
-            placeholder="e.g., Purchased from local game store"
-          ></textarea>
-        </div>
-
-        {/* Error */}
         {error && <FormAlert message={error} className="text-rose-600 text-sm" />}
 
-        {/* Footer */}
         <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
           <button
             type="button"

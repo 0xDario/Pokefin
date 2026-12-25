@@ -4,6 +4,7 @@ import {
   EMAIL_LINK_MAX_AGE_SECONDS,
   RECOVERY_COOKIE,
   RECOVERY_MAX_AGE_SECONDS,
+  RETURN_COOKIE,
   emailLinkCookie,
   isEmailLinkCookie,
 } from "../../lib/authCookies";
@@ -21,6 +22,7 @@ import {
 import { hardenCookieOptions } from "../../lib/cookieOptions";
 import { isAllowedOrigin, rejectIfBodyTooLarge } from "../../lib/csrf";
 import { logSupabaseError } from "../../lib/logger";
+import { safeReturnToPath } from "../../lib/redirects";
 import { createRequestSupabaseClient } from "../../lib/requestSupabase";
 
 /**
@@ -91,9 +93,12 @@ export async function POST(request: NextRequest) {
       ? failedLinkPath(link.type, failure)
       : link.type === "recovery"
         ? RESET_PASSWORD_PATH
-        : "/"
+        : safeReturnToPath(request.cookies.get(RETURN_COOKIE)?.value)
   );
   response.cookies.set(emailLinkCookie(id), "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
+  if (!failure && link.type === "email") {
+    response.cookies.set(RETURN_COOKIE, "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
+  }
   if (!failure && link.type === "recovery" && data.user) {
     response.cookies.set(RECOVERY_COOKIE, data.user.id, {
       ...hardenCookieOptions(),

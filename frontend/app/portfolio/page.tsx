@@ -54,8 +54,8 @@ export default function PortfolioPage() {
           </div>
         </div>
 
-        {/* Dashboard */}
-        <PortfolioDashboard />
+        {/* Starts afresh, dialogs included, when another account signs in elsewhere. */}
+        <PortfolioDashboard key={user.id} />
       </div>
     </div>
   );

@@ -108,3 +108,15 @@ describe("DELETE /api/box-recipes/[id]", () => {
     expect((await DELETE(req("DELETE", undefined, { "x-pokefin-request": "" }), ctx("3"))).status).toBe(403);
   });
 });
+
+it("changes nothing for an account the page does not show", async () => {
+  const headers = { "x-pokefin-account": "u2" };
+  for (const res of [
+    await PATCH(req("PATCH", { name: "x" }, headers), ctx("3")),
+    await DELETE(req("DELETE", undefined, headers), ctx("3")),
+  ]) {
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("accountChanged");
+  }
+  expect(mockFrom).not.toHaveBeenCalled();
+});

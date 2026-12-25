@@ -12,11 +12,11 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 import PortfolioSummaryCard from "../shared/PortfolioSummaryCard";
 import type { PortfolioSummary } from "../types";
-import { currencyWrapper } from "../../../lib/testing/currency";
 
 // Helper to create mock summary data
 function createMockSummary(overrides: Partial<PortfolioSummary> = {}): PortfolioSummary {
   return {
+    currency: "USD",
     total_cost_basis: 1000,
     priced_cost_basis: 1000,
     total_current_value: 1200,
@@ -25,6 +25,8 @@ function createMockSummary(overrides: Partial<PortfolioSummary> = {}): Portfolio
     holdings_count: 5,
     unpriced_holdings_count: 0,
     unique_products_count: 3,
+    priced_products_count: 3,
+    converted_costs: null,
     ...overrides,
   };
 }
@@ -104,28 +106,36 @@ describe("PortfolioSummaryCard", () => {
   });
 
   describe("CAD Currency formatting", () => {
-    it("should display values in CAD when currency is CAD", () => {
-      render(
-        <PortfolioSummaryCard
-          summary={createMockSummary({ total_current_value: 100 })}
-        />,
-        { wrapper: currencyWrapper("CAD") }
-      );
-
-      // 100 * 1.36 = 136
+    it("labels the amounts of a summary in CAD, without converting them", () => {
+      render(<PortfolioSummaryCard summary={createMockSummary({ currency: "CAD", total_current_value: 136 })} />);
       expect(screen.getByText("C$136.00")).toBeInTheDocument();
+      expect(screen.getByText("+C$200.00")).toBeInTheDocument();
+      expect(screen.queryByText(/US\$/)).toBeNull();
     });
+  });
 
-    it("should apply custom exchange rate for CAD", () => {
-      render(
-        <PortfolioSummaryCard
-          summary={createMockSummary({ total_cost_basis: 1000 })}
-        />,
-        { wrapper: currencyWrapper("CAD", 1.5) }
+  describe("How costs were converted", () => {
+    const note = (converted_costs: PortfolioSummary["converted_costs"]) => {
+      const { container } = render(<PortfolioSummaryCard summary={createMockSummary({ converted_costs })} />);
+      return container.textContent;
+    };
+    const base = { paid_in: "USD", earliest_rate_date: null, at_latest_rate: false } as const;
+
+    it("says nothing when everything was paid in the currency on screen", () => {
+      expect(note(null)).not.toMatch(/converted/);
+    });
+    it("names the purchase date's rate", () => {
+      const text = note(base);
+      expect(text).toContain("What you paid in USD is converted at the exchange rate of the purchase date.");
+      expect(text).not.toContain("Our rates start");
+    });
+    it("says so for purchases before the first known rate", () => {
+      expect(note({ ...base, earliest_rate_date: "2025-07-04" })).toContain(
+        "Our rates start on Jul 4, 2025, so earlier purchases use the rate of that day."
       );
-
-      // 1000 * 1.5 = 1500
-      expect(screen.getByText("C$1,500.00")).toBeInTheDocument();
+    });
+    it("says so when it had to use today's rate", () => {
+      expect(note({ ...base, at_latest_rate: true })).toContain("is converted at today's rate for now.");
     });
   });
 
@@ -211,7 +221,7 @@ describe("PortfolioSummaryCard", () => {
   });
 
   describe("Zero/break-even display", () => {
-    it("should display zero gain/loss with + prefix (treated as positive)", () => {
+    it("shows no gain and no loss without a sign", () => {
       render(
         <PortfolioSummaryCard
           summary={createMockSummary({
@@ -221,19 +231,20 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("+US$0.00")).toBeInTheDocument();
-      expect(screen.getByText("+0.00%")).toBeInTheDocument();
+      for (const text of ["US$0.00", "0.00%"]) {
+        expect(screen.getByText(text)).toHaveClass("text-slate-900");
+      }
     });
 
-    it("should apply green styling for zero gain (non-negative)", () => {
+    it("gives a return that rounds to zero no sign and no colour, next to a small loss", () => {
       render(
         <PortfolioSummaryCard
-          summary={createMockSummary({ total_gain_loss: 0 })}
+          summary={createMockSummary({ total_gain_loss: -0.01, total_gain_loss_percent: -0.0002 })}
         />
       );
 
-      const zeroGain = screen.getByText("+US$0.00");
-      expect(zeroGain).toHaveClass("text-[var(--pf-gain-text)]");
+      expect(screen.getByText("-US$0.01")).toHaveClass("text-[var(--pf-loss-text)]");
+      expect(screen.getByText("0.00%")).toHaveClass("text-slate-900");
     });
   });
 

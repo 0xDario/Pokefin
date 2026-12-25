@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { calculateHoldingPerformance } from "../../../lib/portfolio";
+import { calculateHoldingPerformance, holdingName } from "../../../lib/portfolio";
+import type { MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingCard from "./HoldingCard";
 import type { HoldingWithProduct, HoldingSortBy, HoldingSortDirection } from "../types";
 
@@ -46,12 +47,14 @@ const SORT_FIELDS: ReadonlyArray<{ field: HoldingSortBy; label: string }> = [
 
 interface HoldingsTableProps {
   holdings: HoldingWithProduct[];
+  view: MoneyView;
   onEdit: (holding: HoldingWithProduct) => void;
-  onDelete: (holdingId: number) => void;
+  onDelete: (holding: HoldingWithProduct) => void;
 }
 
 export default function HoldingsTable({
   holdings,
+  view,
   onEdit,
   onDelete,
 }: HoldingsTableProps) {
@@ -60,8 +63,8 @@ export default function HoldingsTable({
 
   const sortedHoldings = useMemo(() => {
     return [...holdings].sort((a, b) => {
-      const perfA = calculateHoldingPerformance(a);
-      const perfB = calculateHoldingPerformance(b);
+      const perfA = calculateHoldingPerformance(a, view);
+      const perfB = calculateHoldingPerformance(b, view);
 
       let comparison = 0;
       let valueA: number | null = null;
@@ -69,9 +72,7 @@ export default function HoldingsTable({
 
       switch (sortBy) {
         case "name":
-          const nameA = a.products?.sets?.name || "";
-          const nameB = b.products?.sets?.name || "";
-          comparison = nameA.localeCompare(nameB);
+          comparison = holdingName(a).localeCompare(holdingName(b));
           break;
         case "value":
           valueA = perfA.current_value;
@@ -100,7 +101,7 @@ export default function HoldingsTable({
 
       return sortDirection === "asc" ? comparison : -comparison;
     });
-  }, [holdings, sortBy, sortDirection]);
+  }, [holdings, view, sortBy, sortDirection]);
 
   const handleSort = (newSortBy: HoldingSortBy) => {
     if (sortBy === newSortBy) {
@@ -166,6 +167,7 @@ export default function HoldingsTable({
           <HoldingCard
             key={holding.id}
             holding={holding}
+            view={view}
             onEdit={onEdit}
             onDelete={onDelete}
           />

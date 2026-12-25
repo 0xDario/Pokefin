@@ -9,6 +9,7 @@ const mockResults: ProductSearchResult[] = [
 
 const mockRetry = jest.fn();
 let mockError: string | null = null;
+let mockTotal = 2;
 
 // The factory runs lazily; it may reference mock-prefixed bindings only.
 // jest.requireActual, not require(): @typescript-eslint/no-require-imports is
@@ -23,6 +24,7 @@ jest.mock("../hooks", () => {
         searchQuery,
         setSearchQuery,
         results: searchQuery.length >= 2 && !mockError ? mockResults : [],
+        total: mockTotal,
         loading: false,
         error: mockError,
         retry: mockRetry,
@@ -75,7 +77,7 @@ describe("ProductSearchSelect price", () => {
 
   it("does not put a dollar sign in front of a missing price", () => {
     renderSelected(null);
-    expect(screen.getByText("No current price")).toBeInTheDocument();
+    expect(screen.getByText("No price available")).toBeInTheDocument();
   });
 });
 
@@ -123,6 +125,15 @@ describe("ProductSearchSelect combobox", () => {
     expect(combobox().getAttribute("aria-controls")).toBe(listbox.id);
     expect(highlighted()).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent(/^2 products found/);
+  });
+
+  it("says when there are more matches than it lists", () => {
+    mockTotal = 63;
+    setup("ob");
+    mockTotal = 2;
+    const notice = "These are the best 2 of 63 matches. Add a word to narrow them down.";
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(notice);
   });
 
   it("moves through the results with the arrow keys and wraps", () => {
