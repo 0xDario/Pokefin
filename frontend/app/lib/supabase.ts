@@ -21,6 +21,18 @@ if (
   );
 }
 
+/**
+ * Longer than the database lets a read take (10 s waiting for a connection
+ * plus the anon role's 3 s statement limit). Without a limit, one request that
+ * stalls on a weak connection keeps every later one waiting that shares it.
+ */
+const READ_TIMEOUT_MS = 15_000;
+
+const fetchWithLimit: typeof fetch = (input, init) =>
+  // Optional call: Safari has it since version 16.
+  fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout?.(READ_TIMEOUT_MS) });
+
 export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey, {
+  global: { fetch: fetchWithLimit },
   auth: { flowType: "pkce", detectSessionInUrl: false },
 });

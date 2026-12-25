@@ -17,6 +17,7 @@ const product = (id: number, set: [string, string, string], type: [string, strin
   usd_price: 10,
   image_url: null,
   variant,
+  active: true,
   sets: { name: set[0], code: set[1], release_date: set[2] },
   product_types: { name: type[0], label: type[1] },
 });
@@ -42,7 +43,7 @@ beforeEach(() => {
   }));
 });
 
-const ids = async (query: string) => (await searchProducts(query)).map((p) => p.id);
+const ids = async (query: string) => (await searchProducts(query)).products.map((p) => p.id);
 
 it.each([
   ["a set name, not only a variant", "surging", [2, 3]],
@@ -69,10 +70,30 @@ it("reaches products past the first 1000", async () => {
   expect(await getAllProducts()).toHaveLength(1001);
 });
 
+it("says how many matches there are when it returns only the best", async () => {
+  catalog = Array.from({ length: 60 }, (_, i) => product(i + 1, GO, BOX));
+  const { products, total } = await searchProducts("pokemon go");
+  expect([products.length, total]).toEqual([50, 60]);
+});
+
+it("leaves out products the site no longer follows", async () => {
+  catalog = [{ ...product(1, SPARKS, BOX), active: false }, product(2, SPARKS, BOX, "Case")];
+  expect(await ids("surging sparks")).toEqual([2]);
+});
+
 it("still lists products, without a price, when current prices cannot be loaded", async () => {
   jest.spyOn(console, "error").mockImplementation(() => {});
   (fetchMarketProductsClient as jest.Mock).mockRejectedValueOnce(new Error("statement timeout"));
-  expect(await searchProducts("dri")).toEqual([expect.objectContaining({ id: 4, usd_price: null })]);
+  expect((await searchProducts("dri")).products).toEqual([expect.objectContaining({ id: 4, usd_price: null })]);
+});
+
+it("does not wait for prices that never come", async () => {
+  jest.useFakeTimers();
+  (fetchMarketProductsClient as jest.Mock).mockReturnValueOnce(new Promise(() => {}));
+  const answer = searchProducts("dri");
+  await jest.advanceTimersByTimeAsync(5_000);
+  expect((await answer).products).toEqual([expect.objectContaining({ id: 4, usd_price: null })]);
+  jest.useRealTimers();
 });
 
 it("rejects when the query fails, instead of answering that nothing matches", async () => {

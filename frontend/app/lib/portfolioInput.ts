@@ -1,4 +1,5 @@
 import {
+  EARLIEST_PURCHASE_DATE,
   PRICE_MAX,
   PRICE_MIN,
   QUANTITY_MAX,
@@ -10,6 +11,8 @@ import {
 } from "./validation";
 import { formatInteger } from "./format";
 import { PORTFOLIO_FULL_MESSAGE, ROW_LIMIT_CODE } from "./rowLimits";
+import { isCurrency } from "./currency";
+import type { PurchasePriceInput } from "./purchaseCurrency";
 import type { NewHoldingInput, UpdateHolding } from "../components/Portfolio/types";
 
 /**
@@ -32,9 +35,9 @@ export type ImportRowResult = {
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
-export const QUANTITY_MESSAGE = `Quantity must be a whole number between ${QUANTITY_MIN} and ${QUANTITY_MAX}`;
+export const QUANTITY_MESSAGE = `Quantity must be a whole number between ${QUANTITY_MIN} and ${formatInteger(QUANTITY_MAX)}`;
 export const PRICE_MESSAGE = `Purchase price must be between ${PRICE_MIN} and ${formatInteger(PRICE_MAX)}`;
-export const DATE_MESSAGE = "Purchase date must be a real date that is not in the future";
+export const DATE_MESSAGE = `Purchase date must be between ${EARLIEST_PURCHASE_DATE.slice(0, 4)} and today`;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -46,6 +49,21 @@ function fail<T>(error: string): Parsed<T> {
   return { ok: false, error };
 }
 
+/** A price in USD (purchase_price_usd) or, with purchase_currency "CAD", in purchase_price_native. */
+function parsePurchasePrice(raw: Record<string, unknown>): Parsed<PurchasePriceInput> {
+  const currency = raw.purchase_currency ?? "USD";
+  if (!isCurrency(currency)) return fail("Invalid currency");
+  const price = currency === "CAD" ? raw.purchase_price_native : raw.purchase_price_usd;
+  if (!isValidPrice(price)) return fail(PRICE_MESSAGE);
+  return {
+    ok: true,
+    value:
+      currency === "CAD"
+        ? { purchase_currency: currency, purchase_price_native: price }
+        : { purchase_price_usd: price },
+  };
+}
+
 export function parseNewHolding(raw: unknown): Parsed<NewHoldingInput> {
   if (!isRecord(raw)) return fail("Invalid body");
   const productId = raw.product_id;
@@ -54,8 +72,8 @@ export function parseNewHolding(raw: unknown): Parsed<NewHoldingInput> {
   }
   const quantity = raw.quantity;
   if (!isValidQuantity(quantity)) return fail(QUANTITY_MESSAGE);
-  const price = raw.purchase_price_usd;
-  if (!isValidPrice(price)) return fail(PRICE_MESSAGE);
+  const price = parsePurchasePrice(raw);
+  if (!price.ok) return price;
   const date = raw.purchase_date;
   if (!isValidPastDate(date)) return fail(DATE_MESSAGE);
   const notes = raw.notes;
@@ -69,7 +87,7 @@ export function parseNewHolding(raw: unknown): Parsed<NewHoldingInput> {
     value: {
       product_id: productId,
       quantity,
-      purchase_price_usd: price,
+      ...price.value,
       purchase_date: date,
       notes: clampNotes(notes ?? null),
       client_idempotency_key: key.toLowerCase(),
@@ -77,23 +95,26 @@ export function parseNewHolding(raw: unknown): Parsed<NewHoldingInput> {
   };
 }
 
+const PRICE_FIELDS = ["purchase_currency", "purchase_price_usd", "purchase_price_native"];
+
 /**
- * Only the four editable columns are copied out. Never pass a request body to
+ * Only the editable columns are copied out. Never pass a request body to
  * .update(): portfolio_id, product_id and client_idempotency_key must not be
  * client-writable through this route.
  */
 export function parseHoldingUpdate(raw: unknown): Parsed<UpdateHolding> {
   if (!isRecord(raw)) return fail("Invalid body");
-  const out: UpdateHolding = {};
+  let out: UpdateHolding = {};
   if ("quantity" in raw) {
     const q = raw.quantity;
     if (!isValidQuantity(q)) return fail(QUANTITY_MESSAGE);
     out.quantity = q;
   }
-  if ("purchase_price_usd" in raw) {
-    const p = raw.purchase_price_usd;
-    if (!isValidPrice(p)) return fail(PRICE_MESSAGE);
-    out.purchase_price_usd = p;
+  if (PRICE_FIELDS.some((field) => field in raw)) {
+    const price = parsePurchasePrice(raw);
+    if (!price.ok) return price;
+    // Always with its currency: the holding may have been in the other one.
+    out = { ...out, purchase_currency: "USD", ...price.value };
   }
   if ("purchase_date" in raw) {
     const d = raw.purchase_date;
@@ -118,6 +139,15 @@ export function parseImportEnvelope(raw: unknown): Parsed<unknown[]> {
   return { ok: true, value: raw.rows };
 }
 
+/** PostgREST does not know purchase_currency: migration 0051 is not applied yet. */
+export const MISSING_COLUMN_CODE = "PGRST204";
+export const CAD_NOT_READY_MESSAGE =
+  "Prices in CAD cannot be saved yet. Try again in a few minutes, or enter the price in USD.";
+/** Raised by apply_purchase_currency() (migration 0051) when exchange_rates is empty. */
+export const NO_RATE_CODE = "PF001";
+export const NO_RATE_MESSAGE =
+  "We have no exchange rate, so a price in CAD cannot be saved now. Try again later, or enter the price in USD.";
+
 /**
  * HTTP status and a safe message for a failed holdings write. Never echo the
  * PostgREST message: it can carry schema fragments (see lib/logger.ts).
@@ -132,6 +162,12 @@ export function describeWriteError(code: string | null | undefined): {
   if (code === ROW_LIMIT_CODE) {
     return { httpStatus: 400, message: PORTFOLIO_FULL_MESSAGE };
   }
+  if (code === MISSING_COLUMN_CODE) {
+    return { httpStatus: 400, message: CAD_NOT_READY_MESSAGE };
+  }
+  if (code === NO_RATE_CODE) {
+    return { httpStatus: 400, message: NO_RATE_MESSAGE };
+  }
   if (code === "23514" || code === "22007" || code === "22008" || code === "22P02" || code === "22003") {
     return {
       httpStatus: 400,
@@ -141,21 +177,14 @@ export function describeWriteError(code: string | null | undefined): {
   return { httpStatus: 500, message: "Could not save the holding. Please try again." };
 }
 
-/**
- * Longest chart window GET /api/portfolio/history serves. The UI asks for at
- * most 365 (TIMEFRAME_DAYS in usePortfolioData.ts); one spare day. The RPC
- * clamps independently (0..3650, migration 0029).
- */
+/** One year and a spare day: the longest fixed range of the chart. */
 export const HISTORY_DAYS_MAX = 366;
 
-/** The `days` query parameter: a whole number 1..HISTORY_DAYS_MAX, digits only. */
-export function parseHistoryDays(raw: string | null): Parsed<number> {
-  if (raw === null || !/^\d{1,4}$/.test(raw)) {
-    return { ok: false, error: "Invalid days" };
-  }
+/** The `days` query parameter: 1..HISTORY_DAYS_MAX, or "all" for everything since the first priced day. */
+export function parseHistoryDays(raw: string | null): Parsed<number | "all"> {
+  if (raw === "all") return { ok: true, value: raw };
+  if (raw === null || !/^\d{1,4}$/.test(raw)) return fail("Invalid days");
   const days = Number(raw);
-  if (days < 1 || days > HISTORY_DAYS_MAX) {
-    return { ok: false, error: "Invalid days" };
-  }
+  if (days < 1 || days > HISTORY_DAYS_MAX) return fail("Invalid days");
   return { ok: true, value: days };
 }

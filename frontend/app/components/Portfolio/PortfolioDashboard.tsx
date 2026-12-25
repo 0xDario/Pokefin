@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { usePortfolioData } from "./hooks";
-import { deleteHolding } from "../../lib/portfolioApi";
+import { holdingName } from "../../lib/portfolio";
 import PortfolioSummaryCard from "./shared/PortfolioSummaryCard";
 import PortfolioChart from "./shared/PortfolioChart";
 import AllocationChart from "./shared/AllocationChart";
@@ -13,19 +13,11 @@ import ImportHoldingsModal from "./cards/ImportHoldingsModal";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
 
-/** "Surging Sparks Booster Box (Pokemon Center)", the same parts HoldingCard shows. */
-function holdingLabel(holding: HoldingWithProduct): string {
-  const product = holding.products;
-  const setName = product?.sets?.name || "This product";
-  const productType = product?.product_types?.label || product?.product_types?.name || "";
-  const variant = product?.variant ? ` (${product.variant})` : "";
-  return `${setName}${productType ? ` ${productType}` : ""}${variant}`;
-}
-
 export default function PortfolioDashboard() {
   const {
     portfolio,
     holdings,
+    view,
     summary,
     history,
     loading,
@@ -33,51 +25,39 @@ export default function PortfolioDashboard() {
     historyError,
     retryHistory,
     error,
+    outdated,
     timeframe,
     setTimeframe,
     refresh,
-    applyHoldingSaved,
-    applyHoldingDeleted,
+    addHolding,
+    updateHolding,
+    deleteHolding,
   } = usePortfolioData();
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingHolding, setEditingHolding] = useState<HoldingWithProduct | null>(null);
-  const [deleteLoading, setDeleteLoading] = useState<number | null>(null);
   const [pendingDelete, setPendingDelete] = useState<HoldingWithProduct | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // Closes by itself once the holding is gone, whichever way we learn of it.
+  const deleting = pendingDelete && holdings.find((h) => h.id === pendingDelete.id);
   // Where the focus goes once the deleted row, and its button, are gone.
   const addButtonRef = useRef<HTMLButtonElement>(null);
 
-  const handleEdit = (holding: HoldingWithProduct) => {
-    setEditingHolding(holding);
-  };
-
-  // HoldingsTable passes only the id; the dialog needs the name.
-  const handleDelete = (holdingId: number) => {
-    const holding = holdings.find((h) => h.id === holdingId);
-    if (!holding) return;
+  const handleDelete = (holding: HoldingWithProduct) => {
     setDeleteError(null);
     setPendingDelete(holding);
   };
 
   const confirmDelete = async () => {
-    if (!pendingDelete) return;
-    const holdingId = pendingDelete.id;
-    setDeleteLoading(holdingId);
+    if (!deleting) return;
+    setIsDeleting(true);
     setDeleteError(null);
-    const success = await deleteHolding(holdingId);
-    setDeleteLoading(null);
-    if (success) {
-      applyHoldingDeleted(holdingId);
-      setPendingDelete(null);
-    } else {
-      setDeleteError("We couldn't delete this holding. Please try again.");
-    }
-  };
-
-  const handleImportSuccess = () => {
-    refresh();
+    const problem = await deleteHolding(deleting.id);
+    setIsDeleting(false);
+    if (problem) setDeleteError(problem);
+    else setPendingDelete(null);
   };
 
   if (loading) {
@@ -145,13 +125,29 @@ export default function PortfolioDashboard() {
         </button>
       </div>
 
+      {outdated && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <p>We couldn&apos;t refresh your holdings, so this page may be out of date.</p>
+          <button
+            type="button"
+            onClick={refresh}
+            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            Try Again
+          </button>
+        </div>
+      )}
+
       {/* Summary + Allocation Row */}
       <div className="flex flex-col lg:flex-row gap-6">
         <div className="lg:w-2/3">
           <PortfolioSummaryCard summary={summary} />
         </div>
         <div className="lg:w-1/3">
-          <AllocationChart holdings={holdings} groupBy="set" />
+          <AllocationChart holdings={holdings} view={view} groupBy="set" />
         </div>
       </div>
 
@@ -161,12 +157,14 @@ export default function PortfolioDashboard() {
         timeframe={timeframe}
         onTimeframeChange={setTimeframe}
         loading={historyLoading}
+        view={view}
+        summary={summary}
         error={historyError}
         onRetry={retryHistory}
       />
 
       {/* Holdings Table */}
-      <HoldingsTable holdings={holdings} onEdit={handleEdit} onDelete={handleDelete} />
+      <HoldingsTable holdings={holdings} view={view} onEdit={setEditingHolding} onDelete={handleDelete} />
 
       {/* Add Modal: mounted only while open, so every open starts with a
           fresh form, a fresh idempotency key and today's date computed in
@@ -175,7 +173,8 @@ export default function PortfolioDashboard() {
         <AddHoldingModal
           isOpen
           onClose={() => setIsAddModalOpen(false)}
-          onSuccess={applyHoldingSaved}
+          onAdd={addHolding}
+          view={view}
         />
       )}
 
@@ -187,7 +186,8 @@ export default function PortfolioDashboard() {
           holding={editingHolding}
           isOpen
           onClose={() => setEditingHolding(null)}
-          onSuccess={applyHoldingSaved}
+          onSave={updateHolding}
+          view={view}
         />
       )}
 
@@ -196,17 +196,17 @@ export default function PortfolioDashboard() {
         <ImportHoldingsModal
           isOpen={isImportModalOpen}
           onClose={() => setIsImportModalOpen(false)}
-          onSuccess={handleImportSuccess}
+          onSuccess={refresh}
         />
       )}
 
-      {pendingDelete && (
+      {deleting && (
         <ConfirmDialog
           title="Delete this holding?"
           confirmLabel="Delete holding"
           busyLabel="Deleting…"
           tone="danger"
-          busy={deleteLoading === pendingDelete.id}
+          busy={isDeleting}
           error={deleteError}
           fallbackFocusRef={addButtonRef}
           onConfirm={confirmDelete}
@@ -216,7 +216,7 @@ export default function PortfolioDashboard() {
           }}
         >
           <p>
-            {holdingLabel(pendingDelete)} will be removed from your portfolio. This
+            {holdingName(deleting)} will be removed from your portfolio. This
             cannot be undone.
           </p>
         </ConfirmDialog>

@@ -1,5 +1,6 @@
 import { convertAmount, type Currency } from "../../lib/currency";
 import { formatInteger, formatMoney } from "../../lib/format";
+import { amountDigits } from "../../lib/typedAmount";
 import {
   PRICE_MAX,
   QUANTITY_MAX,
@@ -40,23 +41,13 @@ export interface RecipeForm {
 
 const NO_AMOUNT: TypedAmount = { text: "", currency: "CAD" };
 
-/** Whether the text names a currency that is not the field's: "US$45" in a CAD field. */
-export const namesOtherCurrency = (text: string, currency: Currency): boolean =>
-  (currency === "CAD" ? /^\s*US\s*\$/i : /^\s*CA?\s*\$/i).test(text);
-
 /**
  * What an amount field holds, rounded to cents. 0 when it is empty, null when
- * it is not an amount in the field's currency. Takes what people type or paste
- * in Canada: "45.99", "45,99", "1,234.50", "1 234,50", "$45" and "C$45".
+ * it is not an amount in the field's currency (lib/typedAmount.ts).
  */
 export function parseAmount(text: string, currency: Currency): number | null {
-  if (namesOtherCurrency(text, currency)) return null;
-  let value = text.replace(/\s/g, "").replace(/^(?:US|CA?)?\$|\$$/i, "");
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(value)) value = value.replace(/,/g, "");
-  else if (/^\d*,\d{0,2}$/.test(value)) value = value.replace(",", ".");
-  if (value === "" || value === ".") return 0;
-  if (!/^\d*\.?\d*$/.test(value)) return null;
-  return Math.round(Number(value) * 100) / 100;
+  const digits = amountDigits(text, currency);
+  return digits === null ? null : Math.round(Number(digits) * 100) / 100;
 }
 
 /** The field shows an error for it. As an amount it would count as zero. */

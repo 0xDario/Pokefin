@@ -12,26 +12,38 @@ import {
   type ProductWithPrice,
 } from "../priceFreshness";
 import { logCaughtError, logSupabaseError } from "../logger";
+import {
+  CAD_NOT_READY_MESSAGE,
+  MISSING_COLUMN_CODE,
+  NO_RATE_CODE,
+  NO_RATE_MESSAGE,
+} from "../portfolioInput";
 import { PORTFOLIO_FULL_MESSAGE, ROW_LIMIT_CODE } from "../rowLimits";
+import { utcDateKey } from "../validation";
+import { loadDailyRates } from "./dailyRates";
 import type {
   HoldingWithProduct,
   NewHoldingInput,
   Portfolio,
   PortfolioHistoryPoint,
+  PortfolioPayload,
   UpdateHolding,
 } from "../../components/Portfolio/types";
 
 type RouteSupabase = Awaited<ReturnType<typeof createRouteSupabaseClient>>;
 
-// Same columns and embeds the old client getHoldings selected (portfolio.ts:271-278).
+// `*` and not a list: purchase_currency and purchase_price_native do not exist
+// before migration 0051, and naming a missing column fails the whole read.
 const HOLDING_SELECT = `
-  id, portfolio_id, product_id, quantity, purchase_price_usd, purchase_date, notes, created_at, updated_at,
+  *,
   products (
     id, usd_price, image_url, variant, url,
     sets ( id, name, code, release_date, expansion_type, generations ( id, name ) ),
     product_types ( id, name, label )
   )`;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PAGE_SIZE = 1000; // PostgREST returns no more rows than this
 const KEY_LOOKUP_BATCH = 100; // 100 uuids keep the ?in=() URL around 4 KB
 const INSERT_BATCH = 50;
 
@@ -131,33 +143,42 @@ export async function findPortfolioId(
 
 /**
  * Everything the dashboard needs in one server round trip (F144): the
- * portfolio (created if missing) and its holdings with the freshness verdict
- * applied. The market summaries load starts first so it overlaps the two
- * PostgREST queries. Null on any failure: an empty holdings list on a failed
- * read would look like a portfolio that lost everything.
+ * portfolio (created if missing), its holdings with the freshness verdict
+ * applied, and the exchange rates to show their cost with. The shared reads
+ * start first so they overlap the PostgREST queries. Null when the portfolio or
+ * its holdings cannot be read: an empty holdings list on a failed read would
+ * look like a portfolio that lost everything.
  */
 export async function loadPortfolioPayload(
   supabase: RouteSupabase,
   userId: string
-): Promise<{ portfolio: Portfolio; holdings: HoldingWithProduct[] } | null> {
+): Promise<PortfolioPayload | null> {
   const productsPromise = loadGuardedProducts();
+  const ratesPromise = loadDailyRates();
   const portfolio = await getOrCreatePortfolio(supabase, userId);
   if (!portfolio) return null;
 
-  const { data, error } = await supabase
-    .from("portfolio_holdings")
-    .select(HOLDING_SELECT)
-    .eq("portfolio_id", portfolio.id)
-    .order("created_at", { ascending: false });
-  if (error) {
-    logSupabaseError("holdings_fetch_failed", error);
-    return null;
+  const rows: HoldingWithProduct[] = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .from("portfolio_holdings")
+      .select(HOLDING_SELECT)
+      .eq("portfolio_id", portfolio.id)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(rows.length, rows.length + PAGE_SIZE - 1);
+    if (error) {
+      logSupabaseError("holdings_fetch_failed", error);
+      return null;
+    }
+    rows.push(...((data ?? []) as unknown as HoldingWithProduct[]));
+    if ((data ?? []).length < PAGE_SIZE) break;
   }
-  const holdings = await guardHoldings(
-    (data ?? []) as unknown as HoldingWithProduct[],
-    await productsPromise
-  );
-  return { portfolio, holdings };
+  return {
+    portfolio,
+    holdings: await guardHoldings(rows, await productsPromise),
+    daily_rates: await ratesPromise,
+  };
 }
 
 export type InsertHoldingResult =
@@ -212,13 +233,19 @@ export async function updateHolding(
   holdingId: number,
   updates: UpdateHolding
 ): Promise<UpdateHoldingResult> {
-  const { data, error } = await supabase
-    .from("portfolio_holdings")
-    .update(updates)
-    .eq("id", holdingId)
-    .eq("portfolio_id", portfolioId)
-    .select(HOLDING_SELECT)
-    .maybeSingle();
+  const update = (values: object) =>
+    supabase
+      .from("portfolio_holdings")
+      .update(values)
+      .eq("id", holdingId)
+      .eq("portfolio_id", portfolioId)
+      .select(HOLDING_SELECT)
+      .maybeSingle();
+  let { data, error } = await update(updates);
+  if (error?.code === MISSING_COLUMN_CODE && updates.purchase_currency === "USD") {
+    // Before migration 0051 every price is in USD, and there is no column to say so.
+    ({ data, error } = await update({ ...updates, purchase_currency: undefined }));
+  }
   if (error) {
     logSupabaseError("holding_update_failed", error);
     return { status: "error", code: error.code ?? null };
@@ -253,13 +280,16 @@ export type ImportOutcome =
   | { status: "imported" | "duplicate" }
   | { status: "error"; error: string };
 
-function toInsertRow(portfolioId: number, row: NewHoldingInput) {
+/** Without a type: the client infers one shape from a batch, and rows in USD and in CAD differ. */
+function toInsertRow(portfolioId: number, row: NewHoldingInput): Record<string, unknown> {
   return { portfolio_id: portfolioId, ...row };
 }
 
 function importErrorMessage(code: string | null | undefined): string {
   if (code === "23503") return "Product no longer exists";
   if (code === ROW_LIMIT_CODE) return PORTFOLIO_FULL_MESSAGE;
+  if (code === MISSING_COLUMN_CODE) return CAD_NOT_READY_MESSAGE;
+  if (code === NO_RATE_CODE) return NO_RATE_MESSAGE;
   if (code === "23514" || code === "22007" || code === "22008" || code === "22P02") {
     return "A value is out of range";
   }
@@ -325,7 +355,8 @@ export async function insertImportedHoldings(
     }
     const { error } = await supabase
       .from("portfolio_holdings")
-      .insert(batch.map((i) => toInsertRow(portfolioId, rows[i])));
+      // Rows in USD and in CAD name different columns: leave the missing ones to the database.
+      .insert(batch.map((i) => toInsertRow(portfolioId, rows[i])), { defaultToNull: false });
     if (!error) {
       for (const i of batch) outcomes[i] = { status: "imported" };
       continue;
@@ -360,15 +391,29 @@ type PortfolioHistoryRow = {
 
 export type PortfolioHistoryResult =
   | { status: "ok"; points: PortfolioHistoryPoint[] }
-  | { status: "rpc_missing" }
   | { status: "error" };
 
-/**
- * PostgREST answers PGRST202 when the function is not in its schema cache
- * (migration 0029 not applied yet); Postgres itself says 42883. Either way
- * the browser falls back to computing the chart itself.
- */
+/** The function does not exist: what PostgREST and Postgres call it. */
 const RPC_MISSING_CODES = new Set(["PGRST202", "42883"]);
+
+const YEAR_DAYS = 365;
+const ALL_DAYS_MIN = 7;
+
+/**
+ * How many days back the chart's "ALL" range goes: to the first day the
+ * portfolio held something with a price (get_portfolio_first_day, migration
+ * 0052), and a week at least, so that there is an axis. One year before 0052.
+ */
+async function daysSinceFirstPrice(supabase: RouteSupabase, portfolioId: number): Promise<number> {
+  const { data, error } = await supabase.rpc("get_portfolio_first_day", { p_portfolio_id: portfolioId });
+  if (error) {
+    logSupabaseError("portfolio_first_day_failed", error);
+    if (error.code && RPC_MISSING_CODES.has(error.code)) return YEAR_DAYS;
+    throw new Error("portfolio_first_day_failed");
+  }
+  if (typeof data !== "string") return ALL_DAYS_MIN;
+  return Math.max(ALL_DAYS_MIN, Math.round((Date.parse(utcDateKey()) - Date.parse(data)) / DAY_MS));
+}
 
 /**
  * The caller's portfolio value history, one point per UTC day from
@@ -376,30 +421,31 @@ const RPC_MISSING_CODES = new Set(["PGRST202", "42883"]);
  * get_portfolio_history (F145). SECURITY INVOKER: the cookie-backed client
  * carries the user's JWT, so RLS on portfolio_holdings still applies, and the
  * portfolio id is looked up here rather than taken from the request.
- * Throws only when the portfolio lookup itself fails.
+ * Throws when the portfolio, or the start of "all", cannot be looked up.
  */
 export async function loadPortfolioHistory(
   supabase: RouteSupabase,
   userId: string,
-  days: number
+  days: number | "all"
 ): Promise<PortfolioHistoryResult> {
   const portfolioId = await findPortfolioId(supabase, userId);
   if (portfolioId === null) return { status: "ok", points: [] };
 
-  const { data, error } = await supabase.rpc("get_portfolio_history", {
-    p_portfolio_id: portfolioId,
-    p_days: days,
-  });
-  if (error) {
-    if (error.code && RPC_MISSING_CODES.has(error.code)) {
-      logSupabaseError("portfolio_history_rpc_missing", error);
-      return { status: "rpc_missing" };
+  const p_days = days === "all" ? await daysSinceFirstPrice(supabase, portfolioId) : days;
+  const rows: PortfolioHistoryRow[] = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .rpc("get_portfolio_history", { p_portfolio_id: portfolioId, p_days })
+      .order("point_date")
+      .range(rows.length, rows.length + PAGE_SIZE - 1);
+    if (error) {
+      logSupabaseError("portfolio_history_rpc_failed", error);
+      return { status: "error" };
     }
-    logSupabaseError("portfolio_history_rpc_failed", error);
-    return { status: "error" };
+    const page = (Array.isArray(data) ? data : []) as PortfolioHistoryRow[];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) break;
   }
-
-  const rows = (Array.isArray(data) ? data : []) as PortfolioHistoryRow[];
   return {
     status: "ok",
     points: rows.map((row) => ({

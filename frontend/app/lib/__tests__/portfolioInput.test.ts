@@ -40,11 +40,21 @@ describe("parseNewHolding", () => {
     { purchase_price_usd: -1 },
     { purchase_price_usd: NaN },
     { purchase_date: "2026-02-31" },
+    { purchase_date: "0026-01-15" },
+    { purchase_currency: "EUR" },
+    { purchase_currency: "CAD" },
+    { purchase_currency: "CAD", purchase_price_native: 1_000_001 },
     { purchase_date: utcDateKey(new Date(Date.now() + 86_400_000)) },
     { notes: 5 },
     { client_idempotency_key: undefined },
   ])("rejects %p", (change) => {
     expect(parseNewHolding({ ...VALID, ...change }).ok).toBe(false);
+  });
+
+  it("takes a price in CAD as it was typed, and no converted one next to it", () => {
+    const parsed = parseNewHolding({ ...VALID, purchase_currency: "CAD", purchase_price_native: 129.99 });
+    expect(parsed.ok && parsed.value).toMatchObject({ purchase_currency: "CAD", purchase_price_native: 129.99 });
+    expect(parsed.ok && parsed.value).not.toHaveProperty("purchase_price_usd");
   });
 
   it("clamps long notes", () => {
@@ -56,6 +66,18 @@ describe("parseNewHolding", () => {
 describe("parseHoldingUpdate", () => {
   it("copies only editable fields", () => {
     expect(parseHoldingUpdate({ quantity: 3, portfolio_id: 9, id: 1 })).toEqual({ ok: true, value: { quantity: 3 } });
+  });
+  it("changes a price together with its currency", () => {
+    // Without a currency it is USD, also for a holding that was in CAD before.
+    expect(parseHoldingUpdate({ purchase_price_usd: 5 })).toEqual({
+      ok: true,
+      value: { purchase_currency: "USD", purchase_price_usd: 5 },
+    });
+    expect(parseHoldingUpdate({ purchase_currency: "CAD", purchase_price_native: 5, purchase_price_usd: 9 })).toEqual({
+      ok: true,
+      value: { purchase_currency: "CAD", purchase_price_native: 5 },
+    });
+    expect(parseHoldingUpdate({ purchase_currency: "CAD" }).ok).toBe(false);
   });
   it("keeps an explicit null note and rejects an empty update", () => {
     expect(parseHoldingUpdate({ notes: null })).toEqual({ ok: true, value: { notes: null } });
@@ -71,7 +93,7 @@ it("parseImportEnvelope limits the batch", () => {
 });
 
 it("describeWriteError never leaks the database code", () => {
-  for (const [code, status] of [["23503", 400], ["23514", 400], ["54000", 400], ["XX000", 500], [undefined, 500]] as const) {
+  for (const [code, status] of [["23503", 400], ["23514", 400], ["54000", 400], ["PGRST204", 400], ["PF001", 400], ["XX000", 500], [undefined, 500]] as const) {
     const { httpStatus, message } = describeWriteError(code);
     expect(httpStatus).toBe(status);
     if (code) expect(message).not.toContain(code);
@@ -82,7 +104,7 @@ it("describeWriteError never leaks the database code", () => {
 });
 
 describe("parseHistoryDays", () => {
-  it.each([["1", 1], ["30", 30], ["365", 365], ["366", 366]])("accepts %p", (raw, value) => {
+  it.each([["1", 1], ["30", 30], ["365", 365], ["366", 366], ["all", "all"]])("accepts %p", (raw, value) => {
     expect(parseHistoryDays(raw)).toEqual({ ok: true, value });
   });
 

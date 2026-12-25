@@ -77,11 +77,9 @@ it("accepts the largest UI window (365) and the cap (366)", async () => {
   expect((await GET(req("?days=366"))).status).toBe(200);
 });
 
-it("501 when the RPC is not deployed", async () => {
-  loadMock.mockResolvedValue({ status: "rpc_missing" });
-  const res = await GET(req("?days=30"));
-  expect(res.status).toBe(501);
-  expect(res.headers.get("cache-control")).toBe("no-store");
+it("passes days=all on", async () => {
+  expect((await GET(req("?days=all"))).status).toBe(200);
+  expect(loadMock).toHaveBeenCalledWith(expect.anything(), "user-1", "all");
 });
 
 it("500 when the RPC fails", async () => {
