@@ -107,6 +107,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
       // legitimately empty history must still count as loaded. A strictly
       // narrower cached range still falls through and refetches.
       if (loadedDays !== undefined && loadedDays >= requestedDays) {
+        historyLoadingStore.clearFailure(productId);
         return priceHistoryRef.current[productId] ?? EMPTY_HISTORY;
       }
 
@@ -123,6 +124,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
       const request = (async () => {
         try {
           const history = await fetchProductHistoryClient(productId, timeframe);
+          historyLoadingStore.clearFailure(productId);
 
           // A wider range may have landed while this request was in flight;
           // never clobber it with the narrower result.
@@ -144,6 +146,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
           return history;
         } catch (error) {
           logCaughtError("product_history_load_failed", error);
+          historyLoadingStore.fail(productId);
           return EMPTY_HISTORY;
         } finally {
           inFlightRef.current.delete(inFlightKey);

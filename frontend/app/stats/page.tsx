@@ -1,6 +1,6 @@
 import CardRinkPromo from "../components/CardRinkPromo";
 import Price from "../components/Price";
-import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote } from "../components/ProductPrices/controls/CurrencySelector";
 import StickyHeaderTable from "../components/StickyHeaderTable";
 import { getCachedSetAnalytics } from "../lib/serverMarketData";
 import { formatDateOnly } from "../lib/format";
@@ -156,7 +156,7 @@ export default async function StatsPage() {
             Deep set analytics derived from price history and release dates.
           </p>
         </div>
-        <CurrencySelector />
+        <ExchangeRateNote />
       </div>
 
       {stats.length === 0 ? (

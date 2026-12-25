@@ -1,0 +1,206 @@
+// The home page's movers, the header on every kind of screen, and what a
+// visitor can do when something did not load.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { startApp, visible } from "./app.mjs";
+
+const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (1, 'BST', 'Battle Styles', '2021-03-19', 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES
+  (2, 2, 106, 'https://example.com/5', 'Rapid Strike Urshifu'),
+  (2, 2, 104, 'https://example.com/6', 'Single Strike Urshifu'),
+  (2, 1, 190, 'https://example.com/7', NULL),
+  (2, 4, 9, 'https://example.com/8', NULL);
+-- A week ago they cost 100, 100, 200 and 6.
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT p.id, CASE WHEN d < 5 THEN p.usd_price ELSE (ARRAY[100, 100, 200, 6])[p.id - 4] END,
+         (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
+  FROM public.products p, generate_series(0, 40) d WHERE p.id > 4;
+`;
+
+let app;
+before(async () => {
+  app = await startApp({ seed: SEED, coldCache: true });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+const openMenu = (page) => page.getByRole("button", { name: "Open main menu" }).click();
+const sidewaysScroll = (page) =>
+  page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+// First: once a page was read, it no longer needs the database.
+test("Try again on the error page gets the page from the server again", async () => {
+  const page = await app.newPage();
+  const recover = `
+    ALTER FUNCTION public.summaries_off() RENAME TO get_market_product_summaries;
+    GRANT SELECT ON public.products TO anon, authenticated;`;
+  app.stack.sql(`
+    ALTER FUNCTION public.get_market_product_summaries() RENAME TO summaries_off;
+    REVOKE SELECT ON public.products FROM anon, authenticated;`);
+  let down = true;
+  try {
+    await page.goto("/product/3");
+    await visible(page.getByRole("heading", { name: "Something went wrong" }));
+    const again = page.getByRole("button", { name: "Try again" });
+    await again.click();
+    await visible(page.getByText(/^We still could not load this page/));
+
+    // Another visitor, for whom the first try works.
+    const other = await app.newPage();
+    await other.goto("/product/6");
+    await visible(other.getByRole("heading", { name: "Something went wrong" }));
+
+    app.stack.sql(recover);
+    down = false;
+    await again.click();
+    await visible(page.getByText("Kangaskhan").first());
+    await other.getByRole("button", { name: "Try again" }).click();
+    await visible(other.getByText("Single Strike Urshifu").first());
+  } finally {
+    if (down) app.stack.sql(recover);
+  }
+});
+
+test("Top Movers names the exact product, once, and View all sorts by the same change", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+  await page.goto("/");
+  const cards = page
+    .getByRole("heading", { name: /^Top Movers/ })
+    .locator("xpath=ancestor::section")
+    .locator('a[href^="/product/"]');
+  const shown = (await cards.allInnerTexts()).map((text) => text.split("\n").filter((line) => line && line !== "🃏" && line !== "No Image").join(" | "));
+  // Not the pack, up 50%, nor what did not move.
+  assert.deepEqual(shown, [
+    "Elite Trainer Box | Rapid Strike Urshifu | Battle Styles | C$146.28 | +6.0%",
+    "Elite Trainer Box | Single Strike Urshifu | Battle Styles | C$143.52 | +4.0%",
+    "Booster Box | Battle Styles | C$262.20 | -5.0%",
+  ]);
+
+  await page.getByRole("link", { name: /^View all/ }).click();
+  await page.waitForURL("**/prices?sort=change&view=flat&chart=7D");
+  await visible(page.getByRole("button", { name: "7D Change ↓", pressed: true }));
+  const changes = async () =>
+    (await page.locator(".pf-card-flat").allInnerTexts()).map((text) => /7D: (\S+)%/.exec(text)?.[1]);
+  assert.deepEqual(await changes(), ["+50.00", "+6.00", "+4.00", "0.00", "0.00", "0.00", "0.00", "-5.00"]);
+  await page.getByRole("button", { name: "7D Change ↓" }).click();
+  await visible(page.getByRole("button", { name: "7D Change ↑", pressed: true }));
+  assert.equal((await changes())[0], "-5.00");
+});
+
+test("the header fits on one line at every width, signed in or not", async () => {
+  const user = await app.createUser("W".repeat(32));
+  for (const signedIn of [false, true]) {
+    const page = await app.newPage();
+    if (signedIn) {
+      await page.signIn(user.email);
+      await page.waitForURL("/");
+    }
+    await page.goto("/market");
+    for (const width of [320, 360, 390, 640, 768, 820, 1000, 1023, 1024, 1100, 1279, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 800 });
+      const where = `at ${width} px, ${signedIn ? "signed in" : "signed out"}`;
+      await visible(page.getByRole("banner").getByRole("button", { name: "CAD", pressed: true }));
+      assert.equal(await sidewaysScroll(page), 0, `sideways scroll ${where}`);
+      const { height, tall, right } = await page.evaluate(() => {
+        const header = document.querySelector("[data-site-header]");
+        const items = [...header.querySelectorAll("a, button")].map((el) => el.getBoundingClientRect());
+        return {
+          height: header.offsetHeight,
+          tall: items.filter((box) => box.height > 48).length,
+          right: Math.max(...items.map((box) => box.right)),
+        };
+      });
+      assert.ok(height <= 65 && tall === 0, `the header wraps ${where}`);
+      assert.ok(right <= width, `the header is cut off ${where}`);
+    }
+    await page.context().close();
+  }
+});
+
+test("on a phone the currency changes without opening the filters", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  for (const path of ["/prices", "/market"]) {
+    await page.goto(path);
+    await page.getByRole("button", { name: "USD" }).click();
+    await visible(page.getByText("US$540.00").first());
+    await page.getByRole("button", { name: "CAD" }).click();
+    await visible(page.getByText("C$745.20").first());
+  }
+});
+
+test("every item of the phone menu can be reached on a low screen", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage({ viewport: { width: 667, height: 320 } });
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await openMenu(page);
+  const signOut = page.locator("#mobile-nav").getByRole("button", { name: "Sign Out" });
+  await page.locator("#mobile-nav").hover();
+  await page.mouse.wheel(0, 1000);
+  await page.waitForTimeout(300);
+  const box = await signOut.boundingBox();
+  assert.ok(box.y + box.height <= 320, `Sign Out ends at ${box.y + box.height}`);
+  assert.equal(await page.evaluate(() => window.scrollY), 0, "the page behind the menu moved");
+  await signOut.click();
+  await page.locator("footer").getByRole("link", { name: "Sign In" }).waitFor();
+});
+
+test("Back closes the menu that was open", async () => {
+  const user = await app.createUser();
+  for (const width of [390, 1280]) {
+    const page = await app.newPage({ viewport: { width, height: 844 } });
+    await page.signIn(user.email);
+    await page.waitForURL("/");
+    if (width === 390) await openMenu(page);
+    await page.getByRole("banner").getByRole("link", { name: "Market View" }).click();
+    await page.waitForURL("**/market");
+    if (width === 390) await openMenu(page);
+    else await page.getByRole("banner").getByRole("button", { name: user.username }).click();
+    const menu = page.locator("#mobile-nav, #user-menu");
+    await visible(menu);
+    await page.goBack();
+    await page.waitForURL("/");
+    await menu.waitFor({ state: "detached" });
+
+    // The footer knows who is signed in too.
+    assert.equal(await page.locator("footer").getByRole("link", { name: /^Sign/ }).count(), 0);
+    await visible(page.locator("footer").getByRole("link", { name: "Account Settings" }));
+    await page.context().close();
+  }
+});
+
+test("a failed sign-out leaves the visitor where they are, and says so", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await page.goto("/account");
+  await page.route("**/api/auth/sign-out", (route) => route.abort());
+  await page.getByRole("banner").getByRole("button", { name: user.username }).click();
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  await visible(page.getByText(/^We couldn't sign you out/));
+  assert.equal(new URL(page.url()).pathname, "/account");
+});
+
+test("charts that did not load say so, and one press loads them all", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
+  let down = true;
+  await page.route("**/rest/v1/product_price_history*", (route) =>
+    down ? route.fulfill({ status: 500, contentType: "application/json", body: "{}" }) : route.fallback()
+  );
+  for (const path of ["/prices", "/"]) {
+    down = true;
+    await page.goto(path);
+    if (path === "/") await page.getByRole("heading", { name: "Recently Released" }).scrollIntoViewIfNeeded();
+    const again = page.getByRole("button", { name: "Load chart again" });
+    await visible(again.nth(1));
+    assert.equal(await page.locator(".pf-card-flat, .pf-card-grouped").first().locator(".animate-pulse").count(), 0);
+    down = false;
+    await again.first().click();
+    await visible(page.getByRole("button", { name: "Show full chart" }).nth(1));
+    await again.first().waitFor({ state: "detached" });
+  }
+});

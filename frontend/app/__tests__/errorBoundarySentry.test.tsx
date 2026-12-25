@@ -19,13 +19,13 @@ afterEach(() => {
 it("reports the error when a DSN is set", async () => {
   process.env.NEXT_PUBLIC_SENTRY_DSN = "https://key@o1.ingest.us.sentry.io/2";
   const error = new Error("boom");
-  render(<ErrorPage error={error} reset={() => {}} />);
+  render(<ErrorPage error={error} retry={() => {}} />);
   await waitFor(() => expect(mockCaptureException).toHaveBeenCalledWith(error));
 });
 
 it("does nothing without a DSN", async () => {
   delete process.env.NEXT_PUBLIC_SENTRY_DSN;
-  render(<ErrorPage error={new Error("quiet")} reset={() => {}} />);
+  render(<ErrorPage error={new Error("quiet")} retry={() => {}} />);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(mockCaptureException).not.toHaveBeenCalled();
 });

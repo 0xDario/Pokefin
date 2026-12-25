@@ -75,9 +75,10 @@ const URL_WRITE_DEBOUNCE_MS = 250;
 // is painted. See [data-url-pending] in globals.css.
 const HIDE_UNFILTERED_RESULTS = `if(${JSON.stringify(PRICES_URL_KEYS)}.some(function(k){return this.has(k)},new URLSearchParams(location.search)))document.currentScript.parentElement.setAttribute("data-url-pending","")`;
 
-// Remembers the buttons clicked before React is running. Also inline: nothing
-// else runs that early.
-const RECORD_EARLY_CLICKS = `(function(root){var clicks=root.earlyClicks=[];root.addEventListener("click",function(e){if(root.earlyClicks)clicks.push(e.target)},true)})(document.currentScript.parentElement)`;
+// Remembers the buttons clicked before this page works. Also inline: nothing
+// else runs that early. It listens on window because React listens on document
+// as soon as it starts, and swallows a click on a part it cannot hydrate yet.
+const RECORD_EARLY_CLICKS = `(function(root){root.earlyClicks=[];addEventListener("click",function record(e){if(!root.earlyClicks)removeEventListener("click",record,true);else if(root.contains(e.target))root.earlyClicks.push(e.target)},true)})(document.currentScript.parentElement)`;
 
 type RootElement = HTMLDivElement & { earlyClicks?: Element[] };
 
@@ -302,13 +303,16 @@ export default function ProductPrices({
     [products]
   );
 
+  // Only a sort by change depends on it, so another chart range does not sort
+  // the cards again.
+  const changeTimeframe = sortKey === "change" ? chartTimeframe : undefined;
   const filteredAndSortedProducts = useMemo(() => {
     const filtered = filterProducts(products, {
       selectedGeneration,
       selectedProductType,
       searchTerm: filterTerm,
     });
-    return sortProducts(filtered, sortKey, sortDirection, volumeMetrics);
+    return sortProducts(filtered, sortKey, sortDirection, volumeMetrics, changeTimeframe);
   }, [
     products,
     selectedGeneration,
@@ -317,6 +321,7 @@ export default function ProductPrices({
     sortKey,
     sortDirection,
     volumeMetrics,
+    changeTimeframe,
   ]);
 
   const groupedProducts = useMemo(() => {
@@ -464,6 +469,7 @@ export default function ProductPrices({
           sortKey={sortKey}
           sortDirection={sortDirection}
           viewMode={viewMode}
+          chartTimeframe={chartTimeframe}
           onSortChange={(sort, dir) => updateUrlState({ sort, dir })}
           onViewModeChange={(view) => updateUrlState({ view })}
         />
@@ -483,12 +489,22 @@ export default function ProductPrices({
             )}
 
             {/* Results Count */}
-            <div className="text-sm text-slate-600">
-              Found {filteredAndSortedProducts.length} products
-            </div>
+            {products.length > 0 && (
+              <div className="text-sm text-slate-600">
+                {`Found ${filteredAndSortedProducts.length} ${
+                  filteredAndSortedProducts.length === 1 ? "product" : "products"
+                }`}
+              </div>
+            )}
 
             {/* Loading State */}
             {loading && <div className="text-slate-600">Loading products…</div>}
+
+            {!loading && products.length === 0 && (
+              <p role="alert" className="text-sm text-slate-600">
+                We could not load the products. Please reload the page in a minute.
+              </p>
+            )}
 
             {/* Zero results (F093). Only when the catalog itself is non-empty:
                 an empty catalog is an outage, not a search with no matches. */}

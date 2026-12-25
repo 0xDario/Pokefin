@@ -6,7 +6,7 @@ import ProductTypeFilter from "./ProductTypeFilter";
 import AgeFilter from "./AgeFilter";
 import SearchInput from "./SearchInput";
 import ChartTimeframeButtons from "./ChartTimeframeButtons";
-import CurrencySelector, { CurrencyNotice } from "./CurrencySelector";
+import { CurrencyNotice, ExchangeRateNote } from "./CurrencySelector";
 import { ChartTimeframe } from "../types";
 
 interface AgeFilterOption {
@@ -122,8 +122,8 @@ export default function ControlBar({
         />
       </button>
 
-      {/* On a phone the switch, and the reason prices are not in CAD, are
-          inside the closed panel. */}
+      {/* On a phone the reason prices are not in CAD is inside the closed
+          panel. */}
       {!drawerOpen && <CurrencyNotice className="mt-2 md:hidden" />}
 
       {/* Filter panel: collapsible on mobile, always open on md+.
@@ -179,7 +179,7 @@ export default function ControlBar({
               )}
 
               <div className="md:ml-auto">
-                <CurrencySelector />
+                <ExchangeRateNote />
               </div>
             </div>
 

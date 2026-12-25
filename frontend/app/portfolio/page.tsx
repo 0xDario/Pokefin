@@ -4,7 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
 import PortfolioDashboard from "../components/Portfolio/PortfolioDashboard";
-import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote } from "../components/ProductPrices/controls/CurrencySelector";
 
 export default function PortfolioPage() {
   const { user, loading: authLoading, sessionStatus, refreshSession } = useAuth();
@@ -50,7 +50,7 @@ export default function PortfolioPage() {
           </div>
 
           <div className="self-start sm:self-auto">
-            <CurrencySelector />
+            <ExchangeRateNote />
           </div>
         </div>
 

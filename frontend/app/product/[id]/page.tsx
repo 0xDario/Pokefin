@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import CardRinkPromo from "../../components/CardRinkPromo";
 import IntentLink from "../../components/IntentLink";
 import Price from "../../components/Price";
-import CurrencySelector from "../../components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote } from "../../components/ProductPrices/controls/CurrencySelector";
 import ProductImage from "../../components/ProductPrices/shared/ProductImage";
 import ExpansionTypeBadge from "../../components/ProductPrices/shared/ExpansionTypeBadge";
 import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge";
@@ -275,7 +275,7 @@ export default async function ProductPage({
           )}
 
           <div className="mt-3">
-            <CurrencySelector />
+            <ExchangeRateNote />
           </div>
 
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2">

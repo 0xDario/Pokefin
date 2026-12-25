@@ -79,7 +79,7 @@ export default function ReturnMetrics({
 
   const layoutClass =
     layout === "horizontal"
-      ? "flex flex-col sm:flex-row gap-2 sm:gap-3"
+      ? "flex flex-col gap-2 whitespace-nowrap sm:flex-row sm:flex-wrap sm:gap-x-3 sm:gap-y-1"
       : "space-y-1";
 
   return <div className={`${layoutClass} ${className}`}>{metrics}</div>;

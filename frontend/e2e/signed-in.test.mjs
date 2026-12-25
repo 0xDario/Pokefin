@@ -108,7 +108,7 @@ for (const [from, start, landsOn, menuItem, opened] of [
       await page.waitForURL("/");
     }
     await page.getByRole("button", { name: user.username, exact: false }).click();
-    await page.getByRole("link", { name: menuItem }).click();
+    await page.getByRole("banner").getByRole("link", { name: menuItem }).click();
     await page.waitForURL(`**${opened}`);
     await visible(page.getByRole("heading", { level: 1 }).first());
   });

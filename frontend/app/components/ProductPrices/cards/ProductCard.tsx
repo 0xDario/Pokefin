@@ -11,7 +11,11 @@ import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, ViewMode } from "../types";
-import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
+import {
+  type HistoryLoadingStore,
+  useHasHistoryFailed,
+  useIsHistoryLoading,
+} from "../hooks/historyLoadingStore";
 import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import type { CardHeights } from "../utils/cardHeights";
@@ -90,14 +94,30 @@ function StalePriceNote({ product }: { product: Product }) {
 function FullChartToggle({
   hasHistory,
   loading,
+  failed,
   open,
   onToggle,
+  onRetry,
 }: {
   hasHistory: boolean;
   loading: boolean;
+  failed: boolean;
   open: boolean;
   onToggle: () => void;
+  onRetry: () => void;
 }) {
+  if (failed) {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:border-slate-300"
+      >
+        Load chart again
+      </button>
+    );
+  }
+
   const label = hasHistory
     ? open
       ? "Hide chart"
@@ -117,6 +137,20 @@ function FullChartToggle({
     >
       {label}
     </button>
+  );
+}
+
+// MiniSparkline draws its pulsing placeholder for any history it cannot make a
+// line of. On a card that placeholder means "loading", so what will not come
+// gets another answer.
+function CardSparkline({ history, failed }: { history?: PriceHistoryEntry[]; failed: boolean }) {
+  if (history === undefined ? !failed : history.length > 1) {
+    return <MiniSparkline history={history} days={365} />;
+  }
+  return (
+    <span className="flex h-10 w-24 items-center text-[11px] leading-tight text-slate-500">
+      {history === undefined ? "Chart did not load" : "No chart yet"}
+    </span>
   );
 }
 
@@ -141,6 +175,12 @@ const ProductCard = memo(function ProductCard({
   // refetch when they next scroll in (F070).
   const isNearViewportRef = useRef(false);
   const historyLoading = useIsHistoryLoading(historyLoadingStore, product.id);
+  const historyFailed = useHasHistoryFailed(historyLoadingStore, product.id);
+  // One press is enough for every card that failed: they failed together, and
+  // the requests go out together.
+  const retryHistory = () => {
+    for (const id of historyLoadingStore?.getFailedIds() ?? []) onLoadChart(id, chartTimeframe);
+  };
 
   const setName = product.sets?.name || "Unknown Set";
   const productType = product.product_types?.label || product.product_types?.name || "Unknown Type";
@@ -253,7 +293,7 @@ const ProductCard = memo(function ProductCard({
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               <Price usd={product.usd_price} />
             </p>
-            <MiniSparkline history={history} days={365} />
+            <CardSparkline history={history} failed={historyFailed} />
           </div>
           <StalePriceNote product={product} />
 
@@ -275,11 +315,13 @@ const ProductCard = memo(function ProductCard({
             <FullChartToggle
               hasHistory={hasHistory}
               loading={historyLoading}
+              failed={historyFailed}
               open={showFullChart}
               onToggle={() => setShowFullChart((prev) => !prev)}
+              onRetry={retryHistory}
             />
 
-            {showFullChart && hasHistory && (
+            {showFullChart && hasHistory && !historyFailed && (
               <LazyPriceChart
                 data={history}
                 range={chartTimeframe}
@@ -361,7 +403,7 @@ const ProductCard = memo(function ProductCard({
 
             <div className="text-left @sm:text-right @sm:ml-2">
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
-                <MiniSparkline history={history} days={365} />
+                <CardSparkline history={history} failed={historyFailed} />
                 {/* Sized by the column too: "US$11,850.00" is wider than one of
                     three cards on a 1024px screen, and wider still in the fallback
                     font, before the web font has loaded. */}
@@ -392,11 +434,13 @@ const ProductCard = memo(function ProductCard({
             <FullChartToggle
               hasHistory={hasHistory}
               loading={historyLoading}
+              failed={historyFailed}
               open={showFullChart}
               onToggle={() => setShowFullChart((prev) => !prev)}
+              onRetry={retryHistory}
             />
 
-            {showFullChart && hasHistory && (
+            {showFullChart && hasHistory && !historyFailed && (
               <LazyPriceChart
                 data={history}
                 range={chartTimeframe}

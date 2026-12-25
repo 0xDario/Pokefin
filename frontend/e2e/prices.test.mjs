@@ -445,6 +445,36 @@ test("what a visitor enters before the JavaScript has loaded is kept", async () 
   await visible(page.getByRole("button", { name: "Price ↓", pressed: true }));
 });
 
+test("a tap that comes while the page is still loading its own script is kept", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  // React runs already, but the script of the catalog is not here yet. React
+  // then swallows a tap on the catalog, before the page's own elements hear of it.
+  let release;
+  const held = new Promise((r) => (release = r));
+  let found;
+  const holding = new Promise((r) => (found = r));
+  await page.route("**/_next/static/**/*.js*", async (route) => {
+    const response = await route.fetch();
+    if ((await response.text()).includes("root.earlyClicks")) {
+      found();
+      await held;
+    }
+    await route.fulfill({ response });
+  });
+  await page.goto("/prices", { waitUntil: "commit" });
+  await holding;
+  const filters = page.getByRole("button", { name: "Filters" });
+  await page.waitForFunction(() =>
+    Object.keys(document.querySelector("[data-site-header]") ?? {}).some((key) => key.startsWith("__reactFiber"))
+  );
+  await filters.click();
+  assert.equal(await filters.getAttribute("aria-expanded"), "false");
+  release();
+  await visible(page.getByPlaceholder(/^Search by name/));
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByPlaceholder(/^Search by name/).waitFor({ state: "hidden" });
+});
+
 test("a filtered link never shows the unfiltered catalog", async () => {
   const page = await app.newPage();
   const history = [];

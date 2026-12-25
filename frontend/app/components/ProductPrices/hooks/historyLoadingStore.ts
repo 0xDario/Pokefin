@@ -3,7 +3,8 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Which products have a price-history request in flight.
+ * Which products have a price-history request in flight, and whose last one
+ * failed.
  *
  * Deliberately NOT React state in useProductData: a state update there
  * re-rendered the whole /prices card list twice per card (F070). Components
@@ -17,12 +18,19 @@ export type HistoryLoadingStore = {
   getLoadingIds: () => readonly number[];
   start: (productId: number) => void;
   finish: (productId: number) => void;
+  /** The last request failed, so an empty history says nothing about the product. */
+  fail: (productId: number) => void;
+  hasFailed: (productId: number) => boolean;
+  /** What was asked for is here after all, from another request. */
+  clearFailure: (productId: number) => void;
+  getFailedIds: () => number[];
 };
 
 const NO_IDS: readonly number[] = Object.freeze([]);
 
 export function createHistoryLoadingStore(): HistoryLoadingStore {
   const loading = new Set<number>();
+  const failed = new Set<number>();
   const listeners = new Set<() => void>();
   let snapshot: readonly number[] = NO_IDS;
 
@@ -43,12 +51,24 @@ export function createHistoryLoadingStore(): HistoryLoadingStore {
     start(productId) {
       if (loading.has(productId)) return;
       loading.add(productId);
+      failed.delete(productId);
       emit();
     },
     finish(productId) {
       if (!loading.delete(productId)) return;
       emit();
     },
+    fail(productId) {
+      if (failed.has(productId)) return;
+      failed.add(productId);
+      emit();
+    },
+    hasFailed: (productId) => failed.has(productId),
+    clearFailure(productId) {
+      if (!failed.delete(productId)) return;
+      emit();
+    },
+    getFailedIds: () => Array.from(failed),
   };
 }
 
@@ -64,6 +84,18 @@ export function useIsHistoryLoading(
   return useSyncExternalStore(
     store ? store.subscribe : noopSubscribe,
     store ? () => store.isLoading(productId) : alwaysFalse,
+    alwaysFalse
+  );
+}
+
+/** True when `productId`'s last history request failed. Server render: false. */
+export function useHasHistoryFailed(
+  store: HistoryLoadingStore | undefined,
+  productId: number
+): boolean {
+  return useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    store ? () => store.hasFailed(productId) : alwaysFalse,
     alwaysFalse
   );
 }

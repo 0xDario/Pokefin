@@ -3,7 +3,7 @@ import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
 import IntentLink from "./components/IntentLink";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
-import CurrencySelector from "./components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote } from "./components/ProductPrices/controls/CurrencySelector";
 import Price from "./components/Price";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
@@ -16,68 +16,57 @@ import {
   formatRecordedTime,
   parseRecordedAt,
 } from "./lib/format";
+import { getProductLabel, getProductDisplayName } from "./product/[id]/productMeta";
+import { getShownChange, getTopMovers } from "./components/dashboard/topMovers";
 import { Product } from "./components/ProductPrices/types";
 
-function sevenDayReturn(product: Product): number | null {
-  return product.returns?.["7D"] ?? null;
+/** "+1.20%", "-0.35%", and "0.00%" without a sign when it rounds to zero. */
+function formatChange(percent: number): string {
+  const digits = Math.abs(percent).toFixed(2);
+  const sign = Number(digits) === 0 ? "" : percent > 0 ? "+" : "-";
+  return `${sign}${digits}%`;
 }
 
-function getProductLabel(product: Product): string {
-  return (
-    product.product_types?.label ||
-    product.product_types?.name ||
-    "Unknown Product"
-  );
-}
-
-// Booster packs are low-value items where a big % swing on a $5–10 pack
-// isn't meaningful — exclude them from Top Movers.
-function isBoosterPack(product: Product): boolean {
-  const type = (
-    product.product_types?.label ||
-    product.product_types?.name ||
-    ""
-  ).toLowerCase();
-  return type.includes("booster pack");
-}
+/** Where "View all" goes: every product, sorted by the change on the cards. */
+const ALL_MOVERS_HREF = "/prices?sort=change&view=flat&chart=7D";
 
 function MoverCard({ product }: { product: Product }) {
-  const change = sevenDayReturn(product);
+  const change = getShownChange(product) ?? 0;
   const label = getProductLabel(product);
   const setName = product.sets?.name ?? "";
-  const isUp = change !== null && change > 0;
+  const isUp = change > 0;
 
   return (
     <IntentLink
       href={`/product/${product.id}`}
-      className="group w-[180px] flex-shrink-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all"
+      className="group flex w-[180px] flex-shrink-0 flex-col rounded-xl border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all"
     >
       <ProductImage
         imageUrl={product.image_url}
-        productName={`${setName} ${label}`}
+        productName={getProductDisplayName(product)}
         className="w-full h-28"
         preferThumbnail
       />
       <div className="mt-2 text-xs font-semibold text-slate-900 leading-tight line-clamp-2 group-hover:text-[var(--pf-pokeball)] transition-colors">
         {label}
       </div>
-      <div className="text-[11px] text-slate-500 truncate">{setName}</div>
-      <div className="mt-1.5 flex items-center justify-between">
+      {/* Some sets have two boxes of one type, with different prices. */}
+      {product.variant && (
+        <div className="text-[11px] font-medium text-slate-700 leading-tight">
+          {product.variant}
+        </div>
+      )}
+      <div className="text-[11px] text-slate-500 leading-tight">{setName}</div>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 pt-1.5">
         <span className="text-sm font-bold text-slate-900 tabular-nums">
           <Price usd={product.usd_price} />
         </span>
         <span
           className={`text-xs font-bold tabular-nums ${
-            change === null
-              ? "text-slate-500"
-              : isUp
-              ? "text-[var(--pf-gain-text)]"
-              : "text-[var(--pf-loss-text)]"
+            isUp ? "text-[var(--pf-gain-text)]" : "text-[var(--pf-loss-text)]"
           }`}
         >
-          {change === null
-            ? "--"
-            : `${isUp ? "+" : ""}${change.toFixed(1)}%`}
+          {`${isUp ? "+" : ""}${change.toFixed(1)}%`}
         </span>
       </div>
     </IntentLink>
@@ -105,7 +94,7 @@ function StatCard({
       <div className="mt-1 text-[clamp(0.875rem,12.5cqi,1.5rem)] leading-8 font-extrabold text-slate-900 tabular-nums">
         {dateTime ? <time dateTime={dateTime}>{value}</time> : value}
       </div>
-      {sub && <div className="mt-0.5 text-xs text-slate-500 truncate">{sub}</div>}
+      {sub && <div className="mt-0.5 text-xs text-slate-500 break-words">{sub}</div>}
     </div>
   );
 }
@@ -116,16 +105,7 @@ export default async function Home() {
     getCachedVolumeMetrics(),
   ]);
 
-  // Top Movers (7D) — biggest gainers and losers, excluding low-value packs
-  const withReturns = products.filter(
-    (p) => sevenDayReturn(p) !== null && !isBoosterPack(p)
-  );
-  const gainers = [...withReturns]
-    .sort((a, b) => (sevenDayReturn(b) ?? 0) - (sevenDayReturn(a) ?? 0))
-    .slice(0, 3);
-  const losers = [...withReturns]
-    .sort((a, b) => (sevenDayReturn(a) ?? 0) - (sevenDayReturn(b) ?? 0))
-    .slice(0, 3);
+  const { gainers, losers } = getTopMovers(products);
 
   // Recently Released — products from the 1–2 most recent sets
   const setMap = new Map<string, { releaseDate: string; products: Product[] }>();
@@ -219,7 +199,7 @@ export default async function Home() {
             />
             <button
               type="submit"
-              className="rounded-lg bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-5 text-sm font-semibold transition-colors shadow-sm"
+              className="shrink-0 rounded-lg bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-5 text-sm font-semibold transition-colors shadow-sm"
             >
               Search
             </button>
@@ -240,17 +220,16 @@ export default async function Home() {
             </Link>
           </div>
 
-          {/* Applies to every price below, and to the rest of the site. */}
           <div className="mt-5">
-            <CurrencySelector />
+            <ExchangeRateNote />
           </div>
         </div>
       </section>
 
       {/* Top Movers */}
-      {withReturns.length > 0 && (
+      {gainers.length + losers.length > 0 && (
         <section>
-          <div className="mb-3 flex items-baseline justify-between">
+          <div className="mb-3 flex items-baseline justify-between gap-3">
             <h2 className="text-lg font-bold tracking-tight text-slate-900">
               Top Movers
               <span className="ml-2 text-xs font-semibold uppercase tracking-wider text-slate-600">
@@ -258,12 +237,15 @@ export default async function Home() {
               </span>
             </h2>
             <Link
-              href="/market"
-              className="text-sm font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)]"
+              href={ALL_MOVERS_HREF}
+              className="shrink-0 text-sm font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)]"
             >
               View all →
             </Link>
           </div>
+          <p className="-mt-2 mb-3 text-xs text-slate-600">
+            Without booster packs, where a few cents is a large percentage.
+          </p>
           <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
             {gainers.map((product) => (
               <MoverCard key={`gain-${product.id}`} product={product} />
@@ -303,7 +285,7 @@ export default async function Home() {
             value={
               avgOneMonth === null
                 ? "--"
-                : `${avgOneMonth > 0 ? "+" : ""}${avgOneMonth.toFixed(2)}%`
+                : formatChange(avgOneMonth)
             }
           />
           <StatCard
@@ -311,9 +293,7 @@ export default async function Home() {
             value={<Price usd={mostExpensive?.usd_price} />}
             sub={
               mostExpensive
-                ? `${mostExpensive.sets?.name ?? ""} ${getProductLabel(
-                    mostExpensive
-                  )}`.trim()
+                ? getProductDisplayName(mostExpensive)
                 : undefined
             }
           />

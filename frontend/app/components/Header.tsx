@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { CurrencySwitch } from "./ProductPrices/controls/CurrencySelector";
 
 const NAV_LINKS = [
   { href: "/prices", label: "Prices" },
@@ -57,6 +58,16 @@ export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
 
+  // A menu belongs to the page it was opened on. Back, for one, changes the
+  // page without a click on any of its links. Adjusted during render, so the
+  // new page never shows with the old menu over it.
+  const [menuPathname, setMenuPathname] = useState(pathname);
+  if (menuPathname !== pathname) {
+    setMenuPathname(pathname);
+    setDropdownOpen(false);
+    setMobileMenuOpen(false);
+  }
+
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       const target = event.target as Node;
@@ -94,10 +105,11 @@ export default function Header() {
   }, [mobileMenuOpen, dropdownOpen]);
 
   const handleSignOut = async () => {
-    await signOut();
+    const { error } = await signOut();
     setDropdownOpen(false);
     setMobileMenuOpen(false);
-    router.push("/");
+    // Still signed in: AuthNotice says so, and the page stays as it is.
+    if (!error) router.push("/");
   };
 
   const displayName = profile?.username || user?.email?.split("@")[0] || "User";
@@ -110,7 +122,7 @@ export default function Header() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
           {/* Logo */}
-          <div className="flex items-center gap-8">
+          <div className="flex items-center gap-4 xl:gap-8">
             <Link href="/" className="flex items-center gap-2 group">
               <PokeballMark className="w-7 h-7 transition-transform group-hover:rotate-12" />
               <span className="text-xl font-extrabold tracking-tight text-slate-900">
@@ -118,15 +130,17 @@ export default function Header() {
               </span>
             </Link>
 
-            {/* Desktop Navigation */}
-            <nav className="hidden md:flex items-center gap-1">
+            {/* Desktop Navigation. Below lg the five links do not fit beside the
+                currency switch and the account, so they are in the menu. */}
+            <nav className="hidden lg:flex items-center xl:gap-1">
               {NAV_LINKS.map((link) => {
                 const active = isActive(link.href);
                 return (
                   <Link
                     key={link.href}
                     href={link.href}
-                    className={`relative px-3 py-2 text-sm font-semibold transition-colors ${
+                    aria-current={active ? "page" : undefined}
+                    className={`relative whitespace-nowrap px-2.5 py-2 text-sm font-semibold transition-colors xl:px-3 ${
                       active
                         ? "text-[var(--pf-pokeball)]"
                         : "text-slate-600 hover:text-slate-900"
@@ -134,7 +148,7 @@ export default function Header() {
                   >
                     {link.label}
                     {active && (
-                      <span className="absolute left-3 right-3 -bottom-[1px] h-0.5 bg-[var(--pf-pokeball)] rounded-full" />
+                      <span className="absolute inset-x-2.5 xl:inset-x-3 -bottom-[1px] h-0.5 bg-[var(--pf-pokeball)] rounded-full" />
                     )}
                   </Link>
                 );
@@ -142,134 +156,141 @@ export default function Header() {
             </nav>
           </div>
 
-          {/* Desktop Auth */}
-          <div className="hidden md:flex items-center">
-            {signedIn && user ? (
-              <div className="relative" ref={dropdownRef}>
-                <button
-                  ref={dropdownButtonRef}
-                  type="button"
-                  onClick={() => setDropdownOpen((open) => !open)}
-                  aria-expanded={dropdownOpen}
-                  aria-controls={dropdownOpen ? "user-menu" : undefined}
-                  className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2 rounded-full px-1.5 py-1.5"
-                >
-                  <div className="w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold shadow-sm">
-                    {displayName.charAt(0).toUpperCase()}
-                  </div>
-                  {/* The whole name is in the menu. */}
-                  <span className="max-w-28 truncate lg:max-w-48 xl:max-w-80">{displayName}</span>
-                  <svg
-                    aria-hidden="true"
-                    className={`w-4 h-4 shrink-0 text-slate-400 transition-transform duration-200 ${
-                      dropdownOpen ? "rotate-180" : ""
-                    }`}
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
+          <div className="flex items-center gap-2 lg:gap-3">
+            {/* The box calculator has its own, which also converts what the
+                visitor typed. */}
+            {!pathname?.startsWith("/box-calculator") && <CurrencySwitch compact />}
+
+            {/* Desktop Auth */}
+            <div className="hidden lg:flex items-center">
+              {signedIn && user ? (
+                <div className="relative" ref={dropdownRef}>
+                  <button
+                    ref={dropdownButtonRef}
+                    type="button"
+                    onClick={() => setDropdownOpen((open) => !open)}
+                    aria-expanded={dropdownOpen}
+                    aria-controls={dropdownOpen ? "user-menu" : undefined}
+                    className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2 rounded-full px-1.5 py-1.5"
                   >
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
+                    <div className="w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold shadow-sm">
+                      {displayName.charAt(0).toUpperCase()}
+                    </div>
+                    {/* The whole name is in the menu. */}
+                    <span className="max-w-28 truncate xl:max-w-80">{displayName}</span>
+                    <svg
+                      aria-hidden="true"
+                      className={`w-4 h-4 shrink-0 text-slate-400 transition-transform duration-200 ${
+                        dropdownOpen ? "rotate-180" : ""
+                      }`}
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
 
-                {dropdownOpen && (
-                  <div id="user-menu" className="absolute right-0 mt-2 w-60 bg-white rounded-xl shadow-lg ring-1 ring-slate-200 py-1 z-50">
-                    <div className="px-4 py-3 border-b border-slate-100 break-words">
-                      <p className="text-sm font-semibold text-slate-900">{displayName}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
+                  {dropdownOpen && (
+                    <div id="user-menu" className="absolute right-0 mt-2 w-60 bg-white rounded-xl shadow-lg ring-1 ring-slate-200 py-1 z-50">
+                      <div className="px-4 py-3 border-b border-slate-100 break-words">
+                        <p className="text-sm font-semibold text-slate-900">{displayName}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
+                      </div>
+                      <div className="py-1">
+                        <Link
+                          href="/portfolio"
+                          onClick={() => setDropdownOpen(false)}
+                          className="flex items-center gap-3 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                        >
+                          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+                          </svg>
+                          My Portfolio
+                        </Link>
+                        <Link
+                          href="/account"
+                          onClick={() => setDropdownOpen(false)}
+                          className="flex items-center gap-3 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                        >
+                          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                          </svg>
+                          Account Settings
+                        </Link>
+                      </div>
+                      <div className="border-t border-slate-100 py-1">
+                        <button
+                          onClick={handleSignOut}
+                          className="w-full text-left flex items-center gap-3 px-4 py-2 text-sm text-[var(--pf-pokeball)] hover:bg-rose-50"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                          </svg>
+                          Sign Out
+                        </button>
+                      </div>
                     </div>
-                    <div className="py-1">
-                      <Link
-                        href="/portfolio"
-                        onClick={() => setDropdownOpen(false)}
-                        className="flex items-center gap-3 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                      >
-                        <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-                        </svg>
-                        My Portfolio
-                      </Link>
-                      <Link
-                        href="/account"
-                        onClick={() => setDropdownOpen(false)}
-                        className="flex items-center gap-3 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                      >
-                        <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                        </svg>
-                        Account Settings
-                      </Link>
-                    </div>
-                    <div className="border-t border-slate-100 py-1">
-                      <button
-                        onClick={handleSignOut}
-                        className="w-full text-left flex items-center gap-3 px-4 py-2 text-sm text-[var(--pf-pokeball)] hover:bg-rose-50"
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                        </svg>
-                        Sign Out
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div
-                className={`flex items-center gap-3${authPending ? " invisible" : ""}`}
-                aria-hidden={authPending ? true : undefined}
-              >
-                <Link
-                  prefetch={false}
-                  href="/auth/login"
-                  className="text-sm font-semibold text-slate-700 hover:text-slate-900 px-3 py-2"
-                >
-                  Sign In
-                </Link>
-                <Link
-                  prefetch={false}
-                  href="/auth/signup"
-                  className="text-sm font-semibold bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
-                >
-                  Sign Up
-                </Link>
-              </div>
-            )}
-          </div>
-
-          {/* Mobile menu button */}
-          <div className="flex md:hidden">
-            <button
-              ref={mobileMenuButtonRef}
-              type="button"
-              onClick={() => setMobileMenuOpen((open) => !open)}
-              aria-expanded={mobileMenuOpen}
-              aria-controls={mobileMenuOpen ? "mobile-nav" : undefined}
-              className="rounded-md p-2 text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2"
-            >
-              <span className="sr-only">
-                {mobileMenuOpen ? "Close main menu" : "Open main menu"}
-              </span>
-              {mobileMenuOpen ? (
-                <svg aria-hidden="true" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                  )}
+                </div>
               ) : (
-                <svg aria-hidden="true" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-                </svg>
+                <div
+                  className={`flex items-center gap-3${authPending ? " invisible" : ""}`}
+                  aria-hidden={authPending ? true : undefined}
+                >
+                  <Link
+                    prefetch={false}
+                    href="/auth/login"
+                    className="text-sm font-semibold text-slate-700 hover:text-slate-900 px-3 py-2"
+                  >
+                    Sign In
+                  </Link>
+                  <Link
+                    prefetch={false}
+                    href="/auth/signup"
+                    className="text-sm font-semibold bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
+                  >
+                    Sign Up
+                  </Link>
+                </div>
               )}
-            </button>
+            </div>
+
+            {/* Mobile menu button */}
+            <div className="flex lg:hidden">
+              <button
+                ref={mobileMenuButtonRef}
+                type="button"
+                onClick={() => setMobileMenuOpen((open) => !open)}
+                aria-expanded={mobileMenuOpen}
+                aria-controls={mobileMenuOpen ? "mobile-nav" : undefined}
+                className="rounded-md p-2 text-slate-700 hover:text-slate-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeball)] focus-visible:ring-offset-2"
+              >
+                <span className="sr-only">
+                  {mobileMenuOpen ? "Close main menu" : "Open main menu"}
+                </span>
+                {mobileMenuOpen ? (
+                  <svg aria-hidden="true" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                ) : (
+                  <svg aria-hidden="true" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+                  </svg>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Mobile Menu */}
+      {/* Mobile Menu. Scrolls by itself: the header is sticky, so scrolling the
+          page would never bring its last items onto a low screen. */}
       {mobileMenuOpen && (
         <div
           id="mobile-nav"
-          className="md:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40"
+          className="lg:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain"
           ref={mobileMenuRef}
         >
           <div className="pt-2 pb-3 space-y-1 px-4">
@@ -279,6 +300,7 @@ export default function Header() {
                 <Link
                   key={link.href}
                   href={link.href}
+                  aria-current={active ? "page" : undefined}
                   onClick={() => setMobileMenuOpen(false)}
                   className={`block px-3 py-2 rounded-md text-base font-semibold ${
                     active

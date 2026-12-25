@@ -27,7 +27,7 @@ export default function NotFoundPanel({ title, message }: NotFoundPanelProps) {
           />
           <button
             type="submit"
-            className="rounded-lg bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-5 text-sm font-semibold transition-colors shadow-sm"
+            className="shrink-0 rounded-lg bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-5 text-sm font-semibold transition-colors shadow-sm"
           >
             Search
           </button>

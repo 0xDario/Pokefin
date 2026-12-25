@@ -118,6 +118,49 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
   });
 });
 
+describe.each(["flat", "grouped"] as const)("%s card: when the history cannot be read", (viewMode) => {
+  const skeleton = (root: HTMLElement) => root.querySelector(".animate-pulse");
+
+  it("says so instead of pulsing for ever, and one press retries every card that failed", () => {
+    const store = createHistoryLoadingStore();
+    for (const id of [1, 7]) {
+      store.start(id);
+      store.fail(id);
+      store.finish(id);
+    }
+    const { container } = render(
+      <ProductCard {...baseProps} viewMode={viewMode} product={makeProduct()} historyLoadingStore={store} />
+    );
+    expect(skeleton(container)).toBeNull();
+    expect(screen.getByText("Chart did not load")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load chart again" }));
+    expect(onLoadChart.mock.calls).toEqual([[1, "3M"], [7, "3M"]]);
+
+    act(() => store.start(1));
+    expect(screen.getByRole("button", { name: "Loading chart…" })).toBeInTheDocument();
+    expect(skeleton(container)).not.toBeNull();
+  });
+
+  it("does not pass off a shorter range as the one that failed", () => {
+    const store = createHistoryLoadingStore();
+    render(
+      <ProductCard {...baseProps} viewMode={viewMode} product={makeProduct()} history={HISTORY} historyLoadingStore={store} />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    act(() => store.fail(1));
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+    expect(screen.getByRole("button", { name: "Load chart again" })).toBeInTheDocument();
+  });
+
+  it("has an answer for a product with one day of prices", () => {
+    const { container } = render(
+      <ProductCard {...baseProps} viewMode={viewMode} product={makeProduct()} history={HISTORY.slice(0, 1)} />
+    );
+    expect(skeleton(container)).toBeNull();
+    expect(screen.getByText("No chart yet")).toBeInTheDocument();
+  });
+});
+
 it("shows a load on the affected card only", () => {
   const store = createHistoryLoadingStore();
   render(

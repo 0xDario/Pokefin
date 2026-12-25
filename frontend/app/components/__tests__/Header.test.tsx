@@ -7,10 +7,12 @@ import type { AnchorHTMLAttributes, MouseEvent as ReactMouseEvent, ReactNode } f
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import Header from "../Header";
 
+let mockPathname = "/";
+const mockPush = jest.fn();
 jest.mock("next/navigation", () => ({
-  usePathname: () => "/",
+  usePathname: () => mockPathname,
   useRouter: () => ({
-    push: jest.fn(),
+    push: mockPush,
     replace: jest.fn(),
     prefetch: jest.fn(),
     refresh: jest.fn(),
@@ -195,4 +197,50 @@ describe("Header user dropdown", () => {
     await tap(trigger);
     expect(userMenu()).toBeNull();
   });
+
+  it("goes to the home page after signing out, and stays when that failed", async () => {
+    const signOut = async (error: string | null) => {
+      mockPush.mockClear();
+      mockAuth.signOut = jest.fn().mockResolvedValue({ error });
+      const { unmount } = render(<Header />);
+      await tap(screen.getByRole("button", { name: /ash/i }));
+      await act(async () => {
+        fireEvent.click(within(userMenu()!).getByRole("button", { name: "Sign Out" }));
+      });
+      expect(userMenu()).toBeNull();
+      unmount();
+    };
+    await signOut("We couldn't sign you out.");
+    expect(mockPush).not.toHaveBeenCalled();
+    await signOut(null);
+    expect(mockPush).toHaveBeenCalledWith("/");
+  });
+});
+
+it("closes both menus when the page changes without a click in them (Back)", async () => {
+  mockAuth = {
+    ...mockAuth,
+    sessionStatus: "authenticated",
+    user: { id: "u1", email: "ash@example.com" },
+    profile: { username: "ash" },
+  };
+  mockPathname = "/market";
+  const { rerender } = render(<Header />);
+  await tap(screen.getByRole("button", { name: /ash/i }));
+  await tap(screen.getByRole("button", { name: "Open main menu" }));
+  expect(document.getElementById("mobile-nav")).not.toBeNull();
+  mockPathname = "/";
+  rerender(<Header />);
+  expect(document.getElementById("mobile-nav")).toBeNull();
+  expect(document.getElementById("user-menu")).toBeNull();
+});
+
+it("has the currency switch, except where the page has its own", () => {
+  mockPathname = "/market";
+  const { rerender } = render(<Header />);
+  expect(screen.getByRole("group", { name: "Currency" })).toBeInTheDocument();
+  mockPathname = "/box-calculator";
+  rerender(<Header />);
+  expect(screen.queryByRole("group", { name: "Currency" })).toBeNull();
+  mockPathname = "/";
 });

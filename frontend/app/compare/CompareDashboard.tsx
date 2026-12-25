@@ -2,7 +2,7 @@
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRate } from "../components/ProductPrices/controls/CurrencySelector";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { formatInteger } from "../lib/format";
@@ -252,7 +252,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
             <UploadBox upload={upload} />
             <div className="space-y-4">
               <div>
-                <CurrencySelector value={displayCurrency} />
+                <ExchangeRate />
                 {exchangeRateStatus === "unavailable" && (
                   <p role="status" className="mt-2 text-xs font-medium text-amber-800">
                     We could not get the exchange rate, so market prices are in US dollars and cannot

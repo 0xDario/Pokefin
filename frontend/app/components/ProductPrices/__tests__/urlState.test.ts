@@ -28,7 +28,7 @@ describe("parsePricesQuery", () => {
   });
 
   it("accepts every sort the controls offer", () => {
-    for (const sort of ["release_date", "price", "volume"]) {
+    for (const sort of ["release_date", "price", "change", "volume"]) {
       expect(parsePricesQuery(`?sort=${sort}`).sort).toBe(sort);
     }
   });
