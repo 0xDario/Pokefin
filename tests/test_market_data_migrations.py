@@ -34,6 +34,26 @@ def test_volume_windows_end_before_the_partial_bucket():
     assert agg.count("current_date") == 1, f"{name}: a window that does not follow the anchor"
 
 
+def test_a_volume_window_needs_every_day_up_to_its_end():
+    # Measured between the first and last collected day, a hole on the window's
+    # own first or last day went unseen.
+    name, body = effective("get_market_product_volume_metrics")
+    s = squash(body)
+    first_day = ("min(sh.bucket_date) filter ( where sh.granularity = 'day' "
+                 "and sh.quantity_sold is not null )")
+    for end, start, span in (("", 6, "span_7d"), ("", 29, "span_30d"), (" - 30", 59, "prior_span")):
+        assert (f"wa.anchor_day{end} - greatest(wa.anchor_day - {start}, {first_day}) + 1 "
+                f"as {span}") in s, f"{name}: {span}"
+
+
+def test_no_spread_of_one_change_and_no_drawdown_of_one_price():
+    # The TypeScript stand-in leaves such a product out of its set's average.
+    name, body = effective("get_market_product_metrics")
+    s = squash(body)
+    assert "case when count(pct_change) >= 2 then stddev_pop(pct_change) end as volatility_90d" in s, name
+    assert "case when count(*) >= 2 then abs(min(" in s, name
+
+
 def test_a_missing_return_is_not_counted_as_zero():
     name, body = effective("get_set_analytics")
     s = squash(body)

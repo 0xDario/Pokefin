@@ -231,10 +231,9 @@ describe("getUnitsSoldWindow", () => {
     expect(getUnitsSoldWindow(sales, 30, 30, REFERENCE_DATE)).toBe(30);
   });
 
-  it("ignores week rows and does not count a null quantity as data", () => {
+  it("ignores week rows", () => {
     const sales = [
-      makeSale("2026-07-05", null),
-      makeSale("2026-07-04", 2),
+      makeSale("2026-07-05", 2),
       // Today's partial bucket: it sets the anchor (2026-07-05) and is outside the window.
       makeSale("2026-07-06", 1),
       makeSale("2026-07-05", 50, "week"),
@@ -342,7 +341,7 @@ describe("getUnitsSoldWindow", () => {
   it("measures staleness against the window end, not today", () => {
     // Prior-30d window ends 2026-06-05. Day rows stop at 2026-07-06, which is
     // fresh relative to that window end, so the sum is trustworthy.
-    const sales = [makeSale("2026-06-01", 7), makeSale("2026-07-06", 3)];
+    const sales = [makeSale("2026-06-05", 7), makeSale("2026-07-06", 3)];
 
     expect(getUnitsSoldWindow(sales, 30, 30, REFERENCE_DATE)).toBe(7);
   });
@@ -535,6 +534,34 @@ describe("volume windows end on the last complete day (review N02)", () => {
     expect(getVolumeWindowAnchorKey([], REFERENCE_DATE)).toBe("2026-07-05");
     // A bucket dated after today (a clock ahead of ours) never moves the end past yesterday.
     expect(getVolumeWindowAnchorKey([makeSale("2026-07-08", 4)], REFERENCE_DATE)).toBe("2026-07-05");
+  });
+
+  // A hole at either end of a window was summed over, while the same hole one
+  // day further in was not.
+  const withoutDay = (key: string) =>
+    steadySales(0).map((row) => (row.bucket_date === key ? { ...row, quantity_sold: null } : row));
+  const figures = (sales: SalesHistoryEntry[]) => [
+    getUnitsSoldWindow(sales, 7, 0, REFERENCE_DATE),
+    getUnitsSoldWindow(sales, 30, 0, REFERENCE_DATE),
+    getPriorUnitsSold30d(sales, REFERENCE_DATE),
+  ];
+
+  it.each([
+    ["the last day of every window", "2026-07-05", [null, null, null]],
+    ["the day before it", "2026-07-04", [null, null, null]],
+    ["the first of the 7 days", "2026-06-29", [null, null, null]],
+    ["the day before the 7 days", "2026-06-28", [70, null, null]],
+    ["the first of the 30 days", "2026-06-06", [70, null, null]],
+    ["the last of the 30 days before", "2026-06-05", [70, 300, null]],
+    ["the first of the 30 days before", "2026-05-07", [70, 300, null]],
+    ["a day before all of them", "2026-05-06", [70, 300, 300]],
+  ])("gives no total over a hole on %s", (_name, key, expected) => {
+    expect(figures(withoutDay(key))).toEqual(expected);
+    expect(figures(steadySales(0).filter((row) => row.bucket_date !== key))).toEqual(expected);
+  });
+
+  it("has no complete day while the only bucket is the partial one", () => {
+    expect(figures([makeSale("2026-07-06", 4)])).toEqual([null, null, null]);
   });
 
   it("counts UTC days, like the SQL", () => {

@@ -80,20 +80,28 @@ it("links every product to its page, named by its text", () => {
 });
 
 it("renders only the row that is opened, loaded or closed", async () => {
-  view(300);
+  const { container } = view(300);
+  // Not by role or label: among 300 rows each of those takes a second.
+  const [seventh, ninth] = [7, 9].map((id) => container.querySelector(`a[href="/product/${id}"]`)!.closest("tr")!.querySelector("button")!);
   const before = { ...rowRenders };
   const rendered = () => PRODUCTS.map(({ id }) => id).filter((id) => rowRenders[id] !== before[id]);
 
-  await act(async () => fireEvent.click(chartButton(7)));
+  await act(async () => fireEvent.click(seventh));
   expect(screen.getByTestId("chart")).toBeInTheDocument();
   expect(rendered()).toEqual([7]);
 
-  // Another row: the first one closes.
-  await act(async () => fireEvent.click(chartButton(9)));
-  expect(rendered()).toEqual([7, 9]);
-  await act(async () => fireEvent.click(chartButton(9)));
-  expect(screen.queryByTestId("chart")).toBeNull();
-  expect(rendered()).toEqual([7, 9]);
+  // Another row: the first one stays open. Closing it would move the row that
+  // was just pressed up by the height of a chart, often out of sight.
+  Object.assign(before, rowRenders);
+  await act(async () => fireEvent.click(ninth));
+  expect(screen.getAllByTestId("chart")).toHaveLength(2);
+  expect(rendered()).toEqual([9]);
+
+  Object.assign(before, rowRenders);
+  await act(async () => fireEvent.click(seventh));
+  expect(screen.getAllByTestId("chart")).toHaveLength(1);
+  expect(ninth).toHaveAttribute("aria-expanded", "true");
+  expect(rendered()).toEqual([7]);
 });
 
 it("says that a history failed to load, and loads it on another try", async () => {

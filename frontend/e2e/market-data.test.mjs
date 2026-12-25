@@ -139,6 +139,55 @@ for (const width of [320, 390]) {
   });
 }
 
+test("a column chosen while the page is still loading is sorted highest first", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  // The moment the page's frame runs in React and the table does not yet.
+  await page.addInitScript(() => {
+    const isRunning = (el) => Object.keys(el ?? {}).some((key) => key.startsWith("__reactProps"));
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      const select = document.querySelector('select[data-url-key="sort"]');
+      if (isRunning(select)) return;
+      if (!select || !isRunning(document.querySelector("header"))) return port2.postMessage(0);
+      window.chosenEarly = true;
+      select.value = "vol_30d";
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    port2.postMessage(0);
+  });
+  // A slow phone leaves enough time between the two; a fast one may not.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  let chosenEarly = false;
+  for (let load = 0; load < 5 && !chosenEarly; load += 1) {
+    await page.goto("/market", { waitUntil: "networkidle" });
+    chosenEarly = await page.evaluate(() => window.chosenEarly === true);
+  }
+  assert.ok(chosenEarly);
+  await page.waitForURL(/sort=/);
+  assert.equal(new URL(page.url()).search, "?sort=vol_30d");
+  assert.equal(await page.getByLabel("Sort by").inputValue(), "vol_30d");
+  await visible(page.getByRole("button", { name: "Highest first" }));
+});
+
+for (const width of [390, 1180]) {
+  test(`opening a second chart leaves its row where it was pressed (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 720 } });
+    await page.goto("/market", { waitUntil: "networkidle" });
+    const buttons = page.getByRole("button", { name: /price chart/ });
+    await buttons.nth(1).click();
+    await visible(page.locator(".recharts-surface").first());
+    const second = buttons.nth(3);
+    await second.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const { y } = await second.boundingBox();
+    await second.click();
+    await visible(page.locator(".recharts-surface").nth(1));
+    assert.equal((await second.boundingBox()).y, y);
+    assert.equal(await second.getAttribute("aria-expanded"), "true");
+  });
+}
+
 test("Back from a product, and a reload, keep Market View's search and sorting", async () => {
   const page = await app.newPage();
   const problems = [];

@@ -265,6 +265,10 @@ export const PRICE_STALENESS_TOLERANCE_DAYS = 14;
 // buckets. Mirrors migrations/0037_volume_windows_complete_days.sql.
 const PRIOR_WINDOW_WEEK_BUCKETS = 4;
 
+// How far back a hole is told from the start of a product's sales figures.
+// The rows sales_agg reads in migrations/0037_volume_windows_complete_days.sql.
+const SALES_COVERAGE_DAYS = 67;
+
 /** The sales trend compares two windows of 30 days, up to yesterday. */
 const TREND_DAYS = 60;
 
@@ -318,7 +322,7 @@ type SalesWindow = {
   units: number;
   /** Days in the window that carry a quantity. */
   days: number;
-  /** No hole between the first and the last of those days. */
+  /** Every day has one, from the product's first figure or the window's start to the window's end. */
   unbroken: boolean;
 };
 
@@ -338,22 +342,25 @@ function readSalesWindow(
   // negative value from TCGplayer, i.e. "unknown": treating it as 0 would
   // understate the window while making it look fully covered. Mirrors SQL
   // SUM(), which skips NULLs.
+  const oldestReadKey = utcDayKeyFrom(referenceDate, -SALES_COVERAGE_DAYS);
   let units = 0;
+  let firstKey = endKey;
   const covered = new Set<string>();
   for (const row of sales) {
     if (row.granularity !== "day" || row.quantity_sold === null) continue;
+    if (row.bucket_date >= oldestReadKey && row.bucket_date < firstKey) firstKey = row.bucket_date;
     if (row.bucket_date < startKey || row.bucket_date > endKey) continue;
     units += row.quantity_sold;
     covered.add(row.bucket_date);
   }
 
-  const keys = [...covered].sort();
+  // A hole at either end of the window counts like one in the middle.
+  const expectedDays = daysBetweenKeys(firstKey > startKey ? firstKey : startKey, endKey) + 1;
   return {
     startKey,
     units,
     days: covered.size,
-    unbroken:
-      covered.size > 0 && daysBetweenKeys(keys[0], keys[keys.length - 1]) + 1 === covered.size,
+    unbroken: covered.size > 0 && covered.size === expectedDays,
   };
 }
 
@@ -367,10 +374,10 @@ function readSalesWindow(
  *   (b) the newest day bucket anywhere in the array is more than
  *       DAILY_DATA_STALENESS_TOLERANCE_DAYS older than referenceDate -
  *       offsetDays, so collection has stopped, or
- *   (c) there is a hole inside the collected span (a skipped bucket or a
- *       partial upsert), which would otherwise pass as a complete window.
- * A product younger than the window still reports its lifetime total: there
- * is deliberately no "window start must be covered" condition here. A trend
+ *   (c) a day of the window has no quantity (a skipped bucket, a partial
+ *       upsert, an unreadable value), its first and last day included.
+ * A product whose figures begin inside the window still reports its lifetime
+ * total: the days before its first figure are not a hole. A trend
  * needs both windows complete; getPriorUnitsSold30d sees to that.
  */
 export function getUnitsSoldWindow(

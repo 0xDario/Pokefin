@@ -3,7 +3,7 @@
  * one return per product and range, a drawdown from the daily prices, the UTC
  * calendar, and a label that says so when the period is another one.
  */
-type Point = { day: string; price: number | null; volume?: number };
+type Point = { day: string; price: number | null; trend: number | null; volume?: number };
 let drawn: Point[] = [];
 let markers: string[] = [];
 
@@ -143,6 +143,28 @@ it("puts prices on their UTC day and keeps the newest one", () => {
     { day: "2026-12-23", price: 100 },
     { day: "2026-12-24", price: 120.1 },
   ]);
+});
+
+it("starts the trend line again after a gap, without the prices before it", () => {
+  // No price for 45 days, then a quarter lower.
+  const history = HISTORY.flatMap((row, index) => {
+    const daysAgo = 549 - index;
+    return daysAgo >= 47 && daysAgo < 92 ? [] : [{ ...row, usd_price: daysAgo < 47 ? 75 : 100 }];
+  });
+  render(<PriceChart data={history} range="6M" />);
+  const after = drawn.filter((point) => point.day >= day(46));
+  expect(drawn.some((point) => point.price === null)).toBe(true);
+  expect(after.length).toBeGreaterThan(10);
+  expect(after.map((point) => point.trend)).toEqual(after.map(() => 75));
+});
+
+it("draws no sales bar on a day without a figure", () => {
+  const daily = (daysAgo: number, quantity_sold: number | null) => ({
+    ...weeklySales(1, 0)[0], granularity: "day" as const, bucket_date: day(daysAgo), quantity_sold,
+  });
+  render(<PriceChart data={HISTORY} range="1M" salesHistory={[daily(9, 3), daily(8, 0), daily(6, null), daily(5, 2)]} />);
+  const sold = (daysAgo: number) => drawn.find((point) => point.day === day(daysAgo))!.volume;
+  expect([9, 8, 7, 6, 5, 4].map(sold)).toEqual([3, 0, undefined, undefined, 2, undefined]);
 });
 
 /** The same number of units in each week, by Monday: 2026-12-21 and the ones before it. */

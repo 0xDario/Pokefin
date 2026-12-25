@@ -239,17 +239,14 @@ const PriceChart = memo(function PriceChart({
     return buildVolumeSeries(salesHistory, range);
   }, [salesHistory, range]);
 
-  // buildVolumeSeries trims to the last covered bucket and returns an empty
-  // array when nothing in the window has data, so an empty series must render
-  // exactly like the no-volume path rather than as a row of zero bars.
+  // An empty series (nothing in the window has a figure) must render exactly
+  // like the no-volume path rather than as a row of zero bars.
   const hasVolume = volumeSeries !== null && volumeSeries.length > 0;
 
   // Merge volume into the calendar the chart iterates.
-  // Volume is never forward-filled. Dates the series doesn't cover (it is
-  // trimmed at the last collected bucket) get `undefined`, not 0, so no bar is
-  // drawn there — a 0 bar would claim "nothing sold" where we simply have no
-  // data. Genuine no-sales days inside the collected range are already 0 in
-  // the series itself.
+  // Volume is never forward-filled. Dates without a figure get `undefined`,
+  // not 0, so there is no bar and no "0 sold" where we simply have no data.
+  // Days on which nothing sold are 0 in the series itself.
   const slicedDataWithVolume = useMemo<ChartPoint[]>(() => {
     if (!volumeSeries || volumeSeries.length === 0) {
       return slicedData.map((point) => ({ ...point, trend: null }));
@@ -351,6 +348,8 @@ const PriceChart = memo(function PriceChart({
 
     return chartData.map((point) => {
       if (point.price === null) {
+        // An average across a gap would draw a move nobody recorded.
+        window.length = 0;
         return { ...point, trend: null };
       }
 

@@ -22,8 +22,14 @@
 --    site (rangePoints in frontend/app/lib/marketMath.ts). Without an anchor
 --    they start with the first price inside the year.
 --
--- Nothing else changes: the anchors of the five returns, volatility_90d and
--- trend_90d are 0028's. get_market_product_summaries and get_set_analytics read
+-- 4. volatility_90d and max_drawdown_365d of a product that was just added. One
+--    price gave a drawdown of 0%, and two gave a volatility of 0% (the spread of
+--    a single change), so a new product made its set look calmer and raised its
+--    Invest Score. They are NULL until there are two prices and two changes, as
+--    in maxDrawdownPercent and volatilityPercent in marketMath.ts.
+--
+-- Nothing else changes: the anchors of the five returns and trend_90d are
+-- 0028's. get_market_product_summaries and get_set_analytics read
 -- these two functions, so they follow without a new definition.
 --
 -- Cost: one more index probe per product and function, no sort. Measured on
@@ -177,7 +183,7 @@ FROM public.get_market_product_returns() r
 -- One product at a time keeps both reads in index order, without a sort.
 CROSS JOIN LATERAL (
   SELECT
-    stddev_pop(pct_change) AS volatility_90d,
+    CASE WHEN count(pct_change) >= 2 THEN stddev_pop(pct_change) END AS volatility_90d,
     CASE
       WHEN avg(y) = 0 THEN NULL
       ELSE (regr_slope(y, x) / avg(y)) * 100
@@ -199,12 +205,12 @@ CROSS JOIN LATERAL (
 ) s90
 CROSS JOIN LATERAL (
   SELECT
-    abs(min(
+    CASE WHEN count(*) >= 2 THEN abs(min(
       CASE
         WHEN running_peak > 0 THEN ((y - running_peak) / running_peak) * 100
         ELSE NULL
       END
-    )) AS max_drawdown_365d,
+    )) END AS max_drawdown_365d,
     CASE
       WHEN avg(y) = 0 THEN NULL
       ELSE (regr_slope(y, x) / avg(y)) * 100

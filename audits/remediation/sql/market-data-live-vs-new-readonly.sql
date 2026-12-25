@@ -118,7 +118,7 @@ new_metrics AS MATERIALIZED (
   -- One product at a time keeps both reads in index order, without a sort.
   CROSS JOIN LATERAL (
     SELECT
-      stddev_pop(pct_change) AS volatility_90d,
+      CASE WHEN count(pct_change) >= 2 THEN stddev_pop(pct_change) END AS volatility_90d,
       CASE
         WHEN avg(y) = 0 THEN NULL
         ELSE (regr_slope(y, x) / avg(y)) * 100
@@ -140,12 +140,12 @@ new_metrics AS MATERIALIZED (
   ) s90
   CROSS JOIN LATERAL (
     SELECT
-      abs(min(
+      CASE WHEN count(*) >= 2 THEN abs(min(
         CASE
           WHEN running_peak > 0 THEN ((y - running_peak) / running_peak) * 100
           ELSE NULL
         END
-      )) AS max_drawdown_365d,
+      )) END AS max_drawdown_365d,
       CASE
         WHEN avg(y) = 0 THEN NULL
         ELSE (regr_slope(y, x) / avg(y)) * 100
@@ -440,13 +440,13 @@ new_volume AS MATERIALIZED (
         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
           AND sh.bucket_date BETWEEN wa.anchor_day - 6 AND wa.anchor_day
       ) AS days_7d,
-      (MAX(sh.bucket_date) FILTER (
-         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-           AND sh.bucket_date BETWEEN wa.anchor_day - 6 AND wa.anchor_day
-       ) - MIN(sh.bucket_date) FILTER (
-         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-           AND sh.bucket_date BETWEEN wa.anchor_day - 6 AND wa.anchor_day
-       ) + 1) AS span_7d,
+      -- How many days should carry a quantity: every day from the product's
+      -- first one (among the rows read here) or the window's start, whichever is
+      -- later, to the window's end. Fewer means a hole, also on the first or the
+      -- last day of the window.
+      wa.anchor_day - GREATEST(wa.anchor_day - 6, MIN(sh.bucket_date) FILTER (
+        WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
+      )) + 1 AS span_7d,
 
       SUM(sh.quantity_sold) FILTER (
         WHERE sh.granularity = 'day'
@@ -456,13 +456,9 @@ new_volume AS MATERIALIZED (
         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
           AND sh.bucket_date BETWEEN wa.anchor_day - 29 AND wa.anchor_day
       ) AS days_30d,
-      (MAX(sh.bucket_date) FILTER (
-         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-           AND sh.bucket_date BETWEEN wa.anchor_day - 29 AND wa.anchor_day
-       ) - MIN(sh.bucket_date) FILTER (
-         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-           AND sh.bucket_date BETWEEN wa.anchor_day - 29 AND wa.anchor_day
-       ) + 1) AS span_30d,
+      wa.anchor_day - GREATEST(wa.anchor_day - 29, MIN(sh.bucket_date) FILTER (
+        WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
+      )) + 1 AS span_30d,
 
       SUM(sh.quantity_sold) FILTER (
         WHERE sh.granularity = 'day'
@@ -473,15 +469,10 @@ new_volume AS MATERIALIZED (
           AND sh.quantity_sold IS NOT NULL
           AND sh.bucket_date BETWEEN wa.anchor_day - 59 AND wa.anchor_day - 30
       ) AS prior_day_coverage,
-      -- Span of the prior window's collected days, so a hole in the middle is
-      -- caught the same way it is for the 7d/30d windows.
-      (MAX(sh.bucket_date) FILTER (
-         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-           AND sh.bucket_date BETWEEN wa.anchor_day - 59 AND wa.anchor_day - 30
-       ) - MIN(sh.bucket_date) FILTER (
-         WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-           AND sh.bucket_date BETWEEN wa.anchor_day - 59 AND wa.anchor_day - 30
-       ) + 1) AS prior_span,
+      -- As span_7d: a hole anywhere in the prior window, its ends included.
+      wa.anchor_day - 30 - GREATEST(wa.anchor_day - 59, MIN(sh.bucket_date) FILTER (
+        WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
+      )) + 1 AS prior_span,
       ROUND(SUM(sh.quantity_sold) FILTER (
         WHERE sh.granularity = 'week'
           AND sh.quantity_sold IS NOT NULL
@@ -507,7 +498,7 @@ new_volume AS MATERIALIZED (
     -- The oldest bucket any window reads: the weekly fallback starts at
     -- anchor_day - 63, and anchor_day is at least current_date - 4.
     WHERE sh.bucket_date >= current_date - 67
-    GROUP BY sh.product_id
+    GROUP BY sh.product_id, wa.anchor_day
   )
   -- Newest snapshot per product: one backward probe of (product_id,
   -- snapshot_date DESC) (product_listings_history_product_id_snapshot_date_idx,
@@ -534,7 +525,8 @@ new_volume AS MATERIALIZED (
   SELECT
     ap.id AS product_id,
     -- 3 = DAILY_DATA_STALENESS_TOLERANCE_DAYS in frontend/app/lib/marketPulse.ts.
-    -- A window reports only when it is fresh AND its collected days are unbroken.
+    -- A window reports only when it is fresh AND no day in it lacks a quantity
+    -- (days before the product's first figure aside).
     CASE WHEN df.newest_day_bucket >= current_date - 3
           AND sa.days_7d > 0 AND sa.days_7d = sa.span_7d
          THEN sa.units_sold_7d END AS units_sold_7d,
@@ -585,7 +577,9 @@ m AS (
     l.trend_365d AS old_trend, n.trend_365d AS new_trend,
     (l.return_7d IS NULL AND n.return_7d IS NOT NULL) OR abs(l.return_7d - n.return_7d) > 1e-9 * greatest(1, abs(l.return_7d)) OR (l.return_30d IS NULL AND n.return_30d IS NOT NULL) OR abs(l.return_30d - n.return_30d) > 1e-9 * greatest(1, abs(l.return_30d)) OR (l.return_90d IS NULL AND n.return_90d IS NOT NULL) OR abs(l.return_90d - n.return_90d) > 1e-9 * greatest(1, abs(l.return_90d)) OR (l.return_180d IS NULL AND n.return_180d IS NOT NULL) OR abs(l.return_180d - n.return_180d) > 1e-9 * greatest(1, abs(l.return_180d)) OR (l.return_365d IS NULL AND n.return_365d IS NOT NULL) OR abs(l.return_365d - n.return_365d) > 1e-9 * greatest(1, abs(l.return_365d)) AS returns_differ,
     (l.return_7d IS NOT NULL AND n.return_7d IS NULL) OR (l.return_30d IS NOT NULL AND n.return_30d IS NULL) OR (l.return_90d IS NOT NULL AND n.return_90d IS NULL) OR (l.return_180d IS NOT NULL AND n.return_180d IS NULL) OR (l.return_365d IS NOT NULL AND n.return_365d IS NULL) AS returns_withheld,
-    (l.volatility_90d IS NULL) <> (n.volatility_90d IS NULL) OR abs(l.volatility_90d - n.volatility_90d) > 1e-9 * greatest(1, abs(l.volatility_90d)) OR (l.trend_90d IS NULL) <> (n.trend_90d IS NULL) OR abs(l.trend_90d - n.trend_90d) > 1e-9 * greatest(1, abs(l.trend_90d)) AS series_90_differ,
+    -- 0% from a single change is withheld now; nothing else may differ.
+    (l.volatility_90d IS NULL AND n.volatility_90d IS NOT NULL) OR (l.volatility_90d <> 0 AND n.volatility_90d IS NULL) OR abs(l.volatility_90d - n.volatility_90d) > 1e-9 * greatest(1, abs(l.volatility_90d)) OR (l.trend_90d IS NULL) <> (n.trend_90d IS NULL) OR abs(l.trend_90d - n.trend_90d) > 1e-9 * greatest(1, abs(l.trend_90d)) AS series_90_differ,
+    l.volatility_90d IS NOT NULL AND n.volatility_90d IS NULL AS volatility_withheld,
     (l.return_1d IS NULL) <> (n.return_1d IS NULL) OR abs(l.return_1d - n.return_1d) > 1e-9 * greatest(1, abs(l.return_1d)) AS return_1d_differs,
     (l.max_drawdown_365d IS NULL) <> (n.max_drawdown_365d IS NULL) OR abs(l.max_drawdown_365d - n.max_drawdown_365d) > 1e-9 * greatest(1, abs(l.max_drawdown_365d)) AS dd_differs,
     (l.trend_365d IS NULL) <> (n.trend_365d IS NULL) OR abs(l.trend_365d - n.trend_365d) > 1e-9 * greatest(1, abs(l.trend_365d)) AS trend_differs
@@ -606,7 +600,8 @@ s AS (
   SELECT
     l.key IS NULL OR n.key IS NULL AS missing,
     l.name IS DISTINCT FROM n.name OR l.code IS DISTINCT FROM n.code OR l.generation IS DISTINCT FROM n.generation OR l.release_date IS DISTINCT FROM n.release_date OR l.days_since_release IS DISTINCT FROM n.days_since_release OR l.product_count IS DISTINCT FROM n.product_count
-      OR (l.avg30 IS NULL) <> (n.avg30 IS NULL) OR abs(l.avg30 - n.avg30) > 1e-9 * greatest(1, abs(l.avg30)) OR (l.avg90 IS NULL) <> (n.avg90 IS NULL) OR abs(l.avg90 - n.avg90) > 1e-9 * greatest(1, abs(l.avg90)) OR (l.avg365 IS NULL) <> (n.avg365 IS NULL) OR abs(l.avg365 - n.avg365) > 1e-9 * greatest(1, abs(l.avg365)) OR (l.median30 IS NULL) <> (n.median30 IS NULL) OR abs(l.median30 - n.median30) > 1e-9 * greatest(1, abs(l.median30)) OR (l.median90 IS NULL) <> (n.median90 IS NULL) OR abs(l.median90 - n.median90) > 1e-9 * greatest(1, abs(l.median90)) OR (l.median365 IS NULL) <> (n.median365 IS NULL) OR abs(l.median365 - n.median365) > 1e-9 * greatest(1, abs(l.median365)) OR (l.consistency90 IS NULL) <> (n.consistency90 IS NULL) OR abs(l.consistency90 - n.consistency90) > 1e-9 * greatest(1, abs(l.consistency90)) OR (l.consistency365 IS NULL) <> (n.consistency365 IS NULL) OR abs(l.consistency365 - n.consistency365) > 1e-9 * greatest(1, abs(l.consistency365)) OR (l.volatility90 IS NULL) <> (n.volatility90 IS NULL) OR abs(l.volatility90 - n.volatility90) > 1e-9 * greatest(1, abs(l.volatility90)) OR (l.trend90 IS NULL) <> (n.trend90 IS NULL) OR abs(l.trend90 - n.trend90) > 1e-9 * greatest(1, abs(l.trend90)) OR (l.price_per_day IS NULL) <> (n.price_per_day IS NULL) OR abs(l.price_per_day - n.price_per_day) > 1e-9 * greatest(1, abs(l.price_per_day)) AS kept_columns_differ,
+      OR (l.avg30 IS NULL) <> (n.avg30 IS NULL) OR abs(l.avg30 - n.avg30) > 1e-9 * greatest(1, abs(l.avg30)) OR (l.avg90 IS NULL) <> (n.avg90 IS NULL) OR abs(l.avg90 - n.avg90) > 1e-9 * greatest(1, abs(l.avg90)) OR (l.avg365 IS NULL) <> (n.avg365 IS NULL) OR abs(l.avg365 - n.avg365) > 1e-9 * greatest(1, abs(l.avg365)) OR (l.median30 IS NULL) <> (n.median30 IS NULL) OR abs(l.median30 - n.median30) > 1e-9 * greatest(1, abs(l.median30)) OR (l.median90 IS NULL) <> (n.median90 IS NULL) OR abs(l.median90 - n.median90) > 1e-9 * greatest(1, abs(l.median90)) OR (l.median365 IS NULL) <> (n.median365 IS NULL) OR abs(l.median365 - n.median365) > 1e-9 * greatest(1, abs(l.median365)) OR (l.consistency90 IS NULL) <> (n.consistency90 IS NULL) OR abs(l.consistency90 - n.consistency90) > 1e-9 * greatest(1, abs(l.consistency90)) OR (l.consistency365 IS NULL) <> (n.consistency365 IS NULL) OR abs(l.consistency365 - n.consistency365) > 1e-9 * greatest(1, abs(l.consistency365)) OR (l.trend90 IS NULL) <> (n.trend90 IS NULL) OR abs(l.trend90 - n.trend90) > 1e-9 * greatest(1, abs(l.trend90)) OR (l.price_per_day IS NULL) <> (n.price_per_day IS NULL) OR abs(l.price_per_day - n.price_per_day) > 1e-9 * greatest(1, abs(l.price_per_day)) AS kept_columns_differ,
+    (l.volatility90 IS NULL) <> (n.volatility90 IS NULL) OR abs(l.volatility90 - n.volatility90) > 1e-9 * greatest(1, abs(l.volatility90)) AS volatility_differs,
     n.avg30 IS NOT NULL AND n.avg90 IS NOT NULL AND n.avg365 IS NOT NULL AS has_all_returns,
     (l.momentum_score IS NULL) <> (n.momentum_score IS NULL) OR abs(l.momentum_score - n.momentum_score) > 1e-9 * greatest(1, abs(l.momentum_score)) AS momentum_differs,
     (l.rank IS NULL) <> (n.rank IS NULL) AS ranked_differs,
@@ -622,12 +617,14 @@ SELECT * FROM (
   UNION ALL SELECT 'listings columns that differ', count(*) FILTER (WHERE listings_differ), 'must be 0' FROM v
   UNION ALL SELECT 'products with more units in 7 days than in 30', count(*) FILTER (WHERE week_above_month), 'must be 0' FROM v
   UNION ALL SELECT 'sets missing on one side', count(*) FILTER (WHERE missing), 'must be 0' FROM s
-  UNION ALL SELECT 'set columns other than drawdown, 1Y trend and scores that differ', count(*) FILTER (WHERE kept_columns_differ), 'must be 0' FROM s
+  UNION ALL SELECT 'set columns other than volatility, drawdown, 1Y trend and scores that differ', count(*) FILTER (WHERE kept_columns_differ), 'must be 0' FROM s
   UNION ALL SELECT 'momentum that differs for a set with all three returns', count(*) FILTER (WHERE has_all_returns AND momentum_differs), 'must be 0' FROM s
   UNION ALL SELECT 'sets that gain or lose a rank', count(*) FILTER (WHERE ranked_differs), 'must be 0' FROM s
   UNION ALL SELECT '1D returns withheld until today has a price', count(*) FILTER (WHERE old_1d IS NOT NULL AND new_1d IS NULL), 'changes' FROM m
   UNION ALL SELECT '  of those, shown as 0.00% now', count(*) FILTER (WHERE old_1d = 0 AND new_1d IS NULL), 'changes' FROM m
   UNION ALL SELECT 'products with a 7D to 1Y return withheld (the price was compared with itself)', count(*) FILTER (WHERE returns_withheld), 'changes' FROM m
+  UNION ALL SELECT 'volatilities withheld until there are three prices', count(*) FILTER (WHERE volatility_withheld), 'changes' FROM m
+  UNION ALL SELECT 'sets whose volatility changes with them', count(*) FILTER (WHERE volatility_differs), 'changes' FROM s
   UNION ALL SELECT '1Y drawdowns that change', count(*) FILTER (WHERE dd_differs), 'changes' FROM m
   UNION ALL SELECT '  largest change, in points', coalesce(round(max(abs(old_dd - new_dd))::numeric, 2), 0), 'changes' FROM m
   UNION ALL SELECT '1Y trends that change', count(*) FILTER (WHERE trend_differs), 'changes' FROM m

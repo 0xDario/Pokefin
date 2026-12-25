@@ -124,15 +124,13 @@ function mondayOfWeek(ms: number): number {
  * Short timeframes (<= DAILY_VOLUME_MAX_DAYS) get one point per day from
  * granularity='day' rows; longer timeframes get Monday-week-start buckets
  * that prefer summed day rows and fall back to the TCGPlayer 'week' row
- * (whose bucket_dates are Mondays). Volume is never forward-filled.
+ * (whose bucket_dates are Mondays).
  *
- * Coverage handling: buckets BETWEEN covered buckets are zero-filled (a
- * genuinely no-sales day inside the collected range is real — TCGPlayer writes
- * explicit zero buckets). The series is TRIMMED at the newest covered bucket
- * instead of being zero-filled up to today: an absent bucket past the end of
- * collection means "no data", and rendering it as a 0 bar reads as a demand
- * collapse. When nothing in the window is covered the series is empty and the
- * caller renders the no-volume layout.
+ * Only days and weeks with a figure get a point. TCGplayer sends an explicit 0
+ * for a day without a sale, so a missing day, or one whose quantity could not
+ * be read (null), is unknown: a 0 there would say "0 sold" where Market Pulse
+ * says that the figure is missing. When nothing in the window has a figure the
+ * series is empty and the caller renders the no-volume layout.
  */
 export function buildVolumeSeries(
   sales: SalesHistoryEntry[],
@@ -148,68 +146,59 @@ export function buildVolumeSeries(
     const endKey = toDateKey(todayMs);
 
     const volumeByDay = new Map<string, number>();
-    for (const entry of sales) {
-      if (entry.granularity !== "day") continue;
-      if (entry.bucket_date < startKey || entry.bucket_date > endKey) continue;
-      volumeByDay.set(
-        entry.bucket_date,
-        (volumeByDay.get(entry.bucket_date) ?? 0) + (entry.quantity_sold ?? 0)
-      );
+    for (const { granularity, bucket_date, quantity_sold } of sales) {
+      if (granularity !== "day" || quantity_sold === null) continue;
+      if (bucket_date < startKey || bucket_date > endKey) continue;
+      volumeByDay.set(bucket_date, (volumeByDay.get(bucket_date) ?? 0) + quantity_sold);
     }
 
-    // Trim to the covered span rather than zero-filling the window. Days
-    // before collection started and after it ends have no data, and a 0 bar
-    // there would claim "nothing sold" where nothing was ever recorded.
-    // Gaps *inside* the span stay zero-filled: TCGPlayer writes explicit
-    // zero buckets, so a missing day inside the span is a genuine no-sale.
-    const coveredKeys = [...volumeByDay.keys()].sort();
-    if (coveredKeys.length === 0) return [];
-
-    const result: VolumeSeriesPoint[] = [];
-    const lastMs = dateKeyUtcMs(coveredKeys[coveredKeys.length - 1])!;
-    for (let ms = dateKeyUtcMs(coveredKeys[0])!; ms <= lastMs; ms += DAY_MS) {
-      const key = toDateKey(ms);
-      result.push({ date: key, volume: volumeByDay.get(key) ?? 0, isWeekly: false });
-    }
-    return result;
+    return [...volumeByDay]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([date, volume]) => ({ date, volume, isWeekly: false }));
   }
 
   const firstMonday = mondayOfWeek(startMs);
   const lastMonday = mondayOfWeek(todayMs);
 
-  const daySumByWeek = new Map<number, number>();
+  const daysByWeek = new Map<number, Map<number, number>>();
   const weekRowByWeek = new Map<number, number>();
-  for (const entry of sales) {
-    const bucketMs = dateKeyUtcMs(entry.bucket_date);
-    if (bucketMs === null) continue;
+  let firstDayMs = Infinity;
+  let lastDayMs = -Infinity;
+  for (const { granularity, bucket_date, quantity_sold } of sales) {
+    const bucketMs = dateKeyUtcMs(bucket_date);
+    if (bucketMs === null || quantity_sold === null) continue;
     const week = mondayOfWeek(bucketMs);
     if (week < firstMonday || week > lastMonday) continue;
-    if (entry.granularity === "day") {
-      daySumByWeek.set(week, (daySumByWeek.get(week) ?? 0) + (entry.quantity_sold ?? 0));
+    if (granularity === "day") {
+      const weekDays = daysByWeek.get(week) ?? new Map<number, number>();
+      weekDays.set(bucketMs, (weekDays.get(bucketMs) ?? 0) + quantity_sold);
+      daysByWeek.set(week, weekDays);
+      firstDayMs = Math.min(firstDayMs, bucketMs);
+      lastDayMs = Math.max(lastDayMs, bucketMs);
     } else if (!weekRowByWeek.has(week)) {
-      weekRowByWeek.set(week, entry.quantity_sold ?? 0);
+      weekRowByWeek.set(week, quantity_sold);
     }
   }
 
-  // Trim to the covered span at BOTH ends, same reasoning as the daily path:
-  // weeks before this product's first collected bucket never had data, and a
-  // run of 0 bars at the left edge reads as a demand collapse that never
-  // happened. Products whose history starts mid-window are the common case.
-  const coveredWeeks = [...daySumByWeek.keys(), ...weekRowByWeek.keys()];
-  if (coveredWeeks.length === 0) return [];
-  const lastCoveredWeek = Math.max(...coveredWeeks);
-
   const result: VolumeSeriesPoint[] = [];
-  for (let week = Math.min(...coveredWeeks); week <= lastCoveredWeek; week += 7 * DAY_MS) {
-    const daySum = daySumByWeek.get(week);
+  for (let week = firstMonday; week <= lastMonday; week += 7 * DAY_MS) {
+    const weekDays = daysByWeek.get(week);
     const weekRow = weekRowByWeek.get(week);
-    // Day rows only cover ~30 trailing days, so the week at the edge of daily
-    // coverage has a partial day sum alongside a complete week row — take the
-    // larger of the two rather than letting a partial sum shadow the full week.
-    const volume =
-      daySum !== undefined && weekRow !== undefined
-        ? Math.max(daySum, weekRow)
-        : daySum ?? weekRow ?? 0;
+    let volume = weekRow;
+    if (weekDays) {
+      // The first and the last week of daily figures can be cut short. Any
+      // other day without a figure leaves the week without a total, unless
+      // TCGplayer's own figure for the week is there.
+      const expectedDays =
+        (Math.min(week + 6 * DAY_MS, lastDayMs) - Math.max(week, firstDayMs)) / DAY_MS + 1;
+      if (weekRow !== undefined || weekDays.size === expectedDays) {
+        // A cut-short sum can stand beside a complete week row, so take the
+        // larger of the two.
+        const daySum = [...weekDays.values()].reduce((sum, units) => sum + units, 0);
+        volume = Math.max(daySum, weekRow ?? 0);
+      }
+    }
+    if (volume === undefined) continue;
     result.push({
       // The first Monday can precede the chart window; clamp it to the window
       // start so the calendar merge in PriceChart doesn't drop the bucket.

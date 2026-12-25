@@ -21,14 +21,15 @@ function makeSale(
 const REFERENCE_DATE = new Date(2026, 6, 6, 12, 0, 0);
 
 describe("buildVolumeSeries (daily timeframes)", () => {
-  it("spans first covered day to last, zero-filling the gaps between", () => {
+  it("spans first covered day to last, and leaves out the days between that have no figure", () => {
     const sales = [makeSale("2026-07-06", 3), makeSale("2026-07-02", 1)];
 
     const series = buildVolumeSeries(sales, "7D", REFERENCE_DATE);
 
     // Collection starts 07-02, so the series does too — days before the first
-    // collected bucket were never observed and must not draw 0 bars.
-    expect(series).toHaveLength(5);
+    // collected bucket were never observed and must not draw 0 bars. Nor were
+    // 07-03 to 07-05: a day without a sale has a bucket that says 0.
+    expect(series).toHaveLength(2);
     expect(series[0]).toEqual({ date: "2026-07-02", volume: 1, isWeekly: false });
     expect(series.find((p) => p.date === "2026-07-02")?.volume).toBe(1);
     expect(series[series.length - 1]).toEqual({
@@ -36,27 +37,25 @@ describe("buildVolumeSeries (daily timeframes)", () => {
       volume: 3,
       isWeekly: false,
     });
-    // Never forward-filled: days without sales stay at 0.
-    expect(series.find((p) => p.date === "2026-07-05")?.volume).toBe(0);
   });
 
   it("uses only day rows and excludes rows outside the window", () => {
     const sales = [
       makeSale("2026-06-29", 50, "week"), // weekly row ignored in daily mode
       makeSale("2026-06-28", 9), // one day before the 7D range starts
-      makeSale("2026-07-01", null), // null quantity treated as 0
+      makeSale("2026-07-01", null), // quantity could not be read: unknown, not 0
+      makeSale("2026-07-02", 0),
       makeSale("2026-07-03", 4),
     ];
 
     const series = buildVolumeSeries(sales, "7D", REFERENCE_DATE);
 
-    // Trimmed to the covered span 07-01..07-03 (the 06-28 row predates the
-    // 7D window, and the weekly row is ignored in daily mode).
-    expect(series).toHaveLength(3);
-    expect(series.every((p) => !p.isWeekly)).toBe(true);
-    expect(series.find((p) => p.date === "2026-07-01")?.volume).toBe(0);
-    expect(series.find((p) => p.date === "2026-07-03")?.volume).toBe(4);
-    expect(series.reduce((sum, p) => sum + p.volume, 0)).toBe(4);
+    // The 06-28 row predates the 7D window, and the weekly row is ignored in
+    // daily mode.
+    expect(series).toEqual([
+      { date: "2026-07-02", volume: 0, isWeekly: false },
+      { date: "2026-07-03", volume: 4, isWeekly: false },
+    ]);
   });
 
   it("keeps bucket_date strings timezone-safe (no UTC-midnight shift)", () => {
@@ -93,13 +92,16 @@ describe("buildVolumeSeries (daily timeframes)", () => {
     expect(series.some((p) => p.date > "2026-06-22")).toBe(false);
   });
 
-  it("keeps zero-filling gaps BETWEEN covered days", () => {
-    // TCGPlayer writes explicit zero buckets, so a no-sales day inside the
-    // collected range is real data and must still render as a 0 bar.
+  it("tells a day without a sale from a day without a figure", () => {
+    // TCGPlayer writes explicit zero buckets, so a no-sales day is real data
+    // and must render as a 0 bar. A missing or unreadable day is not a zero:
+    // the chart said "0 sold" where Market Pulse said there was no figure.
     const sales = [
       makeSale("2026-07-01", 6),
       makeSale("2026-07-02", 0),
       makeSale("2026-07-04", 3),
+      makeSale("2026-07-05", null),
+      makeSale("2026-07-06", 1),
     ];
 
     const series = buildVolumeSeries(sales, "7D", REFERENCE_DATE);
@@ -107,10 +109,10 @@ describe("buildVolumeSeries (daily timeframes)", () => {
     expect(series.map((p) => p.date)).toEqual([
       "2026-07-01",
       "2026-07-02",
-      "2026-07-03",
       "2026-07-04",
+      "2026-07-06",
     ]);
-    expect(series.map((p) => p.volume)).toEqual([6, 0, 0, 3]);
+    expect(series.map((p) => p.volume)).toEqual([6, 0, 3, 1]);
   });
 
   it("does not fabricate zero bars before collection started", () => {
@@ -127,6 +129,7 @@ describe("buildVolumeSeries (daily timeframes)", () => {
 
   it("returns an empty series when nothing in the window is covered", () => {
     expect(buildVolumeSeries([], "1M", REFERENCE_DATE)).toEqual([]);
+    expect(buildVolumeSeries([makeSale("2026-07-05", null)], "1M", REFERENCE_DATE)).toEqual([]);
     // Day rows exist, but all of them predate the window.
     expect(
       buildVolumeSeries([makeSale("2026-01-05", 9)], "1M", REFERENCE_DATE)
@@ -151,10 +154,9 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
     // 2026-01-05 is clamped to the window start so the chart merge keeps it.
     expect(series[0].date).toBe("2026-01-07");
     expect(series[series.length - 1].date).toBe("2026-07-06");
-    expect(series).toHaveLength(27);
+    // The 25 weeks between them have no figures, which is not 0 sold.
+    expect(series).toHaveLength(2);
     expect(series.every((p) => p.isWeekly)).toBe(true);
-    // Uncovered weeks between the two covered ones stay at 0.
-    expect(series[1].volume).toBe(0);
   });
 
   it("returns an empty series when no week in the range has data", () => {
@@ -198,8 +200,23 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
     expect(series.find((p) => p.date === "2026-06-22")?.volume).toBe(99);
     expect(series.find((p) => p.date === "2026-06-29")?.volume).toBe(12);
     expect(series.find((p) => p.date === "2026-06-08")?.volume).toBe(8);
-    // Weeks with no rows at all are zero-filled, never forward-filled.
-    expect(series.find((p) => p.date === "2026-06-15")?.volume).toBe(0);
+    // A week with no rows at all has no figure.
+    expect(series.find((p) => p.date === "2026-06-15")).toBeUndefined();
+  });
+
+  it("gives a week no total when one of its days has no figure", () => {
+    const days = ["15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"];
+    const sales = days.map((day) => makeSale(`2026-06-${day}`, day === "17" ? null : 1));
+    const volumes = (rows: SalesHistoryEntry[]) =>
+      buildVolumeSeries(rows, "3M", REFERENCE_DATE).map(({ date, volume }) => [date, volume]);
+
+    // The week at the end of collection holds what was sold so far.
+    expect(volumes(sales)).toEqual([["2026-06-22", 7], ["2026-06-29", 1]]);
+    // TCGplayer's own figure for the week stands in, if there is one.
+    expect(volumes([...sales, makeSale("2026-06-15", 9, "week")])).toEqual([
+      ["2026-06-15", 9], ["2026-06-22", 7], ["2026-06-29", 1],
+    ]);
+    expect(volumes([...sales, makeSale("2026-06-15", null, "week")])).toHaveLength(2);
   });
 
   it("assigns day rows to their Monday-start week", () => {

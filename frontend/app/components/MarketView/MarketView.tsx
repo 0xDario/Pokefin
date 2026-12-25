@@ -156,9 +156,9 @@ export default function MarketView({
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const filterTerm = typing ? deferredSearchTerm : searchTerm;
   const isSearchPending = filterTerm !== searchTerm;
-  const [expandedProductId, setExpandedProductId] = useState<number | null>(
-    null
-  );
+  // Any number of charts can be open. Closing one because another is opened
+  // would move the row that was just pressed, often out of sight.
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(new Set());
 
   const columns = showAllColumns ? MARKET_COLUMNS : KEY_COLUMNS;
   const sortColumn = columnById(sortId);
@@ -231,19 +231,19 @@ export default function MarketView({
 
   const toggleExpanded = useCallback(
     (productId: number, open: boolean) => {
-      setExpandedProductId(open ? productId : null);
+      setExpandedIds((current) => {
+        const next = new Set(current);
+        if (open) next.add(productId);
+        else next.delete(productId);
+        return next;
+      });
       if (open) loadHistory(productId);
     },
     [loadHistory]
   );
 
-  const sortBy = (id: string) => {
-    updateUrlState(
-      sortId === id
-        ? { dir: sortDirection === "asc" ? "desc" : "asc" }
-        : { sort: id, dir: columnById(id).sort!.first }
-    );
-  };
+  const sortBy = (id: string) => updateUrlState({ sort: id, dir: columnById(id).sort!.first });
+  const flipSort = () => updateUrlState({ dir: sortDirection === "asc" ? "desc" : "asc" });
 
   // The ~300 table rows are the expensive part of this component. Building them
   // inside a useMemo means the *urgent* keystroke render (which only changes
@@ -261,7 +261,7 @@ export default function MarketView({
             rank={index + 1}
             columns={columns}
             phoneColumn={sortColumn.phoneLabel ? sortColumn : RETURN_1M_COLUMN}
-            isExpanded={expandedProductId === row.product.id}
+            isExpanded={expandedIds.has(row.product.id)}
             historyLoadingStore={historyLoadingStore}
             onToggle={toggleExpanded}
             onRetry={loadHistory}
@@ -273,7 +273,7 @@ export default function MarketView({
     ),
     [
       sortedRows,
-      expandedProductId,
+      expandedIds,
       columns,
       sortColumn,
       historyLoadingStore,
@@ -343,6 +343,8 @@ export default function MarketView({
                 id={sortFieldId}
                 data-url-key="sort"
                 value={sortId}
+                // Never flipSort: a choice made while the page loads arrives
+                // here after finishHydration has already applied it.
                 onChange={(event) => sortBy(event.target.value)}
                 className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900"
               >
@@ -354,7 +356,7 @@ export default function MarketView({
               </select>
               <button
                 type="button"
-                onClick={() => sortBy(sortId)}
+                onClick={flipSort}
                 aria-label={sortDirection === "asc" ? "Lowest first" : "Highest first"}
                 className="min-h-11 min-w-11 rounded-lg border border-slate-300 bg-white text-slate-700"
               >
@@ -411,7 +413,7 @@ export default function MarketView({
                           {column.sort ? (
                             <button
                               type="button"
-                              onClick={() => sortBy(column.id)}
+                              onClick={() => (sortId === column.id ? flipSort() : sortBy(column.id))}
                               title={column.title}
                               className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
                             >

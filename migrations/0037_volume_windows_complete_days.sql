@@ -41,10 +41,18 @@
 --     a complete window in which nothing sold.
 -- units_sold_7d and units_sold_30d still report a young product's total.
 --
+-- 3. A day without a quantity withholds every window it falls in.
+--
+-- 0027 compared the first and the last collected day inside the window, so a
+-- hole on the window's own first or last day went unseen and a sum of 29 days
+-- was shown as 30. With the windows ending yesterday that would also have been
+-- the case for a hole right before the newest bucket. A window now has to have
+-- a quantity on every day from the product's first one to the window's end.
+--
 -- Unchanged: the freshness gate (newest usable daily bucket at least
--- current_date - 3), the unbroken-window checks, the preference for exact
--- days over the weekly estimate (0017, 0021), the listings columns and
--- day_freshness/latest_listings exactly as 0027 wrote them. Mirrored by
+-- current_date - 3), the preference for exact days over the weekly estimate
+-- (0017, 0021), the listings columns and day_freshness/latest_listings
+-- exactly as 0027 wrote them. Mirrored by
 -- getVolumeWindowAnchorKey(), getUnitsSoldWindow() and getPriorUnitsSold30d()
 -- in frontend/app/lib/marketPulse.ts, which the /product/[id] page uses; keep
 -- both sides in sync.
@@ -151,13 +159,13 @@ sales_agg AS (
       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
         AND sh.bucket_date BETWEEN wa.anchor_day - 6 AND wa.anchor_day
     ) AS days_7d,
-    (MAX(sh.bucket_date) FILTER (
-       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-         AND sh.bucket_date BETWEEN wa.anchor_day - 6 AND wa.anchor_day
-     ) - MIN(sh.bucket_date) FILTER (
-       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-         AND sh.bucket_date BETWEEN wa.anchor_day - 6 AND wa.anchor_day
-     ) + 1) AS span_7d,
+    -- How many days should carry a quantity: every day from the product's
+    -- first one (among the rows read here) or the window's start, whichever is
+    -- later, to the window's end. Fewer means a hole, also on the first or the
+    -- last day of the window.
+    wa.anchor_day - GREATEST(wa.anchor_day - 6, MIN(sh.bucket_date) FILTER (
+      WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
+    )) + 1 AS span_7d,
 
     SUM(sh.quantity_sold) FILTER (
       WHERE sh.granularity = 'day'
@@ -167,13 +175,9 @@ sales_agg AS (
       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
         AND sh.bucket_date BETWEEN wa.anchor_day - 29 AND wa.anchor_day
     ) AS days_30d,
-    (MAX(sh.bucket_date) FILTER (
-       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-         AND sh.bucket_date BETWEEN wa.anchor_day - 29 AND wa.anchor_day
-     ) - MIN(sh.bucket_date) FILTER (
-       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-         AND sh.bucket_date BETWEEN wa.anchor_day - 29 AND wa.anchor_day
-     ) + 1) AS span_30d,
+    wa.anchor_day - GREATEST(wa.anchor_day - 29, MIN(sh.bucket_date) FILTER (
+      WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
+    )) + 1 AS span_30d,
 
     SUM(sh.quantity_sold) FILTER (
       WHERE sh.granularity = 'day'
@@ -184,15 +188,10 @@ sales_agg AS (
         AND sh.quantity_sold IS NOT NULL
         AND sh.bucket_date BETWEEN wa.anchor_day - 59 AND wa.anchor_day - 30
     ) AS prior_day_coverage,
-    -- Span of the prior window's collected days, so a hole in the middle is
-    -- caught the same way it is for the 7d/30d windows.
-    (MAX(sh.bucket_date) FILTER (
-       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-         AND sh.bucket_date BETWEEN wa.anchor_day - 59 AND wa.anchor_day - 30
-     ) - MIN(sh.bucket_date) FILTER (
-       WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
-         AND sh.bucket_date BETWEEN wa.anchor_day - 59 AND wa.anchor_day - 30
-     ) + 1) AS prior_span,
+    -- As span_7d: a hole anywhere in the prior window, its ends included.
+    wa.anchor_day - 30 - GREATEST(wa.anchor_day - 59, MIN(sh.bucket_date) FILTER (
+      WHERE sh.granularity = 'day' AND sh.quantity_sold IS NOT NULL
+    )) + 1 AS prior_span,
     ROUND(SUM(sh.quantity_sold) FILTER (
       WHERE sh.granularity = 'week'
         AND sh.quantity_sold IS NOT NULL
@@ -218,7 +217,7 @@ sales_agg AS (
   -- The oldest bucket any window reads: the weekly fallback starts at
   -- anchor_day - 63, and anchor_day is at least current_date - 4.
   WHERE sh.bucket_date >= current_date - 67
-  GROUP BY sh.product_id
+  GROUP BY sh.product_id, wa.anchor_day
 )
 -- Newest snapshot per product: one backward probe of (product_id,
 -- snapshot_date DESC) (product_listings_history_product_id_snapshot_date_idx,
@@ -245,7 +244,8 @@ sales_agg AS (
 SELECT
   ap.id AS product_id,
   -- 3 = DAILY_DATA_STALENESS_TOLERANCE_DAYS in frontend/app/lib/marketPulse.ts.
-  -- A window reports only when it is fresh AND its collected days are unbroken.
+  -- A window reports only when it is fresh AND no day in it lacks a quantity
+  -- (days before the product's first figure aside).
   CASE WHEN df.newest_day_bucket >= current_date - 3
         AND sa.days_7d > 0 AND sa.days_7d = sa.span_7d
        THEN sa.units_sold_7d END AS units_sold_7d,
