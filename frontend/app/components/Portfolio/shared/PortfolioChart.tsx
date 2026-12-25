@@ -5,12 +5,13 @@ import Link from "next/link";
 import { loginPathWithNext } from "../../../lib/redirects";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
 import ChartHeader from "./ChartHeader";
-import type { PortfolioHistoryError, PortfolioHistoryPoint, PortfolioTimeframe } from "../types";
+import type { PortfolioHistoryError, PortfolioHistoryPoint, PortfolioSummary, PortfolioTimeframe } from "../types";
 
 interface PortfolioChartProps {
   /** In USD. */
   data: PortfolioHistoryPoint[];
   view: MoneyView;
+  summary: PortfolioSummary;
   timeframe: PortfolioTimeframe;
   onTimeframeChange: (timeframe: PortfolioTimeframe) => void;
   height?: number;
@@ -85,6 +86,7 @@ function PortfolioChartError({
 export default function PortfolioChart({
   data,
   view,
+  summary,
   timeframe,
   onTimeframeChange,
   height = DEFAULT_HEIGHT,
@@ -126,6 +128,7 @@ export default function PortfolioChart({
       <PortfolioChartImpl
         data={data}
         view={view}
+        summary={summary}
         timeframe={timeframe}
         onTimeframeChange={onTimeframeChange}
         height={height}

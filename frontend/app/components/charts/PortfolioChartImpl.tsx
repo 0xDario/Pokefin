@@ -12,19 +12,25 @@ import {
   ComposedChart,
 } from "recharts";
 import { formatDateOnly, formatMoney, formatMonthDay } from "../../lib/format";
+import { utcDateKey } from "../../lib/validation";
 import { describeRate, rateForDay, valueOnDay, type DayRate, type MoneyView } from "../../lib/purchaseCurrency";
 import ChartHeader from "../Portfolio/shared/ChartHeader";
 import { moneyAxis } from "./moneyAxis";
 import type {
   PortfolioHistoryPoint,
+  PortfolioSummary,
   PortfolioTimeframe,
 } from "../Portfolio/types";
 import type { ChartTooltipProps } from "./tooltipProps";
+
+export type ValueToday = Pick<PortfolioSummary, "total_current_value" | "priced_products_count">;
 
 export interface PortfolioChartImplProps {
   /** In USD. */
   data: PortfolioHistoryPoint[];
   view: MoneyView;
+  /** What the page shows above the chart, in the currency of `view`. */
+  summary: ValueToday;
   timeframe: PortfolioTimeframe;
   onTimeframeChange: (timeframe: PortfolioTimeframe) => void;
   height?: number;
@@ -69,6 +75,18 @@ function LonelyPoint({ cx, cy, payload }: { cx?: number; cy?: number; payload?: 
 }
 
 /**
+ * What the portfolio was worth on that day, in the currency of `view`. Today is
+ * the Total Value on the page: that one converts the price of each unit and
+ * rounds it to cents, so converting the total here would give another amount.
+ * Unless the two cover different products.
+ */
+export function chartValue(point: PortfolioHistoryPoint, view: MoneyView, summary: ValueToday): number | null {
+  return point.date === utcDateKey() && point.value !== null && point.priced_products === summary.priced_products_count
+    ? summary.total_current_value
+    : valueOnDay(point.value, point.date, view);
+}
+
+/**
  * Recharts implementation of PortfolioChart. Only reachable through the
  * lazily-loaded ChartBundle chunk - import the wrapper in
  * components/Portfolio/shared/PortfolioChart.tsx instead of this file.
@@ -76,6 +94,7 @@ function LonelyPoint({ cx, cy, payload }: { cx?: number; cy?: number; payload?: 
 export default function PortfolioChartImpl({
   data,
   view,
+  summary,
   timeframe,
   onTimeframeChange,
   height = 250,
@@ -85,7 +104,7 @@ export default function PortfolioChartImpl({
     const formatDay = data.length > 365 ? formatDateOnly : formatMonthDay;
     return data.map((point, i) => ({
       date: formatDay(point.date),
-      value: valueOnDay(point.value, point.date, view),
+      value: chartValue(point, view, summary),
       rate: view.currency === "CAD" ? rateForDay(point.date, view) : null,
       isLonely: (data[i - 1]?.value ?? null) === null && (data[i + 1]?.value ?? null) === null,
       pricedProducts: point.priced_products,
@@ -101,7 +120,7 @@ export default function PortfolioChartImpl({
         point.held_products !== undefined &&
         point.priced_products < point.held_products,
     }));
-  }, [data, view]);
+  }, [data, view, summary]);
 
   const partialDays = useMemo(
     () => chartData.filter((point) => point.isPartial).length,

@@ -506,6 +506,62 @@ test("the chart tooltip fits on a phone when only part of the portfolio had a pr
   }
 });
 
+test("the mouse wheel scrolls the form and never changes the quantity or the price", async () => {
+  const { page, user } = await openPortfolio();
+  await page.setViewportSize({ width: 1180, height: 420 }); // lower than the form
+  /** Turn the wheel over a field that has the focus, as it has when Edit was just clicked. */
+  const wheelOver = async (dialog, label) => {
+    const field = dialog.getByLabel(label);
+    const before = await field.inputValue();
+    const top = () => field.evaluate((el) => el.getBoundingClientRect().top);
+    for (const turn of [-100, 100]) {
+      await field.hover();
+      await field.focus();
+      const start = await top();
+      await page.mouse.wheel(0, turn);
+      if (turn > 0) await page.waitForFunction(([el, y]) => el.getBoundingClientRect().top < y, [await field.elementHandle(), start]);
+      else await page.waitForTimeout(200);
+      assert.equal(await field.inputValue(), before, `${label}, wheel ${turn}`);
+    }
+  };
+
+  const { form, save } = await fillAddForm(page, { quantity: "3" });
+  await wheelOver(form, "Quantity");
+  await wheelOver(form, "Price Each (CAD)");
+  await save();
+  await visible(page.getByText("Holdings (1)"));
+  assert.equal(holdingsOf(user.id), "3:3");
+
+  await page.getByTitle("Edit").click();
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  await wheelOver(dialog, "Quantity");
+  await wheelOver(dialog, "Price Each (CAD)");
+  await dialog.getByLabel("Notes (optional)").fill("shelf 3");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await visible(page.getByText("shelf 3"));
+  assert.equal(holdingsOf(user.id), "3:3");
+  assert.equal(storedPrice(user), "CAD 82.8 60");
+});
+
+test("the last day of the chart is worth the Total Value, to the cent", async () => {
+  const { page, user } = await openPortfolio();
+  // US$60.01 at 1.38 is C$82.81 a piece and C$579.67 for seven. Converting the total gives C$579.70.
+  app.stack.sql(`insert into public.products (set_id, product_type_id, url, variant, usd_price)
+    values (1, 3, 'https://example.com/odd-cents', 'Odd cents', 60.01)`);
+  const product = app.stack.sql("select max(id) from public.products");
+  app.stack.sql(`insert into public.product_price_history (product_id, usd_price, recorded_at)
+    select ${product}, 60.01, now() at time zone 'utc' - d * interval '1 day' from generate_series(0, 9) d`);
+  give(user, [product, 7, 50, daysAgo(8)]);
+  await page.reload();
+  await visible(page.getByText("Total Value").locator("..").getByText("C$579.67"));
+  const plot = page.locator(".recharts-wrapper").last();
+  await visible(plot.locator("path.recharts-line-curve"));
+  await plot.scrollIntoViewIfNeeded();
+  const { x, y, width } = await plot.boundingBox();
+  await page.mouse.move(x + width - 14, y + 100, { steps: 3 });
+  await visible(plot.getByText("C$579.67"));
+});
+
 test("migration 0051 can run twice, and only its trigger converts", () => {
   const count = () => app.stack.sql("select count(*) from public.portfolio_holdings where purchase_currency = 'CAD'");
   const before = count();

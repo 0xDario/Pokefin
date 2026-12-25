@@ -159,6 +159,7 @@ export default function PortfolioDashboard() {
         onTimeframeChange={setTimeframe}
         loading={historyLoading}
         view={view}
+        summary={summary}
         error={historyError}
         onRetry={retryHistory}
       />

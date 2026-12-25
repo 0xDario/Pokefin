@@ -87,6 +87,7 @@ describe("portfolio library functions", () => {
         holdings_count: 0,
         unpriced_holdings_count: 0,
         unique_products_count: 0,
+        priced_products_count: 0,
         converted_costs: null,
       });
     });

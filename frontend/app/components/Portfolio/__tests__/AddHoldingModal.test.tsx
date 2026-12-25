@@ -137,6 +137,54 @@ it("suggests today's market price in the currency it is paid in, until another o
   expect(field("Price Each (USD)").value).toBe("50.00");
 });
 
+describe("choosing another product", () => {
+  const price = () => field("Price Each (CAD)").value;
+  const pick = (usd: number | null) => {
+    mockPrice = usd;
+    fireEvent.click(screen.getByText("pick"));
+  };
+
+  it.each([
+    ["typed after a product was chosen", 50],
+    ["typed first", null],
+  ])("keeps the price somebody %s", (_, firstPrice) => {
+    mockPrice = firstPrice;
+    renderModal(CAD_VIEW);
+    type("Price Each (CAD)", "129.99");
+    pick(300);
+    expect(price()).toBe("129.99");
+    fireEvent.click(screen.getByRole("radio", { name: "USD" }));
+    expect(field("Price Each (USD)").value).toBe("129.99");
+  });
+
+  it("keeps a typed price that is the market price of the product before it", () => {
+    mockPrice = 50;
+    renderModal(CAD_VIEW);
+    type("Price Each (CAD)", "71");
+    type("Price Each (CAD)", "70.00");
+    pick(300);
+    expect(price()).toBe("70.00");
+  });
+
+  it("replaces our own suggestion, or empties it for a product without a price", () => {
+    mockPrice = 50;
+    renderModal(CAD_VIEW);
+    pick(300);
+    expect(price()).toBe("420.00");
+    pick(null);
+    expect(price()).toBe("");
+  });
+
+  it("suggests a price again after the typed one was removed", () => {
+    mockPrice = 50;
+    renderModal(CAD_VIEW);
+    type("Price Each (CAD)", "129.99");
+    type("Price Each (CAD)", "");
+    pick(300);
+    expect(price()).toBe("420.00");
+  });
+});
+
 it("reads 1e3 as a thousand", async () => {
   addHoldingMock.mockResolvedValue(null);
   renderModal();

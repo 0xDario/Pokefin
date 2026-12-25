@@ -30,8 +30,8 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
     date: maxPurchaseDateKey(),
     notes: "",
   }));
-  // The market price the form filled in, while nobody typed another one.
-  const [suggestedPrice, setSuggestedPrice] = useState<string | null>(null);
+  // A price somebody typed is what they paid, and stays. Until then the form suggests the market price.
+  const [isPriceTyped, setIsPriceTyped] = useState(false);
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
   const [error, setError] = useState<string | null>(null);
@@ -54,22 +54,21 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
     return latestRate ? currentPriceIn(product.usd_price, { currency, latestRate, dailyRates })!.toFixed(2) : "";
   };
 
-  const suggest = (price: string) => {
-    setSuggestedPrice(price);
-    setValues((current) => ({ ...current, price }));
-  };
+  const suggest = (price: string) => setValues((current) => ({ ...current, price }));
 
-  // A product without a current price empties the field: the price of the
+  // A product without a current price empties the suggestion: the price of the
   // product chosen before would be saved as what this one cost.
   const handleProductSelect = (product: ProductSearchResult | null) => {
     setSelectedProduct(product);
-    if (product) suggest(marketPrice(product, values.currency)); // clearing the product keeps the price
+    if (!product || (isPriceTyped && values.price !== "")) return;
+    setIsPriceTyped(false);
+    suggest(marketPrice(product, values.currency));
   };
 
   const handleChange = (change: Partial<HoldingFormValues>) => {
     setValues((current) => ({ ...current, ...change }));
-    // A number somebody typed is what they paid, and stays. Our suggestion follows the currency.
-    if (change.currency && selectedProduct && values.price === suggestedPrice) {
+    if (change.price !== undefined) setIsPriceTyped(true);
+    if (change.currency && selectedProduct && !isPriceTyped) {
       suggest(marketPrice(selectedProduct, change.currency));
     }
   };

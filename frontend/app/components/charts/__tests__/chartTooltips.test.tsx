@@ -5,8 +5,12 @@ jest.mock("recharts", () => ({}));
 import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AllocationTooltip, toAllocation } from "../AllocationChartImpl";
-import { PortfolioTooltip } from "../PortfolioChartImpl";
+import { PortfolioTooltip, chartValue } from "../PortfolioChartImpl";
 import { PriceDot, PriceTooltip } from "../../PriceChart";
+import { calculatePortfolioSummary } from "../../../lib/portfolio";
+import type { MoneyView } from "../../../lib/purchaseCurrency";
+import { utcDateKey } from "../../../lib/validation";
+import type { HoldingWithProduct } from "../../Portfolio/types";
 
 describe("AllocationTooltip", () => {
   const payload = [{ payload: { name: "151", value: 1234.5, percentage: 42.25, color: "#000" } }];
@@ -42,6 +46,34 @@ describe("toAllocation", () => {
     expect(items.reduce((sum, item) => sum + item.percentage, 0)).toBeCloseTo(100);
     expect(toAllocation(groups(7), "type").at(-1)!.name).toBe("1 other type");
     expect(toAllocation(groups(6), "set").at(-1)!.name).toMatch(/^Set/);
+  });
+});
+
+describe("chartValue", () => {
+  const today = utcDateKey();
+  const view: MoneyView = {
+    currency: "CAD",
+    latestRate: { rate: 1.4377, date: today },
+    dailyRates: [["2025-07-04", 1.36]],
+  };
+  const holding = (id: number, quantity: number, usd_price: number | null) =>
+    ({ id, product_id: id, quantity, purchase_price_usd: 1, purchase_date: "2026-01-15", products: { usd_price } }) as HoldingWithProduct;
+  // Seven at US$60.01 are C$86.28 each and C$603.96 together. The total of US$420.07 is C$603.93.
+  const summary = calculatePortfolioSummary([holding(1, 7, 60.01), holding(2, 3, null)], view);
+  const point = { date: today, value: 420.07, priced_products: 1, held_products: 2 };
+
+  it("is the Total Value of the page for today", () => {
+    expect(summary.total_current_value).toBe(603.96);
+    expect(chartValue(point, view, summary)).toBe(603.96);
+  });
+
+  it("converts the total of a past day at the rate of that day", () => {
+    expect(chartValue({ ...point, date: "2025-07-04" }, view, summary)).toBeCloseTo(571.3, 2);
+  });
+
+  it("does not take a Total Value of other products", () => {
+    expect(chartValue({ ...point, priced_products: 2 }, view, summary)).toBeCloseTo(603.93, 2);
+    expect(chartValue({ ...point, value: null, priced_products: 0 }, view, summary)).toBeNull();
   });
 });
 

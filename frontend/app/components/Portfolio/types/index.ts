@@ -105,6 +105,8 @@ export interface PortfolioSummary {
   // valuation above covers only part of the portfolio and must say so.
   unpriced_holdings_count: number;
   unique_products_count: number;
+  // How many of unique_products_count have a current price.
+  priced_products_count: number;
   // How the costs that were paid in the other currency were converted, or null
   // when there are none.
   converted_costs: {

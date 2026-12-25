@@ -122,6 +122,7 @@ export function calculatePortfolioSummary(
   let pricedHoldings = 0;
   let convertedCosts: PortfolioSummary["converted_costs"] = null;
   const productIds = new Set<number>();
+  const pricedProductIds = new Set<number>();
 
   for (const holding of holdings) {
     const { cost_basis, current_value, converted_at } = calculateHoldingPerformance(holding, view);
@@ -131,6 +132,7 @@ export function calculatePortfolioSummary(
       pricedHoldings += 1;
       pricedCostBasis += cost_basis;
       pricedCurrentValue += current_value;
+      pricedProductIds.add(holding.product_id);
     }
     if (converted_at !== null) {
       convertedCosts ??= {
@@ -166,6 +168,7 @@ export function calculatePortfolioSummary(
     holdings_count: holdings.length,
     unpriced_holdings_count: holdings.length - pricedHoldings,
     unique_products_count: productIds.size,
+    priced_products_count: pricedProductIds.size,
     converted_costs: convertedCosts,
   };
 }
