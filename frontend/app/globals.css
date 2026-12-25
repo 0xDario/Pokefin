@@ -199,3 +199,12 @@ html[data-pf-scroll-lock] {
 html[data-pf-scroll-lock="gutter"] {
   scrollbar-gutter: stable;
 }
+
+/*
+ * AllocationChart. Recharts gives the slices a tabindex, and the browser draws
+ * a thick box around the one that was tapped or clicked. The keyboard keeps its
+ * ring.
+ */
+.recharts-sector:focus:not(:focus-visible) {
+  outline: none;
+}
