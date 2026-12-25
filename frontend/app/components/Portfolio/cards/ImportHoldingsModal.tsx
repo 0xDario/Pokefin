@@ -11,6 +11,7 @@ import Dialog from "../../ui/Dialog";
 import FormAlert from "../../ui/FormAlert";
 import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import type { HoldingWithProduct } from "../types";
+import ImportNotice from "./import/ImportNotice";
 import ImportPreview from "./import/ImportPreview";
 import ImportSummary from "./import/ImportSummary";
 import ImportUpload from "./import/ImportUpload";
@@ -24,6 +25,13 @@ const PRIMARY =
 const SECONDARY = "rounded-lg px-4 py-2 text-slate-700 transition-colors hover:bg-slate-100";
 
 interface ImportHoldingsModalProps {
+  /** False while an import goes on behind the page. Its notice is shown instead of the dialog. */
+  isOpen: boolean;
+  /** Closed while the import runs: keep this mounted, with `isOpen` false. */
+  onHide: () => void;
+  /** Back from the notice to the dialog. */
+  onShow: () => void;
+  /** Closed for good: unmount this. */
   onClose: () => void;
   /** What the portfolio holds now, to recognise rows that are in it already. */
   holdings: readonly HoldingWithProduct[];
@@ -37,10 +45,19 @@ interface ImportHoldingsModalProps {
 type Step = "upload" | "preview" | "complete";
 
 /**
- * Upload, check, done. Mounted only while it is open: closing drops everything
- * but a running import, which goes on in usePortfolioData.
+ * Upload, check, done. Closing drops everything, except while the import runs:
+ * then it goes on, and a notice on the page says how it ends.
  */
-export default function ImportHoldingsModal({ onClose, holdings, outdated, refresh, onImport }: ImportHoldingsModalProps) {
+export default function ImportHoldingsModal({
+  isOpen,
+  onHide,
+  onShow,
+  onClose,
+  holdings,
+  outdated,
+  refresh,
+  onImport,
+}: ImportHoldingsModalProps) {
   const { currency, exchangeRate } = useCurrency();
   const [step, setStep] = useState<Step>("upload");
   const [text, setText] = useState("");
@@ -48,6 +65,11 @@ export default function ImportHoldingsModal({ onClose, holdings, outdated, refre
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ProcessedImport | null>(null);
   const preview = useImportPreview(data, holdings, { currency, exchangeRate }, onImport);
+  // The answer got lost, but the holdings show that all rows arrived.
+  if (step === "preview" && preview.isAllSaved) {
+    setStep("complete");
+    preview.clearFailure();
+  }
   useFocusAfterBusy(loading);
   const uploadButtonRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -146,7 +168,12 @@ export default function ImportHoldingsModal({ onClose, holdings, outdated, refre
             Back to the list
           </button>
         )}
-        <button type="button" onClick={onClose} className={PRIMARY}>
+        <button
+          type="button"
+          // Not the second click of a double-click on Import, which can be in the same place.
+          onClick={(event) => event.detail < 2 && onClose()}
+          className={PRIMARY}
+        >
           Done
         </button>
       </>
@@ -154,39 +181,45 @@ export default function ImportHoldingsModal({ onClose, holdings, outdated, refre
   }[view];
 
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      title="Import from Collectr"
-      size="lg"
-      initialFocusRef={uploadButtonRef}
-      footer={footer}
-    >
-      {/* "relative" keeps the visually hidden texts of the rows inside the scroll area. */}
-      <div ref={bodyRef} tabIndex={-1} className="relative p-4 focus:outline-none">
-        {view === "upload" && (
-          <ImportUpload
-            loading={loading}
-            error={error}
-            text={text}
-            onTextChange={setText}
-            onFile={handleFile}
-            onSubmitText={() => process(text)}
-            uploadButtonRef={uploadButtonRef}
-          />
-        )}
-        {view === "preview" && data && <ImportPreview data={data} preview={preview} outdated={outdated} />}
-        {view === "importing" && preview.progress && (
-          <div className="flex flex-col items-center justify-center py-12 text-center">
-            <div aria-hidden="true" className="mb-4 h-12 w-12 animate-spin rounded-full border-b-2 border-[var(--pf-pokeball)]"></div>
-            <p className="text-slate-600">
-              Importing {formatInteger(preview.progress.done)} of {formatInteger(preview.progress.total)}…
-            </p>
-            <p className="mt-1 text-sm text-slate-500">Keep this page open until it is done.</p>
-          </div>
-        )}
-        {view === "complete" && <ImportSummary result={preview.result} />}
-      </div>
-    </Dialog>
+    <>
+      {!isOpen && <ImportNotice view={view} preview={preview} onShow={onShow} onClose={onClose} />}
+      <Dialog
+        open={isOpen}
+        onClose={view === "importing" ? onHide : onClose}
+        // The dialog changes its size under the pointer, and a click beside it would
+        // drop what the visitor corrected, or hide how the import ended.
+        closeOnBackdrop={view === "upload"}
+        title="Import from Collectr"
+        size="lg"
+        initialFocusRef={uploadButtonRef}
+        footer={footer}
+      >
+        {/* "relative" keeps the visually hidden texts of the rows inside the scroll area. */}
+        <div ref={bodyRef} tabIndex={-1} className="relative p-4 focus:outline-none">
+          {view === "upload" && (
+            <ImportUpload
+              loading={loading}
+              error={error}
+              text={text}
+              onTextChange={setText}
+              onFile={handleFile}
+              onSubmitText={() => process(text)}
+              uploadButtonRef={uploadButtonRef}
+            />
+          )}
+          {view === "preview" && data && <ImportPreview data={data} preview={preview} outdated={outdated} />}
+          {view === "importing" && preview.progress && (
+            <div className="flex flex-col items-center justify-center py-12 text-center">
+              <div aria-hidden="true" className="mb-4 h-12 w-12 animate-spin rounded-full border-b-2 border-[var(--pf-pokeball)]"></div>
+              <p className="text-slate-600">
+                Importing {formatInteger(preview.progress.done)} of {formatInteger(preview.progress.total)}…
+              </p>
+              <p className="mt-1 text-sm text-slate-500">Keep this page open until it is done.</p>
+            </div>
+          )}
+          {view === "complete" && <ImportSummary result={preview.result} />}
+        </div>
+      </Dialog>
+    </>
   );
 }

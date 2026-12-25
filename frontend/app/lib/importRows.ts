@@ -7,6 +7,7 @@ import type { Currency } from "./currency";
 import type { ImportItem } from "./import";
 import type { DateOrder } from "./importFile";
 import { paidPrice, toPurchasePriceInput } from "./purchaseCurrency";
+import { amountDigits, namesOtherCurrency } from "./typedAmount";
 import {
   NOTES_MAX_LEN,
   clampNotes,
@@ -40,23 +41,25 @@ export type RowValues = {
 
 /** What the visitor chose for the whole file. */
 export type FileChoices = {
+  /** What the costs are in. */
+  currency: Currency;
   dateOrder: DateOrder | null;
   /** The cost of a product whose cost the file leaves out, or null to ask for it. */
   missingCost: (product: ProductSearchResult) => number | null;
 };
-const NO_CHOICES: FileChoices = { dateOrder: null, missingCost: () => null };
+const NO_CHOICES: FileChoices = { currency: "CAD", dateOrder: null, missingCost: () => null };
 
-const toNumber = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
+const typedNumber = (digits: string | null) => (digits?.trim() ? Number(digits) : Number.NaN);
 
 export function rowValues(
   item: ImportItem,
   edit: RowEdit = {},
-  { dateOrder, missingCost }: FileChoices = NO_CHOICES
+  { currency, dateOrder, missingCost }: FileChoices = NO_CHOICES
 ): RowValues {
   const product = edit.product === undefined ? item.product : edit.product;
-  const quantity = edit.quantity === undefined ? item.quantity : toNumber(edit.quantity);
+  const quantity = edit.quantity === undefined ? item.quantity : typedNumber(edit.quantity);
   const filledCost = edit.cost === undefined && item.costText === "" && product ? missingCost(product) : null;
-  const cost = edit.cost === undefined ? (item.cost ?? filledCost) : toNumber(edit.cost);
+  const cost = edit.cost === undefined ? (item.cost ?? filledCost) : typedNumber(amountDigits(edit.cost, currency));
   const isToday = edit.date === undefined && item.dateText === "";
   const fromFile = item.dateReadings && dateOrder ? item.dateReadings[dateOrder] : item.date;
   const date = edit.date ?? (isToday ? maxPurchaseDateKey() : fromFile);
@@ -71,7 +74,12 @@ export function rowValues(
 }
 
 /** Why the row cannot be saved as it is, one sentence per value. A missing product is not among them. */
-export function rowProblems(item: ImportItem, values: RowValues, edit: RowEdit = {}): string[] {
+export function rowProblems(
+  item: ImportItem,
+  values: RowValues,
+  edit: RowEdit = {},
+  currency: Currency = NO_CHOICES.currency
+): string[] {
   const problems: string[] = [];
   if (values.quantity === null) {
     if (edit.quantity !== undefined) problems.push("Enter a whole number of 1 or more for the quantity.");
@@ -80,7 +88,9 @@ export function rowProblems(item: ImportItem, values: RowValues, edit: RowEdit =
     else problems.push(`We can't use the quantity "${item.quantityText}". Enter how many you have.`);
   }
   if (values.cost === null) {
-    if (edit.cost !== undefined) problems.push("Enter what you paid for one, or 0 for a gift.");
+    if (edit.cost !== undefined && namesOtherCurrency(edit.cost, currency)) {
+      problems.push(`The costs of this file are in ${currency}. Enter the cost in ${currency}.`);
+    } else if (edit.cost !== undefined) problems.push("Enter what you paid for one, such as 129.99, or 0 for a gift.");
     else if (item.costText === "") problems.push("The file has no cost. Enter what you paid for one, or 0 for a gift.");
     else problems.push(`We can't use the cost "${item.costText}". Enter what you paid for one.`);
   }
@@ -99,11 +109,23 @@ export function isReady(values: RowValues): values is RowValues & ReadyValues {
 }
 
 /**
- * "same": the holding is in the portfolio already. "changed": an earlier import
- * put this product there with another quantity, cost or date, as happens when a
- * newer export of the same collection is imported.
+ * The name may mean several units, and the visitor has not said how many there
+ * are and what one of them cost.
  */
-export type InPortfolio = "same" | "changed";
+export const isUnitUnclear = (item: Pick<ImportItem, "unitDoubt">, edit: RowEdit = {}) =>
+  item.unitDoubt !== null && (edit.quantity === undefined || edit.cost === undefined);
+
+/**
+ * "saved": this import saved the row. The server said so, or its answer was
+ * lost and the holding is there now. "same": the holding is in the portfolio
+ * already. "changed": an earlier import put this product there with another
+ * quantity, cost or date, as happens when a newer export of the same collection
+ * is imported.
+ */
+export type InPortfolio = "saved" | "same" | "changed";
+
+/** A row this import has sent, with the holdings there were before that. */
+export type SentRow = { before: ReadonlySet<number>; isAnswered: boolean };
 
 /**
  * The rows that seem to be in the portfolio already. Every holding answers for
@@ -112,7 +134,7 @@ export type InPortfolio = "same" | "changed";
  * or as USD the first time.
  */
 export function findInPortfolio(
-  rows: ReadonlyArray<{ id: number; values: RowValues; isImported: boolean }>,
+  rows: ReadonlyArray<{ id: number; values: RowValues; sent: SentRow | null }>,
   holdings: readonly HoldingWithProduct[]
 ): Map<number, InPortfolio> {
   const unused = new Map<number, HoldingWithProduct[]>();
@@ -129,21 +151,20 @@ export function findInPortfolio(
   };
   const found = new Map<number, InPortfolio>();
   const rest: Array<{ id: number; productId: number }> = [];
-  // What this dialog has just saved answers for its own rows first.
-  const savedFirst = [...rows].sort((a, b) => Number(b.isImported) - Number(a.isImported));
-  for (const { id, values, isImported } of savedFirst) {
+  // What this dialog has saved, or may have, answers for its own rows first.
+  const rank = ({ sent }: { sent: SentRow | null }) => (sent === null ? 2 : sent.isAnswered ? 0 : 1);
+  for (const { id, values, sent } of [...rows].sort((a, b) => rank(a) - rank(b))) {
     const { product, quantity, cost, date, isToday } = values;
     if (product === null) continue;
-    const isSame = take(
-      product.id,
-      (holding) =>
-        holding.quantity === quantity &&
-        cost !== null &&
-        Math.abs(paidPrice(holding).amount - cost) < 0.005 &&
-        (isToday || holding.purchase_date === date)
-    );
-    if (isImported) continue;
-    if (isSame) found.set(id, "same");
+    const isSame = (holding: HoldingWithProduct) =>
+      holding.quantity === quantity &&
+      cost !== null &&
+      Math.abs(paidPrice(holding).amount - cost) < 0.005 &&
+      (isToday || holding.purchase_date === date);
+    const isNew = sent !== null && take(product.id, (holding) => !sent.before.has(holding.id) && isSame(holding));
+    const isThere = isNew || take(product.id, isSame);
+    if (isNew || sent?.isAnswered) found.set(id, "saved");
+    else if (isThere) found.set(id, "same");
     else rest.push({ id, productId: product.id });
   }
   for (const { id, productId } of rest) {

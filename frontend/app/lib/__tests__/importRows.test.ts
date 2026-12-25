@@ -34,7 +34,7 @@ describe("the values of a row", () => {
   });
 
   it("follow the choices for the whole file", () => {
-    const choices = { dateOrder: "dmy" as const, missingCost: () => 12.5 };
+    const choices = { currency: "CAD" as const, dateOrder: "dmy" as const, missingCost: () => 12.5 };
     expect(rowValues(item({ date: "6/8/2025", cost: "" }), {}, choices)).toMatchObject({
       date: "2025-08-06", cost: 12.5, isCostFilled: true,
     });
@@ -63,7 +63,7 @@ describe("rows that are in the portfolio already", () => {
   const holding = (change: Partial<HoldingWithProduct> = {}) =>
     ({ product_id: RIVALS_BOX, quantity: 10, purchase_price_usd: 352.068, purchase_date: "2025-06-08", notes: "Imported from Collectr", ...change }) as HoldingWithProduct;
   const find = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = []) =>
-    [...findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), isImported: imported.includes(row.id) })), holdings)];
+    [...findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set<number>(), isAnswered: true } : null })), holdings)];
 
   it("are found by product, quantity, cost and date", () => {
     expect(find([item()], [holding()])).toEqual([[0, "same"]]);
@@ -94,7 +94,7 @@ describe("rows that are in the portfolio already", () => {
   });
 
   it("are not confused with what this import has just saved", () => {
-    expect(find(items({}, {}), [holding()], [1])).toEqual([]);
+    expect(find(items({}, {}), [holding()], [1])).toEqual([[1, "saved"]]);
   });
 });
 
@@ -119,6 +119,8 @@ describe("the holding a row becomes", () => {
     expect([save(row, "USD").notes, isNoteCut(row)]).toEqual(['Imported from Collectr. shelf, "top"', false]);
     const long = item({ notes: "n".repeat(NOTES_MAX_LEN) });
     expect([save(long, "USD").notes?.length, isNoteCut(long)]).toEqual([NOTES_MAX_LEN, true]);
+    const emoji = item({ notes: `${"n".repeat(975)}\u{1F600} and more` });
+    expect(save(emoji, "USD").notes).toBe(`Imported from Collectr. ${"n".repeat(975)}`);
   });
 });
 

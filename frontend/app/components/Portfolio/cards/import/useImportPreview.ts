@@ -8,6 +8,7 @@ import type { DateOrder } from "../../../../lib/importFile";
 import {
   findInPortfolio,
   isReady,
+  isUnitUnclear,
   portfoliosOf,
   rowProblems,
   rowValues,
@@ -23,10 +24,11 @@ import { HOLDINGS_LIMIT } from "../../../../lib/rowLimits";
 import type { HoldingWithProduct, NewHoldingInput } from "../../types";
 
 export type RowOutcome =
-  | { status: "imported" }
+  /** `before`: the holdings there were when the row was sent. */
+  | { status: "imported"; before: ReadonlySet<number> }
   | { status: "failed"; reason: string }
   /** No answer came back, so it may be saved. */
-  | { status: "unclear" };
+  | { status: "unclear"; before: ReadonlySet<number> };
 
 /** One row of the file as the preview shows it. */
 export type PreviewRow = {
@@ -36,6 +38,8 @@ export type PreviewRow = {
   problems: string[];
   inPortfolio: InPortfolio | null;
   outcome: RowOutcome | null;
+  /** This import saved it. */
+  isSaved: boolean;
   canTick: boolean;
   isTicked: boolean;
   /** It is saved, or may be: what the row says must stay what was sent. */
@@ -65,6 +69,9 @@ const without = <T,>(map: ReadonlyMap<number, T>, ids: number[]) =>
   new Map([...map].filter(([id]) => !ids.includes(id)));
 const rowsText = (count: number) => `${formatInteger(count)} ${count === 1 ? "row" : "rows"}`;
 
+/** What stopped the import: too many rows to start it, or a problem while it ran. */
+type Failure = { notice: string } | { problem: PortfolioApiError; sent: number[] };
+
 function failureText(failure: PortfolioApiError, saved: number, sent: number): string {
   const start = saved > 0 ? `${formatInteger(saved)} of ${rowsText(sent)} are in your portfolio now. ` : "";
   if (failure.reason !== "unclear") {
@@ -88,13 +95,14 @@ export function useImportPreview(
   const [decisions, setDecisions] = useState(NO_DECISIONS);
   const { dateOrder, missingCost, portfoliosOff, edits, ticks, outcomes } = decisions;
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
 
   const currency = decisions.currency ?? data?.currency?.value ?? siteCurrency;
   const portfolios = useMemo(() => portfoliosOf(items), [items]);
 
-  const rows = useMemo(() => {
+  const allRows = useMemo(() => {
     const choices: FileChoices = {
+      currency,
       dateOrder,
       missingCost: ({ usd_price }) => {
         if (missingCost === null) return null;
@@ -103,8 +111,9 @@ export function useImportPreview(
         return price === null ? null : Math.round(price * 100) / 100;
       },
     };
-    const shown = items
-      .filter((item) => !portfoliosOff.has(item.portfolio))
+    const used = items
+      // A row that was sent keeps its holding, also when its portfolio is switched off.
+      .filter((item) => !portfoliosOff.has(item.portfolio) || outcomes.has(item.id))
       .map((item) => ({
         item,
         edit: edits.get(item.id),
@@ -112,25 +121,39 @@ export function useImportPreview(
         outcome: outcomes.get(item.id) ?? null,
       }));
     const found = findInPortfolio(
-      shown.map(({ item, values, outcome }) => ({ id: item.id, values, isImported: outcome?.status === "imported" })),
+      used.map(({ item, values, outcome }) => ({
+        id: item.id,
+        values,
+        sent:
+          outcome && outcome.status !== "failed"
+            ? { before: outcome.before, isAnswered: outcome.status === "imported" }
+            : null,
+      })),
       holdings
     );
-    return shown.map(({ item, edit, values, outcome }): PreviewRow => {
+    return used.map(({ item, edit, values, outcome }): PreviewRow => {
       const inPortfolio = found.get(item.id) ?? null;
-      const canTick = isReady(values) && outcome?.status !== "imported";
+      const isSaved = inPortfolio === "saved";
+      const canTick = isReady(values) && !isSaved;
+      const isTickedAtFirst = inPortfolio === null && !isUnitUnclear(item, edit);
       return {
         item,
         edit,
         values,
-        problems: rowProblems(item, values, edit),
+        problems: rowProblems(item, values, edit, currency),
         inPortfolio,
         outcome,
+        isSaved,
         canTick,
-        isTicked: canTick && (ticks.get(item.id) ?? inPortfolio === null),
+        isTicked: canTick && (ticks.get(item.id) ?? isTickedAtFirst),
         isLocked: outcome?.status === "imported" || outcome?.status === "unclear",
       };
     });
   }, [items, portfoliosOff, edits, dateOrder, missingCost, currency, exchangeRate, outcomes, holdings, ticks]);
+  const rows = useMemo(
+    () => allRows.filter(({ item }) => !portfoliosOff.has(item.portfolio)),
+    [allRows, portfoliosOff]
+  );
 
   const ticked = rows.filter(({ isTicked }) => isTicked);
 
@@ -143,10 +166,14 @@ export function useImportPreview(
     decide((current) => ({ ticks: new Map([...current.ticks, ...ids.map((id) => [id, isTicked] as const)]) }));
 
   /** A corrected row is ticked again as soon as nothing is missing. */
-  const editRow = (id: number, change: RowEdit) =>
+  const editRow = ({ id, unitDoubt }: ImportItem, change: RowEdit) =>
     decide((current) => ({
       edits: new Map(current.edits).set(id, { ...current.edits.get(id), ...change }),
-      ticks: without(current.ticks, [id]),
+      // Such a row does not tick itself, so correcting it must not untick it.
+      ticks:
+        unitDoubt !== null && change.product === undefined && current.ticks.get(id)
+          ? current.ticks
+          : without(current.ticks, [id]),
       // The reason it failed may be gone. A row that is saved cannot be edited.
       outcomes: without(current.outcomes, [id]),
     }));
@@ -174,9 +201,9 @@ export function useImportPreview(
     }
     const room = Math.max(0, HOLDINGS_LIMIT - holdings.length);
     if (isNew > room) {
-      setFailure(
-        `Your portfolio can hold ${formatInteger(HOLDINGS_LIMIT)} holdings and has room for ${formatInteger(room)} more. Untick ${rowsText(isNew - room)} to go on.`
-      );
+      setFailure({
+        notice: `Your portfolio can hold ${formatInteger(HOLDINGS_LIMIT)} holdings and has room for ${formatInteger(room)} more. Untick ${rowsText(isNew - room)} to go on.`,
+      });
       return false;
     }
 
@@ -194,19 +221,18 @@ export function useImportPreview(
           edits: new Map([...current.edits, ...fixed.map(([i]) => [sent[i].id, sent[i].as] as const)]),
         };
       });
+    const before: ReadonlySet<number> = new Set(holdings.map(({ id }) => id));
     let answered = 0;
-    let saved = 0;
     const problem = await send(
       sent.map(({ holding }) => holding),
       (results) => {
         answered += results.length;
-        saved += results.filter(({ status }) => status !== "error").length;
         record(
           results.map(({ index, status, error }) => [
             index,
             status === "error"
               ? { status: "failed", reason: error ?? "It could not be saved. Please try again." }
-              : { status: "imported" },
+              : { status: "imported", before },
           ])
         );
         setProgress({ done: answered, total: sent.length });
@@ -216,13 +242,18 @@ export function useImportPreview(
     if (!problem) return true;
     if (problem.reason === "unclear") {
       const lost = sent.slice(answered, answered + IMPORT_MAX_ROWS_PER_REQUEST);
-      record(lost.map((_, i) => [answered + i, { status: "unclear" }]));
+      record(lost.map((_, i) => [answered + i, { status: "unclear", before }]));
       // Whether they are ticked now depends on what the portfolio turns out to hold.
       setDecisions((current) => ({ ...current, ticks: without(current.ticks, lost.map(({ id }) => id)) }));
     }
-    setFailure(failureText(problem, saved, sent.length));
+    setFailure({ problem, sent: sent.map(({ id }) => id) });
     return false;
   };
+
+  const savedIds = new Set(allRows.flatMap(({ item, isSaved }) => (isSaved ? [item.id] : [])));
+  // Counted again when the holdings arrive: rows without an answer may be among them.
+  const sentAndSaved = failure && "sent" in failure ? failure.sent.filter((id) => savedIds.has(id)).length : 0;
+  const isAllSaved = failure !== null && "sent" in failure && sentAndSaved === failure.sent.length;
 
   return {
     rows,
@@ -242,11 +273,17 @@ export function useImportPreview(
     editRow,
     run,
     progress,
-    failure,
+    /** The answers got lost, but every row that was sent is in the portfolio. */
+    isAllSaved,
+    clearFailure: () => setFailure(null),
+    failure:
+      failure === null ? null
+      : "notice" in failure ? failure.notice
+      : failureText(failure.problem, sentAndSaved, failure.sent.length),
     /** For a new file. */
     reset: () => decide(() => NO_DECISIONS),
     result: {
-      imported: [...outcomes.values()].filter(({ status }) => status === "imported").length,
+      imported: savedIds.size,
       failed: rows.flatMap(({ item, outcome }) =>
         outcome?.status === "failed" ? [{ item, reason: outcome.reason }] : []
       ),

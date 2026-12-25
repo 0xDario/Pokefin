@@ -38,14 +38,17 @@ function open({ currency = "CAD" as "USD" | "CAD", holdings = [] as HoldingWithP
   const onImport = jest.fn(allSaved);
   const refresh = jest.fn();
   const onClose = jest.fn();
+  const onHide = jest.fn();
   let setHoldings!: (holdings: HoldingWithProduct[]) => void;
   function Page() {
     const [current, set] = useState(holdings);
+    const [isOpen, setIsOpen] = useState(true);
     setHoldings = set;
-    return <ImportHoldingsModal onClose={onClose} holdings={current} outdated={outdated} refresh={refresh} onImport={onImport} />;
+    onHide.mockImplementation(() => setIsOpen(false));
+    return <ImportHoldingsModal isOpen={isOpen} onHide={onHide} onShow={() => setIsOpen(true)} onClose={onClose} holdings={current} outdated={outdated} refresh={refresh} onImport={onImport} />;
   }
   render(<Page />, { wrapper: currencyWrapper(currency, 1.4) });
-  return { onImport, refresh, onClose, setHoldings: (next: HoldingWithProduct[]) => act(() => setHoldings(next)) };
+  return { onImport, refresh, onClose, onHide, setHoldings: (next: HoldingWithProduct[]) => act(() => setHoldings(next)) };
 }
 
 const textarea = () => screen.getByLabelText("Collectr CSV content");
@@ -58,6 +61,13 @@ async function paste(text: string) {
 const preview = (...fields: Fields[]) => paste(collectrCsv(...fields));
 const box = (name: string | RegExp) => screen.getByRole("checkbox", { name });
 const rowOf = (name: string | RegExp) => within(screen.getAllByText(name)[0].closest("li")!);
+
+const figures = () => screen.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+const pressBackdrop = () => {
+  const dialog = screen.getByRole("dialog");
+  fireEvent.pointerDown(dialog);
+  fireEvent.click(dialog);
+};
 
 beforeEach(() => {
   (getAllProducts as jest.Mock).mockReset().mockResolvedValue(REAL_CATALOGUE);
@@ -125,10 +135,69 @@ describe("the preview", () => {
     const { onImport } = open();
     await preview({ ...SPARKS, name: "Surging Sparks Booster Box Case", quantity: "6", cost: "300" });
     await press("Use Surging Sparks Booster Box C$140.00");
-    expect(box("Surging Sparks Booster Box")).toBeChecked();
-    await waitFor(() => expect(box("Surging Sparks Booster Box")).toHaveFocus());
+    // Nothing says yet that 300 is the cost of one box.
+    expect(box("Surging Sparks Booster Box")).not.toBeChecked();
+    fireEvent.click(box("Surging Sparks Booster Box"));
     await press("Import 1 row");
     expect(onImport.mock.calls[0][0]).toMatchObject([{ product_id: productId("SSP", "booster_box"), quantity: 6, purchase_price_native: 300 }]);
+  });
+
+  it("ticks a row whose version was the question, and the focus stays on it", async () => {
+    open();
+    await preview({ ...SPARKS, set: "Chilling Reign", name: "Chilling Reign Elite Trainer Box" });
+    const [suggestion] = screen.getAllByRole("button", { name: /^Use Chilling Reign Elite Trainer Box/ });
+    await act(async () => { fireEvent.click(suggestion); });
+    const tick = box(/^Chilling Reign Elite Trainer Box/);
+    expect(tick).toBeChecked();
+    await waitFor(() => expect(tick).toHaveFocus());
+  });
+
+  it.each([
+    ["Booster Box Case", /reads like a case or several units/],
+    ["Booster Box x 2", /also says "x 2"/],
+    ["Booster Box Half Case", /part of a unit/],
+  ])("does not take %s for one box at that price once the product is chosen", async (name, warning) => {
+    const { onImport } = open();
+    await preview({ ...SPARKS, name: `Surging Sparks ${name}`, cost: "1800" });
+    await press(/^Use Surging Sparks Booster Box/);
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    expect(button("Import 0 rows")).toBeDisabled();
+    await waitFor(() => expect(screen.getByLabelText("Quantity")).toHaveFocus());
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "6" } });
+    // 6 x 1800 would be worse.
+    expect(button("Import 0 rows")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Cost Each (CAD)"), { target: { value: "300" } });
+    expect(screen.queryByText(warning)).toBeNull();
+    await press("Import 1 row");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ quantity: 6, purchase_price_native: 300 }]);
+  });
+
+  it("keeps the tick of such a row while it is corrected, but not for another product", async () => {
+    open();
+    await preview({ ...SPARKS, name: "Surging Sparks Booster Box Case", quantity: "6" });
+    await press(/^Use Surging Sparks Booster Box/);
+    fireEvent.click(box("Surging Sparks Booster Box"));
+    fireEvent.change(screen.getByLabelText("Cost Each (CAD)"), { target: { value: "" } });
+    expect(button("Import 0 rows")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Cost Each (CAD)"), { target: { value: "300" } });
+    expect(button("Import 1 row")).toBeEnabled();
+    fireEvent.click(button(/^Clear selected product/));
+    await press("Close (Surging Sparks Booster Box Case, row 2)");
+    await press(/^Use Surging Sparks Booster Box/);
+    expect(button("Import 0 rows")).toBeDisabled();
+  });
+
+  it("reads a cost typed the French way", async () => {
+    const { onImport } = open();
+    await preview({ ...SPARKS, cost: "" });
+    await press(/^Change/);
+    const cost = screen.getByLabelText("Cost Each (CAD)");
+    fireEvent.change(cost, { target: { value: "US$129" } });
+    expect(box("Surging Sparks Booster Box")).toBeDisabled();
+    expect(screen.getByText(/The costs of this file are in CAD/)).toBeInTheDocument();
+    fireEvent.change(cost, { target: { value: "1 129,99" } });
+    await press("Import 1 row");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 1129.99 }]);
   });
 
   it("lets the visitor find the product with the search", async () => {
@@ -277,8 +346,7 @@ describe("the import", () => {
     expect(screen.getByRole("heading", { name: "Some rows were not imported" })).toBeInTheDocument();
     expect(screen.getByText("Row 2: Surging Sparks Booster Box")).toBeInTheDocument();
     expect(screen.getByText("Product no longer exists")).toBeInTheDocument();
-    const figures = screen.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]);
-    expect(figures).toEqual([["Imported", "1"], ["Skipped", "1"], ["Failed", "1"]]);
+    expect(figures()).toEqual([["Imported", "1"], ["Skipped", "1"], ["Failed", "1"]]);
     await press("Back to the list");
     expect(screen.getByText("Not imported: Product no longer exists")).toBeInTheDocument();
     await press("Import 1 row");
@@ -316,6 +384,41 @@ describe("the import", () => {
     setHoldings([sent[0], sent[1]].map(holdingFor));
     await press("Import 1 row");
     expect(onImport.mock.calls[1][0]).toEqual([sent[2]]);
+  });
+
+  it("counts the rows that arrived although the answer got lost", async () => {
+    const { onImport, setHoldings } = open();
+    onImport.mockImplementationOnce(async (_rows, onAnswer) => {
+      onAnswer([{ index: 0, status: "imported" }]);
+      return new PortfolioApiError("offline", 0, "unclear");
+    });
+    await preview(SPARKS, RIVALS, { ...RIVALS, cost: "7" });
+    await press("Import 3 rows");
+    const sent = onImport.mock.calls[0][0];
+    const holdings = sent.map((row, i) => ({ ...holdingFor(row), id: i + 1 }));
+    setHoldings(holdings.slice(0, 2));
+    expect(screen.getAllByText("Imported")).toHaveLength(2);
+    expect(screen.queryByText(/to be in your portfolio already/)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/^2 of 3 rows are in your portfolio now/);
+    // All of them: there is nothing left to do.
+    setHoldings(holdings);
+    expect(screen.getByRole("heading", { name: "Import complete" })).toBeInTheDocument();
+    expect(figures()).toEqual([["Imported", "3"], ["Skipped", "0"], ["Failed", "0"]]);
+  });
+
+  it("does not take a holding from before for a row that did not arrive", async () => {
+    const [row] = [{ product_id: productId("SSP", "booster_box"), quantity: 1, purchase_currency: "CAD", purchase_price_native: 400, purchase_date: "2025-06-08" }];
+    const old = { ...holdingFor(row as unknown as NewHoldingInput), id: 7 };
+    const { onImport, setHoldings } = open({ holdings: [old] });
+    onImport.mockResolvedValueOnce(new PortfolioApiError("offline", 0, "unclear"));
+    await preview(SPARKS);
+    fireEvent.click(box("Surging Sparks Booster Box"));
+    await press("Import 1 row");
+    setHoldings([{ ...old }]);
+    expect(screen.queryByText("Imported")).toBeNull();
+    expect(box("Surging Sparks Booster Box")).not.toBeChecked();
+    setHoldings([old, { ...old, id: 8 }]);
+    expect(screen.getByRole("heading", { name: "Import complete" })).toBeInTheDocument();
   });
 
   it("keeps the values of a row whose answer was lost, whatever is chosen afterwards", async () => {
@@ -364,5 +467,61 @@ describe("the import", () => {
     expect(screen.getByText("Importing 1 of 2…")).toBeInTheDocument();
     await act(async () => finish());
     expect(screen.getByRole("heading", { name: "Import complete" })).toBeInTheDocument();
+  });
+
+  /** An import that waits until it is told how it ends. */
+  async function startSlow(...rows: Fields[]) {
+    const page = open();
+    let end!: (results: ImportRowResult[], problem?: PortfolioApiError) => Promise<void>;
+    page.onImport.mockImplementationOnce(
+      (_rows, onAnswer) =>
+        new Promise((resolve) => {
+          end = (results, problem) =>
+            act(async () => {
+              onAnswer(results);
+              resolve(problem ?? null);
+            });
+        })
+    );
+    await preview(...rows);
+    await press(`Import ${rows.length} ${rows.length === 1 ? "row" : "rows"}`);
+    return { ...page, end };
+  }
+
+  it("is not closed by the second click of a double-click", async () => {
+    const { onClose, onHide, end } = await startSlow(SPARKS);
+    pressBackdrop();
+    expect(onHide).not.toHaveBeenCalled();
+    await end([{ index: 0, status: "error", error: "No" }]);
+    pressBackdrop();
+    fireEvent.click(button("Done"), { detail: 2 });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(button("Done"), { detail: 1 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ends with a failed row", [{ index: 0, status: "imported" }, { index: 1, status: "error", error: "No" }], undefined, "1 of 2 rows were imported. 1 failed.", "Some rows were not imported"],
+    ["is refused half way", [{ index: 0, status: "imported" }], new PortfolioApiError("Too many requests.", 429), "1 of 2 rows are in your portfolio now. The rest was not imported: Too many requests.", "Matched (2)"],
+  ] as const)("that %s says so on the page after its dialog was closed", async (_how, results, problem, text, heading) => {
+    const { onClose, end } = await startSlow(SPARKS, RIVALS);
+    await press("Close");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Importing 0 of 2… Keep this page open until it is done.");
+    await end([...results], problem);
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    expect(onClose).not.toHaveBeenCalled();
+    await press("See the rows of the import");
+    expect(within(screen.getByRole("dialog")).getByRole("heading", { name: heading })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("that ends well after its dialog was closed says so too", async () => {
+    const { onClose, end } = await startSlow(SPARKS);
+    await press("Close");
+    await end([{ index: 0, status: "imported" }]);
+    expect(screen.getByRole("status")).toHaveTextContent("Import complete. 1 holding added to your portfolio.");
+    await press("Close this message");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

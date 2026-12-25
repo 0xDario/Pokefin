@@ -24,6 +24,9 @@ const holdings = (user, columns) =>
      join public.portfolios p on p.id = h.portfolio_id where p.user_id = '${user.id}' order by h.id`
   );
 
+const figures = (dialog) =>
+  dialog.locator("dl > div").evaluateAll((all) => all.map((el) => `${el.querySelector("dt").textContent} ${el.querySelector("dd").textContent}`));
+
 async function openImport(options) {
   const user = await app.createUser();
   const page = await app.newPage(options);
@@ -109,12 +112,87 @@ test("an import that loses the connection half way ends with every row once", as
   });
   await start(csv(...rows));
   await dialog.getByRole("button", { name: "Import 260 rows" }).click();
-  await visible(dialog.getByRole("alert").filter({ hasText: "250 of 260 rows are in your portfolio now. We got no answer for the rest" }));
-  // The holdings are loaded again, so the lost rows turn out to be there.
-  await visible(dialog.getByText("10 rows seem to be in your portfolio already, so they are not ticked."));
+  // The holdings are loaded again, so the lost rows turn out to be there, and nothing is left to do.
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.deepEqual(await figures(dialog), ["Imported 260", "Skipped 0", "Failed 0"]);
   assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "260");
   await page.keyboard.press("Escape");
   await visible(page.getByText("Holdings (260)"));
+});
+
+test("rows whose answer got lost count as imported once they are found", async () => {
+  const { page, user, dialog, start } = await openImport();
+  let calls = 0;
+  await page.route("**/api/portfolio/import", async (route) => {
+    calls += 1;
+    if (calls !== 2) return route.continue();
+    await route.fetch();
+    return route.abort("connectionreset");
+  });
+  await start(csv(...Array.from({ length: 600 }, (_, i) => ({ cost: String(i + 1) }))));
+  await dialog.getByRole("button", { name: "Import 600 rows" }).click();
+  await visible(dialog.getByRole("alert").filter({ hasText: "500 of 600 rows are in your portfolio now. We got no answer for the rest" }));
+  await dialog.getByRole("button", { name: "Import 100 rows" }).click();
+  await visible(dialog.getByText("600 holdings added to your portfolio."));
+  assert.deepEqual(await figures(dialog), ["Imported 600", "Skipped 0", "Failed 0"]);
+  assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "600");
+});
+
+test("a double-click on Import does not hide a row that failed", async () => {
+  for (const [rows, delay, viewport] of [[1, 0], [12, 0], [12, 1500], [12, 0, { width: 390, height: 844 }]]) {
+    const { page, dialog, start } = await openImport(viewport && { viewport });
+    await page.route("**/api/portfolio/import", async (route) => {
+      const body = route.request().postDataJSON();
+      body.rows[0].product_id = 99999;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return route.continue({ postData: JSON.stringify(body) });
+    });
+    await start(csv(...Array.from({ length: rows }, (_, i) => ({ cost: String(i + 1) }))));
+    const button = await dialog.getByRole("button", { name: /^Import \d+ rows?$/ }).boundingBox();
+    const [x, y] = [button.x + button.width / 2, button.y + button.height / 2];
+    await page.mouse.dblclick(x, y, { delay: 75 });
+    await visible(dialog.getByRole("heading", { name: rows === 1 ? "Nothing was imported" : "Some rows were not imported" }));
+    // And a press beside the dialog, now that it is smaller.
+    await page.mouse.click(5, 5);
+    await visible(dialog.getByText("Row 2: Destined Rivals Booster Box"));
+  }
+});
+
+test("an import whose dialog was closed says on the page what is missing", async () => {
+  const { page, user, dialog, start } = await openImport();
+  let calls = 0;
+  let refuse;
+  const refused = new Promise((resolve) => (refuse = resolve));
+  await page.route("**/api/portfolio/import", async (route) => {
+    calls += 1;
+    if (calls !== 2) return route.continue();
+    await refused;
+    return route.fulfill({ status: 429, json: { error: "Too many requests", code: "rateLimited" } });
+  });
+  await start(csv(...Array.from({ length: 300 }, (_, i) => ({ cost: String(i + 1) }))));
+  await dialog.getByRole("button", { name: "Import 300 rows" }).click();
+  await visible(dialog.getByText("Importing 250 of 300…"));
+  await page.keyboard.press("Escape");
+  const notice = page.getByRole("status").filter({ hasText: /import/i });
+  await visible(notice.getByText("Importing 250 of 300… Keep this page open until it is done."));
+  refuse();
+  await visible(notice.getByText("250 of 300 rows are in your portfolio now. The rest was not imported: Too many requests."));
+  await visible(page.getByText("Holdings (250)"));
+  await page.getByRole("button", { name: "See the rows of the import" }).click();
+  await dialog.getByRole("button", { name: "Import 50 rows" }).click();
+  await visible(dialog.getByText("300 holdings added to your portfolio."));
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await visible(page.getByText("Holdings (300)"));
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Import");
+  assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "300");
+});
+
+test("a long note with an emoji at the limit is saved", async () => {
+  const { user, dialog, start } = await openImport();
+  await start(csv({ notes: `${"n".repeat(975)}\u{1F600} and more` }));
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.equal(holdings(user, "length(notes)"), "999");
 });
 
 test("a file with an open question can be finished on a phone", async () => {
@@ -126,7 +204,9 @@ test("a file with an open question can be finished on a phone", async () => {
   const heading = await dialog.getByRole("heading", { name: "Import from Collectr" }).boundingBox();
   assert.ok(heading.y > 16 && question.y > heading.y + heading.height, JSON.stringify({ question, heading }));
   await dialog.getByRole("button", { name: /^Use Destined Rivals Booster Box/ }).first().click();
-  await dialog.getByRole("button", { name: /^Change \(Destined Rivals Booster Box Case/ }).click();
+  // Not ticked as one box for the price of six: the row asks how many there are.
+  assert.equal(await dialog.getByRole("button", { name: "Import 0 rows" }).isDisabled(), true);
+  await visible(dialog.getByText(/reads like a case or several units/));
   await dialog.getByLabel("Quantity").fill("6");
   await dialog.getByLabel("Cost Each (CAD)").fill("400");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);

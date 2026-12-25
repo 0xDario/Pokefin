@@ -33,7 +33,7 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
   const { rows, portfolios, portfoliosOff, dateOrder } = preview;
   const groups: Record<Group, PreviewRow[]> = { check: [], ready: [], other: [] };
   for (const row of rows) groups[groupOf(row)].push(row);
-  const saved = rows.filter(({ inPortfolio }) => inPortfolio !== null).length;
+  const saved = rows.filter(({ inPortfolio, isSaved }) => inPortfolio !== null && !isSaved).length;
   const unclearDate = data.items.find(({ dateReadings }) => dateReadings !== null)?.dateText;
   const withoutCost = rows.filter(({ item }) => item.costText === "" && item.match !== "other").length;
   const { cards, otherGames } = data.leftOut;
@@ -215,7 +215,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
             row={row}
             currency={preview.currency}
             onTick={(isTicked) => preview.tick([row.item.id], isTicked)}
-            onEdit={(change) => preview.editRow(row.item.id, change)}
+            onEdit={(change) => preview.editRow(row.item, change)}
           />
         ))}
       </ul>

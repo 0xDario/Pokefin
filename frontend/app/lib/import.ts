@@ -21,6 +21,12 @@ export type ImportItem = CollectrRow & {
   match: "sure" | "doubtful" | "other";
   /** Why it is not sure, for the visitor. */
   matchReason: string;
+  /**
+   * Set when the name may mean more or less than one unit: "Booster Box Case".
+   * That stays open after the product is chosen, because our price, and the
+   * cost to enter, are for one.
+   */
+  unitDoubt: string | null;
   suggestions: CatalogProduct[];
   /**
    * Minted once per parsed row and sent with every attempt to save it, so a row
@@ -58,11 +64,25 @@ function titleOf({ set, productName, variance }: CollectrRow): string {
 }
 
 /** The matcher speaks of a shop's "title". Here it is a name in a file. */
-function reasonOf(match: TitleMatch): string {
-  const reason = match.reason.replace(/\btitle\b/g, "name");
-  return match.product && /\bunits\b/.test(reason)
-    ? `${reason} If you have several, enter how many and the cost of one.`
-    : reason;
+const inFile = (text: string) => text.replace(/\btitle\b/g, "name");
+
+function unitDoubtOf({ careful, title: { warning, loose, counts } }: TitleMatch): string | null {
+  if (!careful) return null;
+  if (warning !== null) {
+    // The other warning is about the language.
+    if (!warning.includes("our price is for")) return null;
+    const advice = warning.includes("more than one product")
+      ? "Enter the cost of the one you choose."
+      : warning.includes("part of a unit")
+        ? "Enter the cost of a whole one."
+        : "If you have several, enter how many and the cost of one.";
+    return `T${inFile(warning).slice(1)}. ${advice}`;
+  }
+  // Behind the name of an era, a number is the set's.
+  const odd = counts.find(({ afterEra }) => !afterEra) ?? loose[0];
+  return odd
+    ? `The name also says "${odd.text}", and our price is for one unit. If you have several, enter how many and the cost of one.`
+    : null;
 }
 
 export function matchRows(
@@ -92,6 +112,7 @@ export function matchRows(
       return;
     }
     const sure = match.kind === "sure" && !match.careful;
+    const unitDoubt = unitDoubtOf(match);
     const suggestions = [match.product, ...match.candidates].flatMap((product) => {
       const found = product && byId.get(product.id);
       return found ? [found] : [];
@@ -101,7 +122,8 @@ export function matchRows(
       id,
       product: sure ? suggestions[0] : null,
       match: sure ? "sure" : match.kind === "none" ? "other" : "doubtful",
-      matchReason: sure ? "" : reasonOf(match),
+      matchReason: sure ? "" : ((match.product && unitDoubt) ?? inFile(match.reason)),
+      unitDoubt,
       suggestions: [...new Set(suggestions)].slice(0, SUGGESTIONS_MAX),
       key: crypto.randomUUID(),
     });

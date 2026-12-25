@@ -5,7 +5,7 @@ import { marketProductName } from "../../../../compare/marketProducts";
 import { useCurrency } from "../../../../context/CurrencyContext";
 import type { Currency } from "../../../../lib/currency";
 import { formatDateOnly, formatInteger, formatMoney } from "../../../../lib/format";
-import { isNoteCut, type RowEdit } from "../../../../lib/importRows";
+import { isNoteCut, isUnitUnclear, type RowEdit } from "../../../../lib/importRows";
 import ProductSearchSelect from "../../shared/ProductSearchSelect";
 import type { ProductSearchResult } from "../../types";
 import { dateLimits, priceText } from "../holdingForm";
@@ -33,8 +33,11 @@ function Picture({ product }: { product: ProductSearchResult }) {
 }
 
 /** What the visitor should know before ticking the row. */
-function remarks({ item, values, problems, inPortfolio, outcome }: PreviewRow): string[] {
+function remarks({ item, edit, values, problems, inPortfolio, outcome }: PreviewRow): string[] {
   const list = [...problems];
+  if (values.product && item.unitDoubt && isUnitUnclear(item, edit)) {
+    list.push(`${item.unitDoubt} Tick the row if it is right as it is.`);
+  }
   if (outcome?.status === "failed") list.push(`Not imported: ${outcome.reason}`);
   if (inPortfolio === "same") list.push("Already in your portfolio. Tick it to add it a second time.");
   if (inPortfolio === "changed") {
@@ -63,7 +66,8 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
   const [isOpen, setIsOpen] = useState(false);
   const checkboxRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef<HTMLButtonElement>(null);
-  const { item, edit, values, outcome, canTick, isTicked, isLocked } = row;
+  const quantityRef = useRef<HTMLInputElement>(null);
+  const { item, edit, values, isSaved, canTick, isTicked, isLocked } = row;
   const { product } = values;
   const fileName = nameInFile(item);
   const quantity = values.quantity === null ? null : formatInteger(values.quantity);
@@ -71,8 +75,11 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
 
   const choose = (chosen: ProductSearchResult) => {
     onEdit({ product: chosen });
+    // What the row still asks for is in the fields.
+    if (item.unitDoubt) setIsOpen(true);
     // The button that was pressed is gone now.
     requestAnimationFrame(() => {
+      if (item.unitDoubt) return quantityRef.current?.focus();
       const checkbox = checkboxRef.current;
       (checkbox && !checkbox.disabled ? checkbox : changeRef.current)?.focus();
     });
@@ -81,7 +88,7 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
   return (
     <li className={`rounded-lg border p-3 ${isTicked ? "border-[var(--pf-pokeblue)] bg-blue-50" : "border-slate-200"}`}>
       <div className="flex items-start gap-3">
-        {outcome?.status === "imported" ? (
+        {isSaved ? (
           <span className="mt-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800">Imported</span>
         ) : (
           <input
@@ -175,6 +182,7 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
                 Quantity
               </label>
               <input
+                ref={quantityRef}
                 id={`${id}-quantity`}
                 type="number"
                 min="1"
@@ -191,12 +199,12 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
               </label>
               <input
                 id={`${id}-cost`}
-                type="number"
-                min="0"
-                step="any"
+                // Not a number field, see lib/typedAmount.ts.
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
                 value={edit?.cost ?? (values.cost === null ? "" : priceText(values.cost))}
                 onChange={(event) => onEdit({ cost: event.target.value })}
-                onWheel={scrollInstead}
                 className={FIELD}
               />
             </div>
