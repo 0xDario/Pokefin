@@ -132,7 +132,12 @@ export default async function ProductPage({
   const detail = await getCachedProductDetail(productId);
   if (!detail) notFound();
 
-  const { product, history, firstPrice, salesHistory, listings, siblings } = detail;
+  const { product, firstPrice, listings, siblings } = detail;
+  // Null means the read failed. The page then says so instead of calling the
+  // product one without prices or sales.
+  const historyFailed = detail.history === null;
+  const history = detail.history ?? [];
+  const salesHistory = detail.salesHistory ?? [];
 
   const setName = product.sets?.name ?? "Unknown Set";
   const setCode = product.sets?.code ?? "N/A";
@@ -190,8 +195,10 @@ export default async function ProductPage({
   const pulseMissing = getPulseMissingReason({
     hasPrice: hasCurrentPrice(product),
     priceReturn30d,
+    salesHistory: detail.salesHistory,
     unitsSold30d,
     unitsSoldPrior30d,
+    daysSinceRelease,
   });
 
   // Same gate as the JSON-LD offers: current price and a listings snapshot at
@@ -347,6 +354,11 @@ export default async function ProductPage({
             )}
           </MetricTile>
         </div>
+        {historyFailed && (
+          <p className="mt-3 text-xs text-slate-600">
+            Growth, drawdown and volatility could not be loaded. Try again in a few minutes.
+          </p>
+        )}
         <p className="mt-3 text-xs text-slate-500">
           {growth?.cagr != null && `CAGR is the yearly growth since ${formatDateOnly(growth.since)}, the first recorded price. `}
           Volatility is annualised: the standard deviation of daily price
@@ -409,7 +421,8 @@ export default async function ProductPage({
       {/* Price chart */}
       <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 md:p-5 shadow-sm">
         <ProductDetailChart
-          history={history}
+          productId={product.id}
+          history={detail.history}
           releaseDate={product.sets?.release_date}
           salesHistory={salesHistory}
           returns={product.returns}

@@ -8,6 +8,7 @@ import {
   ProductReturnMetrics,
   SalesHistoryEntry,
 } from "../../components/ProductPrices/types";
+import { logCaughtError } from "../../lib/logger";
 
 const CHART_HEIGHT = 320;
 
@@ -30,7 +31,9 @@ const PriceChart = dynamic(
 const TIMEFRAMES: ChartTimeframe[] = ["7D", "1M", "3M", "6M", "1Y"];
 
 interface ProductDetailChartProps {
-  history: PriceHistoryEntry[];
+  productId: number;
+  /** Null when the server could not read it; the visitor can then load it here. */
+  history: PriceHistoryEntry[] | null;
   releaseDate?: string;
   salesHistory?: SalesHistoryEntry[];
   /** The figures in the tiles above, which the chart repeats (see PriceChart). */
@@ -40,7 +43,8 @@ interface ProductDetailChartProps {
 }
 
 export default function ProductDetailChart({
-  history,
+  productId,
+  history: serverHistory,
   releaseDate,
   salesHistory,
   returns,
@@ -67,7 +71,23 @@ export default function ProductDetailChart({
     setTimeframe(TIMEFRAMES[next]);
     radios.current[TIMEFRAMES[next]]?.focus();
   };
-  const hasHistory = history.length > 1;
+
+  const [loadedHistory, setLoadedHistory] = useState<PriceHistoryEntry[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const history = serverHistory ?? loadedHistory;
+
+  const loadHistory = async () => {
+    setLoading(true);
+    try {
+      // Imported here because a page that has its history never needs it.
+      const { fetchProductHistoryClient } = await import("../../lib/clientMarketData");
+      setLoadedHistory(await fetchProductHistoryClient(productId, "1Y"));
+    } catch (error) {
+      logCaughtError("product_history_load_failed", error);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <div>
@@ -105,7 +125,7 @@ export default function ProductDetailChart({
         </div>
       </div>
 
-      {hasHistory ? (
+      {history !== null && history.length > 1 ? (
         <PriceChart
           data={history}
           range={timeframe}
@@ -118,7 +138,26 @@ export default function ProductDetailChart({
         />
       ) : (
         <div className="flex h-[320px] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-sm text-slate-500">
-          Not enough price history yet for this product.
+          {history !== null ? (
+            "Not enough price history yet for this product."
+          ) : (
+            <div role="status" className="px-4 text-center">
+              <p>
+                {loading
+                  ? "Loading the price history…"
+                  : "The price history could not be loaded."}
+              </p>
+              {!loading && (
+                <button
+                  type="button"
+                  onClick={loadHistory}
+                  className="mt-1 min-h-11 px-3 font-semibold text-[var(--pf-pokeblue)] underline"
+                >
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

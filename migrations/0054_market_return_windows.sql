@@ -1,5 +1,5 @@
--- Migration: a 1D return compares two days, and the 1-year drawdown covers
--- the same year as the 1-year return.
+-- Migration: a return never compares a price with itself, and the 1-year
+-- drawdown covers the same year as the 1-year return.
 --
 -- 1. return_1d. The 1d anchor in get_market_product_returns (0028) was the
 --    newest price before today. Until a product is visited today, that is the
@@ -9,23 +9,28 @@
 --    today's price against yesterday's, and NULL (shown as "--") until today's
 --    price exists or when yesterday has none.
 --
--- 2. max_drawdown_365d and trend_365d. Their window opened 366 days ago,
+-- 2. The other five returns had the same fault. A price counts as current for
+--    14 days, so with a newest price of 8 to 14 days old the 7d anchor was that
+--    price, and the page showed 7D 0.00%. Now a return is NULL unless a price
+--    was recorded after the day it starts from, the rule getReturnPercent in
+--    frontend/app/lib/marketMath.ts follows.
+--
+-- 3. max_drawdown_365d and trend_365d. Their window opened 366 days ago,
 --    while return_365d starts from the newest price at least 365 days old, and
 --    the chart on the site used a third start. They now start from
 --    return_365d's anchor, which is what a 1Y range means everywhere on the
 --    site (rangePoints in frontend/app/lib/marketMath.ts). Without an anchor
 --    they start with the first price inside the year.
 --
--- Nothing else changes: the other five returns, volatility_90d and trend_90d
--- are 0028's text. get_market_product_summaries and get_set_analytics read
+-- Nothing else changes: the anchors of the five returns, volatility_90d and
+-- trend_90d are 0028's. get_market_product_summaries and get_set_analytics read
 -- these two functions, so they follow without a new definition.
 --
--- Cost: one more index probe per product in each function, no sort. Measured
--- on production-size data (328 products, 169k prices, production's planner
--- settings), medians, 0028 to this:
--- returns 9 ms to 7, metrics 86 to 96, summaries 14 to 13, set analytics 108 to
--- 109 (differences this small are noise); buffers per call 5.8k to 6.8k, 9.1k to
--- 11k, 6.8k to 7.8k and 10.1k to 12k.
+-- Cost: one more index probe per product and function, no sort. Measured on
+-- production-size data (328 products, 169k prices, production's planner
+-- settings), medians of two alternating runs, 0028 to this: returns 10 ms to
+-- 11, metrics 82 to 85, summaries 14 to 18, set analytics 86 to 102; buffers per
+-- call 6.1k to 7.2k, 12.1k to 14.1k, 7.3k to 8.3k and 13.2k to 15.3k.
 --
 -- Both RETURNS TABLE shapes are unchanged, so CREATE OR REPLACE keeps the
 -- ACLs. It resets proconfig, so the search_path pins are re-applied.
@@ -39,9 +44,10 @@
 --   -- Before applying, old against new on live data. Read only.
 --   -- audits/remediation/sql/market-data-live-vs-new-readonly.sql
 --
---   -- After applying: no 1D change without a price from today (expect 0).
+--   -- After applying: no change up to a price that is too old for it (expect 0).
 --   SELECT count(*) FROM public.get_market_product_summaries()
---    WHERE return_1d IS NOT NULL AND price_recorded_at < current_date;
+--    WHERE (return_1d IS NOT NULL AND price_recorded_at < current_date)
+--       OR (return_7d IS NOT NULL AND price_recorded_at < current_date - 6);
 
 CREATE OR REPLACE FUNCTION public.get_market_product_returns()
 RETURNS TABLE (
@@ -61,8 +67,9 @@ AS $$
 -- current_date - N, i.e. recorded_at < current_date - N + 1, and recorded no
 -- earlier than current_date - N - tolerance (7 days for 7d and 30d, 14 days
 -- for 90d, 180d and 365d; see the header). No row in that range = NULL
--- return. Each LATERAL is one probe of (product_id, recorded_at DESC). The 1d
--- anchor is yesterday's price, and only once today's exists.
+-- return. Nor is there one while the newest price is itself that old: it would
+-- be compared with itself. Each LATERAL is one probe of (product_id,
+-- recorded_at DESC).
 WITH anchors AS (
   SELECT
     ap.id AS product_id,
@@ -75,45 +82,46 @@ WITH anchors AS (
     a365.usd_price AS price_365d
   FROM public.products ap
   LEFT JOIN LATERAL (
+    SELECT h.recorded_at FROM public.product_price_history h
+    WHERE h.product_id = ap.id
+    ORDER BY h.recorded_at DESC LIMIT 1
+  ) newest ON true
+  LEFT JOIN LATERAL (
     SELECT h.usd_price FROM public.product_price_history h
     WHERE h.product_id = ap.id AND h.recorded_at < current_date
       AND h.recorded_at >= current_date - 1
-      AND EXISTS (
-        SELECT 1 FROM public.product_price_history t
-        WHERE t.product_id = ap.id AND t.recorded_at >= current_date
-      )
     ORDER BY h.recorded_at DESC LIMIT 1
-  ) a1 ON true
+  ) a1 ON newest.recorded_at >= current_date
   LEFT JOIN LATERAL (
     SELECT h.usd_price FROM public.product_price_history h
     WHERE h.product_id = ap.id AND h.recorded_at < current_date - 6
       AND h.recorded_at >= current_date - 14
     ORDER BY h.recorded_at DESC LIMIT 1
-  ) a7 ON true
+  ) a7 ON newest.recorded_at >= current_date - 6
   LEFT JOIN LATERAL (
     SELECT h.usd_price FROM public.product_price_history h
     WHERE h.product_id = ap.id AND h.recorded_at < current_date - 29
       AND h.recorded_at >= current_date - 37
     ORDER BY h.recorded_at DESC LIMIT 1
-  ) a30 ON true
+  ) a30 ON newest.recorded_at >= current_date - 29
   LEFT JOIN LATERAL (
     SELECT h.usd_price FROM public.product_price_history h
     WHERE h.product_id = ap.id AND h.recorded_at < current_date - 89
       AND h.recorded_at >= current_date - 104
     ORDER BY h.recorded_at DESC LIMIT 1
-  ) a90 ON true
+  ) a90 ON newest.recorded_at >= current_date - 89
   LEFT JOIN LATERAL (
     SELECT h.usd_price FROM public.product_price_history h
     WHERE h.product_id = ap.id AND h.recorded_at < current_date - 179
       AND h.recorded_at >= current_date - 194
     ORDER BY h.recorded_at DESC LIMIT 1
-  ) a180 ON true
+  ) a180 ON newest.recorded_at >= current_date - 179
   LEFT JOIN LATERAL (
     SELECT h.usd_price FROM public.product_price_history h
     WHERE h.product_id = ap.id AND h.recorded_at < current_date - 364
       AND h.recorded_at >= current_date - 379
     ORDER BY h.recorded_at DESC LIMIT 1
-  ) a365 ON true
+  ) a365 ON newest.recorded_at >= current_date - 364
   WHERE ap.active = true
     AND ap.usd_price IS NOT NULL
 )

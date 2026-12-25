@@ -231,7 +231,8 @@ describe("product detail", () => {
 
   it("does not cache a failed history query, and has the page retry soon", async () => {
     fromMock.mockImplementation(onlyTable("product_price_history", TIMEOUT));
-    expect((await getCachedProductDetail(1))?.history).toEqual([]);
+    // Null, not []: the page must not call it a product without prices.
+    expect(await getCachedProductDetail(1)).toMatchObject({ history: null, firstPrice: null });
     expect(nextCache.__reads).toContain(RETRY);
 
     nextCache.__reads.length = 0;
@@ -249,7 +250,7 @@ describe("product detail", () => {
       )
     );
     const failed = await getCachedProductDetail(1);
-    expect(failed?.salesHistory).toEqual([]);
+    expect(failed?.salesHistory).toBeNull();
     expect(failed?.history).toEqual(HISTORY);
 
     fromMock.mockImplementation(onlyTable("product_sales_history", { data: [SALES_ROW], error: null }));

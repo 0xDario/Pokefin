@@ -145,14 +145,27 @@ it("puts prices on their UTC day and keeps the newest one", () => {
   ]);
 });
 
-it("keeps every unit sold when it draws fewer points", () => {
-  const sales = Array.from({ length: 13 }, (_, week) => ({
-    // Mondays: 2026-12-21 and the twelve before it.
+/** The same number of units in each week, by Monday: 2026-12-21 and the ones before it. */
+const weeklySales = (weeks: number, quantity_sold: number) =>
+  Array.from({ length: weeks }, (_, week) => ({
     bucket_date: new Date(Date.UTC(2026, 11, 21 - 7 * week)).toISOString().slice(0, 10),
     granularity: "week" as const,
-    quantity_sold: 5,
+    quantity_sold,
     transaction_count: null, low_sale_price: null, high_sale_price: null, market_price: null,
   }));
-  render(<PriceChart data={HISTORY} range="3M" salesHistory={sales} releaseDate={day(45)} />);
+
+it("keeps every unit sold when it draws fewer points", () => {
+  render(<PriceChart data={HISTORY} range="3M" salesHistory={weeklySales(13, 5)} releaseDate={day(45)} />);
   expect(drawn.reduce((sum, point) => sum + (point.volume ?? 0), 0)).toBe(65);
 });
+
+it.each((["3M", "6M", "1Y"] as const).flatMap((range) => [0, 1, 2, 3, 4, 5, 6].map((later) => [range, later] as const)))(
+  "draws one bar for each week on %s, whatever day today is (%i)",
+  (range, later) => {
+    jest.setSystemTime(NOW.getTime() + later * 86_400_000);
+    render(<PriceChart data={HISTORY} range={range} salesHistory={weeklySales(53, 10)} releaseDate={day(100 - later)} />);
+    const bars = drawn.flatMap(({ volume }) => (volume === undefined ? [] : [volume]));
+    expect(new Set(bars)).toEqual(new Set([10]));
+    expect(bars.length).toBeGreaterThanOrEqual({ "3M": 12, "6M": 25, "1Y": 52 }[range]);
+  }
+);

@@ -20,32 +20,36 @@ function setKey(name: string | null | undefined, code: string | null | undefined
 }
 
 /**
- * Depth by set, looked up with setDepthOf. `volume` is {} when it could not be
- * read; sales are then unknown and mark no set as thin.
+ * Depth by set, looked up with setDepthOf. A product without a figure in
+ * `volume` (which is {} when it could not be read) has unknown sales, not none:
+ * few units only count against a set when every priced product has a figure.
  */
 export function buildSetDepths(
   products: readonly Product[],
   volume: Readonly<Record<number, ProductVolumeMetrics>>
 ): Map<string, SetDepth> {
-  const totals = new Map<string, { priced: number; tracked: number; units: number }>();
+  const totals = new Map<string, { priced: number; tracked: number; sold: Array<number | null> }>();
   for (const product of products) {
     if (!product.sets) continue;
     const key = setKey(product.sets.name, product.sets.code);
-    const total = totals.get(key) ?? { priced: 0, tracked: 0, units: 0 };
+    const total = totals.get(key) ?? { priced: 0, tracked: 0, sold: [] };
     total.tracked += 1;
-    if (hasCurrentPrice(product)) total.priced += 1;
-    total.units += volume[product.id]?.units_sold_30d ?? 0;
+    const priced = hasCurrentPrice(product);
+    if (priced) total.priced += 1;
+    const units = volume[product.id]?.units_sold_30d ?? null;
+    if (priced || units !== null) total.sold.push(units);
     totals.set(key, total);
   }
 
-  const salesKnown = Object.keys(volume).length > 0;
   return new Map(
-    Array.from(totals, ([key, { priced, tracked, units }]) => {
+    Array.from(totals, ([key, { priced, tracked, sold }]) => {
+      const isSold = (units: number | null): units is number => units !== null;
+      const units = sold.length > 0 && sold.every(isSold) ? sold.reduce((sum, n) => sum + n, 0) : null;
       const reasons: string[] = [];
       if (priced < MIN_PRICED_PRODUCTS) {
         reasons.push(`${priced} ${priced === 1 ? "product has" : "products have"} a current price`);
       }
-      if (salesKnown && units < MIN_UNITS_SOLD_30D) {
+      if (units !== null && units < MIN_UNITS_SOLD_30D) {
         reasons.push(`${units} ${units === 1 ? "unit" : "units"} sold in 30 days`);
       }
       return [

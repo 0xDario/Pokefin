@@ -265,6 +265,9 @@ export const PRICE_STALENESS_TOLERANCE_DAYS = 14;
 // buckets. Mirrors migrations/0037_volume_windows_complete_days.sql.
 const PRIOR_WINDOW_WEEK_BUCKETS = 4;
 
+/** The sales trend compares two windows of 30 days, up to yesterday. */
+const TREND_DAYS = 60;
+
 /** Newest day bucket that carries a real quantity, or null. */
 function newestUsableDayKey(sales: SalesHistoryEntry[]): string | null {
   let newest: string | null = null;
@@ -276,6 +279,15 @@ function newestUsableDayKey(sales: SalesHistoryEntry[]): string | null {
     if (newest === null || row.bucket_date > newest) newest = row.bucket_date;
   }
   return newest;
+}
+
+/** Whether daily figures reach up to `offsetDays` days ago, give or take the normal lag. */
+function hasSalesSince(sales: SalesHistoryEntry[], referenceDate: Date, offsetDays = 0): boolean {
+  const newest = newestUsableDayKey(sales);
+  return (
+    newest !== null &&
+    newest >= utcDayKeyFrom(referenceDate, -offsetDays - DAILY_DATA_STALENESS_TOLERANCE_DAYS)
+  );
 }
 
 /**
@@ -296,12 +308,7 @@ export function getVolumeWindowAnchorKey(
 ): string {
   const yesterdayKey = utcDayKeyFrom(referenceDate, -1);
   const newest = newestUsableDayKey(sales);
-  if (
-    newest === null ||
-    newest < utcDayKeyFrom(referenceDate, -DAILY_DATA_STALENESS_TOLERANCE_DAYS)
-  ) {
-    return yesterdayKey;
-  }
+  if (newest === null || !hasSalesSince(sales, referenceDate)) return yesterdayKey;
   const dayBeforeNewest = utcDayKeyFrom(new Date(newest), -1);
   return dayBeforeNewest < yesterdayKey ? dayBeforeNewest : yesterdayKey;
 }
@@ -372,13 +379,7 @@ export function getUnitsSoldWindow(
   offsetDays = 0,
   referenceDate: Date = new Date()
 ): number | null {
-  const newest = newestUsableDayKey(sales);
-  if (
-    newest === null ||
-    newest < utcDayKeyFrom(referenceDate, -offsetDays - DAILY_DATA_STALENESS_TOLERANCE_DAYS)
-  ) {
-    return null;
-  }
+  if (!hasSalesSince(sales, referenceDate, offsetDays)) return null;
   const window = readSalesWindow(sales, days, offsetDays, referenceDate);
   return window.unbroken ? window.units : null;
 }
@@ -462,21 +463,40 @@ export function getPulseSignal(
 export function getPulseMissingReason({
   hasPrice,
   priceReturn30d,
+  salesHistory,
   unitsSold30d,
   unitsSoldPrior30d,
+  daysSinceRelease,
+  referenceDate = new Date(),
 }: {
   hasPrice: boolean;
   priceReturn30d: number | null;
+  /** The rows behind the two totals. Null when they could not be read. */
+  salesHistory: SalesHistoryEntry[] | null;
   unitsSold30d: number | null;
   unitsSoldPrior30d: number | null;
+  daysSinceRelease: number | null;
+  referenceDate?: Date;
 }): string | null {
   const reasons: string[] = [];
   if (!hasPrice) reasons.push("There is no current price to measure a change to.");
   else if (priceReturn30d === null) reasons.push("There is no price from a month ago to compare with.");
 
-  if (unitsSold30d === null) reasons.push("There are no recent sales figures.");
-  else if (unitsSoldPrior30d === null) {
-    reasons.push("A sales trend needs two full 30-day periods of sales, and there is less than that so far.");
+  if (salesHistory === null) {
+    reasons.push("The sales figures could not be loaded. Try again in a few minutes.");
+  } else if (unitsSold30d === null) {
+    reasons.push(
+      hasSalesSince(salesHistory, referenceDate)
+        ? "Some days of the last 30 have no sales figures, so there is no 30-day total."
+        : "There are no recent sales figures."
+    );
+  } else if (unitsSoldPrior30d === null) {
+    const isNew = daysSinceRelease !== null && daysSinceRelease <= TREND_DAYS;
+    reasons.push(
+      `A sales trend needs two full 30-day periods of sales figures, and ${
+        isNew ? "there is less than that so far" : "some of those days have none"
+      }.`
+    );
   } else if (unitsSoldPrior30d === 0) {
     reasons.push("Nothing sold in the 30 days before these, so there is no sales trend.");
   }

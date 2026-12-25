@@ -79,8 +79,8 @@ def test_one_row_per_product_and_day_is_still_guaranteed():
 def test_anchors_are_index_probes():
     name, body = effective("get_market_product_returns")
     s = squash(body)
-    assert s.count("left join lateral") == 6, f"{name}: expected six LATERAL anchors"
-    assert s.count("order by h.recorded_at desc limit 1") == 6
+    assert s.count("left join lateral") == 7, f"{name}: expected the newest price and six anchors"
+    assert s.count("order by h.recorded_at desc limit 1") == 7
     for bound in ("< current_date ", "< current_date - 6 ", "< current_date - 29 ",
                   "< current_date - 89 ", "< current_date - 179 ",
                   "< current_date - 364 "):
@@ -98,11 +98,20 @@ def test_return_anchors_have_a_maximum_age():
         probe = (f"h.recorded_at < current_date - {upper} "
                  f"and h.recorded_at >= current_date - {lower} ")
         assert probe in s, f"{name}: anchor-age bound {probe!r} missing"
-    # 1d compares today with yesterday, and only once today has a price.
+    # 1d compares today with yesterday.
     assert ("h.recorded_at < current_date and h.recorded_at >= current_date - 1 "
-            "and exists ( select 1 from public.product_price_history t "
-            "where t.product_id = ap.id and t.recorded_at >= current_date ) order by") in s, (
-        f"{name}: the 1d anchor must be yesterday's price")
+            "order by") in s, f"{name}: the 1d anchor must be yesterday's price"
+
+
+def test_a_return_needs_a_price_after_the_day_it_starts_from():
+    # Otherwise the newest price is its own anchor and the return a made-up 0%.
+    name, body = effective("get_market_product_returns")
+    s = squash(body)
+    for alias, first_day in (("a1", "current_date"), ("a7", "current_date - 6"),
+                             ("a30", "current_date - 29"), ("a90", "current_date - 89"),
+                             ("a180", "current_date - 179"), ("a365", "current_date - 364")):
+        assert re.search(rf"\) {alias} on newest\.recorded_at >= {first_day}( left| where)", s), (
+            f"{name}: {alias} can be the current price itself")
 
 
 def test_summaries_compute_only_what_they_return():

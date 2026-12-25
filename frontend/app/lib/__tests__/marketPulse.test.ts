@@ -544,7 +544,12 @@ describe("volume windows end on the last complete day (review N02)", () => {
 });
 
 describe("getPulseMissingReason", () => {
-  const all = { hasPrice: true, priceReturn30d: 5, unitsSold30d: 42, unitsSoldPrior30d: 40 };
+  const sales = [makeSale("2026-07-06", 3)];
+  const all = {
+    hasPrice: true, priceReturn30d: 5, unitsSold30d: 42, unitsSoldPrior30d: 40,
+    salesHistory: sales, daysSinceRelease: 400, referenceDate: REFERENCE_DATE,
+  };
+  const noTotals = { unitsSold30d: null, unitsSoldPrior30d: null };
 
   it("is null when both inputs exist", () => {
     expect(getPulseMissingReason(all)).toBeNull();
@@ -553,8 +558,12 @@ describe("getPulseMissingReason", () => {
   it.each([
     ["no price", { hasPrice: false, priceReturn30d: null }, /current price/, /sales/],
     ["a product priced for 20 days", { priceReturn30d: null }, /price from a month ago/, /sales/],
-    ["no sales data", { unitsSold30d: null, unitsSoldPrior30d: null }, /recent sales figures/, /price/],
-    ["a new product", { unitsSoldPrior30d: null }, /two full 30-day periods/, /price/],
+    ["no sales data", { ...noTotals, salesHistory: [] }, /^There are no recent sales figures\.$/, /price/],
+    ["sales data that stopped", { ...noTotals, salesHistory: [makeSale("2026-07-01", 3)] }, /^There are no recent sales figures\.$/, /price/],
+    ["a day without sales data", noTotals, /^Some days of the last 30 have no sales figures, so there is no 30-day total\.$/, /recent/],
+    ["sales data that could not be read", { ...noTotals, salesHistory: null }, /^The sales figures could not be loaded\. Try again in a few minutes\.$/, /recent/],
+    ["a new product", { unitsSoldPrior30d: null, daysSinceRelease: 45 }, /two full 30-day periods.*so far/, /price/],
+    ["an old product with a hole", { unitsSoldPrior30d: null }, /two full 30-day periods.*some of those days have none/, /so far/],
     ["nothing sold before", { unitsSoldPrior30d: 0 }, /Nothing sold in the 30 days before/, /price/],
   ])("names what is missing: %s", (_name, missing, expected, notBlamed) => {
     const reason = getPulseMissingReason({ ...all, ...missing });
@@ -563,7 +572,7 @@ describe("getPulseMissingReason", () => {
   });
 
   it("names both when both are missing", () => {
-    const reason = getPulseMissingReason({ hasPrice: false, priceReturn30d: null, unitsSold30d: 0, unitsSoldPrior30d: 0 });
+    const reason = getPulseMissingReason({ ...all, hasPrice: false, priceReturn30d: null, unitsSold30d: 0, unitsSoldPrior30d: 0 });
     expect(reason).toMatch(/current price.*Nothing sold/);
   });
 });

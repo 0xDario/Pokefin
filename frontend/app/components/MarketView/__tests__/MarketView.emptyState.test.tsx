@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ prefetch: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 jest.mock("next/dynamic", () => () => () => null);
 jest.mock("../../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn().mockResolvedValue([]),
@@ -11,8 +14,9 @@ jest.mock("../../../lib/clientMarketData", () => ({
 import type { Product } from "../../ProductPrices/types";
 import MarketView from "../MarketView";
 
-// jsdom has no ResizeObserver; StickyHeaderTable uses one.
+// jsdom has neither; StickyHeaderTable and an opened row use them.
 beforeAll(() => {
+  window.matchMedia = (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as never;
   global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
 

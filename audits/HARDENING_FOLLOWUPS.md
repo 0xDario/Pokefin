@@ -307,7 +307,8 @@ All probes should return the expected 401/403/429/redirect results.
 - **Pending: migrations 0037, 0054 and 0055** (market figures). 0037 ends the
   sales windows on the last complete day and gives no prior window until both
   30-day windows are complete. 0054 measures `return_1d` from yesterday's price,
-  and only once today's exists, and starts the 1-year drawdown and trend at the
+  and only once today's exists, gives no return while the newest price is itself
+  the one it would start from, and starts the 1-year drawdown and trend at the
   1-year return's anchor. 0055 leaves a missing return out of a set's scores.
   They can be applied in any order, before or after the code. First run
   `audits/remediation/sql/market-data-live-vs-new-readonly.sql`: every row

@@ -10,7 +10,6 @@ import {
   useReducer,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import ControlBar from "./controls/ControlBar";
 import SortControls from "./controls/SortControls";
@@ -49,6 +48,11 @@ import {
   watchLinkClicks,
 } from "../../lib/locationSearch";
 import {
+  hideUnfilteredResults,
+  readEnteredValues,
+  useHydrated,
+} from "../../lib/prerenderedControls";
+import {
   ChartTimeframe,
   Product,
   VolumeMetricsSummary,
@@ -71,26 +75,11 @@ interface ProductPricesProps {
 // copied link is current.
 const URL_WRITE_DEBOUNCE_MS = 250;
 
-// Runs while the browser reads the prerendered HTML, before anything after it
-// is painted. See [data-url-pending] in globals.css.
-const HIDE_UNFILTERED_RESULTS = `if(${JSON.stringify(PRICES_URL_KEYS)}.some(function(k){return this.has(k)},new URLSearchParams(location.search)))document.currentScript.parentElement.setAttribute("data-url-pending","")`;
-
 // Remembers the buttons clicked before React is running. Also inline: nothing
 // else runs that early.
 const RECORD_EARLY_CLICKS = `(function(root){var clicks=root.earlyClicks=[];root.addEventListener("click",function(e){if(root.earlyClicks)clicks.push(e.target)},true)})(document.currentScript.parentElement)`;
 
 type RootElement = HTMLDivElement & { earlyClicks?: Element[] };
-
-const subscribeToNothing = () => () => {};
-
-/** False on the server and during hydration, true from the next render on. */
-function useHydrated(): boolean {
-  return useSyncExternalStore(
-    subscribeToNothing,
-    () => true,
-    () => false
-  );
-}
 
 /**
  * The buttons to click for the visitor. One per group, the last one: nothing
@@ -113,21 +102,6 @@ function takeEarlyClicks(root: RootElement): HTMLElement[] {
   return Array.from(lastInGroup.values());
 }
 
-/** What the visitor put into the search box and selects, where it differs from `rendered`. */
-function readEnteredValues(
-  root: HTMLElement,
-  rendered: PricesUrlState
-): Partial<Pick<PricesUrlState, "gen" | "type" | "q">> {
-  const entered: Partial<Pick<PricesUrlState, "gen" | "type" | "q">> = {};
-  root
-    .querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-url-key]")
-    .forEach((control) => {
-      const key = control.dataset.urlKey as "gen" | "type" | "q";
-      if (control.value !== rendered[key]) entered[key] = control.value;
-    });
-  return entered;
-}
-
 /**
  * Main ProductPrices container component
  * Mobile-first responsive design with modular architecture
@@ -143,7 +117,7 @@ export default function ProductPrices({
   const navigationCount = useNavigationCount();
   const hydrated = useHydrated();
   // The prerendered results are for no filters. When the URL has some, React
-  // leaves them alone (hidden, see HIDE_UNFILTERED_RESULTS) and replaces them
+  // leaves them alone (hidden, see hideUnfilteredResults) and replaces them
   // with the right ones, instead of first waking up every card of the catalog.
   const skipPrerenderedResults =
     !hydrated && typeof window !== "undefined" && hasPricesQuery(window.location.search);
@@ -253,7 +227,7 @@ export default function ProductPrices({
     // after painting the whole page once more.
     renderAgain();
 
-    const entered = readEnteredValues(root, urlState);
+    const entered = readEnteredValues<"gen" | "type" | "q">(root, urlState);
     if (Object.keys(entered).length > 0) {
       const search = getLocationSearch();
       setAppliedUrl({ search, navigationCount });
@@ -479,7 +453,7 @@ export default function ProductPrices({
         ) : (
           <div key="results" className="space-y-4 md:space-y-6">
             {!hydrated && (
-              <script dangerouslySetInnerHTML={{ __html: HIDE_UNFILTERED_RESULTS }} />
+              <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(PRICES_URL_KEYS) }} />
             )}
 
             {/* Results Count */}

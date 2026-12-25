@@ -4,7 +4,10 @@
  */
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
-jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ prefetch: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 jest.mock("next/dynamic", () => () =>
   function Chart() {
     return <div data-testid="chart" />;
@@ -31,6 +34,7 @@ jest.mock("../MarketProductCell", () => {
 
 import { fetchProductHistoryClient } from "../../../lib/clientMarketData";
 import type { Product } from "../../ProductPrices/types";
+import { resetLocationSearchForTests } from "../../../lib/locationSearch";
 import MarketView from "../MarketView";
 
 const fetchHistory = fetchProductHistoryClient as jest.Mock;
@@ -39,12 +43,17 @@ const HISTORY = [
   { usd_price: 110, recorded_at: "2026-09-02T04:00:00" },
 ];
 
-// jsdom has no ResizeObserver; StickyHeaderTable uses one.
+// jsdom has neither; StickyHeaderTable and an opened row use them.
+let isWide = true;
 beforeAll(() => {
+  window.matchMedia = (() => ({ matches: isWide, addEventListener() {}, removeEventListener() {} })) as never;
   global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
 beforeEach(() => {
   jest.clearAllMocks();
+  isWide = true;
+  window.history.replaceState(null, "", "/market");
+  resetLocationSearchForTests();
   fetchHistory.mockResolvedValue(HISTORY);
 });
 
@@ -121,4 +130,50 @@ it("sorts from the phone's list too, and shows the figure it sorts by", () => {
   fireEvent.click(screen.getByRole("button", { name: "Highest first" }));
   expect(order()).toEqual(["1", "2", "3"]);
   expect(screen.getByRole("columnheader", { name: /^7D/ })).toHaveAttribute("aria-sort", "ascending");
+});
+
+it.each([[true, 10], [false, 3]])("spans the visible columns with an open chart (wide: %s)", async (wide, span) => {
+  isWide = wide;
+  view();
+  await act(async () => fireEvent.click(chartButton(2)));
+  // Wide: #, the key columns and the button. Phone: product, price, button.
+  expect(screen.getByTestId("chart").closest("td")).toHaveAttribute("colspan", String(span));
+  expect(wide ? screen.getAllByRole("columnheader").length : 3).toBe(span);
+});
+
+describe("the query string", () => {
+  const order = () => screen.getAllByRole("link").map((link) => link.getAttribute("href")!.split("/").at(-1));
+  const openAt = (query: string) => {
+    window.history.replaceState(null, "", `/market${query}`);
+    resetLocationSearchForTests();
+    return view();
+  };
+
+  it("keeps the visitor's list, for Back, a reload and a shared link", () => {
+    jest.useFakeTimers();
+    openAt("?utm_source=news");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Booster" } });
+    fireEvent.click(screen.getByRole("button", { name: "Price" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Price/ }));
+    fireEvent.change(screen.getByLabelText("Min Age"), { target: { value: "1m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show all columns" }));
+    act(() => void jest.advanceTimersByTime(300));
+    expect(window.location.search).toBe("?utm_source=news&age=1m&q=Booster&sort=price&dir=asc&cols=all");
+    expect(order()).toEqual(["1", "2", "3"]);
+    jest.useRealTimers();
+  });
+
+  it("starts from the URL, and ignores what it does not know", () => {
+    const { unmount } = openAt("?q=set+3&sort=product&cols=all");
+    expect(order()).toEqual(["3"]);
+    expect(screen.getByRole("columnheader", { name: /^Product/ })).toHaveAttribute("aria-sort", "ascending");
+    expect(screen.getByRole("button", { name: "Show key columns" })).toBeInTheDocument();
+    unmount();
+
+    openAt("?sort=last_7d&dir=up&age=9y&cols=1");
+    expect(order()).toHaveLength(3);
+    expect(screen.getByLabelText("Sort by")).toHaveValue("release_date");
+    expect(screen.getByLabelText("Min Age")).toHaveValue("all");
+    expect(screen.getByRole("button", { name: "Highest first" })).toBeInTheDocument();
+  });
 });

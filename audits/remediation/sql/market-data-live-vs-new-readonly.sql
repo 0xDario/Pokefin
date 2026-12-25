@@ -28,8 +28,9 @@ new_returns AS MATERIALIZED (
   -- current_date - N, i.e. recorded_at < current_date - N + 1, and recorded no
   -- earlier than current_date - N - tolerance (7 days for 7d and 30d, 14 days
   -- for 90d, 180d and 365d; see the header). No row in that range = NULL
-  -- return. Each LATERAL is one probe of (product_id, recorded_at DESC). The 1d
-  -- anchor is yesterday's price, and only once today's exists.
+  -- return. Nor is there one while the newest price is itself that old: it would
+  -- be compared with itself. Each LATERAL is one probe of (product_id,
+  -- recorded_at DESC).
   WITH anchors AS (
     SELECT
       ap.id AS product_id,
@@ -42,45 +43,46 @@ new_returns AS MATERIALIZED (
       a365.usd_price AS price_365d
     FROM public.products ap
     LEFT JOIN LATERAL (
+      SELECT h.recorded_at FROM public.product_price_history h
+      WHERE h.product_id = ap.id
+      ORDER BY h.recorded_at DESC LIMIT 1
+    ) newest ON true
+    LEFT JOIN LATERAL (
       SELECT h.usd_price FROM public.product_price_history h
       WHERE h.product_id = ap.id AND h.recorded_at < current_date
         AND h.recorded_at >= current_date - 1
-        AND EXISTS (
-          SELECT 1 FROM public.product_price_history t
-          WHERE t.product_id = ap.id AND t.recorded_at >= current_date
-        )
       ORDER BY h.recorded_at DESC LIMIT 1
-    ) a1 ON true
+    ) a1 ON newest.recorded_at >= current_date
     LEFT JOIN LATERAL (
       SELECT h.usd_price FROM public.product_price_history h
       WHERE h.product_id = ap.id AND h.recorded_at < current_date - 6
         AND h.recorded_at >= current_date - 14
       ORDER BY h.recorded_at DESC LIMIT 1
-    ) a7 ON true
+    ) a7 ON newest.recorded_at >= current_date - 6
     LEFT JOIN LATERAL (
       SELECT h.usd_price FROM public.product_price_history h
       WHERE h.product_id = ap.id AND h.recorded_at < current_date - 29
         AND h.recorded_at >= current_date - 37
       ORDER BY h.recorded_at DESC LIMIT 1
-    ) a30 ON true
+    ) a30 ON newest.recorded_at >= current_date - 29
     LEFT JOIN LATERAL (
       SELECT h.usd_price FROM public.product_price_history h
       WHERE h.product_id = ap.id AND h.recorded_at < current_date - 89
         AND h.recorded_at >= current_date - 104
       ORDER BY h.recorded_at DESC LIMIT 1
-    ) a90 ON true
+    ) a90 ON newest.recorded_at >= current_date - 89
     LEFT JOIN LATERAL (
       SELECT h.usd_price FROM public.product_price_history h
       WHERE h.product_id = ap.id AND h.recorded_at < current_date - 179
         AND h.recorded_at >= current_date - 194
       ORDER BY h.recorded_at DESC LIMIT 1
-    ) a180 ON true
+    ) a180 ON newest.recorded_at >= current_date - 179
     LEFT JOIN LATERAL (
       SELECT h.usd_price FROM public.product_price_history h
       WHERE h.product_id = ap.id AND h.recorded_at < current_date - 364
         AND h.recorded_at >= current_date - 379
       ORDER BY h.recorded_at DESC LIMIT 1
-    ) a365 ON true
+    ) a365 ON newest.recorded_at >= current_date - 364
     WHERE ap.active = true
       AND ap.usd_price IS NOT NULL
   )
@@ -581,7 +583,8 @@ m AS (
     l.return_1d AS old_1d, n.return_1d AS new_1d,
     l.max_drawdown_365d AS old_dd, n.max_drawdown_365d AS new_dd,
     l.trend_365d AS old_trend, n.trend_365d AS new_trend,
-    (l.return_7d IS NULL) <> (n.return_7d IS NULL) OR abs(l.return_7d - n.return_7d) > 1e-9 * greatest(1, abs(l.return_7d)) OR (l.return_30d IS NULL) <> (n.return_30d IS NULL) OR abs(l.return_30d - n.return_30d) > 1e-9 * greatest(1, abs(l.return_30d)) OR (l.return_90d IS NULL) <> (n.return_90d IS NULL) OR abs(l.return_90d - n.return_90d) > 1e-9 * greatest(1, abs(l.return_90d)) OR (l.return_180d IS NULL) <> (n.return_180d IS NULL) OR abs(l.return_180d - n.return_180d) > 1e-9 * greatest(1, abs(l.return_180d)) OR (l.return_365d IS NULL) <> (n.return_365d IS NULL) OR abs(l.return_365d - n.return_365d) > 1e-9 * greatest(1, abs(l.return_365d)) AS returns_differ,
+    (l.return_7d IS NULL AND n.return_7d IS NOT NULL) OR abs(l.return_7d - n.return_7d) > 1e-9 * greatest(1, abs(l.return_7d)) OR (l.return_30d IS NULL AND n.return_30d IS NOT NULL) OR abs(l.return_30d - n.return_30d) > 1e-9 * greatest(1, abs(l.return_30d)) OR (l.return_90d IS NULL AND n.return_90d IS NOT NULL) OR abs(l.return_90d - n.return_90d) > 1e-9 * greatest(1, abs(l.return_90d)) OR (l.return_180d IS NULL AND n.return_180d IS NOT NULL) OR abs(l.return_180d - n.return_180d) > 1e-9 * greatest(1, abs(l.return_180d)) OR (l.return_365d IS NULL AND n.return_365d IS NOT NULL) OR abs(l.return_365d - n.return_365d) > 1e-9 * greatest(1, abs(l.return_365d)) AS returns_differ,
+    (l.return_7d IS NOT NULL AND n.return_7d IS NULL) OR (l.return_30d IS NOT NULL AND n.return_30d IS NULL) OR (l.return_90d IS NOT NULL AND n.return_90d IS NULL) OR (l.return_180d IS NOT NULL AND n.return_180d IS NULL) OR (l.return_365d IS NOT NULL AND n.return_365d IS NULL) AS returns_withheld,
     (l.volatility_90d IS NULL) <> (n.volatility_90d IS NULL) OR abs(l.volatility_90d - n.volatility_90d) > 1e-9 * greatest(1, abs(l.volatility_90d)) OR (l.trend_90d IS NULL) <> (n.trend_90d IS NULL) OR abs(l.trend_90d - n.trend_90d) > 1e-9 * greatest(1, abs(l.trend_90d)) AS series_90_differ,
     (l.return_1d IS NULL) <> (n.return_1d IS NULL) OR abs(l.return_1d - n.return_1d) > 1e-9 * greatest(1, abs(l.return_1d)) AS return_1d_differs,
     (l.max_drawdown_365d IS NULL) <> (n.max_drawdown_365d IS NULL) OR abs(l.max_drawdown_365d - n.max_drawdown_365d) > 1e-9 * greatest(1, abs(l.max_drawdown_365d)) AS dd_differs,
@@ -612,7 +615,7 @@ s AS (
 )
 SELECT * FROM (
   SELECT 'products missing on one side' AS check_name, count(*) FILTER (WHERE missing)::numeric AS value, 'must be 0' AS expect FROM m
-  UNION ALL SELECT '7D to 1Y returns that differ', count(*) FILTER (WHERE returns_differ), 'must be 0' FROM m
+  UNION ALL SELECT '7D to 1Y returns still shown but different', count(*) FILTER (WHERE returns_differ), 'must be 0' FROM m
   UNION ALL SELECT '90-day volatility or trend that differs', count(*) FILTER (WHERE series_90_differ), 'must be 0' FROM m
   UNION ALL SELECT '1D returns still shown but different', count(*) FILTER (WHERE new_1d IS NOT NULL AND return_1d_differs), 'must be 0' FROM m
   UNION ALL SELECT 'volume rows missing on one side', count(*) FILTER (WHERE missing), 'must be 0' FROM v
@@ -624,6 +627,7 @@ SELECT * FROM (
   UNION ALL SELECT 'sets that gain or lose a rank', count(*) FILTER (WHERE ranked_differs), 'must be 0' FROM s
   UNION ALL SELECT '1D returns withheld until today has a price', count(*) FILTER (WHERE old_1d IS NOT NULL AND new_1d IS NULL), 'changes' FROM m
   UNION ALL SELECT '  of those, shown as 0.00% now', count(*) FILTER (WHERE old_1d = 0 AND new_1d IS NULL), 'changes' FROM m
+  UNION ALL SELECT 'products with a 7D to 1Y return withheld (the price was compared with itself)', count(*) FILTER (WHERE returns_withheld), 'changes' FROM m
   UNION ALL SELECT '1Y drawdowns that change', count(*) FILTER (WHERE dd_differs), 'changes' FROM m
   UNION ALL SELECT '  largest change, in points', coalesce(round(max(abs(old_dd - new_dd))::numeric, 2), 0), 'changes' FROM m
   UNION ALL SELECT '1Y trends that change', count(*) FILTER (WHERE trend_differs), 'changes' FROM m

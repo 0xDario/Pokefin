@@ -39,6 +39,7 @@ import {
   getRangePrices,
   maxDrawdownPercent,
   perDay,
+  percentChange,
   rangePoints,
   recordedDayKey,
   releaseDateUtcMs,
@@ -539,11 +540,12 @@ export type ProductListingsSnapshot = {
 
 export type ProductDetail = {
   product: Product;
-  /** A 1Y range, oldest first. */
-  history: PriceHistoryEntry[];
-  /** The first price ever recorded; null when the history could not be read. */
+  /** A 1Y range, oldest first. Null when it could not be read, which is not the same as empty. */
+  history: PriceHistoryEntry[] | null;
+  /** The first price ever recorded. */
   firstPrice: PriceHistoryEntry | null;
-  salesHistory: SalesHistoryEntry[];
+  /** Null when the sales and listings could not be read. */
+  salesHistory: SalesHistoryEntry[] | null;
   listings: ProductListingsSnapshot | null;
   siblings: Product[];
 };
@@ -653,10 +655,11 @@ async function loadProductDetail(
   const summary = allProducts.find((p) => p.id === productId);
   if (!summary) return null;
 
-  const [{ history, firstPrice }, { salesHistory, listings }] = await Promise.all([
+  const [prices, market] = await Promise.all([
     getCachedProductPriceHistory(productId),
     getCachedProductMarketRows(productId),
   ]);
+  const history = prices?.history ?? null;
 
   // This page has the product's own price history in hand, so it decides
   // freshness from the newest recorded_at directly rather than trusting the
@@ -707,7 +710,14 @@ async function loadProductDetail(
             (p.sets?.id ?? p.sets?.code) === setKey
         );
 
-  return { product, history, firstPrice, salesHistory, listings, siblings };
+  return {
+    product,
+    history,
+    firstPrice: prices?.firstPrice ?? null,
+    salesHistory: market?.salesHistory ?? null,
+    listings: market?.listings ?? null,
+    siblings,
+  };
 }
 
 async function fetchLatestExchangeRate(): Promise<ExchangeRateSnapshot> {
@@ -738,7 +748,8 @@ async function fetchLatestExchangeRate(): Promise<ExchangeRateSnapshot> {
 /**
  * The six returns of get_market_product_returns (migration 0054): the anchor
  * is the newest price recorded before UTC date `today - before`, and on or
- * after `today - notBefore`. Older anchors give no return.
+ * after `today - notBefore`. Older anchors give no return, and neither does a
+ * current price from before `today - before`, which would be its own anchor.
  */
 const RETURN_ANCHORS = [
   { key: "1D", alias: "anchor_1d", before: 0, notBefore: 1 },
@@ -836,14 +847,12 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
       // Withheld with the price: every return is measured from it.
       returns: derivedFromPrice(guarded, () => {
         const price = guarded.usdPrice as number;
+        const priceDay = recordedDayKey(guarded.priceRecordedAt) ?? "";
         const returns = {} as ProductReturnMetrics;
-        for (const { key, alias } of RETURN_ANCHORS) {
-          const past = anchors[alias][0]?.usd_price;
-          returns[key] = past > 0 ? ((price - past) / past) * 100 : null;
+        for (const { key, alias, before } of RETURN_ANCHORS) {
+          const past = priceDay >= utcDateDaysAgo(before) ? anchors[alias][0]?.usd_price : undefined;
+          returns[key] = past === undefined ? null : percentChange(past, price);
         }
-        // No change of the day before there is a price from today: yesterday's
-        // price against itself would read as 0%.
-        if (recordedDayKey(guarded.priceRecordedAt) !== utcDateDaysAgo(0)) returns["1D"] = null;
         return returns;
       }),
     };
@@ -1089,14 +1098,14 @@ const getCachedProductPriceHistoryRows = unstable_cache(
   }
 );
 
-/** One product's last year of prices and its first one; empty (uncached) when the query fails and nothing is cached. */
+/** One product's last year of prices and its first one; null (uncached) when the query fails and nothing is cached. */
 async function getCachedProductPriceHistory(
   productId: number
-): Promise<ProductPriceRows> {
+): Promise<ProductPriceRows | null> {
   try {
     return await readForPage(() => getCachedProductPriceHistoryRows(productId));
   } catch {
-    return { history: [], firstPrice: null };
+    return null;
   }
 }
 
@@ -1109,14 +1118,14 @@ const getCachedProductSalesRows = unstable_cache(
   }
 );
 
-/** One product's sales and listings; empty (uncached) when the queries fail and nothing is cached. */
+/** One product's sales and listings; null (uncached) when the queries fail and nothing is cached. */
 async function getCachedProductMarketRows(
   productId: number
-): Promise<ProductMarketRows> {
+): Promise<ProductMarketRows | null> {
   try {
     return await readForPage(() => getCachedProductSalesRows(productId));
   } catch {
-    return { salesHistory: [], listings: null };
+    return null;
   }
 }
 

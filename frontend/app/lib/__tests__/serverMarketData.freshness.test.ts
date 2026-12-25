@@ -203,6 +203,21 @@ describe("market products fallback returns", () => {
     expect(returns).toMatchObject({ "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null });
   });
 
+  it("never measures a price against itself", async () => {
+    // Current for 14 days, so a 10-day-old price is shown. It is also the newest
+    // price from before the 7D window, where it used to give 0%.
+    mockDatabase([priced(10), priced(33, 400)]);
+    const [{ usd_price, returns }] = await getCachedMarketProductSummaries();
+    expect(usd_price).toBe(449.95);
+    expect(returns).toMatchObject({ "1D": null, "7D": null });
+    expect(returns?.["1M"]).toBeCloseTo(12.4875, 6);
+    // On the seventh day there is still nothing after it, on the sixth there is.
+    mockDatabase([priced(7), priced(9, 400)]);
+    expect((await getCachedMarketProductSummaries())[0].returns?.["7D"]).toBeNull();
+    mockDatabase([priced(6), priced(9, 400)]);
+    expect((await getCachedMarketProductSummaries())[0].returns?.["7D"]).toBeCloseTo(12.4875, 6);
+  });
+
   it("gives no 1D return before today's price, or across a missed day", async () => {
     mockDatabase([priced(1), priced(2, 400)]);
     expect((await getCachedMarketProductSummaries())[0].returns?.["1D"]).toBeNull();

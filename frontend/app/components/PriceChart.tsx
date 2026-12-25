@@ -288,9 +288,10 @@ const PriceChart = memo(function PriceChart({
     const step = POINT_EVERY_DAYS[range];
     if (step === 1) return slicedDataWithVolume;
 
-    // One point for every `step` days. The days a figure or a marker refers to
-    // take the place of the point they fall with: the first price, the ends of
-    // the largest fall, the highest and lowest price, the release.
+    // One point for every `step` days, plus the days a figure or a marker
+    // refers to: the first price, the ends of the largest fall, the highest and
+    // lowest price, the release. Those never replace a regular point: two kept
+    // points further apart than a week would put two weeks of sales in one bar.
     const prices = slicedDataWithVolume.flatMap(({ price }) => (price === null ? [] : [price]));
     const highest = Math.max(...prices);
     const lowest = Math.min(...prices);
@@ -303,17 +304,10 @@ const PriceChart = memo(function PriceChart({
       releaseDay,
     ]);
     const last = slicedDataWithVolume.length - 1;
-    const kept = new Set([0, last]);
-    for (let start = 0; start < last; start += step) {
-      const inBucket = slicedDataWithVolume
-        .slice(start, start + step)
-        .flatMap(({ day }, offset) => (marked.has(day) ? [start + offset] : []));
-      for (const index of inBucket.length > 0 ? inBucket : [start]) kept.add(index);
-    }
+    const isKept = ({ day }: ChartPoint, index: number) =>
+      index % step === 0 || index === last || marked.has(day);
 
-    if (!hasVolume) {
-      return slicedDataWithVolume.filter((_, index) => kept.has(index));
-    }
+    if (!hasVolume) return slicedDataWithVolume.filter(isKept);
 
     // With volume present, skipped points must roll their volume into the
     // next retained point so no sold units are ever dropped.
@@ -326,7 +320,7 @@ const PriceChart = memo(function PriceChart({
 
     for (let index = 0; index < slicedDataWithVolume.length; index += 1) {
       const point = slicedDataWithVolume[index];
-      const retained = kept.has(index);
+      const retained = isKept(point, index);
       const hasOwnVolume = typeof point.volume === "number";
 
       if (retained) {

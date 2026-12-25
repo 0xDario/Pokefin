@@ -116,7 +116,20 @@ for (const width of [320, 390]) {
     await page.getByLabel("Sort by").selectOption({ label: "Units sold (30d)" });
     await visible(row.getByText(/^Sold 30d\s*60$/));
 
-    await row.getByRole("button", { name: /^Show price chart/ }).tap();
+    // Opening a chart must leave the rest of the table as it is.
+    const button = row.getByRole("button", { name: /price chart/ });
+    await button.scrollIntoViewIfNeeded();
+    const layout = async () => ({
+      button: await button.boundingBox(),
+      rows: await page.locator('tbody tr:has(a[href^="/product/"])').evaluateAll((rows) =>
+        rows.map((tr) => [tr.offsetHeight, ...[...tr.cells].map((cell) => cell.offsetWidth)])
+      ),
+    });
+    const before = await layout();
+    await button.tap();
+    await visible(page.getByText(/^1Y return: /));
+    await visible(page.locator(".recharts-surface").first());
+    assert.deepEqual(await layout(), before);
     await inside(page.getByText(/^1Y return: /));
     await inside(page.locator(".recharts-surface").first());
     assert.equal(await sideways(), 0);
@@ -125,6 +138,48 @@ for (const width of [320, 390]) {
     await page.waitForURL("**/product/2");
   });
 }
+
+test("Back from a product, and a reload, keep Market View's search and sorting", async () => {
+  const page = await app.newPage();
+  const problems = [];
+  page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
+  page.on("pageerror", (error) => problems.push(String(error)));
+  await page.goto("/market", { waitUntil: "networkidle" });
+  const search = page.getByPlaceholder(/^Search by name/);
+  const list = async () => ({
+    url: new URL(page.url()).search,
+    search: await search.inputValue(),
+    age: await page.getByLabel("Min Age").inputValue(),
+    sort: await page.locator('th[aria-sort="ascending"], th[aria-sort="descending"]').innerText(),
+    products: await page.locator('tbody a[href^="/product/"]').evaluateAll((links) => links.map((a) => a.pathname)),
+  });
+
+  await search.fill("destined");
+  await page.getByRole("button", { name: "Price", exact: true }).click();
+  await page.getByLabel("Min Age").selectOption("6m");
+  await visible(page.getByText("Found 4 products"));
+  // At once, before the address bar has caught up.
+  await page.locator('tbody a[href^="/product/"]').first().click();
+  await page.waitForURL("**/product/*");
+  await visible(page.getByRole("heading", { name: "Return Metrics" }));
+  await page.goBack();
+  await visible(page.getByText("Found 4 products"));
+  const chosen = await list();
+  assert.equal(chosen.url, "?age=6m&q=destined&sort=price");
+  assert.equal(chosen.search, "destined");
+  assert.equal(chosen.age, "6m");
+  assert.match(chosen.sort, /^price\s*▼/i);
+  assert.equal(chosen.products.length, 4);
+
+  await page.reload();
+  await visible(page.getByText("Found 4 products"));
+  assert.deepEqual(await list(), chosen);
+  assert.deepEqual(problems.filter((text) => /hydrat|#4(18|23|25)\b/i.test(text)), []);
+
+  await page.getByRole("banner").getByRole("link", { name: "Market View" }).first().click();
+  await visible(page.getByText("Found 5 products"));
+  assert.equal(await search.inputValue(), "");
+});
 
 test("frozen columns sit edge to edge, and the chart stays in view", async () => {
   const page = await app.newPage({ viewport: { width: 1100, height: 800 } });
@@ -165,4 +220,22 @@ test("Set Analytics says how much data is behind a set", async () => {
   // Destined Rivals: three of four are priced, and 120 units sold.
   await visible(page.getByRole("row").filter({ hasText: "Destined Rivals" }).getByRole("cell", { name: "3 of 4" }).first());
   assert.equal(await page.getByRole("region", { name: /^Top 10/ }).getByText("Brand New Set").count(), 0);
+});
+
+// Last: product 4's page stays as it was rendered for a few minutes.
+test("a product page says that its history could not be read, and loads it on request", async () => {
+  const page = await app.newPage();
+  const tables = "public.product_price_history, public.product_sales_history";
+  app.stack.sql(`REVOKE SELECT ON ${tables} FROM anon;`);
+  try {
+    await page.goto("/product/4");
+    await visible(page.getByText("The price history could not be loaded."));
+    await visible(page.getByText("The sales figures could not be loaded. Try again in a few minutes."));
+    await visible(page.getByText(/^Growth, drawdown and volatility could not be loaded/));
+    assert.equal(await page.getByText(/Not enough price history|no recent sales figures/).count(), 0);
+  } finally {
+    app.stack.sql(`GRANT SELECT ON ${tables} TO anon;`);
+  }
+  await page.getByRole("button", { name: "Try again" }).click();
+  await visible(page.locator(".recharts-surface").first());
 });

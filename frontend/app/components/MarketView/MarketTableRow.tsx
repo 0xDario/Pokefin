@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { memo, type ReactNode } from "react";
+import { memo, useSyncExternalStore, type ReactNode } from "react";
 import { hasCurrentPrice } from "../../lib/priceGuard";
 import {
   useHasHistoryFailed,
@@ -97,24 +97,49 @@ function MarketTableRow({
               product.variant ? `, ${product.variant}` : ""
             }`}
             aria-expanded={isExpanded}
-            className="min-h-11 min-w-12 rounded-md border border-slate-200 px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 md:min-h-0 md:px-3 md:py-1"
+            className="min-h-11 min-w-13 rounded-md border border-slate-200 px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 md:min-h-0 md:px-3 md:py-1"
           >
             {isExpanded ? "Hide" : "Show"}
           </button>
         </td>
       </tr>
       {isExpanded && (
-        <tr className="bg-slate-50">
-          <td colSpan={columns.length + 3} className="p-0">
-            {/* As wide as the visible part of the table (its @container), and
-                kept there while the columns scroll sideways. */}
-            <div className="sticky left-0 w-[100cqw] px-3 py-4 md:px-6 md:py-5">
-              <MarketRowChart row={row} historyLoadingStore={historyLoadingStore} onRetry={onRetry} />
-            </div>
-          </td>
-        </tr>
+        <ChartRow columnCount={columns.length}>
+          <MarketRowChart row={row} historyLoadingStore={historyLoadingStore} onRetry={onRetry} />
+        </ChartRow>
       )}
     </>
+  );
+}
+
+// Tailwind's md, where the table turns from three columns into all of them.
+const WIDE_TABLE = "(min-width: 48rem)";
+const subscribeToWidth = (listener: () => void) => {
+  const query = window.matchMedia(WIDE_TABLE);
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+};
+
+/**
+ * The row below an opened one. It may only span the columns that are visible: a
+ * phone's table is a fixed layout, where every further column would take its
+ * share of the product names' width.
+ */
+function ChartRow({ columnCount, children }: { columnCount: number; children: ReactNode }) {
+  const isWide = useSyncExternalStore(
+    subscribeToWidth,
+    () => window.matchMedia(WIDE_TABLE).matches,
+    () => true
+  );
+  return (
+    <tr className="bg-slate-50">
+      {/* # and Chart, or a phone's product, price and Chart. */}
+      <td colSpan={isWide ? columnCount + 2 : 3} className="p-0">
+        {/* As wide as the visible part of the table (its @container), and
+            kept there while the columns scroll sideways. */}
+        <div className="sticky left-0 w-[100cqw] px-3 py-4 md:px-6 md:py-5">{children}</div>
+      </td>
+    </tr>
   );
 }
 

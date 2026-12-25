@@ -41,3 +41,16 @@ it("does not take unread sales for none", () => {
 it("knows nothing about a set that is not in the catalogue", () => {
   expect(depthOf("Other")).toBeUndefined();
 });
+
+it("gives no number of units sold while part of it is unknown", () => {
+  // Four days without a scrape: a row for every product, and no figure in any.
+  const unread = sold(products, products.map(() => null));
+  for (const name of ["Slow", "Deep"]) expect(depthOf(name, unread)?.thinReason).toBeNull();
+  expect(depthOf("XY", unread)?.thinReason).toBe("Only 2 products have a current price");
+  // One priced product with a hole in its sales beside a small number.
+  expect(depthOf("Slow", { ...volume, ...sold(slow, [4, null, 0]) })?.thinReason).toBeNull();
+  expect(depthOf("Slow", sold(slow.slice(0, 2), [4, 1]))?.thinReason).toBeNull();
+  // Nothing priced and nothing known.
+  const [dead] = buildSetDepths(inSet("Dead", [null]), volume).values();
+  expect(dead.thinReason).toBe("Only 0 products have a current price");
+});
