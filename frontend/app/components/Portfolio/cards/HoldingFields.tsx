@@ -27,7 +27,7 @@ const NOTES_COUNTER_FROM = NOTES_MAX_LEN * 0.8;
  * scrolling. The Edit dialog opens with the focus in Quantity, often right
  * under the pointer. Without the focus, the wheel scrolls.
  */
-const scrollInstead = (e: WheelEvent<HTMLInputElement>) => e.currentTarget.blur();
+export const scrollInstead = (e: WheelEvent<HTMLInputElement>) => e.currentTarget.blur();
 
 /** Quantity, price, purchase date and notes: the part the Add and Edit dialogs share. */
 export default function HoldingFields({

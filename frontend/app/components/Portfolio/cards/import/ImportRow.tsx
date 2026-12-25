@@ -9,6 +9,7 @@ import { isNoteCut, type RowEdit } from "../../../../lib/importRows";
 import ProductSearchSelect from "../../shared/ProductSearchSelect";
 import type { ProductSearchResult } from "../../types";
 import { dateLimits, priceText } from "../holdingForm";
+import { scrollInstead } from "../HoldingFields";
 import type { PreviewRow } from "./useImportPreview";
 
 const FIELD =
@@ -180,6 +181,7 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
                 step="1"
                 value={edit?.quantity ?? values.quantity ?? ""}
                 onChange={(event) => onEdit({ quantity: event.target.value })}
+                onWheel={scrollInstead}
                 className={FIELD}
               />
             </div>
@@ -194,6 +196,7 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
                 step="any"
                 value={edit?.cost ?? (values.cost === null ? "" : priceText(values.cost))}
                 onChange={(event) => onEdit({ cost: event.target.value })}
+                onWheel={scrollInstead}
                 className={FIELD}
               />
             </div>

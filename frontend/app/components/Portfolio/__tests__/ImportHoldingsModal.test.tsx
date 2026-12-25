@@ -182,6 +182,10 @@ describe("the preview", () => {
     expect(screen.getByText(/We can't use the quantity "two"/)).toBeInTheDocument();
     await press(/^Change/);
     fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "2" } });
+    // The wheel scrolls the dialog instead of changing the number.
+    screen.getByLabelText("Quantity").focus();
+    fireEvent.wheel(screen.getByLabelText("Quantity"));
+    expect(screen.getByLabelText("Quantity")).not.toHaveFocus();
     fireEvent.change(screen.getByLabelText("Cost Each (CAD)"), { target: { value: "0" } });
     expect(box("Surging Sparks Booster Box")).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Purchase Date"), { target: { value: "2025-01-02" } });
