@@ -4,10 +4,8 @@ import { useEffect } from "react";
 
 export default function GlobalError({
   error,
-  reset,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
 }) {
   useEffect(() => {
     // No-op until NEXT_PUBLIC_SENTRY_DSN is set (see instrumentation-client.ts).
@@ -19,6 +17,7 @@ export default function GlobalError({
       .catch(() => undefined);
   }, [error]);
 
+  // Nothing of the page is left, so "Try again" loads it from the start.
   // Replaces the root layout: globals.css may not be loaded, so inline styles
   // use the token values from globals.css (--pf-ink, --pf-ink-soft, --pf-pokeblue).
   return (
@@ -36,11 +35,11 @@ export default function GlobalError({
             Something went wrong
           </h1>
           <p style={{ fontSize: "0.875rem", color: "#475569", margin: "0 0 1rem" }}>
-            An unexpected error occurred. Please try again.
+            We could not load this page. This is usually over in a moment.
           </p>
           <button
             type="button"
-            onClick={reset}
+            onClick={() => window.location.reload()}
             style={{
               background: "#2563eb",
               color: "#fff",

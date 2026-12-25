@@ -10,10 +10,21 @@ import VariantBadge from "../shared/VariantBadge";
 import ReturnMetrics from "../shared/ReturnMetrics";
 import LazyPriceChart from "../shared/LazyPriceChart";
 import MiniSparkline from "../../MarketView/MiniSparkline";
-import { Product, PriceHistoryEntry, ChartTimeframe, ViewMode } from "../types";
-import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
+import {
+  Product,
+  PriceHistoryEntry,
+  ProductReturnMetrics,
+  ChartTimeframe,
+  ViewMode,
+} from "../types";
+import {
+  type HistoryLoadingStore,
+  useHasHistoryFailed,
+  useIsHistoryLoading,
+} from "../hooks/historyLoadingStore";
 import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
-import { getRangePrices, RETURN_WINDOW_DAYS } from "../../../lib/marketMath";
+import { getDaysForTimeframe } from "../../../lib/marketData";
+import { rangePoints, toDailyPoints } from "../../../lib/marketMath";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import type { CardHeights } from "../utils/cardHeights";
 
@@ -23,6 +34,12 @@ interface ProductCardProps {
   showSetAsPrimary?: boolean;
   chartTimeframe: ChartTimeframe;
   history?: PriceHistoryEntry[];
+  /**
+   * How many days `history` was loaded for. Fewer than the picked range while
+   * that one is on its way or failed, more after a longer one was picked. Left
+   * out, `history` is taken to be enough.
+   */
+  historyDays?: number;
   /**
    * Per-product loading flags from useProductData. The card subscribes to its
    * own id, so another card's load never re-renders this one. Omitted (tests,
@@ -87,33 +104,43 @@ function StalePriceNote({ product }: { product: Product }) {
 
 // Always rendered so the card never grows when history arrives (F071):
 // invisible (the box is kept) and disabled until there is something to show,
-// visible and disabled with a label while this card's history is loading.
+// visible and disabled with a label while the picked range is loading.
 function FullChartToggle({
-  hasHistory,
+  available,
   loading,
+  failed,
   open,
   onToggle,
+  onRetry,
 }: {
-  hasHistory: boolean;
+  available: boolean;
   loading: boolean;
+  failed: boolean;
   open: boolean;
   onToggle: () => void;
+  onRetry: () => void;
 }) {
-  const label = hasHistory
-    ? open
-      ? "Hide chart"
-      : "Show full chart"
-    : loading
-      ? "Loading chart…"
-      : "Show full chart";
+  if (failed) {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:border-slate-300"
+      >
+        Load chart again
+      </button>
+    );
+  }
+
+  const label = loading ? "Loading chart…" : available && open ? "Hide chart" : "Show full chart";
 
   return (
     <button
       type="button"
       onClick={onToggle}
-      disabled={!hasHistory}
+      disabled={!available}
       className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors enabled:hover:bg-slate-50 enabled:hover:border-slate-300 disabled:cursor-default disabled:text-slate-400 ${
-        hasHistory || loading ? "" : "invisible"
+        available || loading ? "" : "invisible"
       }`}
     >
       {label}
@@ -121,12 +148,83 @@ function FullChartToggle({
   );
 }
 
+/**
+ * The opened chart. While another range is loading, the old chart stays in
+ * place unseen: the card keeps its height, and nobody reads the figures of one
+ * range under the name of another.
+ */
+function FullChart({
+  history,
+  range,
+  loading,
+  releaseDate,
+  returns,
+  priceWithheld,
+}: {
+  history: PriceHistoryEntry[];
+  range: ChartTimeframe;
+  loading: boolean;
+  releaseDate?: string;
+  returns?: ProductReturnMetrics | null;
+  priceWithheld: boolean;
+}) {
+  return (
+    <div className="relative">
+      <div className={loading ? "invisible" : undefined}>
+        <LazyPriceChart
+          data={history}
+          range={range}
+          releaseDate={releaseDate}
+          returns={returns}
+          priceWithheld={priceWithheld}
+        />
+      </div>
+      {loading && (
+        <div className="absolute inset-0 animate-pulse rounded-md border border-slate-200 bg-slate-100" />
+      )}
+    </div>
+  );
+}
+
+// MiniSparkline draws its pulsing placeholder for any history it cannot make a
+// line of. On a card that placeholder means "loading", so what will not come
+// gets another answer. `prices` are those of the picked range, undefined until
+// that range is here.
+function CardSparkline({
+  product,
+  prices,
+  failed,
+}: {
+  product: Product;
+  prices?: readonly number[];
+  failed: boolean;
+}) {
+  if (prices === undefined ? !failed : prices.length > 1) {
+    return <MiniSparkline prices={prices} />;
+  }
+  let text = "Chart did not load";
+  if (prices?.length === 1) {
+    text = "Only one price in this range";
+  } else if (prices) {
+    // null: it never had a price. A priced product leaves the date out.
+    text = product.price_recorded_at === null ? "No chart yet" : "No prices in this range";
+  }
+  return (
+    <span className="flex h-10 w-24 items-center text-[11px] leading-tight text-slate-500">
+      {text}
+    </span>
+  );
+}
+
+const RANGES_LONGEST_FIRST: ChartTimeframe[] = ["1Y", "6M", "3M", "1M", "7D"];
+
 const ProductCard = memo(function ProductCard({
   product,
   viewMode,
   showSetAsPrimary = false,
   chartTimeframe,
   history,
+  historyDays = Infinity,
   historyLoadingStore,
   unitsSold30d = null,
   onLoadChart,
@@ -141,7 +239,29 @@ const ProductCard = memo(function ProductCard({
   // a timeframe change refetches only cards near the viewport; the rest
   // refetch when they next scroll in (F070).
   const isNearViewportRef = useRef(false);
-  const historyLoading = useIsHistoryLoading(historyLoadingStore, product.id);
+  const requestRunning = useIsHistoryLoading(historyLoadingStore, product.id);
+  const requestFailed = useHasHistoryFailed(historyLoadingStore, product.id);
+
+  // What the card says about its chart is about the picked range only. A
+  // request for another range, or a shorter history, says nothing about it.
+  const rangeDays = getDaysForTimeframe(chartTimeframe);
+  const rangeLoaded = history !== undefined && historyDays >= rangeDays;
+  const historyFailed = requestFailed && !rangeLoaded;
+  // A shorter history means that the picked range is about to be asked for.
+  const historyLoading =
+    !rangeLoaded && !historyFailed && (requestRunning || history !== undefined);
+  const rangePrices = useMemo((): number[] | undefined => {
+    if (!rangeLoaded) return undefined;
+    const { points, fromStart } = rangePoints(toDailyPoints(history), rangeDays);
+    // Only the price from before the range: nothing was recorded in it.
+    if (fromStart && points.length === 1) return [];
+    return points.map((point) => point.price);
+  }, [history, rangeLoaded, rangeDays]);
+  // One press is enough for every card that failed: they failed together, and
+  // the requests go out together.
+  const retryHistory = () => {
+    for (const id of historyLoadingStore?.getFailedIds() ?? []) onLoadChart(id, chartTimeframe);
+  };
 
   const setName = product.sets?.name || "Unknown Set";
   const productType = product.product_types?.label || product.product_types?.name || "Unknown Type";
@@ -199,16 +319,15 @@ const ProductCard = memo(function ProductCard({
     }
   }, [showFullChart, product.id, chartTimeframe, onLoadChart]);
 
-  // Written as a narrowing check on purpose: `{showFullChart && hasHistory &&
-  // <LazyPriceChart data={history} />}` relies on TypeScript narrowing
-  // `history` to PriceHistoryEntry[] through this alias.
-  const hasHistory = history !== undefined && history.length > 1;
-
-  // The days of the return beside it, however much history is loaded.
-  const sparklinePrices = useMemo(
-    () => getRangePrices(history, RETURN_WINDOW_DAYS[chartTimeframe]),
-    [history, chartTimeframe]
-  );
+  // The unseen chart keeps the range it was loaded for. Under a longer one it
+  // gets the "Only 93d of data" warning, and another height.
+  const drawnRange = rangeLoaded
+    ? chartTimeframe
+    : RANGES_LONGEST_FIRST.find((range) => getDaysForTimeframe(range) <= historyDays) ??
+      chartTimeframe;
+  // An open chart stays open in a range without prices, and says so itself.
+  const chartAvailable =
+    rangePrices !== undefined && (rangePrices.length > 1 || showFullChart);
 
   if (viewMode === "flat") {
     // Only the flat card shows it, so only the flat card pays for it (F072).
@@ -260,7 +379,7 @@ const ProductCard = memo(function ProductCard({
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               <Price usd={product.usd_price} />
             </p>
-            <MiniSparkline prices={sparklinePrices} />
+            <CardSparkline product={product} prices={rangePrices} failed={historyFailed} />
           </div>
           <StalePriceNote product={product} />
 
@@ -280,16 +399,19 @@ const ProductCard = memo(function ProductCard({
 
           <div className="mt-3 space-y-2">
             <FullChartToggle
-              hasHistory={hasHistory}
+              available={chartAvailable}
               loading={historyLoading}
+              failed={historyFailed}
               open={showFullChart}
               onToggle={() => setShowFullChart((prev) => !prev)}
+              onRetry={retryHistory}
             />
 
-            {showFullChart && hasHistory && (
-              <LazyPriceChart
-                data={history}
-                range={chartTimeframe}
+            {showFullChart && history && !historyFailed && (
+              <FullChart
+                history={history}
+                range={drawnRange}
+                loading={historyLoading}
                 releaseDate={product.sets?.release_date}
                 returns={product.returns}
                 priceWithheld={!hasCurrentPrice(product)}
@@ -370,7 +492,7 @@ const ProductCard = memo(function ProductCard({
 
             <div className="text-left @sm:text-right @sm:ml-2">
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
-                <MiniSparkline prices={sparklinePrices} />
+                <CardSparkline product={product} prices={rangePrices} failed={historyFailed} />
                 {/* Sized by the column too: "US$11,850.00" is wider than one of
                     three cards on a 1024px screen, and wider still in the fallback
                     font, before the web font has loaded. */}
@@ -399,16 +521,19 @@ const ProductCard = memo(function ProductCard({
 
           <div className="mt-3 space-y-2">
             <FullChartToggle
-              hasHistory={hasHistory}
+              available={chartAvailable}
               loading={historyLoading}
+              failed={historyFailed}
               open={showFullChart}
               onToggle={() => setShowFullChart((prev) => !prev)}
+              onRetry={retryHistory}
             />
 
-            {showFullChart && hasHistory && (
-              <LazyPriceChart
-                data={history}
-                range={chartTimeframe}
+            {showFullChart && history && !historyFailed && (
+              <FullChart
+                history={history}
+                range={drawnRange}
+                loading={historyLoading}
                 releaseDate={product.sets?.release_date}
                 returns={product.returns}
                 priceWithheld={!hasCurrentPrice(product)}

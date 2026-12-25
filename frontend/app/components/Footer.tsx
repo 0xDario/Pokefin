@@ -2,19 +2,26 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useAuth } from "../context/AuthContext";
 
 const EXPLORE_LINKS = [
   { href: "/", label: "Dashboard" },
+  { href: "/prices", label: "Prices" },
   { href: "/market", label: "Market View" },
   { href: "/analytics", label: "Set Analytics" },
   { href: "/compare", label: "Seller Tools" },
   { href: "/box-calculator", label: "Box Calculator" },
 ];
 
-const ACCOUNT_LINKS = [
+const SIGNED_OUT_LINKS = [
   { href: "/auth/login", label: "Sign In" },
   { href: "/auth/signup", label: "Sign Up" },
   { href: "/portfolio", label: "Portfolio" },
+];
+
+const SIGNED_IN_LINKS = [
+  { href: "/portfolio", label: "My Portfolio" },
+  { href: "/account", label: "Account Settings" },
 ];
 
 function PokeballGlyph({ className = "w-5 h-5" }: { className?: string }) {
@@ -31,6 +38,9 @@ function PokeballGlyph({ className = "w-5 h-5" }: { className?: string }) {
 
 export default function Footer() {
   const pathname = usePathname();
+  const { user, sessionStatus } = useAuth();
+  const accountLinks =
+    sessionStatus === "authenticated" && user ? SIGNED_IN_LINKS : SIGNED_OUT_LINKS;
   if (pathname?.startsWith("/auth/")) return null;
 
   const year = new Date().getFullYear();
@@ -63,7 +73,7 @@ export default function Footer() {
               Account
             </h3>
             <ul className="space-y-2">
-              {ACCOUNT_LINKS.map((link) => (
+              {accountLinks.map((link) => (
                 <li key={link.href}>
                   <Link
                     prefetch={false}

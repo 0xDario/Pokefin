@@ -6,7 +6,7 @@ import ProductTypeFilter from "./ProductTypeFilter";
 import AgeFilter from "./AgeFilter";
 import SearchInput from "./SearchInput";
 import ChartTimeframeButtons from "./ChartTimeframeButtons";
-import CurrencySelector, { CurrencyNotice } from "./CurrencySelector";
+import { CurrencyNotice, ExchangeRateNote } from "./CurrencySelector";
 import { ChartTimeframe } from "../types";
 
 interface AgeFilterOption {
@@ -122,8 +122,8 @@ export default function ControlBar({
         />
       </button>
 
-      {/* On a phone the switch, and the reason prices are not in CAD, are
-          inside the closed panel. */}
+      {/* On a phone the reason prices are not in CAD is inside the closed
+          panel. */}
       {!drawerOpen && <CurrencyNotice className="mt-2 md:hidden" />}
 
       {/* Filter panel: collapsible on mobile, always open on md+.
@@ -133,7 +133,9 @@ export default function ControlBar({
           inner element so the collapsed row is truly 0px tall. `invisible`
           while closed keeps the collapsed controls out of the tab order;
           visibility is in the transition list so it flips only after the
-          close animation. */}
+          close animation. Clipped, not overflow-hidden: that box can still be
+          scrolled, so a press on "Done" during the opening moved the button
+          from under the finger and was lost. */}
       <div
         id={panelId}
         className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out md:visible md:grid-rows-[1fr] md:opacity-100 md:transition-none ${
@@ -142,7 +144,7 @@ export default function ControlBar({
             : "invisible grid-rows-[0fr] opacity-0"
         }`}
       >
-        <div className="min-h-0 min-w-0 overflow-hidden md:overflow-visible">
+        <div className="min-h-0 min-w-0 overflow-clip md:overflow-visible">
           <div className="pt-3 md:pt-0">
             <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:gap-x-5 md:gap-y-3">
               <GenerationFilter
@@ -179,7 +181,7 @@ export default function ControlBar({
               )}
 
               <div className="md:ml-auto">
-                <CurrencySelector />
+                <ExchangeRateNote />
               </div>
             </div>
 

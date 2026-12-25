@@ -5,7 +5,8 @@ import type { HistoryMetrics } from "../../../lib/marketMath";
 export type Currency = "USD" | "CAD";
 export type ChartTimeframe = "7D" | "1M" | "3M" | "6M" | "1Y";
 export type ViewMode = "flat" | "grouped" | "type_grouped";
-export type SortBy = "release_date" | "price" | "volume";
+/** "change": the return over the chart timeframe that is picked. */
+export type SortBy = "release_date" | "price" | "change" | "volume";
 export type SortDirection = "asc" | "desc";
 
 export interface PriceHistoryEntry {

@@ -23,14 +23,86 @@ export function CurrencyNotice({ className = "" }: { className?: string }) {
   );
 }
 
+/** The rate in use and the day the bank published it. */
+export function ExchangeRate() {
+  const { exchangeRate, exchangeRateDate, exchangeRateStatus } = useCurrency();
+  if (exchangeRate !== null) {
+    return (
+      <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+        <span className="whitespace-nowrap">1 USD = {exchangeRate.toFixed(4)} CAD</span>{" "}
+        <span className="whitespace-nowrap">({formatDateOnly(exchangeRateDate)})</span>
+      </span>
+    );
+  }
+  if (exchangeRateStatus !== "loading") return null;
+  return (
+    <span className="text-[11px] font-medium text-slate-500">Loading the exchange rate…</span>
+  );
+}
+
+/** For a page whose prices follow the switch in the header. */
+export function ExchangeRateNote() {
+  const { currency, exchangeRate } = useCurrency();
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      {/* Without a rate, the notice says it. */}
+      {exchangeRate !== null && (
+        <span className="text-[11px] font-semibold text-slate-600">Prices in {currency}</span>
+      )}
+      <ExchangeRate />
+      <CurrencyNotice />
+    </div>
+  );
+}
+
+interface CurrencySwitchProps extends CurrencySelectorProps {
+  /** The id of the visible text that names it. Without one it is called "Currency". */
+  labelledBy?: string;
+  /** Without the flags, for the site header. */
+  compact?: boolean;
+}
+
+/** The two buttons. The one for the whole site is in the header. */
+export function CurrencySwitch({ value, onChange, labelledBy, compact = false }: CurrencySwitchProps) {
+  const { currency, setCurrency } = useCurrency();
+  const selected = value ?? currency;
+  return (
+    <div
+      role="group"
+      aria-labelledby={labelledBy}
+      aria-label={labelledBy ? undefined : "Currency"}
+      className="inline-flex shrink-0 rounded-lg border border-slate-300 bg-white p-0.5"
+    >
+      {CURRENCIES.map((option) => {
+        const active = selected === option;
+        return (
+          <button
+            key={option}
+            type="button"
+            onClick={() => (onChange ?? setCurrency)(option)}
+            aria-pressed={active}
+            className={`${compact ? "px-2.5 py-2" : "px-3 py-1.5"} rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
+              active
+                ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
+                : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+            }`}
+          >
+            {compact ? option : option === "USD" ? "🇺🇸 USD" : "🇨🇦 CAD"}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
- * The USD/CAD switch, with the rate in use and its date. The choice applies to
- * the whole site; see context/CurrencyContext.tsx.
+ * The switch with its label and the rate, for a page with amounts in a currency
+ * of its own: the box calculator, which the header leaves to it. Other pages
+ * use the switch in the header and show an <ExchangeRateNote />.
  */
 export default function CurrencySelector({ value, onChange }: CurrencySelectorProps) {
   const labelId = useId();
-  const { currency, setCurrency, exchangeRate, exchangeRateDate, exchangeRateStatus } =
-    useCurrency();
+  const { currency } = useCurrency();
   const selected = value ?? currency;
 
   return (
@@ -39,39 +111,8 @@ export default function CurrencySelector({ value, onChange }: CurrencySelectorPr
         Currency
       </span>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <div
-          role="group"
-          aria-labelledby={labelId}
-          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
-        >
-          {CURRENCIES.map((option) => {
-            const active = selected === option;
-            return (
-              <button
-                key={option}
-                type="button"
-                onClick={() => (onChange ?? setCurrency)(option)}
-                aria-pressed={active}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
-                  active
-                    ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
-                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                }`}
-              >
-                {option === "USD" ? "🇺🇸 USD" : "🇨🇦 CAD"}
-              </button>
-            );
-          })}
-        </div>
-        {exchangeRate !== null && (
-          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-            <span className="whitespace-nowrap">1 USD = {exchangeRate.toFixed(4)} CAD</span>{" "}
-            <span className="whitespace-nowrap">({formatDateOnly(exchangeRateDate)})</span>
-          </span>
-        )}
-        {exchangeRateStatus === "loading" && (
-          <span className="text-[11px] font-medium text-slate-500">Loading the exchange rate…</span>
-        )}
+        <CurrencySwitch value={value} onChange={onChange} labelledBy={labelId} />
+        <ExchangeRate />
         {selected === currency && <CurrencyNotice />}
       </div>
     </div>

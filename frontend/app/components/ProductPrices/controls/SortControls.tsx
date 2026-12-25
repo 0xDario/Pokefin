@@ -1,10 +1,12 @@
 import { useId } from "react";
-import { SortBy, SortDirection, ViewMode } from "../types";
+import { ChartTimeframe, SortBy, SortDirection, ViewMode } from "../types";
 
 interface SortControlsProps {
   sortKey: SortBy;
   sortDirection: SortDirection;
   viewMode: ViewMode;
+  /** What "Change" compares: the range picked for the charts. */
+  chartTimeframe: ChartTimeframe;
   onSortChange: (key: SortBy, direction: SortDirection) => void;
   onViewModeChange: (mode: ViewMode) => void;
 }
@@ -12,6 +14,7 @@ interface SortControlsProps {
 const SORT_KEYS: Array<{ key: SortBy; label: string }> = [
   { key: "release_date", label: "Release Date" },
   { key: "price", label: "Price" },
+  { key: "change", label: "Change" },
   { key: "volume", label: "Volume" },
 ];
 
@@ -25,6 +28,7 @@ export default function SortControls({
   sortKey,
   sortDirection,
   viewMode,
+  chartTimeframe,
   onSortChange,
   onViewModeChange,
 }: SortControlsProps) {
@@ -39,7 +43,7 @@ export default function SortControls({
   };
 
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
       {/* Sort */}
       <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
         <span id={`${baseId}-sort`} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -48,7 +52,7 @@ export default function SortControls({
         <div
           role="group"
           aria-labelledby={`${baseId}-sort`}
-          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
+          className="grid grid-cols-2 rounded-lg border border-slate-300 bg-white p-0.5 min-[380px]:inline-flex"
         >
           {SORT_KEYS.map(({ key, label }) => {
             const active = sortKey === key;
@@ -58,13 +62,13 @@ export default function SortControls({
                 type="button"
                 onClick={() => handleSortClick(key)}
                 aria-pressed={active}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
+                className={`flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
                   active
                     ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
-                {label}
+                {key === "change" ? `${chartTimeframe} ${label}` : label}
                 {active && (
                   <span className="ml-1 inline-block">
                     {sortDirection === "asc" ? "↑" : "↓"}
@@ -94,7 +98,7 @@ export default function SortControls({
                 type="button"
                 onClick={() => onViewModeChange(key)}
                 aria-pressed={active}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
+                className={`flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
                   active
                     ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"

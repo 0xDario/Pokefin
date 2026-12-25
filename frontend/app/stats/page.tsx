@@ -1,7 +1,7 @@
 import CardRinkPromo from "../components/CardRinkPromo";
 import Price from "../components/Price";
 import SignedPercent from "../components/SignedPercent";
-import CurrencySelector from "../components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote } from "../components/ProductPrices/controls/CurrencySelector";
 import StickyHeaderTable from "../components/StickyHeaderTable";
 import {
   getCachedMarketProductSummaries,
@@ -190,7 +190,7 @@ export default async function StatsPage() {
             Deep set analytics derived from price history and release dates.
           </p>
         </div>
-        <CurrencySelector />
+        <ExchangeRateNote />
       </div>
 
       {stats.length === 0 ? (

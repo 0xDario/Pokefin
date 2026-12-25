@@ -141,7 +141,7 @@ test("a wrong address gets a page that says so and offers a search", async () =>
   await page.getByRole("searchbox").fill("kangaskhan");
   await page.getByRole("button", { name: "Search" }).click();
   await page.waitForURL("**/prices?q=kangaskhan");
-  await visible(page.getByText("Found 1 products", { exact: true }));
+  await visible(page.getByText("Found 1 product", { exact: true }));
 });
 
 test("a search without results offers a way back to every product", async () => {
@@ -192,7 +192,7 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
     await slowProducts(page, 1500);
     await page.goto("/prices", { waitUntil: "networkidle" });
     const link = page.locator('a[href="/product/3"]').first();
-    await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 200));
+    await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 150));
     const toTop = page.getByRole("button", { name: "Scroll to top" });
     await visible(toTop);
     await page.waitForTimeout(400); // it slides in

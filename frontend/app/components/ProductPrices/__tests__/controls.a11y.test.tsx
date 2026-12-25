@@ -46,9 +46,10 @@ it("names the chart ranges once, without a label that points at nothing", () => 
 
 it("names the sort and view buttons as groups", () => {
   render(
-    <SortControls sortKey="price" sortDirection="desc" viewMode="flat" onSortChange={noop} onViewModeChange={noop} />
+    <SortControls sortKey="price" sortDirection="desc"
+      chartTimeframe="7D" viewMode="flat" onSortChange={noop} onViewModeChange={noop} />
   );
-  expect(within(screen.getByRole("group", { name: "Sort by" })).getAllByRole("button")).toHaveLength(3);
+  expect(within(screen.getByRole("group", { name: "Sort by" })).getAllByRole("button")).toHaveLength(4);
   expect(within(screen.getByRole("group", { name: "View" })).getAllByRole("button")).toHaveLength(3);
 });
 

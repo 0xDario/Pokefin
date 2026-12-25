@@ -104,6 +104,7 @@ export default function ProductPrices({
   const {
     products,
     priceHistory,
+    historyDays,
     loading,
     historyLoadingStore,
     ensureHistoryLoaded,
@@ -240,13 +241,16 @@ export default function ProductPrices({
     [products]
   );
 
+  // Only a sort by change depends on it, so another chart range does not sort
+  // the cards again.
+  const changeTimeframe = sortKey === "change" ? chartTimeframe : undefined;
   const filteredAndSortedProducts = useMemo(() => {
     const filtered = filterProducts(products, {
       selectedGeneration,
       selectedProductType,
       searchTerm: filterTerm,
     });
-    return sortProducts(filtered, sortKey, sortDirection, volumeMetrics);
+    return sortProducts(filtered, sortKey, sortDirection, volumeMetrics, changeTimeframe);
   }, [
     products,
     selectedGeneration,
@@ -255,6 +259,7 @@ export default function ProductPrices({
     sortKey,
     sortDirection,
     volumeMetrics,
+    changeTimeframe,
   ]);
 
   const groupedProducts = useMemo(() => {
@@ -280,6 +285,7 @@ export default function ProductPrices({
               viewMode="flat"
               chartTimeframe={chartTimeframe}
               history={priceHistory[product.id]}
+              historyDays={historyDays[product.id]}
               historyLoadingStore={historyLoadingStore}
               unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
               onLoadChart={ensureHistoryLoaded}
@@ -312,6 +318,7 @@ export default function ProductPrices({
                     viewMode="grouped"
                     chartTimeframe={chartTimeframe}
                     history={priceHistory[product.id]}
+                    historyDays={historyDays[product.id]}
                     historyLoadingStore={historyLoadingStore}
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
@@ -345,6 +352,7 @@ export default function ProductPrices({
                     showSetAsPrimary
                     chartTimeframe={chartTimeframe}
                     history={priceHistory[product.id]}
+                    historyDays={historyDays[product.id]}
                     historyLoadingStore={historyLoadingStore}
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
@@ -365,6 +373,7 @@ export default function ProductPrices({
     groupedProductsByType,
     chartTimeframe,
     priceHistory,
+    historyDays,
     historyLoadingStore,
     volumeMetrics,
     ensureHistoryLoaded,
@@ -402,6 +411,7 @@ export default function ProductPrices({
           sortKey={sortKey}
           sortDirection={sortDirection}
           viewMode={viewMode}
+          chartTimeframe={chartTimeframe}
           onSortChange={(sort, dir) => updateUrlState({ sort, dir })}
           onViewModeChange={(view) => updateUrlState({ view })}
         />
@@ -421,12 +431,22 @@ export default function ProductPrices({
             )}
 
             {/* Results Count */}
-            <div className="text-sm text-slate-600">
-              Found {filteredAndSortedProducts.length} products
-            </div>
+            {products.length > 0 && (
+              <div className="text-sm text-slate-600">
+                {`Found ${filteredAndSortedProducts.length} ${
+                  filteredAndSortedProducts.length === 1 ? "product" : "products"
+                }`}
+              </div>
+            )}
 
             {/* Loading State */}
             {loading && <div className="text-slate-600">Loading products…</div>}
+
+            {!loading && products.length === 0 && (
+              <p role="alert" className="text-sm text-slate-600">
+                We could not load the products. Please reload the page in a minute.
+              </p>
+            )}
 
             {/* Zero results (F093). Only when the catalog itself is non-empty:
                 an empty catalog is an outage, not a search with no matches. */}

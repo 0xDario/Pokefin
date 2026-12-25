@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import ProductCard from "../cards/ProductCard";
 import { createHistoryLoadingStore } from "../hooks/historyLoadingStore";
-import type { PriceHistoryEntry, Product } from "../types";
+import type { ChartTimeframe, PriceHistoryEntry, Product } from "../types";
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ prefetch: jest.fn(), push: jest.fn(), replace: jest.fn() }),
@@ -9,7 +9,7 @@ jest.mock("next/navigation", () => ({
 jest.mock("../shared/ProductImage", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/LazyPriceChart", () => ({
   __esModule: true,
-  default: () => <div data-testid="full-chart" />,
+  default: ({ range }: { range: string }) => <div data-testid="full-chart">{range}</div>,
 }));
 
 type ObserverRecord = { callback: IntersectionObserverCallback; elements: Element[] };
@@ -67,10 +67,15 @@ function makeProduct(id = 1): Product {
   };
 }
 
-const HISTORY: PriceHistoryEntry[] = [3, 2, 1].map((daysAgo) => ({
-  usd_price: 100 - daysAgo,
-  recorded_at: `${new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10)}T04:00:00`,
-}));
+/** One price for each number of days ago, oldest first. */
+function pricesFrom(...days: [daysAgo: number, usd: number][]): PriceHistoryEntry[] {
+  return days.map(([daysAgo, usd]) => ({
+    usd_price: usd,
+    recorded_at: `${new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10)}T04:00:00`,
+  }));
+}
+
+const HISTORY = pricesFrom([2, 101], [1, 102], [0, 103]);
 
 const baseProps = {
   chartTimeframe: "3M" as const,
@@ -115,6 +120,197 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
   it("marks its root for the catalog grid's content-visibility rule", () => {
     const { container } = render(<ProductCard {...props} product={makeProduct()} />);
     expect(container.firstChild).toHaveClass(`pf-card-${viewMode}`);
+  });
+});
+
+describe.each(["flat", "grouped"] as const)("%s card: when the history cannot be read", (viewMode) => {
+  const skeleton = (root: HTMLElement) => root.querySelector(".animate-pulse");
+
+  it("says so instead of pulsing for ever, and one press retries every card that failed", () => {
+    const store = createHistoryLoadingStore();
+    for (const id of [1, 7]) {
+      store.start(id);
+      store.fail(id);
+      store.finish(id);
+    }
+    const { container } = render(
+      <ProductCard {...baseProps} viewMode={viewMode} product={makeProduct()} historyLoadingStore={store} />
+    );
+    expect(skeleton(container)).toBeNull();
+    expect(screen.getByText("Chart did not load")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load chart again" }));
+    expect(onLoadChart.mock.calls).toEqual([[1, "3M"], [7, "3M"]]);
+
+    act(() => store.start(1));
+    expect(screen.getByRole("button", { name: "Loading chart…" })).toBeInTheDocument();
+    expect(skeleton(container)).not.toBeNull();
+  });
+
+  it("does not pass off a shorter range as the one that failed", () => {
+    const store = createHistoryLoadingStore();
+    const card = (range: ChartTimeframe) => (
+      <ProductCard {...baseProps} viewMode={viewMode} chartTimeframe={range} product={makeProduct()} history={HISTORY} historyDays={90} historyLoadingStore={store} />
+    );
+    const { container, rerender } = render(card("3M"));
+    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    rerender(card("1Y"));
+    act(() => {
+      store.start(1);
+      store.fail(1);
+      store.finish(1);
+    });
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+    expect(container.querySelector("polyline")).toBeNull();
+    expect(screen.getByText("Chart did not load")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load chart again" })).toBeInTheDocument();
+
+    // Back to the range that is here.
+    rerender(card("3M"));
+    expect(screen.getByTestId("full-chart")).toBeVisible();
+    expect(screen.queryByText("Chart did not load")).toBeNull();
+  });
+
+  // price_recorded_at: null when the product never had a price, a date when its
+  // price is too old, left out when it has one.
+  it.each([
+    ["a product that never had a price", { usd_price: null, price_recorded_at: null }, [], "No chart yet"],
+    [
+      "a product last priced before the picked range",
+      { usd_price: null, price_recorded_at: "2026-05-08T04:00:00" },
+      [],
+      "No prices in this range",
+    ],
+    ["a product with one day of prices", {}, HISTORY.slice(0, 1), "Only one price in this range"],
+  ])("has an answer for %s", (_name, product, history, text) => {
+    const { container } = render(
+      <ProductCard {...baseProps} viewMode={viewMode} product={{ ...makeProduct(), ...product }} history={history} />
+    );
+    expect(skeleton(container)).toBeNull();
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});
+
+describe.each(["flat", "grouped"] as const)("%s card: another range is picked", (viewMode) => {
+  const skeleton = (root: HTMLElement) => root.querySelector("svg.animate-pulse");
+  const EMPTY = "No prices in this range";
+
+  function setup(product: Partial<Product> = {}) {
+    const store = createHistoryLoadingStore();
+    const card = (range: ChartTimeframe, history: PriceHistoryEntry[], historyDays: number) => (
+      <ProductCard
+        {...baseProps}
+        viewMode={viewMode}
+        chartTimeframe={range}
+        product={{ ...makeProduct(), ...product }}
+        history={history}
+        historyDays={historyDays}
+        historyLoadingStore={store}
+      />
+    );
+    return { store, card };
+  }
+
+  it("does not call a longer range empty while it loads, or when it did not load", () => {
+    const { store, card } = setup({ usd_price: null, price_recorded_at: "2026-05-08T04:00:00" });
+    const { container, rerender } = render(card("7D", [], 7));
+    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+
+    rerender(card("1Y", [], 7));
+    act(() => store.start(1));
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    expect(skeleton(container)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Loading chart…" })).toBeDisabled();
+
+    act(() => {
+      store.fail(1);
+      store.finish(1);
+    });
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    expect(screen.getByText("Chart did not load")).toBeInTheDocument();
+
+    rerender(card("1Y", pricesFrom([300, 50], [240, 60]), 365));
+    expect(container.querySelector("polyline")).not.toBeNull();
+  });
+
+  it("draws only the picked range of a longer history", () => {
+    const { card } = setup();
+    // Up over the year, down since the price a 7D return starts from.
+    const year = pricesFrom([300, 50], [100, 90], [8, 120], [7, 119], [3, 112], [0, 110]);
+    const { container, rerender } = render(card("1Y", year, 365));
+    const line = () => {
+      const polyline = container.querySelector("polyline")!;
+      return [polyline.getAttribute("points")!.split(" ").length, polyline.getAttribute("stroke")];
+    };
+    expect(line()).toEqual([6, "#059669"]);
+    rerender(card("7D", year, 365));
+    expect(line()).toEqual([3, "#e11d48"]);
+  });
+
+  it.each([
+    ["the last price is from before the range", pricesFrom([12, 90], [9, 91]), EMPTY],
+    ["the only price in it follows a long gap", pricesFrom([60, 90], [2, 91]), "Only one price in this range"],
+  ])("does not make a line of a range when %s", (_name, history, text) => {
+    const { card } = setup();
+    const { container, rerender } = render(card("1Y", history, 365));
+    expect(container.querySelector("polyline")).not.toBeNull();
+    rerender(card("7D", history, 365));
+    expect(container.querySelector("polyline")).toBeNull();
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it("says that a shorter range is empty, and leaves an open chart open", () => {
+    const { card } = setup({ usd_price: null, price_recorded_at: "2026-05-08T04:00:00" });
+    const old = pricesFrom([300, 50], [240, 60]);
+    const { container, rerender } = render(card("1Y", old, 365));
+    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    rerender(card("7D", old, 365));
+    expect(container.querySelector("polyline")).toBeNull();
+    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(screen.getByTestId("full-chart")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Hide chart" }));
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show full chart" })).toHaveClass("invisible");
+  });
+
+  it("does not show the shorter chart as the longer one, neither at first nor on a retry", () => {
+    const { store, card } = setup();
+    const { rerender } = render(card("3M", HISTORY, 90));
+    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    expect(screen.getByTestId("full-chart").closest(".invisible")).toBeNull();
+
+    const expectPending = () => {
+      expect(screen.getByRole("button", { name: "Loading chart…" })).toBeDisabled();
+      // Still there, unseen, so that the card keeps its height.
+      expect(screen.getByTestId("full-chart").closest(".invisible")).not.toBeNull();
+      expect(screen.getByTestId("full-chart")).toHaveTextContent("3M");
+    };
+    // Also before the request has started.
+    rerender(card("1Y", HISTORY, 90));
+    expectPending();
+    act(() => store.start(1));
+    expectPending();
+
+    act(() => {
+      store.fail(1);
+      store.finish(1);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load chart again" }));
+    act(() => store.start(1));
+    expectPending();
+
+    act(() => store.finish(1));
+    rerender(card("1Y", HISTORY, 365));
+    expect(screen.getByRole("button", { name: "Hide chart" })).toBeEnabled();
+    expect(screen.getByTestId("full-chart").closest(".invisible")).toBeNull();
+    expect(screen.getByTestId("full-chart")).toHaveTextContent("1Y");
+  });
+
+  it("is not loading when only a range that is no longer picked is on its way", () => {
+    const { store, card } = setup({ usd_price: null, price_recorded_at: "2026-05-08T04:00:00" });
+    render(card("7D", [], 7));
+    act(() => store.start(1));
+    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Loading chart…" })).toBeNull();
   });
 });
 

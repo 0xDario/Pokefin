@@ -283,13 +283,14 @@ test("a refused form says why where the visitor is looking, on a small phone", a
 });
 
 test("a long name does not widen the page, and the account menu stays in reach", async () => {
+  // Narrower screens have the menu button, which shows no name.
   for (const name of ["pokemon_collector_canada_2024_xy", "W".repeat(32)]) {
     const page = await app.newPage();
     const user = await app.createUser(name);
     await page.signIn(user.email);
     await page.waitForURL("/");
     const account = page.locator("header").getByRole("button", { name });
-    for (const width of [768, 820, 1024, 1280]) {
+    for (const width of [1024, 1100, 1279, 1280]) {
       await page.setViewportSize({ width, height: 900 });
       for (const path of ["/account", "/prices"]) {
         await page.goto(path);
@@ -464,7 +465,7 @@ test("a session that has ended is explained when a page is opened or reloaded", 
   endSessions(user);
   const visited = [];
   page.on("framenavigated", (frame) => visited.push(new URL(frame.url()).pathname));
-  await page.getByRole("link", { name: "Account Settings" }).click();
+  await page.locator("#user-menu").getByRole("link", { name: "Account Settings" }).click();
   await visible(page.getByText(SESSION_ENDED));
   await visible(signedOutHeader(page));
   await page.waitForTimeout(1000);

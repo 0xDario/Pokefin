@@ -6,7 +6,8 @@
  *   In a client component:   const { formatPrice } = useCurrency();
  *                            formatPrice(product.usd_price)      "C$244.51"
  *   In a server component:   <Price usd={product.usd_price} />   (components/Price.tsx)
- *   The switch, anywhere:    <CurrencySelector />                (no props)
+ *   The switch:              in the site header. A page with prices shows <ExchangeRateNote />
+ *                            (components/ProductPrices/controls/CurrencySelector.tsx).
  *
  * - Pass USD amounts, always. Do not convert, and do not write a currency
  *   symbol by hand: formatPrice prints "C$" or "US$", never a bare "$".
@@ -18,7 +19,7 @@
  *   after, with no hydration error.
  * - There is no made-up exchange rate. The root layout reads the rate
  *   (getCachedExchangeRate). When it could not, exchangeRate is null, currency
- *   is "USD" whatever the visitor chose, CurrencySelector says why, and this
+ *   is "USD" whatever the visitor chose, CurrencyNotice says why, and this
  *   provider keeps trying in the browser.
  * - For amounts a person typed in some currency (the box calculator), use
  *   convertUsd and formatUsd from lib/currency.ts with that currency.

@@ -46,6 +46,21 @@ describe("createHistoryLoadingStore", () => {
   });
 });
 
+it("remembers a failure until the next try, or until the history came another way", () => {
+  const store = createHistoryLoadingStore();
+  store.start(1);
+  store.fail(1);
+  store.finish(1);
+  expect(store.hasFailed(1)).toBe(true);
+  expect(store.hasFailed(2)).toBe(false);
+  expect(store.getFailedIds()).toEqual([1]);
+  store.start(1);
+  expect(store.hasFailed(1)).toBe(false);
+  store.fail(1);
+  store.clearFailure(1);
+  expect(store.getFailedIds()).toEqual([]);
+});
+
 describe("the hooks", () => {
   const renders: Record<string, number> = {};
   const countRender = (name: string) => {

@@ -35,7 +35,7 @@ it("has the controls and every card", () => {
   expect(html).toContain("All Generations");
   expect(html).toContain('href="/product/1"');
   expect(html).toContain('href="/product/2"');
-  expect(html).toMatch(/Found <!-- -->2<!-- --> products/);
+  expect(html).toMatch(/Found 2 products/);
 });
 
 it("hides the unfiltered results before they are painted when the URL has filters", () => {

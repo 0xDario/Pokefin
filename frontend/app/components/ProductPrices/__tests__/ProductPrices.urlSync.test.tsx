@@ -39,6 +39,7 @@ jest.mock("../../../lib/clientMarketData", () => ({
 }));
 
 import ProductPrices from "../index";
+import { CurrencySwitch } from "../controls/CurrencySelector";
 import {
   reportRouterSearch,
   resetLocationSearchForTests,
@@ -227,7 +228,13 @@ describe("the display currency", () => {
   });
 
   it("is not written to the URL", () => {
-    render(<Page />);
+    render(
+      <>
+        {/* As in the header. */}
+        <CurrencySwitch />
+        <Page />
+      </>
+    );
     fireEvent.click(screen.getByRole("button", { name: /CAD/ }));
     act(() => {
       jest.advanceTimersByTime(1000);

@@ -34,7 +34,7 @@ export const PRICES_URL_KEYS = [
   "chart",
 ] as const satisfies readonly (keyof PricesUrlState)[];
 
-const SORT_KEYS: readonly SortBy[] = ["release_date", "price", "volume"];
+const SORT_KEYS: readonly SortBy[] = ["release_date", "price", "change", "volume"];
 const SORT_DIRS: readonly SortDirection[] = ["asc", "desc"];
 const VIEW_MODES: readonly ViewMode[] = ["flat", "grouped", "type_grouped"];
 const CHART_TIMEFRAMES: readonly ChartTimeframe[] = ["7D", "1M", "3M", "6M", "1Y"];

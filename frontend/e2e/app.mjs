@@ -65,8 +65,8 @@ function run(args, env, { wait }) {
   );
 }
 
-/** `env` adds to the app's environment, at build time and at run time; `stack` holds options for startStack. */
-export async function startApp({ seed, env: extraEnv, stack: stackOptions } = {}) {
+/** `env` adds to the app's environment, at build time and at run time; `stack` holds options for startStack. `coldCache` throws away the data the build cached, so the first request of a page reads the database. */
+export async function startApp({ seed, env: extraEnv, stack: stackOptions, coldCache = false } = {}) {
   const cleanups = [];
   const stop = async () => {
     for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -94,6 +94,7 @@ export async function startApp({ seed, env: extraEnv, stack: stackOptions } = {}
     clearCache();
     cleanups.push(clearCache);
     await run(["build"], env, { wait: true });
+    if (coldCache) clearCache();
 
     const server = run(["start", "-p", String(PORT)], env, { wait: false });
     const exited = new Promise((r) => server.child.once("exit", r));

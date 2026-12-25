@@ -1,5 +1,12 @@
-import { Product, VolumeMetricsSummary, SortBy, SortDirection } from "../types";
+import {
+  ChartTimeframe,
+  Product,
+  SortBy,
+  SortDirection,
+  VolumeMetricsSummary,
+} from "../types";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
+import { compareSortValues } from "../../../lib/sorting";
 
 function normalize(value?: string | null): string {
   return (value || "").toLowerCase().replace(/[_-]/g, " ");
@@ -87,17 +94,19 @@ export function getProductSortOrder(product: Product): number {
  * Sort products based on sort key and direction
  *
  * @param products - Array of products to sort
- * @param sortKey - Sort by release_date, price or volume
+ * @param sortKey - Sort by release_date, price, change or volume
  * @param sortDirection - Sort direction (asc or desc)
  * @param volumeMetrics - Sales-volume metrics keyed by product_id; required
  *   for a meaningful "volume" sort (units sold over the trailing 30 days)
+ * @param timeframe - The range a "change" sort compares: the one on the cards
  * @returns Sorted array of products
  */
 export function sortProducts(
   products: Product[],
   sortKey: SortBy,
   sortDirection: SortDirection,
-  volumeMetrics: Record<number, VolumeMetricsSummary> = {}
+  volumeMetrics: Record<number, VolumeMetricsSummary> = {},
+  timeframe: ChartTimeframe = "7D"
 ): Product[] {
   if (sortKey === "release_date") {
     // Decorate once, then sort: new Date() and getProductSortOrder() run once
@@ -121,6 +130,14 @@ export function sortProducts(
   }
 
   return [...products].sort((a, b) => {
+    if (sortKey === "change") {
+      // A product without a return sorts last in either direction.
+      return compareSortValues(
+        a.returns?.[timeframe] ?? null,
+        b.returns?.[timeframe] ?? null,
+        sortDirection
+      );
+    }
     if (sortKey === "price") {
       // Unknown prices sort last in either direction, matching HoldingsTable.
       // Coercing them to 0 would file every stale and never-priced product in

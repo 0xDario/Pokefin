@@ -131,6 +131,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     });
     expect(fetchHistoryMock).toHaveBeenCalledTimes(1);
     expect(result.current.priceHistory[475]).toHaveLength(2);
+    expect(result.current.historyDays[475]).toBe(30);
 
     // Wider range -> must refetch.
     await act(async () => {
@@ -138,6 +139,7 @@ describe("useProductData - ensureHistoryLoaded stability", () => {
     });
     expect(fetchHistoryMock).toHaveBeenCalledTimes(2);
     expect(result.current.priceHistory[475]).toHaveLength(10);
+    expect(result.current.historyDays[475]).toBe(365);
 
     // Narrower range afterwards -> served from the widened cache.
     await act(async () => {
@@ -251,6 +253,111 @@ describe("useProductData - loading flags stay out of React state", () => {
     });
     expect(result.current.historyLoadingStore.isLoading(475)).toBe(false);
     expect(result.current.priceHistory[475]).toHaveLength(10);
+  });
+});
+
+describe("useProductData - two ranges on their way at once", () => {
+  const ID = 475;
+  let answer: Partial<
+    Record<ChartTimeframe, { resolve: (rows: PriceHistoryEntry[]) => void; reject: (error: Error) => void }>
+  >;
+  let consoleError: jest.SpyInstance;
+
+  beforeEach(() => {
+    answer = {};
+    consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    fetchHistoryMock.mockImplementation(
+      (_productId, timeframe) =>
+        new Promise((resolve, reject) => {
+          answer[timeframe] = { resolve, reject };
+        })
+    );
+  });
+  afterEach(() => consoleError.mockRestore());
+
+  function start() {
+    const { result } = renderHook(() => useProductData({ initialProducts: PRODUCTS }));
+    const store = result.current.historyLoadingStore;
+    return {
+      pick: (timeframe: ChartTimeframe) =>
+        act(() => void result.current.ensureHistoryLoaded(ID, timeframe)),
+      load: (timeframe: ChartTimeframe, rows: number) =>
+        act(async () => answer[timeframe]!.resolve(makeHistory(rows))),
+      fail: (timeframe: ChartTimeframe) =>
+        act(async () => answer[timeframe]!.reject(new Error("cancelled"))),
+      state: () => ({
+        failed: store.hasFailed(ID),
+        loading: store.isLoading(ID),
+        rows: result.current.priceHistory[ID]?.length,
+      }),
+    };
+  }
+
+  it("keeps the picked range when the one before it fails late", async () => {
+    const { pick, load, fail, state } = start();
+    pick("3M");
+    pick("1Y");
+    await load("1Y", 30);
+    expect(state()).toEqual({ failed: false, loading: true, rows: 30 });
+    await fail("3M");
+    expect(state()).toEqual({ failed: false, loading: false, rows: 30 });
+  });
+
+  it("does not call the picked range failed while it is still on its way", async () => {
+    const { pick, load, fail, state } = start();
+    pick("3M");
+    pick("1Y");
+    await fail("3M");
+    expect(state()).toEqual({ failed: false, loading: true, rows: undefined });
+    await load("1Y", 30);
+    expect(state()).toEqual({ failed: false, loading: false, rows: 30 });
+  });
+
+  it("still says that the picked range failed when a shorter one lands later", async () => {
+    const { pick, load, fail, state } = start();
+    pick("3M");
+    pick("1Y");
+    await fail("1Y");
+    await load("3M", 9);
+    expect(state()).toEqual({ failed: true, loading: false, rows: 9 });
+
+    // Back to the range that is here.
+    pick("3M");
+    expect(state()).toEqual({ failed: false, loading: false, rows: 9 });
+  });
+
+  it("keeps a loaded range when a longer one, no longer picked, fails", async () => {
+    const { pick, load, fail, state } = start();
+    pick("3M");
+    await load("3M", 9);
+    pick("1Y");
+    pick("3M");
+    await fail("1Y");
+    expect(state()).toEqual({ failed: false, loading: false, rows: 9 });
+  });
+
+  it("shows a retry at once, also while another range is on its way", async () => {
+    const { pick, load, fail, state } = start();
+    pick("3M");
+    pick("1Y");
+    await fail("1Y");
+    expect(state()).toEqual({ failed: true, loading: true, rows: undefined });
+    pick("1Y");
+    expect(state()).toEqual({ failed: false, loading: true, rows: undefined });
+    await load("3M", 9);
+    await fail("1Y");
+    expect(state()).toEqual({ failed: true, loading: false, rows: 9 });
+  });
+
+  it("forgets the failure when the visitor goes back to a range that is on its way", async () => {
+    const { pick, load, fail, state } = start();
+    pick("3M");
+    pick("1Y");
+    await fail("1Y");
+    pick("3M");
+    expect(state()).toEqual({ failed: false, loading: true, rows: undefined });
+    await load("3M", 9);
+    expect(state()).toEqual({ failed: false, loading: false, rows: 9 });
   });
 });
 

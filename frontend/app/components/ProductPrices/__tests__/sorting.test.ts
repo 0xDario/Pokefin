@@ -1,5 +1,5 @@
 import { getProductSortOrder, sortProducts } from "../utils/sorting";
-import { Product, ProductVolumeMetrics } from "../types";
+import { Product, ProductReturnMetrics, ProductVolumeMetrics } from "../types";
 
 function makeProduct(overrides: Partial<Product> = {}): Product {
   return {
@@ -155,5 +155,24 @@ describe("sortProducts by release date", () => {
     const sorted = sortProducts(products, "release_date", "desc");
     expect(sorted).not.toBe(products);
     expect(products.map((p) => p.id)).toEqual([1, 2]);
+  });
+});
+
+describe("sorting by change", () => {
+  const NO_RETURNS = { "1D": null, "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null };
+  const withReturns = (id: number, returns: Partial<ProductReturnMetrics>) =>
+    makeProduct({ id, returns: { ...NO_RETURNS, ...returns } });
+  const products = [
+    withReturns(1, { "7D": -2, "3M": 40 }),
+    withReturns(2, { "7D": null, "3M": 10 }),
+    withReturns(3, { "7D": 6, "3M": -5 }),
+    makeProduct({ id: 4, returns: null }),
+  ];
+  const ids = (list: Product[]) => list.map((product) => product.id);
+
+  it("uses the range that is picked, and puts products without a return last both ways", () => {
+    expect(ids(sortProducts(products, "change", "desc", {}, "7D"))).toEqual([3, 1, 2, 4]);
+    expect(ids(sortProducts(products, "change", "asc", {}, "7D"))).toEqual([1, 3, 2, 4]);
+    expect(ids(sortProducts(products, "change", "desc", {}, "3M"))).toEqual([1, 2, 3, 4]);
   });
 });
