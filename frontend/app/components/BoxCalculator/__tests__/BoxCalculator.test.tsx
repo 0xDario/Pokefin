@@ -766,7 +766,10 @@ describe("the recipe of a visitor who has to sign in first (box-6)", () => {
     signedIn(null);
     render(<BoxCalculator />);
     expect(screen.getByText(/Saving and sharing need a free account/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign up" })).toHaveAttribute("href", "/auth/signup");
+    expect(screen.getByRole("link", { name: "Sign up" })).toHaveAttribute(
+      "href",
+      "/auth/signup?next=%2Fbox-calculator"
+    );
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 

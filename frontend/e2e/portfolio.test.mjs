@@ -41,8 +41,8 @@ async function fillAddForm(page, { quantity = "2" } = {}) {
   await form.getByPlaceholder("Search for a product…").fill("kanga");
   await form.getByRole("option", { name: /Destined Rivals - Premium Collection \(Kangaskhan\)/ }).click();
   // The form pre-fills the guarded market price.
-  await page.waitForFunction(() => document.querySelectorAll('form input[type="number"]')[1]?.value === "82.80");
-  await form.locator('input[type="number"]').first().fill(quantity);
+  await page.waitForFunction((el) => el.value === "82.80", await form.getByLabel(/^Price Each/).elementHandle());
+  await form.getByLabel("Quantity").fill(quantity);
   return { form, save: () => form.getByRole("button", { name: "Add Holding" }).click() };
 }
 
@@ -541,6 +541,17 @@ test("the mouse wheel scrolls the form and never changes the quantity or the pri
   await visible(page.getByText("shelf 3"));
   assert.equal(holdingsOf(user.id), "3:3");
   assert.equal(storedPrice(user), "CAD 82.8 60");
+});
+
+test("a price typed the French way is saved as typed, not a hundred times higher", async () => {
+  const { page, user } = await openPortfolio();
+  const { form, save } = await fillAddForm(page, { quantity: "1" });
+  const price = form.getByLabel("Price Each (CAD)");
+  await price.clear();
+  await price.pressSequentially("1 129,99");
+  await save();
+  await visible(page.getByText("Paid: C$1,129.99 each", { exact: true }));
+  assert.match(storedPrice(user), /^CAD 1129\.99 /);
 });
 
 test("the last day of the chart is worth the Total Value, to the cent", async () => {

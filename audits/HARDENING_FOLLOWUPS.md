@@ -239,7 +239,7 @@ All probes should return the expected 401/403/429/redirect results.
   and their open sessions. It works before and after 0051. The bodies in the
   specs of WP34 (0044) and WP35 (0045) would drop most of these keys: start from
   0053's body instead. `tests/test_export_my_data.py` fails when a key is lost.
-- **Migration 0031_user_table_write_limits: pending apply** (WP21, review
+- **Migration 0031_user_table_write_limits: applied (2026-12-24, via Supabase MCP)** (WP21, review
   finding F133). A signed-in user can only change their own username, cannot
   write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
   recipes. Requests sent straight to PostgREST are covered too. Unlike WP21's

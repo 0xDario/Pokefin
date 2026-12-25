@@ -9,6 +9,7 @@ import {
 import { DATE_MESSAGE, PRICE_MESSAGE, QUANTITY_MESSAGE } from "../../../lib/portfolioInput";
 import { formatInteger } from "../../../lib/format";
 import type { Currency } from "../../../lib/currency";
+import { amountDigits, namesOtherCurrency } from "../../../lib/typedAmount";
 import { paidPrice, toPurchasePriceInput } from "../../../lib/purchaseCurrency";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
 
@@ -46,10 +47,16 @@ export function formValuesOf(holding: HoldingWithProduct): HoldingFormValues {
   };
 }
 
-/** Number("") is 0, and an empty price is not a gift. */
-const toNumber = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
+/** The typed price of one unit, or null while there is none that can be read. */
+export function typedPrice({ price, currency }: Pick<HoldingFormValues, "price" | "currency">): number | null {
+  const digits = amountDigits(price, currency);
+  return digits ? Number(digits) : null;
+}
 
 export const PRICE_MISSING_MESSAGE = "Enter what you paid for one. Use 0 for a gift.";
+export const PRICE_UNREADABLE_MESSAGE = "Enter the price as an amount such as 129.99.";
+export const otherCurrencyMessage = (currency: Currency) =>
+  `The price is set to ${currency}. Enter it in ${currency}, or choose ${currency === "CAD" ? "USD" : "CAD"} next to "Paid in".`;
 export const notesTooLongMessage = (length: number) =>
   `Notes can have up to ${formatInteger(NOTES_MAX_LEN)} characters, and yours has ${formatInteger(length)}. Shorten it to save.`;
 
@@ -62,10 +69,13 @@ export function parseHoldingForm(
   known?: HoldingFormValues
 ): { ok: true; value: ParsedHolding } | { ok: false; error: string } {
   const fail = (error: string) => ({ ok: false, error }) as const;
-  const quantity = toNumber(values.quantity);
+  const quantity = Number(values.quantity); // 0 when it is empty
   if (!isValidQuantity(quantity)) return fail(QUANTITY_MESSAGE);
-  if (values.price.trim() === "") return fail(PRICE_MISSING_MESSAGE);
-  const price = toNumber(values.price);
+  // An empty price is not a gift.
+  if (amountDigits(values.price, values.currency) === "") return fail(PRICE_MISSING_MESSAGE);
+  if (namesOtherCurrency(values.price, values.currency)) return fail(otherCurrencyMessage(values.currency));
+  const price = typedPrice(values);
+  if (price === null) return fail(PRICE_UNREADABLE_MESSAGE);
   if (!isValidPrice(price)) return fail(PRICE_MESSAGE);
   if (values.date !== known?.date && !isValidPastDate(values.date, maxPurchaseDateKey())) {
     return fail(DATE_MESSAGE);

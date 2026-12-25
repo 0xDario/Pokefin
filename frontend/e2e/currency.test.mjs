@@ -115,7 +115,7 @@ const cutOff = (page) =>
     const found = [];
     // The page behind an open dialog is inert.
     const root = document.querySelector("dialog[open]") ?? document.body;
-    for (const field of root.querySelectorAll('input[type="number"]')) {
+    for (const field of root.querySelectorAll('input[type="number"], input[inputmode="decimal"]')) {
       const over = field.scrollWidth - field.clientWidth;
       if (over > 0) found.push(`${field.value} by ${over} px in its field`);
     }

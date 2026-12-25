@@ -3,8 +3,9 @@
 import { useId, useRef } from "react";
 import type { Currency } from "../../lib/currency";
 import { CURRENCY_SYMBOL } from "../../lib/format";
+import { namesOtherCurrency } from "../../lib/typedAmount";
 import { useEarlyInput } from "./hooks/useEarlyInput";
-import { namesOtherCurrency, parseAmount } from "./recipeForm";
+import { parseAmount } from "./recipeForm";
 
 interface AmountFieldProps {
   label: string;
@@ -15,11 +16,7 @@ interface AmountFieldProps {
   onChange: (text: string) => void;
 }
 
-/**
- * A price. Not type="number": that field drops the comma of "45,99", which
- * turns a French price into one that is a hundred times higher, and changes
- * its value when the page is scrolled.
- */
+/** A price. Not type="number", see lib/typedAmount.ts. */
 export default function AmountField({ label, hint, currency, text, onChange }: AmountFieldProps) {
   const id = useId();
   const inputRef = useRef<HTMLInputElement>(null);

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "../../context/AuthContext";
+import { safeReturnToPath } from "../../lib/redirects";
 import {
   PASSWORD_HINT,
   PASSWORD_MIN_LENGTH,
@@ -13,10 +14,14 @@ import {
   USERNAME_RE,
   passwordProblem,
 } from "../../lib/validation";
+import AuthLink from "../AuthLink";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import ResendConfirmation from "../ResendConfirmation";
 import FormError from "../FormError";
 import { FormCard, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
+
+/** The page that led here. Read when it is needed, so the form stays in the static HTML. */
+const returnTo = () => safeReturnToPath(new URLSearchParams(window.location.search).get("next"));
 
 export default function SignUpPage() {
   const [email, setEmail] = useState("");
@@ -32,7 +37,7 @@ export default function SignUpPage() {
   const router = useRouter();
 
   useEffect(() => {
-    if (sessionStatus === "authenticated") router.replace("/");
+    if (sessionStatus === "authenticated") router.replace(returnTo());
   }, [sessionStatus, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -59,7 +64,7 @@ export default function SignUpPage() {
 
     setLoading(true);
 
-    const { error } = await signUp(email, password, name, captchaToken);
+    const { error } = await signUp(email, password, name, captchaToken, returnTo());
 
     if (error) {
       setError(error);
@@ -82,10 +87,7 @@ export default function SignUpPage() {
         </p>
         <p className="text-sm">
           Already have an account?{" "}
-          <Link href="/auth/login" className={linkClass}>
-            Sign in
-          </Link>{" "}
-          or{" "}
+          <AuthLink href="/auth/login">Sign in</AuthLink> or{" "}
           <Link href="/auth/forgot-password" className={linkClass}>
             reset your password
           </Link>
@@ -176,10 +178,7 @@ export default function SignUpPage() {
       </form>
 
       <p className="mt-6 text-center text-sm text-slate-500">
-        Already have an account?{" "}
-        <Link href="/auth/login" className={linkClass}>
-          Sign in
-        </Link>
+        Already have an account? <AuthLink href="/auth/login">Sign in</AuthLink>
       </p>
     </FormCard>
   );

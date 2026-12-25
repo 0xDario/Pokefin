@@ -55,6 +55,19 @@ export default function PrivacyPage() {
         </li>
       </ul>
 
+      <h2 className="mt-8 mb-2 text-xl font-semibold">What stays in your browser</h2>
+      <ul className="ml-6 list-disc space-y-1">
+        <li>Whether you want prices in Canadian or US dollars.</li>
+        <li>
+          A box recipe you have not saved, for up to 30 days, so that it is
+          still there when you come back.
+        </li>
+        <li>
+          A Shopify file you open in Seller Tools. It is read on your device,
+          is never sent to us, and is gone when you close the tab or sign out.
+        </li>
+      </ul>
+
       <h2 className="mt-8 mb-2 text-xl font-semibold">What we do not collect</h2>
       <ul className="ml-6 list-disc space-y-1">
         <li>No advertising or third-party analytics cookies.</li>

@@ -1,5 +1,5 @@
 import type { HoldingWithProduct } from "../types";
-import { changedFields, dateLimits, formValuesOf, parseHoldingForm, type HoldingFormValues } from "../cards/holdingForm";
+import { changedFields, dateLimits, formValuesOf, parseHoldingForm, typedPrice, type HoldingFormValues } from "../cards/holdingForm";
 
 const stored = (change: Partial<HoldingWithProduct> = {}) =>
   ({
@@ -55,8 +55,24 @@ it.each([
   [{ quantity: "" }, "Quantity must be a whole number between 1 and 100,000"],
   [{ quantity: "1.5" }, "Quantity must be"],
   [{ price: "" }, "Use 0 for a gift"],
-  [{ price: "-1" }, "Purchase price must be between"],
+  [{ price: "." }, "Use 0 for a gift"],
+  [{ price: "-1" }, "an amount such as 129.99"],
+  [{ price: "1.234,56" }, "an amount such as 129.99"],
+  [{ price: "1000001" }, "Purchase price must be between"],
+  [{ price: "C$45" }, 'The price is set to USD. Enter it in USD, or choose CAD next to "Paid in".'],
   [{ notes: "x".repeat(1001) }, "yours has 1,001"],
 ])("refuses %p", (typed, message) => {
   expect(() => edit(stored(), typed)).toThrow(message);
+});
+
+it.each([
+  ["129,99", 129.99],
+  ["1 234,50", 1234.5],
+  ["1,234.50", 1234.5],
+  ["$45", 45],
+  ["12.3456", 12.3456],
+  ["0", 0],
+])("reads the price %p", (price, amount) => {
+  expect(typedPrice({ price, currency: "CAD" })).toBe(amount);
+  expect(edit(stored(), { price })).toEqual({ purchase_currency: "USD", purchase_price_usd: amount });
 });
