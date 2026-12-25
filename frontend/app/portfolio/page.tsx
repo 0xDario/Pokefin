@@ -14,9 +14,9 @@ export default function PortfolioPage() {
   if (sessionStatus === "unknown") {
     if (authLoading) {
       return (
-        <div className="min-h-screen flex items-center justify-center">
+        <main className="min-h-screen flex items-center justify-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-        </div>
+        </main>
       );
     }
     return <SessionUnavailable onRetry={refreshSession} />;
@@ -24,17 +24,17 @@ export default function PortfolioPage() {
 
   if (sessionStatus === "anonymous" || !user) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <main className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
           <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
           <span>Redirecting…</span>
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="min-h-screen">
+    <main className="min-h-screen">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between mb-5 md:mb-6">
           <div>
@@ -57,6 +57,6 @@ export default function PortfolioPage() {
         {/* Starts afresh, dialogs included, when another account signs in elsewhere. */}
         <PortfolioDashboard key={user.id} />
       </div>
-    </div>
+    </main>
   );
 }

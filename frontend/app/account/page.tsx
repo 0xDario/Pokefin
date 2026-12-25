@@ -44,9 +44,9 @@ export default function AccountPage() {
   if (sessionStatus === "unknown") {
     if (loading) {
       return (
-        <div className="min-h-screen flex items-center justify-center">
+        <main className="min-h-screen flex items-center justify-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]"></div>
-        </div>
+        </main>
       );
     }
     return <SessionUnavailable onRetry={refreshSession} />;
@@ -54,12 +54,12 @@ export default function AccountPage() {
 
   if (sessionStatus === "anonymous" || !user) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <main className="min-h-screen flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-600">
           <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--pf-pokeball)]"></div>
           <span>Redirecting…</span>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -258,7 +258,7 @@ function AccountSettings({ user }: { user: User }) {
   };
 
   return (
-    <div className="min-h-screen p-4 md:p-8">
+    <main className="min-h-screen p-4 md:p-8">
       <div className="max-w-2xl mx-auto">
         <div className="mb-6 md:mb-8">
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
@@ -509,6 +509,6 @@ function AccountSettings({ user }: { user: User }) {
           </ConfirmDialog>
         )}
       </div>
-    </div>
+    </main>
   );
 }

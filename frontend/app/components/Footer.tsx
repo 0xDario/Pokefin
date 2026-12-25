@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import SignInLink from "./SignInLink";
 
 const EXPLORE_LINKS = [
   { href: "/", label: "Dashboard" },
@@ -13,16 +14,14 @@ const EXPLORE_LINKS = [
   { href: "/box-calculator", label: "Box Calculator" },
 ];
 
-const SIGNED_OUT_LINKS = [
-  { href: "/auth/login", label: "Sign In" },
-  { href: "/auth/signup", label: "Sign Up" },
-  { href: "/portfolio", label: "Portfolio" },
-];
+const SIGNED_OUT_LINKS = [{ href: "/portfolio", label: "Portfolio" }];
 
 const SIGNED_IN_LINKS = [
   { href: "/portfolio", label: "My Portfolio" },
   { href: "/account", label: "Account Settings" },
 ];
+
+const LINK_CLASS = "text-sm text-slate-600 hover:text-[var(--pf-pokeball)] transition-colors";
 
 function PokeballGlyph({ className = "w-5 h-5" }: { className?: string }) {
   return (
@@ -39,8 +38,7 @@ function PokeballGlyph({ className = "w-5 h-5" }: { className?: string }) {
 export default function Footer() {
   const pathname = usePathname();
   const { user, sessionStatus } = useAuth();
-  const accountLinks =
-    sessionStatus === "authenticated" && user ? SIGNED_IN_LINKS : SIGNED_OUT_LINKS;
+  const signedIn = sessionStatus === "authenticated" && user !== null;
   if (pathname?.startsWith("/auth/")) return null;
 
   const year = new Date().getFullYear();
@@ -56,11 +54,7 @@ export default function Footer() {
             <ul className="space-y-2">
               {EXPLORE_LINKS.map((link) => (
                 <li key={link.href}>
-                  <Link
-                    prefetch={false}
-                    href={link.href}
-                    className="text-sm text-slate-600 hover:text-[var(--pf-pokeball)] transition-colors"
-                  >
+                  <Link prefetch={false} href={link.href} className={LINK_CLASS}>
                     {link.label}
                   </Link>
                 </li>
@@ -73,13 +67,23 @@ export default function Footer() {
               Account
             </h3>
             <ul className="space-y-2">
-              {accountLinks.map((link) => (
+              {!signedIn && (
+                <>
+                  <li>
+                    <SignInLink href="/auth/login" className={LINK_CLASS}>
+                      Sign In
+                    </SignInLink>
+                  </li>
+                  <li>
+                    <SignInLink href="/auth/signup" className={LINK_CLASS}>
+                      Sign Up
+                    </SignInLink>
+                  </li>
+                </>
+              )}
+              {(signedIn ? SIGNED_IN_LINKS : SIGNED_OUT_LINKS).map((link) => (
                 <li key={link.href}>
-                  <Link
-                    prefetch={false}
-                    href={link.href}
-                    className="text-sm text-slate-600 hover:text-[var(--pf-pokeball)] transition-colors"
-                  >
+                  <Link prefetch={false} href={link.href} className={LINK_CLASS}>
                     {link.label}
                   </Link>
                 </li>
