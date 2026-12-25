@@ -25,6 +25,7 @@ function createMockSummary(overrides: Partial<PortfolioSummary> = {}): Portfolio
     holdings_count: 5,
     unpriced_holdings_count: 0,
     unique_products_count: 3,
+    priced_products_count: 3,
     converted_costs: null,
     ...overrides,
   };

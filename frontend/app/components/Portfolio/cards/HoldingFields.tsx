@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type RefObject } from "react";
+import { useId, type RefObject, type WheelEvent } from "react";
 import { CURRENCIES, type Currency } from "../../../lib/currency";
 import { CURRENCY_SYMBOL, formatInteger } from "../../../lib/format";
 import { NOTES_MAX_LEN } from "../../../lib/validation";
@@ -21,6 +21,13 @@ const FIELD =
   "w-full border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900";
 /** From here on the counter is shown. */
 const NOTES_COUNTER_FROM = NOTES_MAX_LEN * 0.8;
+
+/**
+ * The wheel over a focused number field changes its number instead of
+ * scrolling. The Edit dialog opens with the focus in Quantity, often right
+ * under the pointer. Without the focus, the wheel scrolls.
+ */
+const scrollInstead = (e: WheelEvent<HTMLInputElement>) => e.currentTarget.blur();
 
 /** Quantity, price, purchase date and notes: the part the Add and Edit dialogs share. */
 export default function HoldingFields({
@@ -58,6 +65,7 @@ export default function HoldingFields({
             step="1"
             value={values.quantity}
             onChange={(e) => onChange({ quantity: e.target.value })}
+            onWheel={scrollInstead}
             className={`${FIELD} px-4 py-2`}
           />
         </div>
@@ -77,6 +85,7 @@ export default function HoldingFields({
               min="0"
               value={values.price}
               onChange={(e) => onChange({ price: e.target.value })}
+              onWheel={scrollInstead}
               aria-describedby={hint ? `${id}-hint` : undefined}
               className={`${FIELD} pl-12 pr-2 py-2`}
             />
