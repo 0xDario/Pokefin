@@ -123,9 +123,17 @@ describe("importHoldingRows", () => {
     expect(results.map((r) => r.index)).toEqual(Array.from({ length: 600 }, (_, i) => i));
   });
 
-  it("throws when a later chunk fails", async () => {
-    fetchMock.mockResolvedValueOnce(answer(200, { results: [] })).mockResolvedValueOnce(answer(500));
-    await expect(importHoldingRows(Array(300).fill(INPUT))).rejects.toMatchObject({ status: 500 });
-    expect(sizes()).toEqual([250, 50]);
+  it("throws when a later chunk fails, and has reported the rows saved before", async () => {
+    fetchMock
+      .mockResolvedValueOnce(answer(200, { results: [{ index: 249, status: "imported" }] }))
+      .mockResolvedValueOnce(answer(200, { results: [{ index: 0, status: "duplicate" }] }))
+      .mockResolvedValueOnce(answer(500));
+    const onAnswer = jest.fn();
+    await expect(importHoldingRows(Array(600).fill(INPUT), undefined, onAnswer)).rejects.toMatchObject({ status: 500 });
+    expect(sizes()).toEqual([250, 250, 100]);
+    expect(onAnswer.mock.calls).toEqual([
+      [[{ index: 249, status: "imported" }]],
+      [[{ index: 250, status: "duplicate" }]],
+    ]);
   });
 });

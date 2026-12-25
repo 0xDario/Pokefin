@@ -1917,6 +1917,8 @@ export async function updateExitFee(exitFeePct: number): Promise<ExitFeeResult> 
 
 ### Step 11. Collectr import: the cost currency
 
+> Delivered by the import lane (see the note at WP38 step 10). Do not apply this step.
+
 11a. `app/lib/import.ts`: add `PurchaseCurrency` to the `import type { ... } from "../types/portfolio";` list, change the signature of `importHoldings` (WP05 step 11c) to
 
 ```ts

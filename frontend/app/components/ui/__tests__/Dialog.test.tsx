@@ -156,6 +156,17 @@ it("closes on a backdrop click, not on a drag that ends there or a click inside"
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+it("stays open on a backdrop click when that is switched off, but not on Escape", () => {
+  const onClose = jest.fn();
+  render(<Dialog open onClose={onClose} title="Import" closeOnBackdrop={false}>child</Dialog>);
+  const dialog = screen.getByRole("dialog");
+  fireEvent.pointerDown(dialog);
+  fireEvent.click(dialog);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
 it("tells the parent when the browser closed it", () => {
   const { dialog, onClose } = renderOpen();
   act(() => {

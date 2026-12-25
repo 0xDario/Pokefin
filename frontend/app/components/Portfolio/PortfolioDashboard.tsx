@@ -32,10 +32,12 @@ export default function PortfolioDashboard() {
     addHolding,
     updateHolding,
     deleteHolding,
+    importHoldings,
   } = usePortfolioData();
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  // "behind": the dialog was closed while the import ran.
+  const [importDialog, setImportDialog] = useState<"closed" | "open" | "behind">("closed");
   const [editingHolding, setEditingHolding] = useState<HoldingWithProduct | null>(null);
   const [pendingDelete, setPendingDelete] = useState<HoldingWithProduct | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -44,6 +46,18 @@ export default function PortfolioDashboard() {
   const deleting = pendingDelete && holdings.find((h) => h.id === pendingDelete.id);
   // Where the focus goes once the deleted row, and its button, are gone.
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const importButtonRef = useRef<HTMLButtonElement>(null);
+
+  const closeImport = () => {
+    setImportDialog("closed");
+    // Gives the focus back when the pressed button was part of the notice.
+    if (importDialog === "behind") importButtonRef.current?.focus();
+  };
+  const showImport = () => {
+    // The dialog returns the focus here. The notice will be gone by then.
+    importButtonRef.current?.focus();
+    setImportDialog("open");
+  };
 
   const handleDelete = (holding: HoldingWithProduct) => {
     setDeleteError(null);
@@ -105,7 +119,8 @@ export default function PortfolioDashboard() {
       {/* Actions. app/portfolio/page.tsx owns the page's only <h1> and tagline. */}
       <div className="flex items-center justify-end gap-2">
         <button
-          onClick={() => setIsImportModalOpen(true)}
+          ref={importButtonRef}
+          onClick={showImport}
           className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium rounded-lg transition-colors"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -139,6 +154,21 @@ export default function PortfolioDashboard() {
             Try Again
           </button>
         </div>
+      )}
+
+      {/* Import: mounted only while open, like the Add Modal, or while an import
+          goes on behind the page. Here, because its notice belongs on top. */}
+      {portfolio && importDialog !== "closed" && (
+        <ImportHoldingsModal
+          isOpen={importDialog === "open"}
+          onHide={() => setImportDialog("behind")}
+          onShow={showImport}
+          onClose={closeImport}
+          holdings={holdings}
+          outdated={outdated}
+          refresh={refresh}
+          onImport={importHoldings}
+        />
       )}
 
       {/* Summary + Allocation Row */}
@@ -188,15 +218,6 @@ export default function PortfolioDashboard() {
           onClose={() => setEditingHolding(null)}
           onSave={updateHolding}
           view={view}
-        />
-      )}
-
-      {/* Import Modal */}
-      {portfolio && (
-        <ImportHoldingsModal
-          isOpen={isImportModalOpen}
-          onClose={() => setIsImportModalOpen(false)}
-          onSuccess={refresh}
         />
       )}
 
