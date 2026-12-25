@@ -104,7 +104,7 @@ test("a recipe built without an account is still there after signing in, and aft
   await addPacks(visitor, 2);
   await nameField(visitor).fill("Before my account");
   await visitor.getByRole("link", { name: "Sign up", exact: true }).first().click();
-  await visitor.waitForURL("**/auth/signup");
+  await visitor.waitForURL("**/auth/signup?next=%2Fbox-calculator");
   await visitor.close();
   const tab = await visitor.context().newPage();
   await tab.goto("/box-calculator");
@@ -412,13 +412,13 @@ test("a shared link leaves the visitor's own recipe alone, and changes to it sur
   await button(page, "My own work").click();
   await nameIs(page, "My own work");
 
-  // The link in the confirmation email opens in a new tab, on the home page.
+  // The link in the confirmation email opens in a new tab.
   const visitor = await app.newPage();
   await visitor.goto(link);
   await nameIs(visitor, "Friend box");
   await nameField(visitor).fill("Friend box, at my store");
   await visitor.getByRole("main").getByRole("link", { name: "Sign up", exact: true }).click();
-  await visitor.waitForURL("**/auth/signup");
+  await visitor.waitForURL((url) => url.pathname === "/auth/signup" && url.searchParams.get("next") === link);
   const account = await app.createUser();
   const tab = await visitor.context().newPage();
   await visitor.signIn(account.email);

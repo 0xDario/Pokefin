@@ -7,6 +7,7 @@ import { UNKNOWN_RETRY_DELAYS_MS, useAuth } from "../../context/AuthContext";
 import { readLinkFailure, type LinkFailure } from "../../lib/linkFailure";
 import { safeReturnToPath } from "../../lib/redirects";
 import { SESSION_NOTICES } from "../../lib/sessionNotice";
+import AuthLink from "../AuthLink";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import ResendConfirmation from "../ResendConfirmation";
 import FormError from "../FormError";
@@ -244,10 +245,7 @@ export default function LoginForm() {
           Forgot your password?
         </Link>
         <p className="text-slate-500">
-          Don&apos;t have an account?{" "}
-          <Link href="/auth/signup" className={linkClass}>
-            Sign up
-          </Link>
+          Don&apos;t have an account? <AuthLink href="/auth/signup">Sign up</AuthLink>
         </p>
       </div>
     </FormCard>

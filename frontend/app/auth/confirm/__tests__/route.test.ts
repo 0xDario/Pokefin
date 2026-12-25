@@ -139,3 +139,40 @@ it("forgets older links instead of collecting cookies without end", async () => 
   expect(full.filter(({ value }) => value === "")).toHaveLength(5);
   expect(full.find(({ name }) => name === COOKIE)?.value).toBe(`email.${TOKEN}`);
 });
+
+describe("the page to return to", () => {
+  const confirm = (returnTo?: string, kind = "email") =>
+    POST(
+      new NextRequest("https://pokefin.ca/auth/confirm", {
+        method: "POST",
+        headers: {
+          origin: "https://pokefin.ca",
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: `${COOKIE}=${kind}.${TOKEN}${returnTo ? `; pf-return-to=${encodeURIComponent(returnTo)}` : ""}`,
+        },
+        body: `link=${ID}`,
+      })
+    );
+
+  it("is where a confirmation link ends, once", async () => {
+    mockVerify.mockResolvedValue(ok);
+    const res = await confirm("/box-calculator?recipe=abc");
+    expect(lands(res)).toBe("/box-calculator?recipe=abc");
+    expect(res.cookies.get("pf-return-to")).toMatchObject({ value: "", maxAge: 0, path: "/auth" });
+  });
+
+  it.each(["https://evil.example/", "//evil.example", "/auth/login", "/api/account/export"])(
+    "is never %s",
+    async (target) => {
+      mockVerify.mockResolvedValue(ok);
+      expect(lands(await confirm(target))).toBe("/");
+    }
+  );
+
+  it("is kept when the link failed, and has no say in a password reset", async () => {
+    mockVerify.mockResolvedValue(failed(new AuthRetryableFetchError("x", 503)));
+    expect((await confirm("/prices")).cookies.get("pf-return-to")).toBeUndefined();
+    mockVerify.mockResolvedValue(ok);
+    expect(lands(await confirm("/prices", "recovery"))).toBe("/auth/reset-password");
+  });
+});
