@@ -294,6 +294,27 @@ test("a cost of 0 in the file is asked about, and not taken for a gift", async (
   assert.equal(holdings(user, "concat_ws(' ', product_id, purchase_price_native)"), "1 400\n2 0");
 });
 
+test("today's market price says when there is none, and works once the prices load", async () => {
+  const { page, user, dialog, start } = await openImport({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const summaries = "**/rpc/get_market_product_summaries*";
+  await page.route(summaries, (route) =>
+    route.fulfill({ status: 500, json: { code: "57014", message: "canceling statement due to statement timeout" } })
+  );
+  await start(csv({ cost: "0" }));
+  await dialog.getByLabel("today's market price").check();
+  await visible(dialog.getByText(/^Today's prices could not be loaded\. To try again, press Back/));
+  await visible(dialog.getByText("Today's price could not be loaded. Enter what you paid for one, or 0 for a gift."));
+  assert.equal(await dialog.getByRole("button", { name: "Import 0 rows" }).isDisabled(), true);
+
+  await page.unroute(summaries);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await dialog.getByRole("button", { name: "Process CSV" }).click();
+  await dialog.getByLabel("today's market price").check();
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.equal(holdings(user, "concat_ws(' ', product_id, purchase_price_native)"), "1 745.2");
+});
+
 test("a long note with an emoji at the limit is saved", async () => {
   const { user, dialog, start } = await openImport();
   await start(csv({ notes: `${"n".repeat(975)}\u{1F600} and more` }));

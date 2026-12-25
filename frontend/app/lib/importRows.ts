@@ -37,15 +37,20 @@ export type RowValues = {
   isToday: boolean;
   /** The file has no cost, or 0, so the holding gets the one chosen for such rows. */
   isCostFilled: boolean;
+  /** Why the choice for such rows gives this one no cost. */
+  costNotFilled: CostNotFilled | null;
 };
+
+/** No product chosen yet, no price for it, prices that did not load, or no exchange rate for them. */
+export type CostNotFilled = "product" | "price" | "prices" | "rate";
 
 /** What the visitor chose for the whole file. */
 export type FileChoices = {
   /** What the costs are in. */
   currency: Currency;
   dateOrder: DateOrder | null;
-  /** The cost of a product whose cost the file leaves out, or null to ask for it. */
-  missingCost: (product: ProductSearchResult) => number | null;
+  /** The cost of a row whose cost the file leaves out, or why there is none. Null: nothing is chosen. */
+  missingCost: (product: ProductSearchResult | null) => number | CostNotFilled | null;
 };
 const NO_CHOICES: FileChoices = { currency: "CAD", dateOrder: null, missingCost: () => null };
 
@@ -58,7 +63,8 @@ export function rowValues(
 ): RowValues {
   const product = edit.product === undefined ? item.product : edit.product;
   const quantity = edit.quantity === undefined ? item.quantity : typedNumber(edit.quantity);
-  const filledCost = edit.cost === undefined && item.isCostMissing && product ? missingCost(product) : null;
+  const filled = edit.cost === undefined && item.isCostMissing ? missingCost(product) : null;
+  const filledCost = typeof filled === "number" ? filled : null;
   const cost = edit.cost === undefined ? (item.cost ?? filledCost) : typedNumber(amountDigits(edit.cost, currency));
   const isToday = edit.date === undefined && item.dateText === "";
   const fromFile = item.dateReadings && dateOrder ? item.dateReadings[dateOrder] : item.date;
@@ -70,8 +76,20 @@ export function rowValues(
     date: isValidPastDate(date) ? date : null,
     isToday,
     isCostFilled: filledCost !== null,
+    costNotFilled: typeof filled === "string" ? filled : null,
   };
 }
+
+const costNotFilledText = (why: CostNotFilled, currency: Currency) =>
+  why === "product"
+    ? "The file has no cost for it. It gets today's market price once you choose the product."
+    : `${
+        {
+          price: "We have no current price for this product.",
+          prices: "Today's price could not be loaded.",
+          rate: `We have no exchange rate for today's price in ${currency}.`,
+        }[why]
+      } Enter what you paid for one, or 0 for a gift.`;
 
 /** Why the row cannot be saved as it is, one sentence per value. A missing product is not among them. */
 export function rowProblems(
@@ -91,6 +109,7 @@ export function rowProblems(
     if (edit.cost !== undefined && namesOtherCurrency(edit.cost, currency)) {
       problems.push(`The costs of this file are in ${currency}. Enter the cost in ${currency}.`);
     } else if (edit.cost !== undefined) problems.push("Enter what you paid for one, such as 129.99, or 0 for a gift.");
+    else if (values.costNotFilled !== null) problems.push(costNotFilledText(values.costNotFilled, currency));
     else if (item.costText === "") problems.push("The file has no cost. Enter what you paid for one, or 0 for a gift.");
     else if (item.isCostMissing) problems.push("The file says the cost is 0. Enter what you paid for one, or 0 for a gift.");
     else problems.push(`We can't use the cost "${item.costText}". Enter what you paid for one.`);

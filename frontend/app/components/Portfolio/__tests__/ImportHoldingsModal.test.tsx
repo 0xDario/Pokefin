@@ -34,7 +34,7 @@ const allSaved: SendRows = async (rows, onAnswer) => {
 };
 
 /** The dialog in a page that keeps the holdings, as the dashboard does. */
-function open({ currency = "CAD" as "USD" | "CAD", holdings = [] as HoldingWithProduct[], outdated = false } = {}) {
+function open({ currency = "CAD" as "USD" | "CAD", rate = 1.4 as number | null, holdings = [] as HoldingWithProduct[], outdated = false } = {}) {
   const onImport = jest.fn(allSaved);
   const refresh = jest.fn();
   const onClose = jest.fn();
@@ -47,7 +47,7 @@ function open({ currency = "CAD" as "USD" | "CAD", holdings = [] as HoldingWithP
     onHide.mockImplementation(() => setIsOpen(false));
     return <ImportHoldingsModal isOpen={isOpen} onHide={onHide} onShow={() => setIsOpen(true)} onClose={onClose} holdings={current} outdated={outdated} refresh={refresh} onImport={onImport} />;
   }
-  render(<Page />, { wrapper: currencyWrapper(currency, 1.4) });
+  render(<Page />, { wrapper: currencyWrapper(currency, rate) });
   return { onImport, refresh, onClose, onHide, setHoldings: (next: HoldingWithProduct[]) => act(() => setHoldings(next)) };
 }
 
@@ -287,6 +287,70 @@ describe("the preview", () => {
     fireEvent.click(choice.getByLabelText("a cost of 0"));
     await press("Import 2 rows");
     expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 400 }, { purchase_price_native: 0 }]);
+  });
+
+  describe("when today's market price is chosen and there is none", () => {
+    const withPrices = (price: (p: (typeof REAL_CATALOGUE)[number]) => number | null) =>
+      (getAllProducts as jest.Mock).mockResolvedValue(REAL_CATALOGUE.map((p) => ({ ...p, usd_price: price(p) })));
+    const choice = () => within(screen.getByRole("group", { name: /no cost, or a cost of 0/ }));
+    const chooseMarket = () => fireEvent.click(choice().getByLabelText("today's market price"));
+
+    it("says so in the row and under the choice", async () => {
+      const box = productId("SSP", "booster_box");
+      withPrices(({ id, usd_price }) => (id === box ? null : usd_price));
+      open();
+      await preview({ ...SPARKS, cost: "0" }, { ...RIVALS, cost: "" });
+      expect(screen.queryByText(/no current price/)).toBeNull();
+      chooseMarket();
+      expect(button("Import 1 row")).toBeEnabled();
+      const row = rowOf("Surging Sparks Booster Box");
+      expect(row.getByText("We have no current price for this product. Enter what you paid for one, or 0 for a gift.")).toBeInTheDocument();
+      expect(choice().getByText("1 row is still without a cost, because we have no current price for the product. Enter what you paid there.")).toBeInTheDocument();
+      fireEvent.click(row.getByRole("button", { name: /^Change/ }));
+      fireEvent.change(row.getByLabelText("Cost Each (CAD)"), { target: { value: "150" } });
+      expect(button("Import 2 rows")).toBeEnabled();
+      expect(screen.queryByText(/no current price/)).toBeNull();
+    });
+
+    it("says that the prices could not be loaded, and how to try again", async () => {
+      withPrices(() => null);
+      open();
+      await preview({ ...SPARKS, cost: "0" }, { ...RIVALS, cost: "" }, { ...SPARKS, name: "Surging Sparks Booster Box Case", cost: "0" });
+      expect(screen.getAllByText("Price not loaded").length).toBeGreaterThan(0);
+      expect(screen.queryByText("No price available")).toBeNull();
+      chooseMarket();
+      expect(choice().getByText(/^Today's prices could not be loaded\. To try again, press Back and load the file again\./)).toBeInTheDocument();
+      expect(screen.getAllByText("Today's price could not be loaded. Enter what you paid for one, or 0 for a gift.")).toHaveLength(3);
+      expect(screen.queryByText(/no current price/)).toBeNull();
+      // The way back works.
+      withPrices(({ usd_price }) => usd_price);
+      await press("Back");
+      await press("Process CSV");
+      chooseMarket();
+      expect(button("Import 2 rows")).toBeEnabled();
+    });
+
+    it("says that the exchange rate is missing for a file in CAD, but not in USD", async () => {
+      open({ rate: null });
+      await preview({ ...SPARKS, cost: "" });
+      fireEvent.click(screen.getByLabelText("Canadian dollars (CAD)"));
+      chooseMarket();
+      expect(choice().getByText(/^We have no exchange rate right now, so we can't give today's prices in CAD\./)).toBeInTheDocument();
+      expect(screen.getByText("We have no exchange rate for today's price in CAD. Enter what you paid for one, or 0 for a gift.")).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText("US dollars (USD)"));
+      expect(screen.queryByText(/no exchange rate/)).toBeNull();
+      expect(button("Import 1 row")).toBeEnabled();
+    });
+  });
+
+  it("applies the chosen cost to a row whose product is still open, or says that it will", async () => {
+    open();
+    await preview({ ...SPARKS, set: "Chilling Reign", name: "Chilling Reign Elite Trainer Box", cost: "0" });
+    fireEvent.click(screen.getByLabelText("today's market price"));
+    expect(screen.getByText("The file has no cost for it. It gets today's market price once you choose the product.")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("a cost of 0"));
+    expect(screen.getByText("The file has no cost for it, so it gets 0.")).toBeInTheDocument();
+    expect(screen.queryByText(/Enter what you paid for one/)).toBeNull();
   });
 
   it("asks once how to read dates that can mean two days", async () => {

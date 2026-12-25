@@ -21,6 +21,22 @@ function groupOf({ item }: PreviewRow): Group {
   return item.match === "sure" && isComplete ? "ready" : "check";
 }
 
+/** What the choice for rows without a cost leaves to do. */
+function missingCostHint({ missingCost, hasPrices, isRateMissing, unpriced, currency }: ImportPreviewState): string | null {
+  if (missingCost === null) return "Or enter what you paid in each row below.";
+  if (missingCost === "zero") return null;
+  if (!hasPrices) {
+    return "Today's prices could not be loaded. To try again, press Back and load the file again. Or enter what you paid in each row below.";
+  }
+  if (isRateMissing) {
+    return `We have no exchange rate right now, so we can't give today's prices in ${currency}. Try again later, or enter what you paid in each row below.`;
+  }
+  if (unpriced === 0) return null;
+  return unpriced === 1
+    ? "1 row is still without a cost, because we have no current price for the product. Enter what you paid there."
+    : `${formatInteger(unpriced)} rows are still without a cost, because we have no current price for those products. Enter what you paid there.`;
+}
+
 interface ImportPreviewProps {
   data: ProcessedImport;
   preview: ImportPreviewState;
@@ -81,7 +97,7 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
             value={preview.missingCost}
             onChange={preview.setMissingCost}
           >
-            {preview.missingCost === null && "Or enter what you paid in each row below."}
+            {missingCostHint(preview)}
           </Choice>
         )}
         {portfolios.length > 1 && (
@@ -165,7 +181,7 @@ function Choice<T extends string>({ legend, options, value, onChange, disabled, 
           </label>
         ))}
       </div>
-      <p id={`${name}-hint`} className="mt-1 text-slate-600">
+      <p id={`${name}-hint`} aria-live="polite" className="mt-1 text-slate-600">
         {children}
       </p>
     </fieldset>
@@ -214,6 +230,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
             key={row.item.id}
             row={row}
             currency={preview.currency}
+            hasPrices={preview.hasPrices}
             onTick={(isTicked) => preview.tick([row.item.id], isTicked)}
             onEdit={(change) => preview.editRow(row.item, change)}
           />

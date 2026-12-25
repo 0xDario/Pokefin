@@ -44,6 +44,12 @@ describe("the values of a row", () => {
       expect(rowValues(item({ cost })).cost).toBeNull();
       expect(rowValues(item({ cost }), { cost: "0" }).cost).toBe(0);
     }
+    // A choice that gives this row nothing says why, unless a cost is typed.
+    const none = { ...choices, missingCost: () => "price" as const };
+    const row = item({ cost: "0" });
+    expect(rowValues(row, {}, none)).toMatchObject({ cost: null, isCostFilled: false, costNotFilled: "price" });
+    expect(rowProblems(row, rowValues(row, {}, none))).toEqual([expect.stringMatching(/^We have no current price for this product/)]);
+    expect(rowValues(row, { cost: "5" }, none)).toMatchObject({ cost: 5, costNotFilled: null });
     // Not for a cost that is there but cannot be read.
     expect(rowValues(item({ cost: "free" }), {}, choices).cost).toBeNull();
   });

@@ -98,17 +98,25 @@ export function useImportPreview(
   const [failure, setFailure] = useState<Failure | null>(null);
 
   const currency = decisions.currency ?? data?.currency?.value ?? siteCurrency;
+  const hasPrices = data?.hasPrices ?? true;
+  /** Today's market prices cannot be given in the currency of the file. */
+  const isRateMissing = currency !== "USD" && exchangeRate === null;
   const portfolios = useMemo(() => portfoliosOf(items), [items]);
 
   const allRows = useMemo(() => {
     const choices: FileChoices = {
       currency,
       dateOrder,
-      missingCost: ({ usd_price }) => {
+      missingCost: (product) => {
         if (missingCost === null) return null;
         if (missingCost === "zero") return 0;
-        const price = convertUsd(usd_price, currency, exchangeRate);
-        return price === null ? null : Math.round(price * 100) / 100;
+        const usd = product?.usd_price ?? null;
+        // First what choosing a product would not change.
+        if (usd === null && !hasPrices) return "prices";
+        if (isRateMissing) return "rate";
+        if (product === null) return "product";
+        const price = convertUsd(usd, currency, exchangeRate);
+        return price === null ? "price" : Math.round(price * 100) / 100;
       },
     };
     const used = items
@@ -149,7 +157,7 @@ export function useImportPreview(
         isLocked: outcome?.status === "imported" || outcome?.status === "unclear",
       };
     });
-  }, [items, portfoliosOff, edits, dateOrder, missingCost, currency, exchangeRate, outcomes, holdings, ticks]);
+  }, [items, portfoliosOff, edits, dateOrder, missingCost, hasPrices, isRateMissing, currency, exchangeRate, outcomes, holdings, ticks]);
   const rows = useMemo(
     () => allRows.filter(({ item }) => !portfoliosOff.has(item.portfolio)),
     [allRows, portfoliosOff]
@@ -265,6 +273,10 @@ export function useImportPreview(
     dateOrder,
     setDateOrder: (chosen: DateOrder) => decide(() => ({ dateOrder: chosen })),
     missingCost,
+    hasPrices,
+    isRateMissing,
+    /** Rows that did not get today's market price, because there is none. */
+    unpriced: rows.filter(({ values }) => values.costNotFilled === "price").length,
     setMissingCost: (chosen: MissingCost) => decide(() => ({ missingCost: chosen })),
     portfolios,
     portfoliosOff,

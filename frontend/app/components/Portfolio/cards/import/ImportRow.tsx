@@ -56,11 +56,13 @@ function remarks({ item, edit, values, problems, inPortfolio, outcome }: Preview
 interface ImportRowProps {
   row: PreviewRow;
   currency: Currency;
+  /** False when the prices of all products are missing, because they did not load. */
+  hasPrices: boolean;
   onTick: (isTicked: boolean) => void;
   onEdit: (change: RowEdit) => void;
 }
 
-export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowProps) {
+export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: ImportRowProps) {
   const { formatPrice } = useCurrency();
   const id = useId();
   const [isOpen, setIsOpen] = useState(false);
@@ -140,7 +142,7 @@ export default function ImportRow({ row, currency, onTick, onEdit }: ImportRowPr
                     <span className="sr-only">Use </span>
                     {productName(suggestion)}
                     <span className="block text-xs text-slate-600">
-                      {formatPrice(suggestion.usd_price, { missing: "No price available" })}
+                      {formatPrice(suggestion.usd_price, { missing: hasPrices ? "No price available" : "Price not loaded" })}
                     </span>
                   </span>
                 </button>
