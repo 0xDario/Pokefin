@@ -219,8 +219,10 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
-- **Migrations 0051_portfolio_purchase_currency and 0052_portfolio_first_day:
-  pending apply.** 0051 keeps the currency and the price a holding was bought in
+- **Migrations 0050_box_recipes_idempotency_key, 0051_portfolio_purchase_currency
+  and 0052_portfolio_first_day: applied (2026-12-25, via Supabase MCP, as one
+  migration named `0050_0051_0052_recipe_key_and_purchase_currency`).** 0050 makes a
+  repeated save of the same new recipe return the first one. 0051 keeps the currency and the price a holding was bought in
   (`purchase_currency`, `purchase_price_native`), with the names and the trigger
   of WP36 but reading `exchange_rates`, because `fx_daily` does not exist yet.
   Differences from WP36: `purchase_price_native` is NULL for a USD price, a
@@ -231,9 +233,9 @@ All probes should return the expected 401/403/429/redirect results.
   chart's ALL range start at the first priced day. The site works before and
   after both: until 0051, a price in CAD is refused with a message and costs in
   CAD use today's rate, with a note.
-- **Migrations 0036_export_includes_box_recipe_currency and
-  0053_export_everything_readable: pending apply.** 0036 is WP38 step 2 as
-  written. 0053 replaces `export_my_data()` with a full body: recipe currency,
+- **Migration 0053_export_everything_readable: applied (2026-12-25, via Supabase
+  MCP); 0036_export_includes_box_recipe_currency is not needed any more.** 0036 is
+  WP38 step 2 as written, and does nothing after 0053. 0053 replaces `export_my_data()` with a full body: recipe currency,
   the price of a holding in the currency it was paid in, the names of products
   and sets, the account events, the caller's part of `auth.audit_log_entries`,
   and their open sessions. It works before and after 0051. The bodies in the
@@ -321,7 +323,8 @@ All probes should return the expected 401/403/429/redirect results.
   anon). Never revoke `get_market_product_summaries` or `get_set_analytics`
   from anon while the site calls them with the publishable key. Revisit if
   the Postgres logs show statement timeouts on these functions after 0028.
-- **Pending: migrations 0037, 0054 and 0055** (market figures). 0037 ends the
+- **Migrations 0037, 0054 and 0055: applied (2026-12-25, via Supabase MCP, as one
+  migration named `0037_0054_0055_market_data_windows_and_scores`)** (market figures). 0037 ends the
   sales windows on the last complete day, gives no total over a day without a
   figure (the first and last day of a window included), and no prior window
   until both 30-day windows are complete. 0054 measures `return_1d` from yesterday's price,
@@ -329,9 +332,12 @@ All probes should return the expected 401/403/429/redirect results.
   the one it would start from, starts the 1-year drawdown and trend at the
   1-year return's anchor, and gives a product with one or two prices no
   drawdown or volatility of 0%. 0055 leaves a missing return out of a set's scores.
-  They can be applied in any order, before or after the code. First run
-  `audits/remediation/sql/market-data-live-vs-new-readonly.sql`: every row
-  marked "must be 0" has to be 0. The browser, the server fallbacks and the SQL
+  Result of `audits/remediation/sql/market-data-live-vs-new-readonly.sql` on
+  production just before: every row marked "must be 0" was 0. What changed, for
+  323 priced products: 254 returns of 0.00% for one day are blank until the day's
+  price is in, units sold in 7 days went from 13,387 to 17,342 and in 30 days from
+  93,986 to 99,569, five volume trends are withheld, and eight sets moved by at
+  most two ranks. The browser, the server fallbacks and the SQL
   now share the return-anchor rule: at most 7 days before the target date for
   7D and 1M, 14 days for 3M, 6M and 1Y, and exactly the day before for 1D
   (`returnAnchorToleranceDays` in `frontend/app/lib/marketMath.ts`, which closes

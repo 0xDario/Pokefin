@@ -11,6 +11,7 @@ let mockPathname = "/";
 const mockPush = jest.fn();
 jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
     push: mockPush,
     replace: jest.fn(),

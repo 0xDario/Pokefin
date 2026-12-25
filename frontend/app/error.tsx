@@ -57,7 +57,7 @@ export default function Error({
   }, [error]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-8">
+    <main className="min-h-screen flex items-center justify-center p-8">
       <div className="max-w-md text-center space-y-4">
         <h1 className="text-2xl font-semibold text-slate-900">Something went wrong</h1>
         <p role="status" className="text-sm text-slate-600">
@@ -82,6 +82,6 @@ export default function Error({
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

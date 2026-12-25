@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
 import { EarlyClickRecorder, replayEarlyClicks } from "./EarlyClicks";
 import { CurrencySwitch } from "./ProductPrices/controls/CurrencySelector";
+import SignInLink from "./SignInLink";
 
 const NAV_LINKS = [
   { href: "/prices", label: "Prices" },
@@ -249,20 +250,18 @@ export default function Header() {
                   className={`flex items-center gap-3${authPending ? " invisible" : ""}`}
                   aria-hidden={authPending ? true : undefined}
                 >
-                  <Link
-                    prefetch={false}
+                  <SignInLink
                     href="/auth/login"
                     className="text-sm font-semibold text-slate-700 hover:text-slate-900 px-3 py-2"
                   >
                     Sign In
-                  </Link>
-                  <Link
-                    prefetch={false}
+                  </SignInLink>
+                  <SignInLink
                     href="/auth/signup"
                     className="text-sm font-semibold bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-4 py-2 rounded-lg transition-colors shadow-sm"
                   >
                     Sign Up
-                  </Link>
+                  </SignInLink>
                 </div>
               )}
             </div>
@@ -362,22 +361,20 @@ export default function Header() {
                 className={`grid grid-cols-2 gap-3 px-3${authPending ? " invisible" : ""}`}
                 aria-hidden={authPending ? true : undefined}
               >
-                <Link
-                  prefetch={false}
+                <SignInLink
                   href="/auth/login"
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-center px-4 py-2 border border-slate-300 rounded-md text-sm font-semibold text-slate-700 bg-white hover:bg-slate-50"
                 >
                   Sign In
-                </Link>
-                <Link
-                  prefetch={false}
+                </SignInLink>
+                <SignInLink
                   href="/auth/signup"
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center justify-center px-4 py-2 rounded-md text-sm font-semibold text-white bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)]"
                 >
                   Sign Up
-                </Link>
+                </SignInLink>
               </div>
             )}
           </div>

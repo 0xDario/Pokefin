@@ -8,6 +8,7 @@ import Header from "../Header";
 
 jest.mock("next/navigation", () => ({
   usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
     push: jest.fn(),
     replace: jest.fn(),

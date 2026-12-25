@@ -82,7 +82,7 @@ for (const [from, start, landsOn, menuItem, opened] of [
     await page.getByRole("link", { name: "account page" }).last().scrollIntoViewIfNeeded();
     await page.waitForLoadState("networkidle");
     await page.getByRole("banner").getByRole("link", { name: "Sign In" }).click();
-  }, "/", "Account Settings", "/account"],
+  }, "/privacy", "Account Settings", "/account"],
   ["following a link to the account page", async (page) => {
     await page.goto("/privacy", { waitUntil: "networkidle" });
     await page.getByRole("link", { name: "account page" }).first().click();
@@ -113,6 +113,37 @@ for (const [from, start, landsOn, menuItem, opened] of [
     await visible(page.getByRole("heading", { level: 1 }).first());
   });
 }
+
+test("Sign In in the header, the menu and the footer leads back to the page with its filters", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  await page.goto("/prices?view=flat&q=booster+box");
+  await visible(page.getByRole("searchbox").or(page.getByRole("textbox")).first());
+  const address = () => page.evaluate(() => location.pathname + location.search);
+  const from = await address();
+  const login = `/auth/login?next=${encodeURIComponent(from)}`;
+  const signup = `/auth/signup?next=${encodeURIComponent(from)}`;
+  const header = page.getByRole("banner");
+  for (const [part, name, href] of [
+    [page.getByRole("contentinfo"), "Sign In", login],
+    [page.getByRole("contentinfo"), "Sign Up", signup],
+    [header, "Sign Up", signup],
+  ]) {
+    assert.equal(await part.getByRole("link", { name }).getAttribute("href"), href);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await header.getByRole("button", { name: "Open main menu" }).click();
+  await header.getByRole("link", { name: "Sign Up" }).click();
+  await page.waitForURL(signup);
+  // From one sign-in page to another it stays the same page to return to.
+  await header.getByRole("button", { name: "Open main menu" }).click();
+  await header.getByRole("link", { name: "Sign In" }).click();
+  await page.waitForURL(login);
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("main").getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL(from);
+});
 
 test("Back after signing in does not lead to the login form", async () => {
   const user = await app.createUser();
