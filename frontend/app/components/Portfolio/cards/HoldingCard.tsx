@@ -1,78 +1,57 @@
 "use client";
 
-import { useCurrency } from "../../../context/CurrencyContext";
-import { calculateHoldingPerformance } from "../../../lib/portfolio";
+import { useState } from "react";
+import { formatDateOnly, formatMoney, formatSignedPercent } from "../../../lib/format";
+import { calculateHoldingPerformance, holdingNameParts } from "../../../lib/portfolio";
+import { paidPrice, type MoneyView } from "../../../lib/purchaseCurrency";
+import { gainColor } from "../shared/gainColor";
 import type { HoldingWithProduct } from "../types";
 
 interface HoldingCardProps {
   holding: HoldingWithProduct;
+  view: MoneyView;
   onEdit: (holding: HoldingWithProduct) => void;
-  onDelete: (holdingId: number) => void;
+  onDelete: (holding: HoldingWithProduct) => void;
 }
 
-export default function HoldingCard({
-  holding,
-  onEdit,
-  onDelete,
-}: HoldingCardProps) {
-  const performance = calculateHoldingPerformance(holding);
-  const isPositive =
-    performance.gain_loss !== null && performance.gain_loss >= 0;
-
-  const { formatPrice } = useCurrency();
-
-  const formatPercent = (value: number | null) => {
-    if (value === null) return "--";
-    const sign = value >= 0 ? "+" : "";
-    return `${sign}${value.toFixed(2)}%`;
-  };
+export default function HoldingCard({ holding, view, onEdit, onDelete }: HoldingCardProps) {
+  const performance = calculateHoldingPerformance(holding, view);
+  const paid = paidPrice(holding);
 
   const product = holding.products;
-  const setName = product?.sets?.name || "Unknown Set";
-  const productType = product?.product_types?.label || product?.product_types?.name || "";
-  const variant = product?.variant ? ` (${product.variant})` : "";
-  const holdingName = `${setName}${productType ? ` ${productType}` : ""}${variant}`;
+  const { title, detail } = holdingNameParts(holding);
+  const holdingName = detail ? `${title} ${detail}` : title;
 
   return (
-    <div className="bg-white rounded-lg shadow border border-slate-200 overflow-hidden">
-      <div className="flex items-start gap-3 p-4">
+    <div className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden">
+      {/* On a phone the details go below the picture, over the full width: next
+          to it there is no room for a large amount. */}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 p-4 @sm:grid-rows-[auto_1fr]">
         {/* Product Image */}
         {product?.image_url ? (
           <img
             src={product.image_url}
-            alt={`${setName} ${productType}`}
-            className="w-16 h-16 md:w-20 md:h-20 object-cover rounded-lg flex-shrink-0"
+            alt={holdingName}
+            className="w-16 h-16 md:w-20 md:h-20 object-cover rounded-lg @sm:row-span-2"
           />
         ) : (
-          <div className="w-16 h-16 md:w-20 md:h-20 bg-slate-200 rounded-lg flex-shrink-0 flex items-center justify-center">
+          <div className="w-16 h-16 md:w-20 md:h-20 bg-slate-200 rounded-lg @sm:row-span-2 flex items-center justify-center">
             <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
           </div>
         )}
 
-        {/* Product Info */}
-        <div className="flex-1 min-w-0">
-          <h3 className="font-semibold text-slate-900 truncate">
-            {setName}
-          </h3>
-          <p className="text-sm text-slate-600 truncate">
-            {productType}{variant}
-          </p>
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-            <span className="text-slate-600">
-              Qty: <span className="font-medium text-slate-900">{holding.quantity}</span>
-            </span>
-            <span className="text-slate-600">
-              Avg: <span className="font-medium text-slate-900">{formatPrice(holding.purchase_price_usd)}</span>
-            </span>
-          </div>
+        <div>
+          {/* Never cut off: the variant, at the end, is what tells two products apart. */}
+          <h3 className="font-semibold text-slate-900">{title}</h3>
+          <p className="text-sm text-slate-600">{detail}</p>
         </div>
 
         {/* Actions: 32 px targets, 8 px apart, so Delete is hard to hit by
             accident; named for screen readers (title alone is not shown on
             touch or keyboard focus). */}
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 @sm:row-span-2">
           <button
             type="button"
             onClick={() => onEdit(holding)}
@@ -86,7 +65,7 @@ export default function HoldingCard({
           </button>
           <button
             type="button"
-            onClick={() => onDelete(holding.id)}
+            onClick={() => onDelete(holding)}
             className="rounded p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-700"
             title="Delete"
             aria-label={`Delete ${holdingName}`}
@@ -96,38 +75,84 @@ export default function HoldingCard({
             </svg>
           </button>
         </div>
+
+        <div className="col-span-3 @sm:col-span-1 @sm:col-start-2">
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
+            <span>
+              Qty: <span className="font-medium text-slate-900">{holding.quantity}</span>
+            </span>
+            <span>
+              Paid:{" "}
+              <span className="font-medium text-slate-900">
+                {formatMoney(performance.purchase_price, view.currency)}
+              </span>{" "}
+              each
+              {/* The amount on the receipt, when the page is in the other currency. */}
+              {paid.currency !== view.currency && paid.amount > 0 && (
+                <> ({formatMoney(paid.amount, paid.currency)})</>
+              )}
+            </span>
+            <span>
+              Bought:{" "}
+              <span className="whitespace-nowrap font-medium text-slate-900">
+                {formatDateOnly(holding.purchase_date)}
+              </span>
+            </span>
+          </div>
+          {holding.notes && <HoldingNote text={holding.notes} />}
+        </div>
       </div>
 
       {/* Performance Bar */}
       {/* A card narrower than about 20rem has no room for two large amounts
           side by side: each gets its own line, with its label. */}
-      <div className="@container px-4 py-3 bg-slate-50 border-t border-slate-200">
+      <div className="@container mt-auto px-4 py-3 bg-slate-50 border-t border-slate-200">
         <div className="flex flex-col gap-1 @2xs:flex-row @2xs:justify-between @2xs:gap-4">
           <div className="flex items-baseline justify-between gap-3 @2xs:block">
             <p className="text-xs text-slate-500">Market Value</p>
             <p className="font-semibold text-slate-900">
-              {formatPrice(performance.current_value)}
+              {formatMoney(performance.current_value, view.currency)}
             </p>
           </div>
           <div className="flex items-baseline justify-between gap-3 @2xs:block @2xs:text-right">
             <p className="text-xs text-slate-500">Gain/Loss</p>
-            <p className={`text-right font-semibold ${
-              performance.gain_loss === null
-                ? "text-slate-500"
-                : isPositive
-                  ? "text-[var(--pf-gain-text)]"
-                  : "text-[var(--pf-loss-text)]"
-            }`}>
-              {formatPrice(performance.gain_loss, { signed: true })}{" "}
+            <p className={`text-right font-semibold ${gainColor(performance.gain_loss)}`}>
+              {formatMoney(performance.gain_loss, view.currency, { signed: true })}{" "}
               {performance.gain_loss_percent !== null && (
                 <span className="whitespace-nowrap text-xs">
-                  {`(${formatPercent(performance.gain_loss_percent)})`}
+                  {`(${formatSignedPercent(performance.gain_loss_percent)})`}
                 </span>
               )}
             </p>
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Longer notes start folded, so that one of them does not push the other holdings away. */
+const FOLD_FROM_LENGTH = 120;
+const FOLD_FROM_LINES = 3;
+
+function HoldingNote({ text }: { text: string }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const isLong = text.length > FOLD_FROM_LENGTH || text.split("\n").length > FOLD_FROM_LINES;
+  return (
+    <div className="mt-2 text-sm text-slate-600">
+      <p className={`whitespace-pre-line break-words ${isLong && !isOpen ? "line-clamp-2" : ""}`}>
+        {text}
+      </p>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setIsOpen((open) => !open)}
+          aria-expanded={isOpen}
+          className="min-h-6 text-left font-medium text-[var(--pf-pokeblue-strong)] hover:underline"
+        >
+          {isOpen ? "Show less" : "Show the whole note"}
+        </button>
+      )}
     </div>
   );
 }

@@ -23,13 +23,20 @@ describe("fetchPortfolioHistory", () => {
       headers: { "x-pokefin-request": "1" },
       credentials: "same-origin",
       cache: "no-store",
-      signal: controller.signal,
     });
+    // Its own signal, because a request that got stuck ends too.
+    expect(init.signal.aborted).toBe(false);
   });
 
-  it("throws PortfolioApiError carrying the status (501 drives the fallback)", async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 501, json: async () => ({ error: "x" }) });
-    await expect(fetchPortfolioHistory(30)).rejects.toMatchObject({ name: "PortfolioApiError", status: 501 });
+  it("asks for everything with days=all", async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ points: [] }) });
+    await fetchPortfolioHistory("all");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/portfolio/history?days=all");
+  });
+
+  it("throws PortfolioApiError carrying the status", async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({ error: "x" }) });
+    await expect(fetchPortfolioHistory(30)).rejects.toMatchObject({ name: "PortfolioApiError", status: 500 });
   });
 
   it("throws the session message on 401", async () => {

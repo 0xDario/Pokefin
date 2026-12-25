@@ -10,7 +10,7 @@ import { useProductSearch } from "../hooks/useProductSearch";
 const searchMock = searchProducts as jest.Mock;
 const P1 = { id: 1 } as ProductSearchResult;
 const P2 = { id: 2 } as ProductSearchResult;
-let answers: Record<string, (r: ProductSearchResult[]) => void>;
+let answers: Record<string, (answer: { products: ProductSearchResult[]; total: number }) => void>;
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -26,7 +26,7 @@ function setup() {
     act(() => result.current.setSearchQuery(query));
     act(() => jest.advanceTimersByTime(ms));
   };
-  const answer = (query: string, r: ProductSearchResult[]) => act(async () => answers[query](r));
+  const answer = (query: string, r: ProductSearchResult[]) => act(async () => answers[query]({ products: r, total: r.length }));
   return { result, type, answer };
 }
 
@@ -82,9 +82,9 @@ it("reports a failed search in fixed words and logs the original", async () => {
   expect(logCaughtError).toHaveBeenCalledWith("product_search_failed", cause);
 
   // Typing the same text would not search again; retry does.
-  searchMock.mockResolvedValue([P1]);
+  searchMock.mockResolvedValue({ products: [P1], total: 7 });
   act(() => result.current.retry());
   expect(result.current).toMatchObject({ loading: true, error: null });
   await act(async () => jest.advanceTimersByTime(300));
-  expect(result.current).toMatchObject({ loading: false, results: [P1], error: null });
+  expect(result.current).toMatchObject({ loading: false, results: [P1], total: 7, error: null });
 });

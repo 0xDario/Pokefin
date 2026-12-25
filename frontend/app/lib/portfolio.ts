@@ -1,10 +1,9 @@
 /**
- * Reference-data reads for the portfolio UI: product search, the catalog the
- * Collectr import matcher uses, and the in-browser fallback for the portfolio
- * value history (the primary path is GET /api/portfolio/history). Everything
- * here reads tables and RPCs the anonymous role may read (products, sets,
- * product_types, product_price_history, get_market_product_summaries), which
- * is why it can use the browser client (loaded lazily through ./supabaseLoader).
+ * The portfolio's arithmetic, and its reference-data reads: product search and
+ * the catalog the Collectr import matcher uses. The reads use tables and RPCs
+ * the anonymous role may read (products, sets, product_types,
+ * get_market_product_summaries), which is why they can use the browser client
+ * (loaded lazily through ./supabaseLoader).
  *
  * It must never touch portfolios, portfolio_holdings or portfolio_lots: the
  * browser client has no session (the session cookie is HttpOnly) and RLS plus
@@ -13,31 +12,27 @@
  * reached from the browser through lib/portfolioApi.ts. eslint.config.mjs
  * enforces this.
  */
-import { getSupabase, getSupabaseOrNull } from "./supabaseLoader";
+import { getSupabase } from "./supabaseLoader";
 import {
   fetchMarketProductsClient,
   fetchNewestPricedAtClient,
 } from "./clientMarketData";
-import { PRICE_STALENESS_TOLERANCE_DAYS, utcMidnightMs } from "./marketPulse";
-import { resolvePrice } from "./priceGuard";
 import {
   applyGuardedPricesToSearchResults,
   missingProductIds,
   type NewestPricedAt,
   type ProductWithPrice,
 } from "./priceFreshness";
-import { fetchPortfolioHistory, PortfolioApiError } from "./portfolioApi";
-import { logCaughtError, logSupabaseError } from "./logger";
+import { logCaughtError } from "./logger";
 import { rankBySearch } from "./productSearch";
+import { roundToCents } from "./format";
+import { USD_VIEW, currentPriceIn, purchasePriceIn, type MoneyView } from "./purchaseCurrency";
 import type {
   HoldingWithProduct,
   PortfolioSummary,
   HoldingPerformance,
-  PortfolioHistoryPoint,
   ProductSearchResult,
 } from "../components/Portfolio/types";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The guarded prices, or null when the freshness source itself is unavailable.
@@ -100,81 +95,8 @@ async function applyFreshPricesToSearchResults(
 // Analytics & Calculations
 // ============================================
 
-type PortfolioPriceHistoryRow = {
-  product_id: number;
-  usd_price: number;
-  recorded_at: string;
-};
-
-const PRICE_HISTORY_PAGE_SIZE = 1000;
-// A 1Y chart asks for days+14 rows per held product, so 50 pages covered only
-// ~132 daily-priced products — reachable, since nothing caps how many holdings
-// a portfolio may have. 300 pages covers ~790, past any plausible portfolio,
-// and hitting it now FAILS rather than returning the oldest rows as if they
-// were all of them.
-const PRICE_HISTORY_MAX_PAGES = 300;
-
 /**
- * Every price-history row for these products since `startIso`, paged.
- *
- * PostgREST caps a response at 1000 rows, and this query asks for one row per
- * product per day: 23 held products over a 1Y chart is ~8,200 rows, so a
- * single request returns the oldest 1,000 and silently drops the rest. Ordered
- * ascending, what gets dropped is the recent end — the carried-forward price
- * then fails the freshness check from the truncation point onward and most of
- * the chart reads as unpriced. Ordering breaks ties on id so a row cannot be
- * repeated or skipped across a page boundary.
- */
-async function fetchPortfolioPriceHistory(
-  productIds: number[],
-  startIso: string,
-  signal?: AbortSignal
-): Promise<{
-  rows: PortfolioPriceHistoryRow[] | null;
-  error: Parameters<typeof logSupabaseError>[1];
-  aborted?: boolean;
-}> {
-  const supabase = await getSupabaseOrNull("portfolio_price_history_failed");
-  if (!supabase) {
-    return { rows: null, error: new Error("Supabase client failed to load.") };
-  }
-  const rows: PortfolioPriceHistoryRow[] = [];
-
-  for (let page = 0; page < PRICE_HISTORY_MAX_PAGES; page++) {
-    if (signal?.aborted) return { rows: null, error: null, aborted: true };
-    const from = page * PRICE_HISTORY_PAGE_SIZE;
-    let query = supabase
-      .from("product_price_history")
-      .select("product_id, usd_price, recorded_at")
-      .in("product_id", productIds)
-      .gte("recorded_at", startIso)
-      .order("recorded_at", { ascending: true })
-      .order("id", { ascending: true })
-      .range(from, from + PRICE_HISTORY_PAGE_SIZE - 1);
-    if (signal) query = query.abortSignal(signal);
-    const { data, error } = await query;
-
-    if (signal?.aborted) return { rows: null, error: null, aborted: true };
-    if (error) return { rows: null, error };
-    if (!data || data.length === 0) return { rows, error: null };
-
-    rows.push(...(data as PortfolioPriceHistoryRow[]));
-    if (data.length < PRICE_HISTORY_PAGE_SIZE) return { rows, error: null };
-  }
-
-  // Fail closed. Ordered ascending, a truncated read is missing exactly the
-  // NEWEST rows, so every carried-forward price expires and the recent chart
-  // reads as unpriced — a wrong chart presented as a complete one. An empty
-  // chart is the honest answer to "we could not read your history".
-  const capError = new Error(
-    `Stopped at ${rows.length} rows; the newest history is missing.`
-  );
-  logCaughtError("portfolio_price_history_page_cap_reached", capError);
-  return { rows: null, error: capError };
-}
-
-/**
- * Calculate portfolio summary metrics.
+ * Calculate portfolio summary metrics, in the currency of `view`.
  *
  * Unpriced holdings are excluded from the valuation and counted, rather than
  * collapsing the whole portfolio to "unknown": one dead SKU out of twenty-odd
@@ -186,276 +108,118 @@ async function fetchPortfolioPriceHistory(
  * Gain/loss is deliberately measured against priced_cost_basis, not
  * total_cost_basis: comparing the value of the priced holdings to the cost of
  * all of them would read as a loss the size of the unpriced ones.
+ *
+ * Every amount is in whole cents and derived from the ones on screen, so a
+ * visitor who adds up the page gets the same numbers.
  */
-export function calculatePortfolioSummary(holdings: HoldingWithProduct[]): PortfolioSummary {
+export function calculatePortfolioSummary(
+  holdings: HoldingWithProduct[],
+  view: MoneyView = USD_VIEW
+): PortfolioSummary {
   let totalCostBasis = 0;
   let pricedCostBasis = 0;
   let pricedCurrentValue = 0;
   let pricedHoldings = 0;
+  let convertedCosts: PortfolioSummary["converted_costs"] = null;
   const productIds = new Set<number>();
+  const pricedProductIds = new Set<number>();
 
   for (const holding of holdings) {
-    const costBasis = holding.quantity * holding.purchase_price_usd;
-    const currentPrice = holding.products?.usd_price ?? null;
+    const { cost_basis, current_value, converted_at } = calculateHoldingPerformance(holding, view);
 
-    totalCostBasis += costBasis;
-    if (currentPrice !== null) {
+    totalCostBasis += cost_basis;
+    if (current_value !== null) {
       pricedHoldings += 1;
-      pricedCostBasis += costBasis;
-      pricedCurrentValue += holding.quantity * currentPrice;
+      pricedCostBasis += cost_basis;
+      pricedCurrentValue += current_value;
+      pricedProductIds.add(holding.product_id);
+    }
+    if (converted_at !== null) {
+      convertedCosts ??= {
+        paid_in: view.currency === "CAD" ? "USD" : "CAD",
+        earliest_rate_date: null,
+        at_latest_rate: false,
+      };
+      if (converted_at.basis === "earliest") convertedCosts.earliest_rate_date = converted_at.date;
+      if (converted_at.basis === "latest") convertedCosts.at_latest_rate = true;
     }
     productIds.add(holding.product_id);
   }
+
+  // Adding cents as binary fractions leaves a trace (0.1 + 0.2).
+  totalCostBasis = roundToCents(totalCostBasis);
+  pricedCostBasis = roundToCents(pricedCostBasis);
+  pricedCurrentValue = roundToCents(pricedCurrentValue);
 
   // Null when holdings exist but none could be valued — "$0.00" would read as
   // a portfolio that lost everything. An empty portfolio really is worth zero.
   const currentValue =
     holdings.length > 0 && pricedHoldings === 0 ? null : pricedCurrentValue;
   const totalGainLoss =
-    currentValue === null ? null : currentValue - pricedCostBasis;
-  const totalGainLossPercent =
-    totalGainLoss === null
-      ? null
-      : pricedCostBasis > 0
-        ? (totalGainLoss / pricedCostBasis) * 100
-        : 0;
+    currentValue === null ? null : roundToCents(currentValue - pricedCostBasis);
 
   return {
+    currency: view.currency,
     total_cost_basis: totalCostBasis,
     priced_cost_basis: pricedCostBasis,
     total_current_value: currentValue,
     total_gain_loss: totalGainLoss,
-    total_gain_loss_percent: totalGainLossPercent,
+    total_gain_loss_percent: percentOf(totalGainLoss, pricedCostBasis),
     holdings_count: holdings.length,
     unpriced_holdings_count: holdings.length - pricedHoldings,
     unique_products_count: productIds.size,
+    priced_products_count: pricedProductIds.size,
+    converted_costs: convertedCosts,
   };
 }
 
+/** A return on something that was free is undefined, not 0%. */
+function percentOf(gainLoss: number | null, costBasis: number): number | null {
+  return gainLoss === null || costBasis <= 0 ? null : (gainLoss / costBasis) * 100;
+}
+
 /**
- * Calculate performance for a single holding
+ * Calculate performance for a single holding, in the currency of `view`: the
+ * value at the latest exchange rate, the cost as it was paid (purchaseCurrency.ts).
  */
-export function calculateHoldingPerformance(holding: HoldingWithProduct): HoldingPerformance {
-  const costBasis = holding.quantity * holding.purchase_price_usd;
-  const currentPrice = holding.products?.usd_price ?? null;
+export function calculateHoldingPerformance(
+  holding: HoldingWithProduct,
+  view: MoneyView = USD_VIEW
+): HoldingPerformance {
+  const paid = purchasePriceIn(holding, view);
+  const costBasis = roundToCents(holding.quantity * paid.amount);
+  const currentPrice = currentPriceIn(holding.products?.usd_price ?? null, view);
   const currentValue =
-    currentPrice === null ? null : holding.quantity * currentPrice;
-  const gainLoss = currentValue === null ? null : currentValue - costBasis;
-  const gainLossPercent =
-    gainLoss === null ? null : costBasis > 0 ? (gainLoss / costBasis) * 100 : 0;
+    currentPrice === null ? null : roundToCents(holding.quantity * currentPrice);
+  const gainLoss = currentValue === null ? null : roundToCents(currentValue - costBasis);
 
   return {
     holding_id: holding.id,
+    currency: view.currency,
     cost_basis: costBasis,
     current_value: currentValue,
     gain_loss: gainLoss,
-    gain_loss_percent: gainLossPercent,
-    purchase_price: holding.purchase_price_usd,
+    gain_loss_percent: percentOf(gainLoss, costBasis),
+    purchase_price: paid.amount,
+    converted_at: paid.convertedAt,
     current_price: currentPrice,
   };
 }
 
-/**
- * Fallback only: the portfolio value history computed in the browser from
- * every daily price row of every held product (paged through
- * fetchPortfolioPriceHistory on the anonymous client). getPortfolioHistory
- * uses it only when GET /api/portfolio/history answers 501, i.e. when
- * migration 0029 (get_portfolio_history) is not deployed. Delete it, and
- * fetchPortfolioPriceHistory with PRICE_HISTORY_PAGE_SIZE /
- * PRICE_HISTORY_MAX_PAGES, once 0029 is confirmed applied in production
- * (tracked in audits/HARDENING_FOLLOWUPS.md section 7).
- */
-export async function getPortfolioHistoryInBrowser(
-  portfolioId: number,
-  days: number,
-  holdings: HoldingWithProduct[],
-  signal?: AbortSignal
-): Promise<PortfolioHistoryPoint[]> {
-  if (holdings.length === 0) return [];
-
-  // Group holdings by product with purchase-date ordering
-  const holdingsByProduct = new Map<
-    number,
-    { entries: Array<{ date: string; quantity: number }>; index: number; quantity: number }
-  >();
-
-  for (const holding of holdings) {
-    if (!holdingsByProduct.has(holding.product_id)) {
-      holdingsByProduct.set(holding.product_id, { entries: [], index: 0, quantity: 0 });
-    }
-    holdingsByProduct.get(holding.product_id)!.entries.push({
-      date: holding.purchase_date,
-      quantity: holding.quantity,
-    });
-  }
-
-  for (const product of holdingsByProduct.values()) {
-    product.entries.sort((a, b) => a.date.localeCompare(b.date));
-  }
-
-  const productIds = Array.from(holdingsByProduct.keys());
-
-  // One point per UTC calendar day, ending today in UTC. recorded_at is a UTC
-  // timestamp, the chart labels point.date with timeZone "UTC"
-  // (PortfolioChartImpl), and the DB compares purchase_date with a UTC
-  // current_date. Stepping by local days (setDate) instead made a DST change
-  // skip or repeat a date, because a 23 or 25 hour step crosses a UTC midnight
-  // twice or not at all.
-  const endMs = utcMidnightMs();
-  const startMs = endMs - days * DAY_MS;
-  // Anchored to UTC midnight, not to now-minus-N-days. isPriceFresh judges by
-  // calendar date, so a bound carrying the current time of day would exclude
-  // rows recorded earlier on the oldest allowed date; the scraper writes
-  // around 04:00 UTC.
-  const priceHistoryStartDate = new Date(startMs - PRICE_STALENESS_TOLERANCE_DAYS * DAY_MS);
-
-  const { rows: priceHistory, error, aborted } = await fetchPortfolioPriceHistory(
-    productIds,
-    priceHistoryStartDate.toISOString(),
-    signal
-  );
-
-  if (aborted) return [];
-  if (error || !priceHistory) {
-    logSupabaseError("price_history_fetch_failed", error);
-    // Not []: that reads as "no data yet", and this is a failed read.
-    throw new Error("Failed to load price history");
-  }
-
-  const priceHistoryByProduct = new Map<
-    number,
-    {
-      entries: Array<{ date: string; price: number; recordedAt: string }>;
-      index: number;
-      price: number | null;
-      recordedAt: string | null;
-    }
-  >();
-
-  for (const holding of holdings) {
-    if (!priceHistoryByProduct.has(holding.product_id)) {
-      priceHistoryByProduct.set(holding.product_id, {
-        entries: [],
-        index: 0,
-        price: null,
-        recordedAt: null,
-      });
-    }
-  }
-
-  for (const entry of priceHistory) {
-    const date = entry.recorded_at.split("T")[0];
-    const productHistory = priceHistoryByProduct.get(entry.product_id);
-    if (productHistory) {
-      productHistory.entries.push({
-        date,
-        price: entry.usd_price,
-        recordedAt: entry.recorded_at,
-      });
-    }
-  }
-
-  // Generate date series
-  const history: PortfolioHistoryPoint[] = [];
-
-  for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
-    const dateStr = new Date(ms).toISOString().slice(0, 10);
-    let dailyValue = 0;
-    let heldProducts = 0;
-    let pricedProducts = 0;
-
-    for (const productId of productIds) {
-      const holdingData = holdingsByProduct.get(productId);
-      const priceData = priceHistoryByProduct.get(productId);
-
-      if (!holdingData || !priceData) continue;
-
-      while (
-        holdingData.index < holdingData.entries.length &&
-        holdingData.entries[holdingData.index].date <= dateStr
-      ) {
-        holdingData.quantity += holdingData.entries[holdingData.index].quantity;
-        holdingData.index += 1;
-      }
-
-      if (holdingData.quantity === 0) {
-        continue;
-      }
-
-      heldProducts += 1;
-
-      while (
-        priceData.index < priceData.entries.length &&
-        priceData.entries[priceData.index].date <= dateStr
-      ) {
-        priceData.price = priceData.entries[priceData.index].price;
-        priceData.recordedAt = priceData.entries[priceData.index].recordedAt;
-        priceData.index += 1;
-      }
-
-      const referenceDate = new Date(`${dateStr}T12:00:00Z`);
-      const asOfThisDay = resolvePrice(
-        priceData.price,
-        { kind: "timestamp", recordedAt: priceData.recordedAt },
-        referenceDate
-      );
-      if (asOfThisDay.usdPrice === null) {
-        continue;
-      }
-
-      pricedProducts += 1;
-      dailyValue += holdingData.quantity * asOfThisDay.usdPrice;
-    }
-
-    // Chart what is known and record the coverage, rather than blanking the
-    // whole portfolio because one product has no price on this day. Products
-    // are tracked from the day they are added, so a holding bought before its
-    // first history row leaves a legitimate gap — holdings 316/318/319 are 56
-    // days short — and nulling the day for everyone hides twenty other
-    // holdings that were priced perfectly well. Null only when nothing on this
-    // day could be valued; zero would read as a portfolio worth nothing.
-    history.push({
-      date: dateStr,
-      value: pricedProducts === 0 ? null : dailyValue,
-      priced_products: pricedProducts,
-      held_products: heldProducts,
-    });
-  }
-
-  return history;
+/** "Surging Sparks Booster Box (Pokemon Center)": how the site names a held product. */
+export function holdingName(holding: HoldingWithProduct): string {
+  const { title, detail } = holdingNameParts(holding);
+  return detail ? `${title} ${detail}` : title;
 }
 
-/**
- * Portfolio value history for the chart: one point per UTC day from
- * today - days through today.
- *
- * Computed in the database by get_portfolio_history (migration 0029, F145)
- * and fetched through GET /api/portfolio/history, which uses the session
- * cookie so RLS on portfolio_holdings applies. One request of ~days+1 rows
- * replaces paging every daily price row of every held product.
- *
- * `holdings` is only used to skip the request for an empty portfolio (the
- * server reads the holdings itself), and to feed the fallback. `portfolioId`
- * is kept for the same reason; the route looks the portfolio up from the
- * session. Rejects on a route or network error; the hook logs it and the chart
- * card says it could not load.
- */
-export async function getPortfolioHistory(
-  portfolioId: number,
-  days: number,
-  holdings: HoldingWithProduct[],
-  signal?: AbortSignal
-): Promise<PortfolioHistoryPoint[]> {
-  if (holdings.length === 0) return [];
-  try {
-    return await fetchPortfolioHistory(days, signal);
-  } catch (error) {
-    // 501: migration 0029 is not applied yet. Compute in the browser as before.
-    if (error instanceof PortfolioApiError && error.status === 501) {
-      return getPortfolioHistoryInBrowser(portfolioId, days, holdings, signal);
-    }
-    throw error;
-  }
+/** The set, and the type with its variant, for a name on two lines. */
+export function holdingNameParts({ products }: HoldingWithProduct): { title: string; detail: string } {
+  const type = products?.product_types?.label || products?.product_types?.name || "";
+  const variant = products?.variant ? `(${products.variant})` : "";
+  return {
+    title: products?.sets?.name || "Unknown Set",
+    detail: [type, variant].filter(Boolean).join(" "),
+  };
 }
 
 // ============================================
@@ -463,6 +227,7 @@ export async function getPortfolioHistory(
 // ============================================
 
 type CatalogRow = ProductSearchResult & {
+  active: boolean;
   sets: {
     name: string;
     code: string;
@@ -482,7 +247,7 @@ async function fetchCatalog(): Promise<CatalogRow[]> {
     const { data, error } = await supabase
       .from("products")
       .select(`
-        id, usd_price, image_url, variant,
+        id, usd_price, image_url, variant, active,
         sets ( name, code, release_date, era_number, generations ( name ) ),
         product_types ( name, label )
       `)
@@ -497,18 +262,33 @@ async function fetchCatalog(): Promise<CatalogRow[]> {
 }
 
 const SEARCH_RESULTS_MAX = 50;
+/** A visitor who searches wants the names first: do not keep them waiting for slow prices. */
+const SEARCH_PRICES_WAIT_MS = 5_000;
+
+/** `total` counts every match; `products` stops at the best SEARCH_RESULTS_MAX. */
+export type ProductSearchAnswer = { products: ProductSearchResult[]; total: number };
 
 /**
  * Search products for adding to portfolio, best match first (./productSearch).
+ * Products the site no longer follows are left out: they never get a price.
  *
  * Rejects when the search fails: an empty list would tell the visitor that the
  * product is not tracked.
  */
-export async function searchProducts(query: string): Promise<ProductSearchResult[]> {
-  if (query.trim().length < 2) return [];
-  const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
-  const matches = rankBySearch(catalog, query).slice(0, SEARCH_RESULTS_MAX);
-  return await applyFreshPricesToSearchResults(matches, productsById);
+export async function searchProducts(query: string): Promise<ProductSearchAnswer> {
+  if (query.trim().length < 2) return { products: [], total: 0 };
+  const [catalog, productsById] = await Promise.all([
+    fetchCatalog(),
+    Promise.race([
+      getFreshProductsById(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), SEARCH_PRICES_WAIT_MS)),
+    ]),
+  ]);
+  const matches = rankBySearch(catalog.filter((product) => product.active), query);
+  return {
+    products: await applyFreshPricesToSearchResults(matches.slice(0, SEARCH_RESULTS_MAX), productsById),
+    total: matches.length,
+  };
 }
 
 /**

@@ -129,8 +129,15 @@ export function maxPurchaseDateKey(now: Date = new Date(), timeZone?: string): s
 }
 
 /**
- * ISO date string YYYY-MM-DD that is a real calendar date and is not after
- * `maxDateKey` (default: today in UTC, matching the DB CHECK).
+ * The Pokémon Trading Card Game first came out in 1996. An earlier purchase
+ * date is a typing mistake: a date field reads "26" as the year 26.
+ */
+export const EARLIEST_PURCHASE_DATE = "1996-01-01";
+
+/**
+ * ISO date string YYYY-MM-DD that is a real calendar date, not before
+ * EARLIEST_PURCHASE_DATE and not after `maxDateKey` (default: today in UTC,
+ * matching the DB CHECK).
  */
 export function isValidPastDate(s: unknown, maxDateKey?: string): s is string {
   if (typeof s !== "string") return false;
@@ -140,7 +147,7 @@ export function isValidPastDate(s: unknown, maxDateKey?: string): s is string {
   // Date rolls 2026-02-31 over to 2026-03-03; Postgres rejects it. Round-trip
   // so an impossible date is reported here, not as a raw 22008 later.
   if (d.toISOString().slice(0, 10) !== s) return false;
-  return s <= (maxDateKey ?? utcDateKey());
+  return s >= EARLIEST_PURCHASE_DATE && s <= (maxDateKey ?? utcDateKey());
 }
 
 /**

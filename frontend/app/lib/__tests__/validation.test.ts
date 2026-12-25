@@ -89,6 +89,11 @@ describe("isValidPastDate", () => {
   it("accepts a past date", () => {
     expect(isValidPastDate("2000-01-01")).toBe(true);
   });
+  it("rejects a date before the first cards, such as the year 26", () => {
+    expect(isValidPastDate("0026-01-15")).toBe(false);
+    expect(isValidPastDate("1995-12-31")).toBe(false);
+    expect(isValidPastDate("1996-01-01")).toBe(true);
+  });
   it("rejects a future date", () => {
     const future = new Date();
     future.setFullYear(future.getFullYear() + 1);

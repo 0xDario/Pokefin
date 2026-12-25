@@ -63,7 +63,10 @@ describe("Supabase Client", () => {
       expect(mockCreateClient).toHaveBeenCalledWith(
         "https://test-project.supabase.co",
         "test-anon-key-12345",
-        { auth: { flowType: "pkce", detectSessionInUrl: false } }
+        {
+          auth: { flowType: "pkce", detectSessionInUrl: false },
+          global: { fetch: expect.any(Function) },
+        }
       );
       expect(supabase).toBeDefined();
     });
@@ -120,6 +123,33 @@ describe("Supabase Client", () => {
         "custom-anon-key",
         expect.any(Object)
       );
+    });
+  });
+
+  describe("time limit", () => {
+    const realFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = realFetch;
+    });
+
+    it("gives up on a request that never gets an answer, and keeps a caller's own signal", async () => {
+      const timeout = jest.spyOn(AbortSignal, "timeout");
+      global.fetch = jest.fn();
+      jest.resetModules();
+      await import("../supabase");
+      const { fetch: limited } = (mockCreateClient.mock.calls[0][2] as { global: { fetch: typeof fetch } }).global;
+
+      void limited("https://x.example/rest/v1/products");
+      expect(timeout).toHaveBeenCalledWith(15_000);
+      expect(global.fetch).toHaveBeenLastCalledWith(
+        "https://x.example/rest/v1/products",
+        { signal: timeout.mock.results[0].value }
+      );
+
+      const { signal } = new AbortController();
+      void limited("https://x.example/rest/v1/products", { signal });
+      expect(global.fetch).toHaveBeenLastCalledWith(expect.any(String), { signal });
+      timeout.mockRestore();
     });
   });
 

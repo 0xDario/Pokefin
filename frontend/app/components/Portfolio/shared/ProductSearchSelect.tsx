@@ -43,7 +43,7 @@ export default function ProductSearchSelect({
   inputRef,
 }: ProductSearchSelectProps) {
   const { formatPrice } = useCurrency();
-  const { searchQuery, setSearchQuery, results, loading, error, retry } = useProductSearch();
+  const { searchQuery, setSearchQuery, results, total, loading, error, retry } = useProductSearch();
   const [isOpen, setIsOpen] = useState(false);
   // The highlight remembers which query it belongs to, so new results for a
   // new query start unhighlighted without a setState-in-effect reset.
@@ -68,7 +68,7 @@ export default function ProductSearchSelect({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const displayProducts = searchQuery.length >= 2 ? results : [];
+  const displayProducts = results;
   const listboxOpen = isOpen && !loading && displayProducts.length > 0;
   const activeIndex =
     listboxOpen && active.query === searchQuery && active.index < displayProducts.length
@@ -147,6 +147,11 @@ export default function ProductSearchSelect({
     }
   };
 
+  const cutNotice =
+    total > displayProducts.length
+      ? `These are the best ${displayProducts.length} of ${total} matches. Add a word to narrow them down.`
+      : null;
+
   const statusMessage =
     !isOpen || searchQuery.length < 2
       ? ""
@@ -156,7 +161,7 @@ export default function ProductSearchSelect({
           ? `${error} Press Enter to search again.`
           : displayProducts.length === 0
             ? "No products found"
-            : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. Use the up and down arrow keys to choose one.`;
+            : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. ${cutNotice ? `${cutNotice} ` : ""}Use the up and down arrow keys to choose one.`;
 
   return (
     <div className="relative" ref={containerRef}>
@@ -170,12 +175,12 @@ export default function ProductSearchSelect({
             <img src={selectedProduct.image_url} alt="" className="w-12 h-12 object-cover rounded" />
           )}
           <div className="flex-1 min-w-0">
-            <p className="font-medium text-slate-900 truncate">
+            <p className="font-medium text-slate-900">
               {getProductDisplayName(selectedProduct)}
             </p>
             <p className="text-sm text-slate-600">
               {selectedProduct.usd_price === null ? (
-                "No current price"
+                "No price available"
               ) : (
                 <>
                   Current: <Price usd={selectedProduct.usd_price} showUsd />
@@ -245,37 +250,43 @@ export default function ProductSearchSelect({
                     : "Type at least 2 characters to search."}
                 </div>
               ) : (
-                <ul id={listboxId} role="listbox" aria-label="Matching products">
-                  {displayProducts.map((product, index) => {
-                    const highlighted = index === activeIndex;
-                    return (
-                      <li
-                        key={product.id}
-                        id={optionId(product.id)}
-                        role="option"
-                        aria-selected={highlighted}
-                        // Keep DOM focus on the input while clicking an option.
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleSelect(product)}
-                        className={`flex w-full cursor-pointer items-center gap-3 p-3 text-left ${
-                          highlighted ? "bg-slate-100" : "hover:bg-slate-100"
-                        }`}
-                      >
-                        {product.image_url ? (
-                          <img src={product.image_url} alt="" className="w-10 h-10 object-cover rounded flex-shrink-0" />
-                        ) : (
-                          <div className="w-10 h-10 bg-slate-200 rounded flex-shrink-0"></div>
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <p className="font-medium text-slate-900 truncate">{getProductDisplayName(product)}</p>
-                          <p className="text-sm text-slate-600">
-                            {formatPrice(product.usd_price, { missing: "No current price" })}
-                          </p>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <>
+                  <ul id={listboxId} role="listbox" aria-label="Matching products">
+                    {displayProducts.map((product, index) => {
+                      const highlighted = index === activeIndex;
+                      return (
+                        <li
+                          key={product.id}
+                          id={optionId(product.id)}
+                          role="option"
+                          aria-selected={highlighted}
+                          // Keep DOM focus on the input while clicking an option.
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handleSelect(product)}
+                          className={`flex w-full cursor-pointer items-center gap-3 p-3 text-left ${
+                            highlighted ? "bg-slate-100" : "hover:bg-slate-100"
+                          }`}
+                        >
+                          {product.image_url ? (
+                            <img src={product.image_url} alt="" className="w-10 h-10 object-cover rounded flex-shrink-0" />
+                          ) : (
+                            <div className="w-10 h-10 bg-slate-200 rounded flex-shrink-0"></div>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            {/* Never cut off: the variant, at the end, is what tells two products apart. */}
+                            <p className="font-medium text-slate-900">{getProductDisplayName(product)}</p>
+                            <p className="text-sm text-slate-600">
+                              {formatPrice(product.usd_price, { missing: "No price available" })}
+                            </p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {cutNotice && (
+                    <p className="border-t border-slate-200 p-3 text-sm text-slate-600">{cutNotice}</p>
+                  )}
+                </>
               )}
             </div>
           )}
