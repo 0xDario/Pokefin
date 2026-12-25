@@ -2,11 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
+import { ACCOUNT_CHANGED_CODE } from "../../../lib/accountHeader";
+import { AUTH_MESSAGES } from "../../../lib/authErrors";
 import { logCaughtError, logHttpFailure } from "../../../lib/logger";
-import type {
-  BoxRecipeRow,
-  RecipeWriteBody,
-  SharedRecipeRow,
+import { NETWORK_ERROR_MESSAGE, apiFailureMessage } from "../../../lib/userMessages";
+import {
+  recipeCursorQuery,
+  type BoxRecipeRow,
+  type RecipePage,
+  type RecipeWriteBody,
+  type SharedRecipeRow,
 } from "../../../lib/boxRecipes";
 import { fetchSharedRecipe } from "../sharedRecipe";
 import type { BoxRecipe, PackEntry } from "../types";
@@ -25,10 +30,26 @@ const WRITE_HEADERS = {
 // Module-level so "no rows" keeps one identity and the useMemo below holds.
 const NO_ROWS: BoxRecipeRow[] = [];
 
-function fromDbPacks(
-  dbPacks: unknown,
-  setNameMap: Map<number, string>
-): PackEntry[] {
+/**
+ * Why a request did not do what was asked, with the text to show.
+ * - "gone": the recipe was deleted, in another tab or on another device.
+ * - "signedOut": the session ended. The page now shows the visitor signed out.
+ * - "accountChanged": another account is signed in; AuthContext tells them.
+ * - "failed": anything else. Trying again can help.
+ */
+export type RecipeFailure = {
+  ok: false;
+  reason: "gone" | "signedOut" | "accountChanged" | "failed";
+  message: string;
+};
+export type RecipeResult = { ok: true; recipe: BoxRecipe } | RecipeFailure;
+
+export type SharedRecipeResult =
+  | { status: "found"; recipe: BoxRecipe }
+  | { status: "missing" }
+  | { status: "failed" };
+
+function fromDbPacks(dbPacks: unknown): PackEntry[] {
   // Defense-in-depth: a malformed JSONB row (or a freshly shared
   // recipe whose schema drifted) must not crash the UI. We accept
   // only entries with { set_id: positive int, quantity: 1-100000 }
@@ -52,7 +73,6 @@ function fromDbPacks(
     out.push({
       id: crypto.randomUUID(),
       setId: p.set_id,
-      setName: setNameMap.get(p.set_id) || `Set #${p.set_id}`,
       quantity: p.quantity,
     });
     if (out.length >= 50) break;
@@ -60,16 +80,13 @@ function fromDbPacks(
   return out;
 }
 
-export function rowToRecipe(
-  row: BoxRecipeRow,
-  setNameMap: Map<number, string>
-): BoxRecipe {
+export function rowToRecipe(row: BoxRecipeRow): BoxRecipe {
   return {
     id: row.id,
     name: row.name,
     retailPrice: row.retail_price,
     promoValue: row.promo_value,
-    packs: fromDbPacks(row.packs, setNameMap),
+    packs: fromDbPacks(row.packs),
     currency: row.currency === "CAD" ? "CAD" : "USD",
     shareCode: row.share_code,
     isPublic: row.is_public,
@@ -82,15 +99,12 @@ export function rowToRecipe(
  * A shared recipe becomes an unsaved copy: no id (so "Save" creates the
  * viewer's own row instead of trying to update the owner's) and no share code.
  */
-export function sharedRowToRecipe(
-  row: SharedRecipeRow,
-  setNameMap: Map<number, string>
-): BoxRecipe {
+export function sharedRowToRecipe(row: SharedRecipeRow): BoxRecipe {
   return {
     name: row.name,
     retailPrice: row.retail_price,
     promoValue: row.promo_value,
-    packs: fromDbPacks(row.packs, setNameMap),
+    packs: fromDbPacks(row.packs),
     currency: row.currency === "CAD" ? "CAD" : "USD",
   };
 }
@@ -106,86 +120,106 @@ function toWriteBody(recipe: BoxRecipe): RecipeWriteBody {
   };
 }
 
-async function readRecipe(res: Response): Promise<BoxRecipeRow | null> {
-  if (!res.ok) {
-    logHttpFailure("recipe_request_failed", res.status);
-    return null;
-  }
-  const body = (await res.json()) as { recipe?: BoxRecipeRow };
-  return body.recipe ?? null;
+/** One page of the list, or null when it could not be read. `refusal`: because of the session. */
+type ListAnswer = { page: RecipePage | null; refusal?: "signedOut" | "accountChanged" };
+
+type Refusal = { error?: unknown; code?: unknown };
+
+/** The body of a refusal. Empty when it is not one of our answers. */
+async function readRefusal(res: Response): Promise<Refusal> {
+  const body = (await res.json().catch(() => null)) as Refusal | null;
+  return body ?? {};
 }
+
+/** The account holds as many recipes as it can (migration 0031). The server words it. */
+const RECIPE_LIMIT_CODE = "recipeLimit";
 
 interface RecipeStore {
   /** Whose rows these are; rows for any other user id are never shown. */
   ownerId: string | null;
   rows: BoxRecipeRow[];
+  /** How many older recipes the server has after these. */
+  remaining: number;
   failed: boolean;
 }
 
-export function useBoxRecipes(setNameMap: Map<number, string>) {
-  const { user, sessionStatus } = useAuth();
+const EMPTY_STORE: RecipeStore = { ownerId: null, rows: NO_ROWS, remaining: 0, failed: false };
+
+export function useBoxRecipes() {
+  const { user, sessionStatus, accountHeaders, accountChanged, refreshSession, sessionEnded } =
+    useAuth();
   const userId = sessionStatus === "authenticated" && user ? user.id : null;
 
-  const [store, setStore] = useState<RecipeStore>({
-    ownerId: null,
-    rows: NO_ROWS,
-    failed: false,
-  });
+  const [store, setStore] = useState<RecipeStore>(EMPTY_STORE);
   const [reloadKey, setReloadKey] = useState(0);
   const loadInFlight = useRef(false);
+  const [more, setMore] = useState<"idle" | "loading" | "failed">("idle");
   // A save that answers after its recipe was deleted must not restore it.
   const deletedIds = useRef(new Set<number>());
 
+  /** Let the rest of the site show what the server just said about the session. */
+  const reportRefusal = useCallback(
+    (refusal: "signedOut" | "accountChanged") => {
+      if (refusal === "accountChanged") accountChanged();
+      else void refreshSession();
+    },
+    [accountChanged, refreshSession]
+  );
+
+  const fetchPage = useCallback(
+    async (after?: BoxRecipeRow): Promise<ListAnswer> => {
+      const url = after ? `${API}?${recipeCursorQuery(after)}` : API;
+      try {
+        const res = await fetch(url, {
+          headers: { ...READ_HEADERS, ...accountHeaders() },
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const body = (await res.json()) as Partial<RecipePage>;
+          return { page: { recipes: body.recipes ?? [], remaining: body.remaining ?? 0 } };
+        }
+        logHttpFailure("recipes_load_failed", res.status);
+        if (res.status === 401) return { page: null, refusal: "signedOut" };
+        if ((await readRefusal(res)).code === ACCOUNT_CHANGED_CODE) {
+          return { page: null, refusal: "accountChanged" };
+        }
+      } catch (error) {
+        logCaughtError("recipes_load_failed", error);
+      }
+      return { page: null };
+    },
+    [accountHeaders]
+  );
+
   // One GET per signed-in user id (and per explicit retry). It depends on the
-  // id, not on the user object or setNameMap, so the set list arriving does
-  // not trigger a second fetch (review F149).
+  // id, not on the user object, so a new object for the same person does not
+  // trigger a second fetch (review F149).
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
     loadInFlight.current = true;
     (async () => {
-      let loaded: BoxRecipeRow[] | null = null;
-      try {
-        const res = await fetch(API, { headers: READ_HEADERS, cache: "no-store" });
-        if (res.ok) {
-          const body = (await res.json()) as { recipes?: BoxRecipeRow[] };
-          loaded = body.recipes ?? [];
-        } else {
-          logHttpFailure("recipes_load_failed", res.status);
-        }
-      } catch (error) {
-        logCaughtError("recipes_load_failed", error);
-      }
+      const { page, refusal } = await fetchPage();
       if (cancelled) return;
       loadInFlight.current = false;
-      const rows = loaded;
+      if (refusal) reportRefusal(refusal);
+      setMore("idle");
       setStore((prev) =>
-        rows
-          ? { ownerId: userId, rows, failed: false }
-          : {
-              ownerId: userId,
-              rows: prev.ownerId === userId ? prev.rows : NO_ROWS,
-              failed: true,
-            }
+        page
+          ? { ownerId: userId, rows: page.recipes, remaining: page.remaining, failed: false }
+          : prev.ownerId === userId
+            ? { ...prev, failed: true }
+            : { ...EMPTY_STORE, ownerId: userId, failed: true }
       );
     })();
     return () => {
       cancelled = true;
     };
-  }, [userId, reloadKey]);
+  }, [userId, reloadKey, fetchPage, reportRefusal]);
 
-  const ownRows =
-    userId !== null && store.ownerId === userId ? store.rows : NO_ROWS;
-
-  // Set names are applied at render time, so the list shows real names as
-  // soon as the set list arrives, with no refetch and no "Set #123" flash.
-  const savedRecipes = useMemo(
-    () => ownRows.map((row) => rowToRecipe(row, setNameMap)),
-    [ownRows, setNameMap]
-  );
-  const recipesLoading = userId !== null && store.ownerId !== userId;
-  const recipesError =
-    userId !== null && store.ownerId === userId && store.failed;
+  const isOwn = userId !== null && store.ownerId === userId;
+  const ownRows = isOwn ? store.rows : NO_ROWS;
+  const savedRecipes = useMemo(() => ownRows.map(rowToRecipe), [ownRows]);
 
   const reloadRecipes = useCallback(() => setReloadKey((k) => k + 1), []);
 
@@ -196,12 +230,48 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
     if (loadInFlight.current) setReloadKey((k) => k + 1);
   }, []);
 
+  const loadMoreRecipes = useCallback(async () => {
+    if (!isOwn || more === "loading") return;
+    setMore("loading");
+    const { page, refusal } = await fetchPage(ownRows.at(-1));
+    if (refusal) reportRefusal(refusal);
+    setMore(page ? "idle" : "failed");
+    if (!page) return;
+    setStore((prev) => {
+      if (prev.ownerId !== userId) return prev;
+      const known = new Set(prev.rows.map((row) => row.id));
+      const added = page.recipes.filter(
+        (row) => !known.has(row.id) && !deletedIds.current.has(row.id)
+      );
+      return { ...prev, rows: [...prev.rows, ...added], remaining: page.remaining };
+    });
+  }, [isOwn, more, ownRows, userId, fetchPage, reportRefusal]);
+
   const upsertRow = useCallback(
-    (row: BoxRecipeRow) => {
+    (row: BoxRecipeRow, created: boolean) => {
       if (deletedIds.current.has(row.id)) return;
+      setStore((prev) => {
+        if (prev.ownerId !== userId) return prev;
+        const others = prev.rows.filter((r) => r.id !== row.id);
+        // Changed, but not listed yet: it was one of the older ones.
+        const wasRemaining = !created && others.length === prev.rows.length;
+        return {
+          ...prev,
+          rows: [row, ...others],
+          remaining: Math.max(0, prev.remaining - (wasRemaining ? 1 : 0)),
+        };
+      });
+      restartPendingLoad();
+    },
+    [userId, restartPendingLoad]
+  );
+
+  const dropRow = useCallback(
+    (recipeId: number) => {
+      deletedIds.current.add(recipeId);
       setStore((prev) =>
         prev.ownerId === userId
-          ? { ...prev, rows: [row, ...prev.rows.filter((r) => r.id !== row.id)] }
+          ? { ...prev, rows: prev.rows.filter((r) => r.id !== recipeId) }
           : prev
       );
       restartPendingLoad();
@@ -209,25 +279,98 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
     [userId, restartPendingLoad]
   );
 
-  const saveRecipe = useCallback(
-    async (recipe: BoxRecipe): Promise<BoxRecipe | null> => {
-      if (!userId) return null;
+  /** Send one change. Never repeated by itself: the visitor decides that. */
+  const send = useCallback(
+    async (
+      path: string,
+      init: { method: string; headers: Record<string, string>; body?: string },
+      label: string,
+      fallback: string
+    ): Promise<{ ok: true; res: Response } | RecipeFailure> => {
+      const signedOut = {
+        ok: false,
+        reason: "signedOut",
+        message: AUTH_MESSAGES.sessionExpired,
+      } as const;
+      if (!userId) return signedOut;
+      let res: Response;
       try {
-        const res = await fetch(recipe.id ? `${API}/${recipe.id}` : API, {
-          method: recipe.id ? "PATCH" : "POST",
-          headers: WRITE_HEADERS,
-          body: JSON.stringify(toWriteBody(recipe)),
-        });
-        const row = await readRecipe(res);
-        if (!row) return null;
-        upsertRow(row);
-        return rowToRecipe(row, setNameMap);
+        res = await fetch(path, { ...init, headers: { ...init.headers, ...accountHeaders() } });
       } catch (error) {
-        logCaughtError("recipe_save_failed", error);
-        return null;
+        logCaughtError(label, error);
+        return { ok: false, reason: "failed", message: NETWORK_ERROR_MESSAGE };
+      }
+      if (res.ok) return { ok: true, res };
+      logHttpFailure(label, res.status);
+      if (res.status === 401) {
+        // The login form then says that nothing was changed.
+        sessionEnded();
+        return signedOut;
+      }
+      const refusal = await readRefusal(res);
+      if (refusal.code === ACCOUNT_CHANGED_CODE) {
+        accountChanged();
+        return { ok: false, reason: "accountChanged", message: AUTH_MESSAGES.accountChanged };
+      }
+      return {
+        ok: false,
+        reason: res.status === 404 ? "gone" : "failed",
+        message:
+          refusal.code === RECIPE_LIMIT_CODE && typeof refusal.error === "string"
+            ? refusal.error
+            : apiFailureMessage(res.status, fallback),
+      };
+    },
+    [userId, accountHeaders, accountChanged, sessionEnded]
+  );
+
+  /** POST or PATCH a recipe and put the answer in the list. */
+  const write = useCallback(
+    async (
+      recipeId: number | undefined,
+      body: RecipeWriteBody,
+      label: string,
+      fallback: string
+    ): Promise<RecipeResult> => {
+      const answer = await send(
+        recipeId === undefined ? API : `${API}/${recipeId}`,
+        {
+          method: recipeId === undefined ? "POST" : "PATCH",
+          headers: WRITE_HEADERS,
+          body: JSON.stringify(body),
+        },
+        label,
+        fallback
+      );
+      if (!answer.ok) {
+        if (answer.reason === "gone" && recipeId !== undefined) dropRow(recipeId);
+        return answer;
+      }
+      try {
+        const { recipe } = (await answer.res.json()) as { recipe: BoxRecipeRow };
+        upsertRow(recipe, recipeId === undefined);
+        return { ok: true, recipe: rowToRecipe(recipe) };
+      } catch (error) {
+        // The connection broke off in the middle of the answer.
+        logCaughtError(label, error);
+        return { ok: false, reason: "failed", message: NETWORK_ERROR_MESSAGE };
       }
     },
-    [userId, upsertRow, setNameMap]
+    [send, upsertRow, dropRow]
+  );
+
+  /** `saveKey` names a new recipe, so that saving it again after a lost answer makes no copy. */
+  const saveRecipe = useCallback(
+    (recipe: BoxRecipe, saveKey?: string): Promise<RecipeResult> =>
+      write(
+        recipe.id,
+        recipe.id === undefined
+          ? { ...toWriteBody(recipe), idempotencyKey: saveKey }
+          : toWriteBody(recipe),
+        "recipe_save_failed",
+        "We couldn't save this recipe. Please try again."
+      ),
+    [write]
   );
 
   /**
@@ -235,68 +378,52 @@ export function useBoxRecipes(setNameMap: Map<number, string>) {
    * database trigger mints or clears the share code (review F055, F131).
    */
   const setRecipeSharing = useCallback(
-    async (recipeId: number, isPublic: boolean): Promise<BoxRecipe | null> => {
-      if (!userId) return null;
-      try {
-        const res = await fetch(`${API}/${recipeId}`, {
-          method: "PATCH",
-          headers: WRITE_HEADERS,
-          body: JSON.stringify({ isPublic } satisfies RecipeWriteBody),
-        });
-        const row = await readRecipe(res);
-        if (!row) return null;
-        upsertRow(row);
-        return rowToRecipe(row, setNameMap);
-      } catch (error) {
-        logCaughtError("recipe_sharing_failed", error);
-        return null;
-      }
-    },
-    [userId, upsertRow, setNameMap]
+    (recipeId: number, isPublic: boolean): Promise<RecipeResult> =>
+      write(
+        recipeId,
+        { isPublic },
+        "recipe_sharing_failed",
+        "Could not update sharing. Please try again."
+      ),
+    [write]
   );
 
   const deleteRecipe = useCallback(
-    async (recipeId: number): Promise<boolean> => {
-      if (!userId) return false;
-      try {
-        const res = await fetch(`${API}/${recipeId}`, {
-          method: "DELETE",
-          headers: READ_HEADERS,
-        });
-        // 404 means it is already gone; drop it from the list either way.
-        if (!res.ok && res.status !== 404) {
-          logHttpFailure("recipe_delete_failed", res.status);
-          return false;
-        }
-        deletedIds.current.add(recipeId);
-        setStore((prev) =>
-          prev.ownerId === userId
-            ? { ...prev, rows: prev.rows.filter((r) => r.id !== recipeId) }
-            : prev
-        );
-        restartPendingLoad();
-        return true;
-      } catch (error) {
-        logCaughtError("recipe_delete_failed", error);
-        return false;
-      }
+    async (recipeId: number): Promise<{ ok: true } | RecipeFailure> => {
+      const answer = await send(
+        `${API}/${recipeId}`,
+        { method: "DELETE", headers: READ_HEADERS },
+        "recipe_delete_failed",
+        "Could not delete this recipe. Please try again."
+      );
+      // "gone" means somebody was first; drop it from the list either way.
+      if (!answer.ok && answer.reason !== "gone") return answer;
+      dropRow(recipeId);
+      return { ok: true };
     },
-    [userId, restartPendingLoad]
+    [send, dropRow]
   );
 
   const loadSharedRecipe = useCallback(
-    async (shareCode: string): Promise<BoxRecipe | null> => {
-      const row = await fetchSharedRecipe(shareCode);
-      return row ? sharedRowToRecipe(row, setNameMap) : null;
+    async (shareCode: string): Promise<SharedRecipeResult> => {
+      const answer = await fetchSharedRecipe(shareCode);
+      return answer.status === "found"
+        ? { status: "found", recipe: sharedRowToRecipe(answer.row) }
+        : answer;
     },
-    [setNameMap]
+    []
   );
 
   return {
     savedRecipes,
-    recipesLoading,
-    recipesError,
+    /** How many older recipes are not in savedRecipes yet. */
+    remainingRecipes: isOwn ? store.remaining : 0,
+    recipesLoading: userId !== null && !isOwn,
+    recipesError: isOwn && store.failed,
     reloadRecipes,
+    loadMoreRecipes,
+    loadingMore: more === "loading",
+    loadMoreFailed: more === "failed",
     saveRecipe,
     setRecipeSharing,
     deleteRecipe,

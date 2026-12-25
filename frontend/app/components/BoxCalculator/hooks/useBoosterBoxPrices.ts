@@ -3,10 +3,11 @@
 import { useEffect, useState, useCallback } from "react";
 import { fetchMarketProductsClient } from "../../../lib/clientMarketData";
 import { logCaughtError } from "../../../lib/logger";
-import { BoosterPackPrice, SetOption } from "../types";
 import { buildBoosterPackData, type BoosterPackData } from "../boosterPackData";
 
 export { compareSetsNewestFirst } from "../boosterPackData";
+
+const NO_DATA: BoosterPackData = { prices: [], sets: [], untracked: [] };
 
 /**
  * Booster-pack prices for the NAV calculator. Pass `initialData` when the
@@ -16,42 +17,40 @@ export { compareSetsNewestFirst } from "../boosterPackData";
 export function useBoosterPackPrices(initialData?: BoosterPackData) {
   // Gate on content, like useProductData: an empty result means the server
   // had nothing (the stub build, or the summaries failed).
-  const hasInitial = initialData !== undefined && initialData.sets.length > 0;
-  const [boosterPackPrices, setBoosterPackPrices] = useState<BoosterPackPrice[]>(
-    () => (hasInitial && initialData ? initialData.prices : [])
-  );
-  const [sets, setSets] = useState<SetOption[]>(() =>
-    hasInitial && initialData ? initialData.sets : []
-  );
-  const [loading, setLoading] = useState(!hasInitial);
+  const serverData = initialData && initialData.sets.length > 0 ? initialData : null;
+  const [fetched, setFetched] = useState<BoosterPackData | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const missing = serverData === null && fetched === null;
 
   useEffect(() => {
-    if (hasInitial) return;
-
+    if (!missing) return;
     let cancelled = false;
-
-    async function fetchData() {
-      try {
-        // Guarded summaries, not products.usd_price: a pack whose upstream
-        // history stopped updating must not keep valuing a box.
-        const products = await fetchMarketProductsClient();
+    // Guarded summaries, not products.usd_price: a pack whose upstream
+    // history stopped updating must not keep valuing a box.
+    fetchMarketProductsClient().then(
+      (products) => {
         if (cancelled) return;
         const data = buildBoosterPackData(products);
-        setBoosterPackPrices(data.prices);
-        setSets(data.sets);
-      } catch (error) {
+        if (data.sets.length > 0) setFetched(data);
+        else setFailed(true);
+      },
+      (error: unknown) => {
         logCaughtError("booster_pack_prices_failed", error);
-      } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setFailed(true);
       }
-    }
-
-    fetchData();
-
+    );
     return () => {
       cancelled = true;
     };
-  }, [hasInitial]);
+  }, [missing, attempt]);
+
+  const reload = useCallback(() => {
+    setFailed(false);
+    setAttempt((count) => count + 1);
+  }, []);
+
+  const { prices, sets, untracked } = serverData ?? fetched ?? NO_DATA;
 
   // The standard (non-variant) booster pack price for a set, falling back to
   // the cheapest variant only when the set genuinely has no standard pack.
@@ -60,7 +59,7 @@ export function useBoosterPackPrices(initialData?: BoosterPackData) {
   // ordinary packs off a different SKU without saying so.
   const getPackPrice = useCallback(
     (setId: number): number | null => {
-      const matches = boosterPackPrices.filter((p) => p.setId === setId);
+      const matches = prices.filter((p) => p.setId === setId);
       if (matches.length === 0) return null;
 
       const standard = matches.find((p) => !p.variant);
@@ -76,8 +75,17 @@ export function useBoosterPackPrices(initialData?: BoosterPackData) {
         priced[0].usdPrice
       );
     },
-    [boosterPackPrices]
+    [prices]
   );
 
-  return { boosterPackPrices, sets, loading, getPackPrice };
+  return {
+    boosterPackPrices: prices,
+    sets,
+    untracked,
+    /** No prices yet, and none have failed to load. */
+    loading: missing && !failed,
+    error: missing && failed,
+    reload,
+    getPackPrice,
+  };
 }

@@ -65,6 +65,7 @@ Every spec was reviewed adversarially against the current code. A cross-check th
 | [WP35](WP35-daily-price-alerts.md) | Daily price alerts by email digest | Goal: price, move, listing and supply alerts checked once a day on fresh prices only, one morning digest email with dated prices, one-click unsubscribe without sign-in | L, 15 to 16 h | medium-high | WP34, WP31, WP25, WP24, WP21, WP13 (soft: WP28) | 0045 |
 | [WP36](WP36-portfolio-analytics.md) | Portfolio analytics: vs the index, net of exit costs, in the currency you paid | Goal: portfolio vs money-matched Sealed Index, net after selling fees, days to exit, allocation and concentration flags, cost basis in the purchase currency with a market-vs-FX split, import-first empty state | L, 14 to 16 h | medium | WP05, WP10, WP14, WP20, WP21, WP23, WP25, WP29 (soft: WP31, WP34, WP35) | 0046 |
 | [WP37](WP37-sets-section-and-share-cards.md) | Sets section, set pages and dynamic share cards | Goal: /sets comparison table with presets and risk/return chart, /sets/<slug> pages with index chart and summary, dated share cards (stale shows No current price), /stats and /analytics 308 to /sets | L, about 16 h; owner about 30 min | medium | WP13, WP21, WP22, WP23, WP24, WP26, WP29, WP31 (soft: WP27, WP32, WP33) | 0047 |
+| 0050 | `0050_box_recipes_idempotency_key.sql` | Round-two bug fixes | Any time; the code works without it. |
 
 
 ## How the order was chosen

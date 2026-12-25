@@ -92,7 +92,7 @@ describe("a failed load degrades exactly like a failed query", () => {
     expect(newest.size).toBe(0);
     await expect(
       fetchSharedRecipe("0123456789abcdef0123456789abcdef")
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ status: "failed" });
 
     expect(mockFrom).not.toHaveBeenCalled();
     expect(mockRpc).not.toHaveBeenCalled();
