@@ -573,6 +573,53 @@ test("the last day of the chart is worth the Total Value, to the cent", async ()
   await visible(plot.getByText("C$579.67"));
 });
 
+test("tapping or clicking a chart draws no focus box, and the keyboard still shows one", async () => {
+  const { page, user } = await openPortfolio();
+  app.stack.sql(`with s as (insert into public.sets (name, code, release_date, generation_id)
+      select 'Second Slice', 'SLICE', release_date, generation_id from public.sets where id = 1 returning id)
+    insert into public.products (set_id, product_type_id, url, usd_price) select id, 3, 'https://example.com/second-slice', 40 from s`);
+  const other = app.stack.sql("select max(id) from public.products");
+  app.stack.sql(`insert into public.product_price_history (product_id, usd_price, recorded_at)
+    select ${other}, 40, now() at time zone 'utc' - d * interval '1 day' from generate_series(0, 40) d`);
+  give(user, [3, 1, 50, daysAgo(35)], [other, 1, 30, daysAgo(35)]);
+  const phone = await app.newPage({
+    storageState: await page.context().storageState(), viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  const focused = (tab) => tab.evaluate(() => {
+    const el = document.activeElement;
+    return { chart: Boolean(el.closest(".recharts-surface")), outline: getComputedStyle(el).outlineStyle };
+  });
+  /** Press a point that belongs to the shape: the middle of its box can be the hole of the ring. */
+  const press = async (tab, shape, how) => {
+    await shape.scrollIntoViewIfNeeded();
+    const at = await shape.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      for (let x = Math.ceil(box.left + box.width / 3); x < box.right; x++)
+        for (let y = Math.floor(box.top); y <= box.bottom; y++) if (document.elementFromPoint(x, y) === el) return { x, y };
+    });
+    await (how === "tap" ? tab.touchscreen.tap(at.x, at.y) : tab.mouse.click(at.x, at.y));
+    await tab.waitForFunction(() => document.activeElement.closest(".recharts-surface"));
+  };
+
+  for (const [how, tab] of [["click", page], ["tap", phone]]) {
+    await tab.goto("/portfolio");
+    const slices = tab.locator(".recharts-sector");
+    await visible(slices.nth(1));
+    const line = tab.locator("path.recharts-line-curve");
+    await visible(line);
+    await tab.waitForTimeout(2000); // both charts draw themselves
+    for (const [name, shape] of [["first slice", slices.first()], ["second slice", slices.nth(1)], ["line", line]]) {
+      await press(tab, shape, how);
+      assert.deepEqual(await focused(tab), { chart: true, outline: "none" }, `${how} on the ${name}`);
+    }
+  }
+
+  // With the keyboard, the ring is the only sign of where you are.
+  await page.getByRole("button", { name: "ALL", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await focused(page), { chart: true, outline: "auto" });
+});
+
 test("migration 0051 can run twice, and only its trigger converts", () => {
   const count = () => app.stack.sql("select count(*) from public.portfolio_holdings where purchase_currency = 'CAD'");
   const before = count();
