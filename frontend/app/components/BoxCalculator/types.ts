@@ -3,9 +3,11 @@ import type { Currency } from "../ProductPrices/types";
 export interface PackEntry {
   id: string; // client-side unique key
   setId: number;
-  setName: string;
   quantity: number;
 }
+
+/** Names are looked up when they are shown: they can arrive after the recipe. */
+export type NamedPack = PackEntry & { setName: string };
 
 export interface BoxRecipe {
   id?: number;
@@ -41,6 +43,7 @@ export interface NavResult {
   nav: number;
   retailPrice: number;
   premiumDiscount: number; // positive = premium, negative = discount
+  /** Rounded to one decimal, as shown. */
   premiumDiscountPercent: number;
   signal: "buy" | "hold" | "avoid";
   packBreakdown: {

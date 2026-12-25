@@ -158,7 +158,7 @@ test("the tools arrive with their data, without asking the database from the bro
   app.stack.requests.length = 0;
   const page = await app.newPage();
   await page.goto("/box-calculator", { waitUntil: "networkidle" });
-  await page.locator("option", { hasText: "Destined Rivals — C$" }).waitFor({ state: "attached" });
+  await page.locator("option", { hasText: "Destined Rivals · C$" }).waitFor({ state: "attached" });
   await page.goto("/compare", { waitUntil: "networkidle" });
   await visible(page.getByText(/1 USD = 1\.3800 CAD/));
   assert.equal(await page.getByText("Loading market data").count(), 0);

@@ -1,11 +1,23 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { useBoxRecipes } from "../hooks/useBoxRecipes";
 import { fetchSharedRecipe } from "../sharedRecipe";
+import type { BoxRecipe } from "../types";
 
 const mockAuth: {
   user: { id: string } | null;
   sessionStatus: "unknown" | "anonymous" | "authenticated";
-} = { user: { id: "u1" }, sessionStatus: "authenticated" };
+  accountHeaders: () => Record<string, string>;
+  accountChanged: jest.Mock;
+  refreshSession: jest.Mock;
+  sessionEnded: jest.Mock;
+} = {
+  user: { id: "u1" },
+  sessionStatus: "authenticated",
+  accountHeaders: () => ({ "x-pokefin-account": mockAuth.user?.id ?? "" }),
+  accountChanged: jest.fn(),
+  refreshSession: jest.fn(async () => {}),
+  sessionEnded: jest.fn(),
+};
 
 jest.mock("../../../context/AuthContext", () => ({
   useAuth: () => mockAuth,
@@ -39,41 +51,42 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 const fetchMock = jest.fn();
-const EMPTY_NAMES = new Map<number, string>();
-const NAMES = new Map([[7, "Surging Sparks"]]);
+const PACKS = [{ id: "p", setId: 7, quantity: 1 }];
 
 beforeEach(() => {
   fetchMock.mockReset();
   global.fetch = fetchMock as unknown as typeof fetch;
   mockAuth.user = { id: "u1" };
   mockAuth.sessionStatus = "authenticated";
+  mockAuth.accountChanged.mockClear();
+  mockAuth.refreshSession.mockClear();
+  mockAuth.sessionEnded.mockClear();
   jest.spyOn(console, "error").mockImplementation(() => {});
 });
 
 afterEach(() => jest.restoreAllMocks());
 
-it("fetches the list once, even when the set names arrive later (F149)", async () => {
-  fetchMock.mockResolvedValue(jsonResponse({ recipes: [ROW] }));
-  const { result, rerender } = renderHook(({ names }) => useBoxRecipes(names), {
-    initialProps: { names: EMPTY_NAMES },
-  });
+it("fetches the list once per visitor, for the account the page shows (F149)", async () => {
+  fetchMock.mockResolvedValue(jsonResponse({ recipes: [ROW], remaining: 0 }));
+  const { result, rerender } = renderHook(() => useBoxRecipes());
   await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
-  expect(result.current.savedRecipes[0].packs[0].setName).toBe("Set #7");
-
-  rerender({ names: NAMES });
-  expect(result.current.savedRecipes[0].packs[0].setName).toBe("Surging Sparks");
+  expect(result.current.savedRecipes[0].packs).toMatchObject([{ setId: 7, quantity: 9 }]);
   expect(result.current.savedRecipes[0].currency).toBe("CAD");
+  mockAuth.user = { id: "u1" }; // a new object for the same person
+  rerender();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock).toHaveBeenCalledWith(
     "/api/box-recipes",
-    expect.objectContaining({ headers: { "x-pokefin-request": "1" } })
+    expect.objectContaining({
+      headers: { "x-pokefin-request": "1", "x-pokefin-account": "u1" },
+    })
   );
 });
 
 it("does not fetch for an anonymous or unknown session", () => {
   mockAuth.user = null;
   mockAuth.sessionStatus = "anonymous";
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   expect(fetchMock).not.toHaveBeenCalled();
   expect(result.current.savedRecipes).toEqual([]);
   expect(result.current.recipesLoading).toBe(false);
@@ -81,7 +94,7 @@ it("does not fetch for an anonymous or unknown session", () => {
 
 it("reports a failed load and retries on reloadRecipes", async () => {
   fetchMock.mockResolvedValueOnce(jsonResponse({ error: "x" }, 500));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   await waitFor(() => expect(result.current.recipesError).toBe(true));
 
   fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [ROW] }));
@@ -92,13 +105,13 @@ it("reports a failed load and retries on reloadRecipes", async () => {
 
 it("saves an existing recipe with PATCH and never sends isPublic (F055)", async () => {
   fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [{ ...ROW, is_public: true, share_code: "a".repeat(32) }] }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
 
   fetchMock.mockResolvedValueOnce(
     jsonResponse({ recipe: { ...ROW, name: "Renamed", is_public: true, share_code: "a".repeat(32) } })
   );
-  let saved: Awaited<ReturnType<typeof result.current.saveRecipe>> = null;
+  let saved: Awaited<ReturnType<typeof result.current.saveRecipe>> | undefined;
   await act(async () => {
     saved = await result.current.saveRecipe({
       id: 3,
@@ -106,14 +119,18 @@ it("saves an existing recipe with PATCH and never sends isPublic (F055)", async 
       retailPrice: 150,
       promoValue: 5,
       currency: "CAD",
-      packs: [{ id: "p", setId: 7, setName: "Surging Sparks", quantity: 9 }],
+      packs: [{ id: "p", setId: 7, quantity: 9 }],
     });
   });
 
   const [url, init] = fetchMock.mock.calls[1];
   expect(url).toBe("/api/box-recipes/3");
   expect(init.method).toBe("PATCH");
-  expect(init.headers).toEqual({ "Content-Type": "application/json", "x-pokefin-request": "1" });
+  expect(init.headers).toEqual({
+    "Content-Type": "application/json",
+    "x-pokefin-request": "1",
+    "x-pokefin-account": "u1",
+  });
   expect(JSON.parse(init.body)).toEqual({
     name: "Renamed",
     retailPrice: 150,
@@ -121,69 +138,158 @@ it("saves an existing recipe with PATCH and never sends isPublic (F055)", async 
     packs: [{ setId: 7, quantity: 9 }],
     currency: "CAD",
   });
-  expect(saved).toMatchObject({ id: 3, shareCode: "a".repeat(32), isPublic: true });
+  expect(saved).toMatchObject({
+    ok: true,
+    recipe: { id: 3, shareCode: "a".repeat(32), isPublic: true },
+  });
   expect(result.current.savedRecipes[0].name).toBe("Renamed");
 });
 
-it("creates a new recipe with POST and puts it first", async () => {
-  fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [ROW] }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
-  await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
+const NEW: BoxRecipe = { name: "New", retailPrice: 1, promoValue: 0, currency: "USD", packs: PACKS };
 
+/** The hook with these recipes listed. */
+async function listed(recipes: object[], remaining = 0) {
+  fetchMock.mockResolvedValueOnce(jsonResponse({ recipes, remaining }));
+  const { result } = renderHook(() => useBoxRecipes());
+  await waitFor(() => expect(result.current.recipesLoading).toBe(false));
+  return result;
+}
+
+it("creates a new recipe with POST and puts it first", async () => {
+  const result = await listed([ROW]);
   fetchMock.mockResolvedValueOnce(jsonResponse({ recipe: { ...ROW, id: 4, name: "New" } }, 201));
   await act(async () => {
-    await result.current.saveRecipe({
-      name: "New",
-      retailPrice: 1,
-      promoValue: 0,
-      currency: "USD",
-      packs: [{ id: "p", setId: 7, setName: "x", quantity: 1 }],
-    });
+    await result.current.saveRecipe(NEW, "a-key");
   });
   expect(fetchMock.mock.calls[1][0]).toBe("/api/box-recipes");
   expect(fetchMock.mock.calls[1][1].method).toBe("POST");
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ idempotencyKey: "a-key" });
   expect(result.current.savedRecipes.map((r) => r.id)).toEqual([4, 3]);
 });
 
-it("returns null when a save fails", async () => {
-  fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [] }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
-  await waitFor(() => expect(result.current.recipesLoading).toBe(false));
-  fetchMock.mockResolvedValueOnce(jsonResponse({ error: "x" }, 500));
-  let saved: unknown = "unset";
+it.each([
+  ["the server fails", () => jsonResponse({ error: "x" }, 500), "failed", "We couldn't save this recipe. Please try again."],
+  ["the rate limit is reached", () => jsonResponse({ code: "rateLimited" }, 429), "failed", "Too many attempts. Please wait a minute and try again."],
+  ["the account is full", () => jsonResponse({ error: "You can save up to 100 recipes.", code: "recipeLimit" }, 400), "failed", "You can save up to 100 recipes."],
+  ["the recipe is gone", () => jsonResponse({ error: "x" }, 404), "gone", expect.any(String)],
+])("says why a save failed when %s (box-10)", async (_when, answer, reason, message) => {
+  const result = await listed([]);
+  fetchMock.mockResolvedValueOnce(answer());
   await act(async () => {
-    saved = await result.current.saveRecipe({
-      name: "New", retailPrice: 1, promoValue: 0, currency: "USD",
-      packs: [{ id: "p", setId: 7, setName: "x", quantity: 1 }],
-    });
+    expect(await result.current.saveRecipe(NEW)).toEqual({ ok: false, reason, message });
   });
-  expect(saved).toBeNull();
+});
+
+it("says so when the connection breaks, also in the middle of the answer", async () => {
+  const result = await listed([]);
+  fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  fetchMock.mockResolvedValueOnce({
+    ok: true,
+    status: 201,
+    json: () => Promise.reject(new TypeError("network error")),
+  });
+  for (let i = 0; i < 2; i += 1) {
+    await act(async () => {
+      expect(await result.current.saveRecipe(NEW)).toMatchObject({
+        reason: "failed",
+        message: expect.stringContaining("We couldn't reach Pokéfin."),
+      });
+    });
+  }
+  // One request each: a write is never repeated by itself.
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+it("lets the site know when a request finds the session ended or changed", async () => {
+  const result = await listed([ROW]);
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: "Unauthorized" }, 401));
+  await act(async () => {
+    expect(await result.current.saveRecipe(NEW)).toMatchObject({ reason: "signedOut" });
+  });
+  // The login form then says that nothing was changed.
+  expect(mockAuth.sessionEnded).toHaveBeenCalledTimes(1);
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: "x", code: "accountChanged" }, 409));
+  await act(async () => {
+    expect(await result.current.deleteRecipe(3)).toMatchObject({ reason: "accountChanged" });
+  });
+  expect(mockAuth.accountChanged).toHaveBeenCalledTimes(1);
+  expect(result.current.savedRecipes).toHaveLength(1);
+});
+
+it("drops a recipe from the list when a save finds it deleted elsewhere", async () => {
+  const result = await listed([ROW]);
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: "Recipe not found" }, 404));
+  await act(async () => {
+    await result.current.saveRecipe({ ...NEW, id: 3 });
+  });
+  expect(result.current.savedRecipes).toEqual([]);
+});
+
+describe("more recipes than one answer holds (box-14)", () => {
+  const row = (id: number) => ({ ...ROW, id, updated_at: `2026-09-01T00:00:0${id}.5+00:00` });
+
+  it("asks for the ones after the last, and keeps the count right", async () => {
+    const result = await listed([row(5), row(4)], 3);
+    expect(result.current.remainingRecipes).toBe(3);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [row(3), row(2)], remaining: 1 }));
+    await act(async () => result.current.loadMoreRecipes());
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/box-recipes?before=2026-09-01T00%3A00%3A04.5%2B00%3A00&beforeId=4"
+    );
+    expect(result.current.savedRecipes.map((r) => r.id)).toEqual([5, 4, 3, 2]);
+    expect(result.current.remainingRecipes).toBe(1);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
+    await act(async () => {
+      await result.current.deleteRecipe(4);
+    });
+    expect(result.current.savedRecipes.length + result.current.remainingRecipes).toBe(4);
+    // An older one that is not listed yet was changed: it moves to the top.
+    fetchMock.mockResolvedValueOnce(jsonResponse({ recipe: row(1) }));
+    await act(async () => {
+      await result.current.saveRecipe({ ...NEW, id: 1 });
+    });
+    expect(result.current.savedRecipes.map((r) => r.id)).toEqual([1, 5, 3, 2]);
+    expect(result.current.remainingRecipes).toBe(0);
+  });
+
+  it("says when they could not be loaded, and keeps the list", async () => {
+    const result = await listed([row(5)], 1);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: "x" }, 500));
+    await act(async () => result.current.loadMoreRecipes());
+    expect(result.current.loadMoreFailed).toBe(true);
+    expect(result.current.savedRecipes).toHaveLength(1);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [row(4)], remaining: 0 }));
+    await act(async () => result.current.loadMoreRecipes());
+    expect(result.current.loadMoreFailed).toBe(false);
+    expect(result.current.savedRecipes).toHaveLength(2);
+  });
 });
 
 it("shares with a PATCH carrying only isPublic", async () => {
   fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [ROW] }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
   fetchMock.mockResolvedValueOnce(jsonResponse({ recipe: { ...ROW, is_public: true, share_code: "b".repeat(32) } }));
-  let shared: Awaited<ReturnType<typeof result.current.setRecipeSharing>> = null;
+  let shared: Awaited<ReturnType<typeof result.current.setRecipeSharing>> | undefined;
   await act(async () => {
     shared = await result.current.setRecipeSharing(3, true);
   });
   expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ isPublic: true });
-  expect(shared).toMatchObject({ shareCode: "b".repeat(32) });
+  expect(shared).toMatchObject({ ok: true, recipe: { shareCode: "b".repeat(32) } });
 });
 
 it("deletes and drops the row", async () => {
   fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [ROW] }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
   fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
   await act(async () => {
-    expect(await result.current.deleteRecipe(3)).toBe(true);
+    expect(await result.current.deleteRecipe(3)).toEqual({ ok: true });
   });
   expect(fetchMock.mock.calls[1]).toEqual([
     "/api/box-recipes/3",
-    { method: "DELETE", headers: { "x-pokefin-request": "1" } },
+    { method: "DELETE", headers: { "x-pokefin-request": "1", "x-pokefin-account": "u1" } },
   ]);
   expect(result.current.savedRecipes).toEqual([]);
 });
@@ -192,14 +298,22 @@ it("turns a shared recipe into an unsaved copy in its own currency", async () =>
   mockAuth.user = null;
   mockAuth.sessionStatus = "anonymous";
   fetchSharedMock.mockResolvedValue({
-    name: "Shared", retail_price: 40, promo_value: 0, packs: [{ set_id: 7, quantity: 2 }], currency: "USD",
+    status: "found",
+    row: { name: "Shared", retail_price: 40, promo_value: 0, packs: [{ set_id: 7, quantity: 2 }], currency: "USD" },
   });
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
-  const recipe = await result.current.loadSharedRecipe("c".repeat(32));
-  expect(recipe).toMatchObject({ name: "Shared", currency: "USD", retailPrice: 40 });
-  expect(recipe?.id).toBeUndefined();
-  expect(recipe?.shareCode).toBeUndefined();
-  expect(recipe?.packs[0].setName).toBe("Surging Sparks");
+  const { result } = renderHook(() => useBoxRecipes());
+  const answer = await result.current.loadSharedRecipe("c".repeat(32));
+  if (answer.status !== "found") throw new Error("expected a recipe");
+  expect(answer.recipe).toMatchObject({ name: "Shared", currency: "USD", retailPrice: 40 });
+  expect(answer.recipe.id).toBeUndefined();
+  expect(answer.recipe.shareCode).toBeUndefined();
+  expect(answer.recipe.packs).toMatchObject([{ setId: 7, quantity: 2 }]);
+});
+
+it.each(["missing", "failed"] as const)("passes on that a shared recipe is %s", async (status) => {
+  fetchSharedMock.mockResolvedValue({ status });
+  const { result } = renderHook(() => useBoxRecipes());
+  expect(await result.current.loadSharedRecipe("c".repeat(32))).toEqual({ status });
 });
 
 it("keeps a recipe saved while the list is still loading", async () => {
@@ -209,15 +323,9 @@ it("keeps a recipe saved while the list is still loading", async () => {
     .mockReturnValueOnce(new Promise<Response>((r) => { resolveList = r; }))
     .mockResolvedValueOnce(jsonResponse({ recipe: saved }, 201))
     .mockResolvedValue(jsonResponse({ recipes: [saved, ROW] }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   await act(async () => {
-    await result.current.saveRecipe({
-      name: "New",
-      retailPrice: 1,
-      promoValue: 0,
-      currency: "USD",
-      packs: [{ id: "p", setId: 7, setName: "x", quantity: 1 }],
-    });
+    await result.current.saveRecipe(NEW);
   });
   // The first list request read the database before the save.
   await act(async () => resolveList(jsonResponse({ recipes: [ROW] })));
@@ -230,7 +338,7 @@ it("does not bring back a deleted recipe when an older save answers late", async
     .mockResolvedValueOnce(jsonResponse({ recipes: [ROW] }))
     .mockReturnValueOnce(new Promise<Response>((r) => { resolveSave = r; }))
     .mockResolvedValueOnce(jsonResponse({ ok: true }));
-  const { result } = renderHook(() => useBoxRecipes(NAMES));
+  const { result } = renderHook(() => useBoxRecipes());
   await waitFor(() => expect(result.current.savedRecipes).toHaveLength(1));
   await act(async () => {
     void result.current.setRecipeSharing(3, true);
