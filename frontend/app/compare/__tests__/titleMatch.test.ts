@@ -59,6 +59,28 @@ it.each([
   ["Destined Rivals ETB with 9 boosters", 1],
   // The "&" of the set joins no products.
   ["ETB - Scarlet & Violet Paradox Rift Elite Trainer Box Roaring Moon", 12],
+  // The era's name in front of a set, or behind it, is not its first set.
+  ["Scarlet & Violet - Destined Rivals Booster Box", 3],
+  ["Scarlet & Violet: Destined Rivals Booster Box (English)", 3],
+  ["Destined Rivals Booster Box - Scarlet & Violet", 3],
+  ["Destined Rivals Booster Box | Scarlet & Violet | Pokemon TCG", 3],
+  ["Destined Rivals Booster Box, Scarlet & Violet Series", 3],
+  ["Prismatic Evolutions Special Collection Snorlax ex & Blissey ex - Scarlet & Violet", 49],
+  // A listing of several versions: the option says which.
+  ["Paradox Rift ETB - Roaring Moon / Iron Valiant (Iron Valiant)", 13],
+  ["Paradox Rift ETB - Roaring Moon / Iron Valiant (Roaring Moon)", 12],
+  // The normal ETB, said the other way round.
+  ["Destined Rivals ETB (Non Pokemon Center)", 1],
+  ["Destined Rivals ETB - Not Pokemon Center", 1],
+  ["Destined Rivals Non-PC ETB", 1],
+  ["Destined Rivals ETB (Regular)", 1],
+  ["Destined Rivals ETB - Pokemon Center or Regular (Regular)", 1],
+  ["Destined Rivals ETB - Pokemon Center or Regular (Pokemon Center)", 5],
+  ["Destined Rivals ETB / Pokemon Center ETB (Standard)", 1],
+  // Signs and pictures say nothing about the product.
+  ["Pokémon™ Destined Rivals® Booster Box 🔥🇨🇦", 3],
+  ["Destined Rivals Booster Box", 3],
+  ["Destined Rivals Booster Box (2025-05-30)", 3],
   // LOT is the code of Lost Thunder.
   ["Lost Thunder (LOT) Booster Box", 38],
   ["Lost Thunder LOT Elite Trainer Box", 39],
@@ -73,6 +95,8 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals Booster Bundle Display", 2, /case or several units/],
   ["Destined Rivals ETB + Pokemon Center ETB", null, /names more than one product/],
   ["Destined Rivals Booster Box & Destined Rivals Booster Box", null, /names more than one product/],
+  ["Destined Rivals Booster Box + Destined Rivals Booster Box (Destined Rivals)", null, /names more than one product/],
+  ["Scarlet & Violet Booster Box & Scarlet & Violet Booster Box (Scarlet & Violet)", null, /names more than one product/],
   ["Destined Rivals 3-Pack Blister Kangaskhan plus Booster Pack", null, /names more than one product/],
   ["Destined Rivals ETB / Pokemon Center ETB", null, /names more than one product/],
   ["Destined Rivals ETB / Pokemon Center", null, /names more than one product/],
@@ -96,6 +120,26 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals Booster Box (Booster Pack)", null, /names more than one product/],
   ["Destined Rivals Mega Evolution Booster Bundle", null, /several versions|more than one set/],
   ["Destined Rivals / Obsidian Flames Booster Box", null, /more than one set/],
+  ["Destined Rivals Booster Box (Scarlet & Violet)", null, /more than one set/],
+  ["Scarlet & Violet Booster Box - Destined Rivals Booster Box", null, /more than one set/],
+  ["Black Bolt & White Flare Booster Bundle", null, /names more than one product/],
+  // Letters we cannot read are another language.
+  ["Pokemon 151 Booster Pack 日本語版", null, /another language/],
+  ["Pokemon 151 Booster Pack (中文)", null, /another language/],
+  ["Pokemon 151 Booster Pack (한국어)", null, /another language/],
+  ["Pokemon 151 Booster Pack 🇯🇵", null, /another language/],
+  // Nor are these one unit.
+  ["Destined Rivals Booster Box (½ Box)", 3, /part of a unit/],
+  ["Destined Rivals Booster Box 1/2", 3, /part of a unit/],
+  ["Destined Rivals Booster Box ×２", 3, /case or several units/],
+  ["Destined Rivals Booster Box ②", 3, /also says "2"/],
+  ["Destined Rivals Booster Box (Nine Boxes)", 3, /also says "nine"/],
+  ["Destined Rivals Booster Box (2pcs)", 3, /also says "2 pcs"/],
+  ["Pokemon 151 Booster Pack Set", 50, /case or several units/],
+  // Another version than the one we track, or a thing that belongs to it.
+  ["Pokemon 151 Alakazam ex Box", 45, /^The title says "alakazam", not "Zapdos"\.$/],
+  ["Destined Rivals ETB Pokemon Center or Regular", null, /names more than one product/],
+  ["Destined Rivals Pokemon Center ETB (Regular)", null, /names more than one product/],
   ["Destined Rivals Elite Trainer Box (10 Pack)", 1, /says "10 pack", which can mean several units/],
   ["Destined Rivals ETB 10 Pack", 1, /says "10 pack", which can mean several units/],
   ["Destined Rivals Booster Bundle 4-Pack", 2, /says "4 pack", which can mean several units/],
@@ -139,7 +183,7 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
 ])("does not claim to be sure of %p", (title, suggestion, reason) => {
   const result = match(title);
   // A guess to confirm, unless the title names nothing we track.
-  expect(result.kind).toBe(/several|more than one|says|exactly|does not say|could not tell/.test(result.reason) ? "doubtful" : "none");
+  expect(result.kind).toBe(/several|part of|more than one|says|exactly|does not say|could not tell/.test(result.reason) ? "doubtful" : "none");
   expect(result.product?.id ?? null).toBe(suggestion);
   expect(result.reason).toMatch(reason);
 });
@@ -168,7 +212,53 @@ it("reads a listing with a normal and a Pokemon Center ETB by its option, and as
   }
 });
 
+// Each era's first set, which shares the era's name, beside another set of the era.
+const FIRST_SETS: [first: string, id: number, other: string, id: number, type: string][] = [
+  ["Scarlet & Violet", 17, "Destined Rivals", 3, "Booster Box"],
+  ["Scarlet and Violet", 17, "Destined Rivals", 3, "Booster Box"],
+  ["Sword & Shield", 24, "Evolving Skies", 18, "Booster Box"],
+  ["Sun & Moon", 43, "Lost Thunder", 38, "Booster Box"],
+  ["XY", 22, "Evolutions", 23, "Booster Box"],
+  ["XY", 22, "Sword & Shield", 24, "Booster Box"],
+  ["Mega Evolution", 27, "Phantasmal Flames", 44, "Booster Bundle"],
+];
+
+it.each(FIRST_SETS)("tells %p (%i) from %p (%i) in one listing by the option, and asks without one", (first, firstId, other, otherId, type) => {
+  for (const sign of [" / ", " + ", " & ", " and ", " or ", " | ", ", "]) {
+    for (const title of [
+      `${first}${sign}${other} ${type}`,
+      `${other}${sign}${first} ${type}`,
+      `${first} ${type}${sign}${other} ${type}`,
+      `${other} ${type}${sign}${first} ${type}`,
+    ]) {
+      expect([title, match(title).kind, match(title).product]).toEqual([title, "doubtful", null]);
+      for (const [name, id] of [[first, firstId], [other, otherId]] as const) {
+        for (const option of [name, `${name} ${type}`]) {
+          const { kind, product } = match(`${title} (${option})`);
+          expect([title, option, kind, product?.id]).toEqual([title, option, "sure", id]);
+        }
+      }
+    }
+  }
+});
+
 it.each([
+  "Pokemon 151 Alakazam ex Box",
+  "Destined Rivals 3-Pack Blister Yanma",
+  "Lost Origin Ultra-Premium Collection Pikachu",
+  "Obsidian Flames Premium Collection Tyranitar ex",
+  "Paldean Fates Tech Sticker Collection Shroodle",
+  "Prismatic Evolutions Accessory Pouch Special Collection",
+  "Destined Rivals Elite Trainer Box Card Sleeves",
+  "Destined Rivals ETB Acrylic Protector",
+  "Destined Rivals Booster Box Empty",
+  "Destined Rivals ETB Code Card",
+  "Destined Rivals Booster Box Nine Boxes",
+  "Destined Rivals Booster Box (Seven)",
+  "Destined Rivals Booster Box (Double)",
+  "Destined Rivals Booster Box (Triple)",
+  "Destined Rivals Booster Box (Duo)",
+  "Destined Rivals Booster Box ½",
   "XY Flashfire Booster Box",
   "Skies Booster Box",
   "Sword & Shield Booster Box damaged",
@@ -178,6 +268,15 @@ it.each([
   "Destined Rivals Booster Box (Carton)",
 ])("wants a look at %p itself before it is accepted", (title) => {
   expect(match(title)).toMatchObject({ kind: "doubtful", careful: true });
+});
+
+it("does not take a condition for a version", () => {
+  expect(match("Pokemon 151 ex Box dented")).toMatchObject({ product: { id: 45 }, reason: 'The title also says "dented".' });
+  expect(match("Pokemon 151 Alakazam ex Box dented").reason).toBe('The title says "alakazam", not "Zapdos".');
+});
+
+it.each(["Destined Rivals ETB dented", "Destined Rivals Booster Box damaged"])("offers %p with the others", (title) => {
+  expect(match(title)).toMatchObject({ kind: "doubtful", careful: false });
 });
 
 it("does not take pieces for Pokemon Center", () => {
