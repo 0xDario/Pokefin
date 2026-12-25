@@ -550,17 +550,26 @@ test("the page does not move while it loads, and keeps what was typed before tha
   await visible(page.getByText("Good Deal", { exact: true }));
 });
 
-test("a shared link that fails to load can be tried again", async () => {
+test("a shared link opens after one broken request, and after more it can be tried again", async () => {
   const { page, user } = await saveRecipe("Try twice");
   await button(page, "Make shareable").click();
   await visible(button(page, "Copy share link"));
   const code = app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`);
   const visitor = await app.newPage();
-  await visitor.route("**/rest/v1/rpc/get_shared_recipe", (route) => route.abort(), { times: 1 });
+  const breakRequests = (times) =>
+    visitor.route("**/rest/v1/rpc/get_shared_recipe", (route) => route.abort(), { times });
+  const opens = () =>
+    visitor.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Try twice");
+  await breakRequests(1);
   await visitor.goto(`/box-calculator?recipe=${code}`);
+  await opens();
+  assert.equal(await visitor.getByText("We could not load the shared recipe.").count(), 0);
+
+  await breakRequests(2);
+  await visitor.reload();
   await visible(visitor.getByText("We could not load the shared recipe."));
   await button(visitor, "Try again").click();
-  await visitor.waitForFunction(() => document.querySelector('[placeholder="Recipe name…"]')?.value === "Try twice");
+  await opens();
   // "New" leaves the link, also in the address.
   await button(visitor, "New").click();
   await visitor.waitForURL("**/box-calculator");

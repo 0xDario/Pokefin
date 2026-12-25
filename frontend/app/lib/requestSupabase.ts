@@ -4,6 +4,7 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import type { NextRequest, NextResponse } from "next/server";
 import { createAuthFetch } from "./authFetch";
 import { hardenCookieOptions } from "./cookieOptions";
+import { NO_LIBRARY_RETRIES } from "./requests";
 import { supabaseAnonKey, supabaseUrl } from "./supabaseEnv";
 
 type PendingCookie = { name: string; value: string; options?: CookieOptions };
@@ -29,6 +30,7 @@ export function createRequestSupabaseClient(
   const { authFetch, keepsSession } = createAuthFetch(checkTimeoutMs);
 
   const supabase = createServerClient(supabaseUrl(), supabaseAnonKey(), {
+    db: NO_LIBRARY_RETRIES,
     global: { fetch: authFetch },
     cookies: {
       getAll() {

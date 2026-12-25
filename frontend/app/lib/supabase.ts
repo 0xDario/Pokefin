@@ -1,5 +1,6 @@
 import { createBrowserClient } from "@supabase/ssr";
 import { logWarning } from "./logger";
+import { NO_LIBRARY_RETRIES, sendRead } from "./requests";
 
 // Use placeholder values when env vars are missing so the client can
 // be constructed without throwing at module load (Next.js page-data
@@ -28,11 +29,14 @@ if (
  */
 const READ_TIMEOUT_MS = 15_000;
 
-const fetchWithLimit: typeof fetch = (input, init) =>
+const fetchWithLimit: typeof fetch = (input, init) => {
   // Optional call: Safari has it since version 16.
-  fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout?.(READ_TIMEOUT_MS) });
+  const signal = init?.signal ?? AbortSignal.timeout?.(READ_TIMEOUT_MS);
+  return sendRead(() => fetch(input, { ...init, signal }));
+};
 
 export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey, {
+  db: NO_LIBRARY_RETRIES,
   global: { fetch: fetchWithLimit },
   auth: { flowType: "pkce", detectSessionInUrl: false },
 });

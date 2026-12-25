@@ -10,9 +10,13 @@
  *
  * So every auth request gets a time limit, a refresh is retried once at most,
  * and a refresh that got no real answer is remembered: the session cookies are
- * then left alone (`keepsSession`).
+ * then left alone (`keepsSession`). Reads and writes of data get a limit too,
+ * shorter than the browser's own (portfolioApi.ts), so that it hears from us.
  */
+import { isAbort } from "./requests";
+
 export const CHECK_TIMEOUT_MS = 4_000;
+const DATA_TIMEOUT_MS = 20_000;
 /** Sign-up and password reset wait for the auth service to send an email. */
 const ACTION_TIMEOUT_MS = 20_000;
 const REFRESH_RETRY_DELAY_MS = 200;
@@ -29,7 +33,7 @@ export function createAuthFetch(checkTimeoutMs = CHECK_TIMEOUT_MS) {
         if (res.status !== 429 && res.status < 500) return res;
         if (res.status === 429 || attempt > 0) break;
       } catch (err) {
-        if (attempt > 0 || isTimeout(err)) break;
+        if (attempt > 0 || isAbort(err)) break;
       }
       await new Promise((resolve) => setTimeout(resolve, REFRESH_RETRY_DELAY_MS));
     }
@@ -44,7 +48,7 @@ export function createAuthFetch(checkTimeoutMs = CHECK_TIMEOUT_MS) {
 
   const authFetch: typeof fetch = (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (!url.includes("/auth/v1/")) return fetch(input, init);
+    if (!url.includes("/auth/v1/")) return fetchWithin(DATA_TIMEOUT_MS, input, init);
     if (url.includes("grant_type=refresh_token")) return refresh(input, init);
     const isCheck = /\/auth\/v1\/(?:user|logout)(?:\?|$)/.test(url) && init?.method !== "PUT";
     return fetchWithin(isCheck ? checkTimeoutMs : ACTION_TIMEOUT_MS, input, init);
@@ -63,9 +67,4 @@ function fetchWithin(ms: number, input: RequestInfo | URL, init?: RequestInit) {
     ...init,
     signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit,
   });
-}
-
-function isTimeout(err: unknown): boolean {
-  const name = (err as { name?: unknown } | null)?.name;
-  return name === "TimeoutError" || name === "AbortError";
 }

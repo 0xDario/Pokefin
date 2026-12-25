@@ -65,6 +65,7 @@ describe("Supabase Client", () => {
         "test-anon-key-12345",
         {
           auth: { flowType: "pkce", detectSessionInUrl: false },
+          db: { retry: false },
           global: { fetch: expect.any(Function) },
         }
       );

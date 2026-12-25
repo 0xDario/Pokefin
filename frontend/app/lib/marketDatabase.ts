@@ -2,6 +2,7 @@ import "server-only";
 
 import { createClient } from "@supabase/supabase-js";
 import { logWarning } from "./logger";
+import { NO_LIBRARY_RETRIES, sendRead } from "./requests";
 
 const supabaseUrl =
   process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder.supabase.invalid";
@@ -61,10 +62,8 @@ export async function limitedFetch(
 ): Promise<Response> {
   await takeSlot();
   try {
-    return await fetch(input, {
-      ...init,
-      signal: init?.signal ?? AbortSignal.timeout(READ_TIMEOUT_MS),
-    });
+    const signal = init?.signal ?? AbortSignal.timeout(READ_TIMEOUT_MS);
+    return await sendRead(() => fetch(input, { ...init, signal }));
   } finally {
     freeSlot();
   }
@@ -77,6 +76,7 @@ export function createMarketDataSupabaseClient() {
       autoRefreshToken: false,
       persistSession: false,
     },
+    db: NO_LIBRARY_RETRIES,
     global: { fetch: limitedFetch },
   });
 }
