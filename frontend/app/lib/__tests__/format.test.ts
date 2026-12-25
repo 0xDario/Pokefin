@@ -7,9 +7,11 @@ import {
   formatMonthDay,
   formatRecordedDate,
   formatRecordedTime,
+  formatSignedPercent,
   formatTimestamp,
   parseRecordedAt,
   recordedAtDateKey,
+  roundToCents,
 } from "../format";
 
 // Every expected string below is a constant. CI runs this file under UTC,
@@ -178,9 +180,11 @@ describe("formatMoney", () => {
     expect(formatMoney(value, currency)).toBe(expected);
   });
 
-  it("signed prefixes + on zero and gains", () => {
+  it("signed prefixes + on gains, and nothing on what prints as zero", () => {
     expect(formatMoney(100, "USD", { signed: true })).toBe("+US$100.00");
-    expect(formatMoney(0, "USD", { signed: true })).toBe("+US$0.00");
+    expect(formatMoney(0, "USD", { signed: true })).toBe("US$0.00");
+    expect(formatMoney(0.004, "CAD", { signed: true })).toBe("C$0.00");
+    expect(formatMoney(-0.004, "CAD", { signed: true })).toBe("C$0.00");
     expect(formatMoney(-5, "CAD", { signed: true })).toBe("-C$5.00");
   });
 
@@ -201,9 +205,40 @@ describe("formatMoney", () => {
   });
 });
 
+describe("roundToCents", () => {
+  it("is the amount formatMoney prints", () => {
+    // 1.005 and 4.015 lie just below the half cent as binary numbers.
+    for (const value of [1.005, 4.015, -4.015, 0.004, -0.004, 1e-7, 2.92 * 1.375, 170.07 * 1.4339, 1e9 + 0.125]) {
+      expect(formatMoney(roundToCents(value))).toBe(formatMoney(value));
+      expect(roundToCents(value)).toBe(Number(roundToCents(value).toFixed(2)));
+    }
+    for (let i = 0; i < 5000; i += 1) {
+      const value = (i / 1000) * 1.375;
+      expect(formatMoney(roundToCents(value))).toBe(formatMoney(value));
+    }
+  });
+
+  it("has no negative zero", () => {
+    expect(roundToCents(-0.001)).toBe(0);
+  });
+});
+
 describe("formatInteger", () => {
   it("groups thousands", () => {
     expect(formatInteger(1234)).toBe("1,234");
     expect(formatInteger(999)).toBe("999");
+  });
+});
+
+describe("formatSignedPercent", () => {
+  it.each([
+    [3.456, "+3.46%"],
+    [-3.456, "-3.46%"],
+    [0, "0.00%"],
+    [-0.0021, "0.00%"],
+    [0.004, "0.00%"],
+    [-0.005, "-0.01%"],
+  ])("%d reads %s", (value, text) => {
+    expect(formatSignedPercent(value)).toBe(text);
   });
 });

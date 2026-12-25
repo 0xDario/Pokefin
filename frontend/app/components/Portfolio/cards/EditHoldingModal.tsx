@@ -7,7 +7,7 @@ import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { holdingNameParts } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingFields from "./HoldingFields";
-import { changedFields, formValuesOf, parseHoldingForm } from "./holdingForm";
+import { changedFields, formValuesOf, parseHoldingForm, type HoldingFormValues } from "./holdingForm";
 import type { WriteResult } from "../hooks/usePortfolioData";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
 
@@ -27,6 +27,7 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
   const [error, setError] = useState<string | null>(null);
+  const failedAttemptsRef = useRef<HoldingFormValues[]>([]);
   const quantityRef = useRef<HTMLInputElement>(null);
 
   // Closing the dialog unmounts it, also while a save is still running. The
@@ -48,7 +49,7 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
       setError(parsed.error);
       return;
     }
-    const updates = changedFields(values, before, parsed.value, holding);
+    const updates = changedFields(values, before, parsed.value, holding, failedAttemptsRef.current);
     if (!updates) {
       onClose();
       return;
@@ -57,8 +58,10 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
     setLoading(true);
     const problem = await onSave(holding.id, updates);
     setLoading(false);
-    if (problem) setError(problem);
-    else if (mountedRef.current) onClose();
+    if (problem) {
+      failedAttemptsRef.current.push(values);
+      setError(problem);
+    } else if (mountedRef.current) onClose();
   };
 
   if (!isOpen) return null;

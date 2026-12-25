@@ -220,7 +220,7 @@ describe("PortfolioSummaryCard", () => {
   });
 
   describe("Zero/break-even display", () => {
-    it("should display zero gain/loss with + prefix (treated as positive)", () => {
+    it("shows no gain and no loss without a sign", () => {
       render(
         <PortfolioSummaryCard
           summary={createMockSummary({
@@ -230,19 +230,20 @@ describe("PortfolioSummaryCard", () => {
         />
       );
 
-      expect(screen.getByText("+US$0.00")).toBeInTheDocument();
-      expect(screen.getByText("+0.00%")).toBeInTheDocument();
+      for (const text of ["US$0.00", "0.00%"]) {
+        expect(screen.getByText(text)).toHaveClass("text-slate-900");
+      }
     });
 
-    it("should apply green styling for zero gain (non-negative)", () => {
+    it("gives a return that rounds to zero no sign and no colour, next to a small loss", () => {
       render(
         <PortfolioSummaryCard
-          summary={createMockSummary({ total_gain_loss: 0 })}
+          summary={createMockSummary({ total_gain_loss: -0.01, total_gain_loss_percent: -0.0002 })}
         />
       );
 
-      const zeroGain = screen.getByText("+US$0.00");
-      expect(zeroGain).toHaveClass("text-[var(--pf-gain-text)]");
+      expect(screen.getByText("-US$0.01")).toHaveClass("text-[var(--pf-loss-text)]");
+      expect(screen.getByText("0.00%")).toHaveClass("text-slate-900");
     });
   });
 

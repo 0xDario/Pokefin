@@ -1,10 +1,12 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import type { MoneyView } from "../../../lib/purchaseCurrency";
 import type { HoldingWithProduct } from "../types";
 
 interface AllocationChartProps {
   holdings: HoldingWithProduct[];
+  view: MoneyView;
   groupBy?: "set" | "product_type";
 }
 
@@ -44,6 +46,7 @@ const AllocationChartImpl = dynamic(
 
 export default function AllocationChart({
   holdings,
+  view,
   groupBy = "set",
 }: AllocationChartProps) {
   // Answer the empty case here rather than inside the dynamic impl: a brand
@@ -63,5 +66,5 @@ export default function AllocationChart({
     );
   }
 
-  return <AllocationChartImpl holdings={holdings} groupBy={groupBy} />;
+  return <AllocationChartImpl holdings={holdings} view={view} groupBy={groupBy} />;
 }

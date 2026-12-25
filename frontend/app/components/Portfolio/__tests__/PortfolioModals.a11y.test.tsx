@@ -159,6 +159,39 @@ describe("EditHoldingModal", () => {
   });
 });
 
+describe("EditHoldingModal after an answer that was lost", () => {
+  const holding = {
+    id: 7,
+    quantity: 1,
+    purchase_price_usd: 33.33333,
+    purchase_date: "2026-01-02",
+    notes: "shelf 3",
+    products: null,
+  } as unknown as HoldingWithProduct;
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const save = () => act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Changes" })));
+
+  // The change may have been saved, so the old value has to be sent as well.
+  it("sends a value that was put back, and still no field that was never touched", async () => {
+    const onClose = jest.fn();
+    const onSave = jest.fn().mockResolvedValueOnce("No answer").mockResolvedValueOnce("No answer").mockResolvedValue(null);
+    render(<EditHoldingModal holding={holding} isOpen onClose={onClose} onSave={onSave} view={USD_VIEW} />);
+    type("Quantity", "5");
+    await save();
+    type("Quantity", "1");
+    type("Price Each (USD)", "40");
+    await save();
+    type("Price Each (USD)", "33.33333");
+    await save();
+    expect(onSave.mock.calls.map(([, updates]) => updates)).toEqual([
+      { quantity: 5 },
+      { quantity: 1, purchase_currency: "USD", purchase_price_usd: 40 },
+      { quantity: 1, purchase_currency: "USD", purchase_price_usd: 33.33333 },
+    ]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ImportHoldingsModal", () => {
   const MATCH = {
     csvRow: { set: "151", productName: "151 Booster Box", quantity: 1, averageCostPaid: 10 },

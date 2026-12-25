@@ -79,21 +79,27 @@ export function parseHoldingForm(
  * Only what the visitor changed in the form. The rest may have been changed in
  * another tab since this page loaded, and a price can have more decimals than
  * the form shows. Null when nothing changed.
+ *
+ * `failed` are the values of earlier attempts. One of them may have been saved
+ * although its answer was lost, so what it changed is sent again, also when it
+ * is back at its old value.
  */
 export function changedFields(
   values: HoldingFormValues,
   before: HoldingFormValues,
   parsed: ParsedHolding,
-  holding: HoldingWithProduct
+  holding: HoldingWithProduct,
+  failed: readonly HoldingFormValues[] = []
 ): UpdateHolding | null {
-  const priceChanged = values.price !== before.price;
+  const wasChanged = (field: keyof HoldingFormValues) =>
+    [values, ...failed].some((attempt) => attempt[field] !== before[field]);
   // "This was in CAD": the same number in the other currency.
-  const amount = priceChanged ? parsed.price : paidPrice(holding).amount;
+  const amount = values.price !== before.price ? parsed.price : paidPrice(holding).amount;
   const updates: UpdateHolding = {
-    ...(values.quantity !== before.quantity && { quantity: parsed.quantity }),
-    ...(values.date !== before.date && { purchase_date: parsed.date }),
-    ...(values.notes !== before.notes && { notes: parsed.notes }),
-    ...((priceChanged || values.currency !== before.currency) &&
+    ...(wasChanged("quantity") && { quantity: parsed.quantity }),
+    ...(wasChanged("date") && { purchase_date: parsed.date }),
+    ...(wasChanged("notes") && { notes: parsed.notes }),
+    ...((wasChanged("price") || wasChanged("currency")) &&
       toPurchasePriceInput(amount, values.currency)),
   };
   return Object.keys(updates).length > 0 ? updates : null;
