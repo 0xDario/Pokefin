@@ -17,7 +17,9 @@
 --   account_events   public.auth_events, with this export as the newest one
 --   sign_in_log      auth.audit_log_entries. When somebody else acted on the
 --                    account, their email and IP address are left out
---   sessions         where the account is signed in: browser, IP address, times
+--   sessions         the open sessions with their times. The user agent and IP
+--                    address are as Supabase recorded them: people sign in
+--                    through our server, so they are often the server's
 -- Never included: the password hash and any token.
 --
 -- Every key of 0024 is still there under its old name.
@@ -183,7 +185,7 @@ BEGIN
 
   BEGIN
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'browser', s.user_agent,
+        'user_agent', s.user_agent,
         'ip_address', host(s.ip),
         'signed_in_at', s.created_at,
         'last_used_at', COALESCE(s.refreshed_at AT TIME ZONE 'utc', s.updated_at)

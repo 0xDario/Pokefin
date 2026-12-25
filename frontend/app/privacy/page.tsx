@@ -50,8 +50,8 @@ export default function PrivacyPage() {
         <li>
           <strong>Sign-in log</strong>: Supabase Auth records each sign-in,
           sign-out, password reset and password change with your email address
-          and, in some cases, your IP address, and keeps the browser and IP
-          address of each place where you are signed in.
+          and, in some cases, your IP address. It also keeps when each of
+          your open sessions started and was last used.
         </li>
       </ul>
 

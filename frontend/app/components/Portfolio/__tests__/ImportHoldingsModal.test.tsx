@@ -314,6 +314,17 @@ describe("the import", () => {
     expect(onImport.mock.calls[1][0]).toEqual([sent[2]]);
   });
 
+  it("keeps the values of a row whose answer was lost, whatever is chosen afterwards", async () => {
+    const { onImport } = open();
+    onImport.mockResolvedValueOnce(new PortfolioApiError("offline", 0, "unclear"));
+    await preview({ ...SPARKS, cost: "" });
+    fireEvent.click(screen.getByLabelText("today's market price"));
+    await press("Import 1 row");
+    fireEvent.click(screen.getByLabelText("a cost of 0"));
+    await press("Import 1 row");
+    expect(onImport.mock.calls[1][0]).toEqual(onImport.mock.calls[0][0]);
+  });
+
   it("shows why the server refused", async () => {
     const { onImport } = open();
     onImport.mockResolvedValueOnce(new PortfolioApiError("Too many requests. Please wait a minute and try again.", 429));

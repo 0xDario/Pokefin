@@ -97,7 +97,8 @@ export function useImportPreview(
     const choices: FileChoices = {
       dateOrder,
       missingCost: ({ usd_price }) => {
-        if (missingCost !== "market") return missingCost && 0;
+        if (missingCost === null) return null;
+        if (missingCost === "zero") return 0;
         const price = convertUsd(usd_price, currency, exchangeRate);
         return price === null ? null : Math.round(price * 100) / 100;
       },
@@ -159,11 +160,16 @@ export function useImportPreview(
 
   /** Resolves to whether every row got an answer. */
   const run = async (): Promise<boolean> => {
-    const sent: Array<{ id: number; holding: NewHoldingInput }> = [];
+    const sent: Array<{ id: number; holding: NewHoldingInput; as: RowEdit }> = [];
     let isNew = 0;
     for (const { item, values, outcome } of ticked) {
       if (!isReady(values)) continue;
-      sent.push({ id: item.id, holding: toHolding(item, values, currency) });
+      const { product, quantity, cost, date } = values;
+      sent.push({
+        id: item.id,
+        holding: toHolding(item, values, currency),
+        as: { product, quantity: String(quantity), cost: String(cost), date },
+      });
       if (outcome?.status !== "unclear") isNew += 1;
     }
     const room = Math.max(0, HOLDINGS_LIMIT - holdings.length);
@@ -176,8 +182,18 @@ export function useImportPreview(
 
     setFailure(null);
     setProgress({ done: 0, total: sent.length });
-    const record = (entries: Array<[number, RowOutcome]>) =>
-      setDecisions((current) => ({ ...current, outcomes: new Map([...current.outcomes, ...entries]) }));
+    // A row that is saved, or may be, keeps the values and the currency it was
+    // sent with, whatever is chosen for the rest of the file afterwards.
+    const record = (answers: Array<[index: number, outcome: RowOutcome]>) =>
+      setDecisions((current) => {
+        const fixed = answers.filter(([, { status }]) => status !== "failed");
+        return {
+          ...current,
+          currency,
+          outcomes: new Map([...current.outcomes, ...answers.map(([i, outcome]) => [sent[i].id, outcome] as const)]),
+          edits: new Map([...current.edits, ...fixed.map(([i]) => [sent[i].id, sent[i].as] as const)]),
+        };
+      });
     let answered = 0;
     let saved = 0;
     const problem = await send(
@@ -187,7 +203,7 @@ export function useImportPreview(
         saved += results.filter(({ status }) => status !== "error").length;
         record(
           results.map(({ index, status, error }) => [
-            sent[index].id,
+            index,
             status === "error"
               ? { status: "failed", reason: error ?? "It could not be saved. Please try again." }
               : { status: "imported" },
@@ -199,10 +215,10 @@ export function useImportPreview(
     setProgress(null);
     if (!problem) return true;
     if (problem.reason === "unclear") {
-      const lost = sent.slice(answered, answered + IMPORT_MAX_ROWS_PER_REQUEST).map(({ id }) => id);
-      record(lost.map((id) => [id, { status: "unclear" }]));
+      const lost = sent.slice(answered, answered + IMPORT_MAX_ROWS_PER_REQUEST);
+      record(lost.map((_, i) => [answered + i, { status: "unclear" }]));
       // Whether they are ticked now depends on what the portfolio turns out to hold.
-      setDecisions((current) => ({ ...current, ticks: without(current.ticks, lost) }));
+      setDecisions((current) => ({ ...current, ticks: without(current.ticks, lost.map(({ id }) => id)) }));
     }
     setFailure(failureText(problem, saved, sent.length));
     return false;

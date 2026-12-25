@@ -69,7 +69,7 @@ test("costs in CAD are saved in CAD, from every portfolio, and the export says w
   assert.deepEqual(data.account_events.map(({ event }) => event).filter((event) => event !== "email_confirmed"), ["account_created", "data_exported"]);
   assert.ok(data.sign_in_log.some(({ action, email }) => action === "login" && email === user.email), JSON.stringify(data.sign_in_log));
   assert.equal(data.sessions.length, 1);
-  assert.match(data.sessions[0].browser, /Mozilla/);
+  assert.ok(Date.parse(data.sessions[0].last_used_at) <= Date.now());
   // Nothing of anybody else, and nothing that opens the account.
   const secrets = app.stack.sql(`select encrypted_password from auth.users where id = '${user.id}'
     union all select token from auth.refresh_tokens where user_id = '${user.id}'`).split("\n");
@@ -125,7 +125,7 @@ test("a file with an open question can be finished on a phone", async () => {
   const question = await dialog.getByText("The costs in this file are in").boundingBox();
   const heading = await dialog.getByRole("heading", { name: "Import from Collectr" }).boundingBox();
   assert.ok(heading.y > 16 && question.y > heading.y + heading.height, JSON.stringify({ question, heading }));
-  await dialog.getByRole("button", { name: /^Use Destined Rivals Booster Box/ }).click();
+  await dialog.getByRole("button", { name: /^Use Destined Rivals Booster Box/ }).first().click();
   await dialog.getByRole("button", { name: /^Change \(Destined Rivals Booster Box Case/ }).click();
   await dialog.getByLabel("Quantity").fill("6");
   await dialog.getByLabel("Cost Each (CAD)").fill("400");

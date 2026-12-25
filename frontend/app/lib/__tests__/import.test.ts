@@ -69,7 +69,7 @@ describe("a row", () => {
     ["a case", "Surging Sparks", "Surging Sparks Booster Box Case", "SSP booster_box", /case or several units.*enter how many and the cost of one/],
     ["a version we cannot tell", "Chilling Reign", "Chilling Reign Elite Trainer Box", "CRE etb Ice Rider Calyrex", /several versions/],
     ["a set inside another set's name", "XY - Flashfire", "Flashfire Booster Box", "XY booster_box", /flashfire/],
-    ["two sets", "Surging Sparks", "Destined Rivals Booster Box", "DRI booster_box", /several versions/],
+    ["two sets", "Surging Sparks", "Destined Rivals Booster Box", "DRI booster_box", /more than one set/],
     ["a word that may matter", "Surging Sparks", "Surging Sparks Sleeved Booster Pack", "SSP booster_pack", /sleeved/],
   ])("with %s is only a question", (_what, set, name, suggestion, reason) => {
     const item = row(set, name);
