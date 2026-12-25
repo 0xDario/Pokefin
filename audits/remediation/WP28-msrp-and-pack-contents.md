@@ -156,7 +156,7 @@ States:
 | Picked product's price withheld | Retail stays empty; the summary line reads, in warn text, "No current Market Price; last priced Sep 2, 2026. Enter the price you were quoted." |
 | A pack in the recipe has no current price | Warn card: "NAV unavailable: no current Market Price for Evolving Skies (prices older than 14 days are hidden). A missing pack is never valued at $0." A set with no tracked pack at all reads "no booster pack tracked for {set}". |
 | A set priced from a variant (no standard pack exists) | The pack row adds "priced from Sleeved pack" in caption text. |
-| Currency switched after a pick (on the page, or in the header after WP27) | Retail and promo follow the currency until the user types in that field; the typed value then stays as typed (like a hand-built recipe). |
+| Currency switched after a pick (on the page, or in the header after WP27) | Retail and promo are converted at the current rate, typed values included (like a hand-built recipe): a typed amount is never relabelled. The typed text is kept with its currency, so switching back shows exactly what was typed. |
 
 Interactions:
 

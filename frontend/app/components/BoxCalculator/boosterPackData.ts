@@ -4,6 +4,8 @@ import type { BoosterPackPrice, SetOption } from "./types";
 export type BoosterPackData = {
   prices: BoosterPackPrice[];
   sets: SetOption[];
+  /** Sets we track products of, but no booster pack, by name. They cannot be valued. */
+  untracked: { id: number; name: string }[];
 };
 
 /**
@@ -30,12 +32,13 @@ export function compareSetsNewestFirst(a: SetOption, b: SetOption): number {
 export function buildBoosterPackData(products: Product[]): BoosterPackData {
   const prices: BoosterPackPrice[] = [];
   const setMap = new Map<number, SetOption>();
+  const setNames = new Map<number, string>();
 
   for (const item of products) {
     const set = item.sets;
-    if (item.product_types?.name !== "booster_pack" || !set?.id) {
-      continue;
-    }
+    if (!set?.id) continue;
+    setNames.set(set.id, set.name);
+    if (item.product_types?.name !== "booster_pack") continue;
 
     // The set stays selectable even with no current price: the picker and the
     // pack rows already render a "No price" state, and dropping the set would
@@ -63,5 +66,8 @@ export function buildBoosterPackData(products: Product[]): BoosterPackData {
   return {
     prices,
     sets: Array.from(setMap.values()).sort(compareSetsNewestFirst),
+    untracked: Array.from(setNames, ([id, name]) => ({ id, name }))
+      .filter(({ id }) => !setMap.has(id))
+      .sort((a, b) => a.name.localeCompare(b.name)),
   };
 }

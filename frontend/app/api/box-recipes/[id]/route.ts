@@ -39,7 +39,7 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
   if (!parsed.ok) return jsonNoStore({ error: parsed.error }, 400);
 
   const supabase = await createRouteSupabaseClient();
-  const auth = await requireRouteUser(supabase);
+  const auth = await requireRouteUser(supabase, req);
   if (auth.response) return auth.response;
 
   const { data, error } = await supabase
@@ -67,7 +67,7 @@ export async function DELETE(req: NextRequest, { params }: RouteContext) {
   if (id === null) return jsonNoStore(NOT_FOUND, 404);
 
   const supabase = await createRouteSupabaseClient();
-  const auth = await requireRouteUser(supabase);
+  const auth = await requireRouteUser(supabase, req);
   if (auth.response) return auth.response;
 
   const { data, error } = await supabase

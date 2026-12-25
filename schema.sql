@@ -94,6 +94,9 @@ CREATE TABLE public.box_recipes (
   share_code text UNIQUE,
   created_at timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now()),
   updated_at timestamp with time zone NOT NULL DEFAULT timezone('utc'::text, now()),
+  -- Added by migrations/0050_box_recipes_idempotency_key.sql, with a unique
+  -- index on (user_id, client_idempotency_key).
+  client_idempotency_key uuid,
   CONSTRAINT box_recipes_pkey PRIMARY KEY (id),
   CONSTRAINT box_recipes_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id)
 );

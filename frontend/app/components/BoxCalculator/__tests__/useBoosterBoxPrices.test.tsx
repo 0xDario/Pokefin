@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { fetchMarketProductsClient } from "../../../lib/clientMarketData";
 import {
   compareSetsNewestFirst,
@@ -107,6 +107,22 @@ describe("useBoosterPackPrices", () => {
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.boosterPackPrices).toEqual([]);
+    expect(result.current.error).toBe(true);
+  });
+
+  it.each([
+    ["the request fails", () => fetchProductsMock.mockRejectedValueOnce(new Error("timeout"))],
+    ["there is nothing in the answer", () => fetchProductsMock.mockResolvedValueOnce([])],
+  ])("can be tried again when %s", async (_what, fail) => {
+    fail();
+    const { result } = renderHook(() => useBoosterPackPrices());
+    await waitFor(() => expect(result.current.error).toBe(true));
+    fetchProductsMock.mockResolvedValue([makeProduct(1, 8.5)]);
+    act(() => result.current.reload());
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(result.current.sets).toHaveLength(1));
+    expect(result.current.error).toBe(false);
+    expect(fetchProductsMock).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -156,7 +172,7 @@ describe("server-supplied data (F143)", () => {
 
   it("falls back to the browser fetch when the server data is empty", async () => {
     fetchProductsMock.mockResolvedValue([makeProduct(3, 4)]);
-    const { result } = renderHook(() => useBoosterPackPrices({ prices: [], sets: [] }));
+    const { result } = renderHook(() => useBoosterPackPrices({ prices: [], sets: [], untracked: [] }));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(fetchProductsMock).toHaveBeenCalledTimes(1);
     expect(result.current.getPackPrice(3)).toBe(4);
