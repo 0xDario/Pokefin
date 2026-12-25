@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { RECOVERY_COOKIE, RECOVERY_MAX_AGE_SECONDS } from "../../lib/authCookies";
+import { RECOVERY_COOKIE, RECOVERY_MAX_AGE_SECONDS, RETURN_COOKIE } from "../../lib/authCookies";
 import {
   RESET_PASSWORD_PATH,
   failedLinkPath,
@@ -7,7 +7,7 @@ import {
   type EmailLinkType,
 } from "../../lib/authLinks";
 import { hardenCookieOptions } from "../../lib/cookieOptions";
-import { safeNextPath } from "../../lib/redirects";
+import { safeNextPath, safeReturnToPath } from "../../lib/redirects";
 import { createRequestSupabaseClient } from "../../lib/requestSupabase";
 
 /**
@@ -47,7 +47,11 @@ export async function GET(request: NextRequest) {
   // auth-js returns redirectType ("recovery" when the verifier was stored by
   // the recovery-email request) but does not declare it in the type.
   const redirectType: unknown = "redirectType" in data ? data.redirectType : undefined;
-  if (type !== "recovery" && redirectType !== "recovery") return applyTo(go(next));
+  if (type !== "recovery" && redirectType !== "recovery") {
+    const response = go(next === "/" ? safeReturnToPath(request.cookies.get(RETURN_COOKIE)?.value) : next);
+    response.cookies.set(RETURN_COOKIE, "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
+    return applyTo(response);
+  }
 
   const response = go(RESET_PASSWORD_PATH);
   response.cookies.set(RECOVERY_COOKIE, data.user?.id ?? "", {

@@ -147,6 +147,19 @@ describe("sign-up", () => {
   });
 
   // For an address that already has an account the auth service makes a user up.
+  it.each([
+    ["/box-calculator?recipe=abc", "%2Fbox-calculator%3Frecipe%3Dabc", "86400"],
+    ["https://evil.example", "", "0"],
+    ["/auth/login", "", "0"],
+    [undefined, "", "0"],
+  ])("remembers where to go after confirming: %s", async (next, value, maxAge) => {
+    mockAuth.signUp.mockResolvedValue({ data: {}, error: null });
+    const res = await signUp(post("/api/auth/sign-up", { ...valid, next }));
+    expect(res.headers.get("set-cookie")).toMatch(
+      new RegExp(`^pf-return-to=${value}; Path=/auth;.*Max-Age=${maxAge};.*HttpOnly`, "i")
+    );
+  });
+
   it("does not pass on the returned user", async () => {
     mockAuth.signUp.mockResolvedValue({ data: { user: { id: "x", identities: [] }, session: null }, error: null });
     expect(await (await signUp(post("/api/auth/sign-up", valid))).json()).toEqual({ ok: true });

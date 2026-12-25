@@ -17,6 +17,15 @@ export const EMAIL_LINK_LIMIT = 5;
 export const EMAIL_LINK_MAX_AGE_SECONDS = 60 * 60;
 
 /**
+ * Where someone was when they decided to sign up, for the link in the
+ * confirmation email. The link itself cannot carry it: it comes from a template
+ * in the Supabase dashboard. Opened in another browser, it leads to the home
+ * page as before.
+ */
+export const RETURN_COOKIE = "pf-return-to";
+export const RETURN_MAX_AGE_SECONDS = 24 * 60 * 60;
+
+/**
  * A receipt: the id of the account this browser just deleted. The page may
  * never hear the answer, and without a session nothing else can prove it.
  */

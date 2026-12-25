@@ -220,7 +220,7 @@ All probes should return the expected 401/403/429/redirect results.
   and /api/box-recipes/[id] (WP06); only the public get_shared_recipe lookup
   stays on the anonymous client. The earlier "web app verified end-to-end in
   incognito" note predates fec21dc; re-verify a signed-in session.
-- **Migration 0031_user_table_write_limits: pending apply** (WP21, review
+- **Migration 0031_user_table_write_limits: applied (2026-12-24, via Supabase MCP)** (WP21, review
   finding F133). A signed-in user can only change their own username, cannot
   write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
   recipes. Requests sent straight to PostgREST are covered too. Unlike WP21's
