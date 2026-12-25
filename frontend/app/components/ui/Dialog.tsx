@@ -40,6 +40,8 @@ export interface DialogProps {
   /** id of an element inside children that describes the dialog. */
   descriptionId?: string;
   size?: DialogSize;
+  /** Default true. False when a stray click outside would lose something. */
+  closeOnBackdrop?: boolean;
   closeLabel?: string;
 }
 
@@ -60,6 +62,7 @@ export default function Dialog({
   initialFocusRef,
   descriptionId,
   size = "md",
+  closeOnBackdrop = true,
   closeLabel = "Close",
 }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -131,7 +134,7 @@ export default function Dialog({
   const handleClick = (event: MouseEvent<HTMLDialogElement>) => {
     const startedOnBackdrop = pressStartedOnBackdropRef.current;
     pressStartedOnBackdropRef.current = false;
-    if (startedOnBackdrop && event.target === event.currentTarget) onClose();
+    if (closeOnBackdrop && startedOnBackdrop && event.target === event.currentTarget) onClose();
   };
 
   return (

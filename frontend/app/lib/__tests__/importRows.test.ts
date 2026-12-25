@@ -1,0 +1,131 @@
+jest.mock("../portfolio", () => ({ getAllProducts: jest.fn() }));
+
+import type { HoldingWithProduct } from "../../components/Portfolio/types";
+import { matchRows, type ImportItem } from "../import";
+import { readCollectrFile } from "../importFile";
+import { findInPortfolio, isNoteCut, isReady, portfoliosOf, rowProblems, rowValues, toHolding } from "../importRows";
+import { collectrCsv } from "../testing/collectr";
+import { REAL_CATALOGUE } from "../testing/realCatalogue";
+import { NOTES_MAX_LEN, maxPurchaseDateKey } from "../validation";
+
+type Fields = Parameters<typeof collectrCsv>[0];
+function items(...fields: Fields[]): ImportItem[] {
+  const read = readCollectrFile(collectrCsv(...fields));
+  if (!read.ok) throw new Error(read.error);
+  return matchRows(read.file.rows, REAL_CATALOGUE).items;
+}
+const item = (fields: Fields = {}) => items(fields)[0];
+const other = REAL_CATALOGUE[0];
+
+describe("the values of a row", () => {
+  it("are those of the file, with today for a missing date", () => {
+    expect(rowValues(item())).toMatchObject({ quantity: 10, cost: 352.068, date: "2025-06-08", isToday: false });
+    expect(rowValues(item({ date: "" }))).toMatchObject({ date: maxPurchaseDateKey(), isToday: true });
+  });
+
+  it("are those the visitor typed, once there are any", () => {
+    const edit = { product: other, quantity: "3", cost: "0", date: "2024-02-29" };
+    expect(rowValues(item({ quantity: "x", cost: "", date: "?" }), edit)).toMatchObject({
+      product: other, quantity: 3, cost: 0, date: "2024-02-29", isToday: false, isCostFilled: false,
+    });
+    expect(rowValues(item(), { quantity: "2.5", cost: "", date: "", product: null })).toMatchObject({
+      product: null, quantity: null, cost: null, date: null,
+    });
+  });
+
+  it("follow the choices for the whole file", () => {
+    const choices = { currency: "CAD" as const, dateOrder: "dmy" as const, missingCost: () => 12.5 };
+    expect(rowValues(item({ date: "6/8/2025", cost: "" }), {}, choices)).toMatchObject({
+      date: "2025-08-06", cost: 12.5, isCostFilled: true,
+    });
+    // Not for a cost that is there but cannot be read.
+    expect(rowValues(item({ cost: "free" }), {}, choices).cost).toBeNull();
+  });
+});
+
+it.each<[Fields, object, RegExp[]]>([
+  [{}, {}, []],
+  [{ quantity: "", cost: "", date: "" }, {}, [/no quantity/, /no cost/]],
+  [{ quantity: "0" }, {}, [/you have 0/]],
+  [{ quantity: "2.5", cost: "-5", date: "2099-01-01" }, {}, [/quantity "2.5"/, /cost "-5"/, /date "2099-01-01"/]],
+  [{ date: "6/8/2025" }, {}, [/Choose at the top how to read the date 6\/8\/2025/]],
+  [{}, { quantity: "", cost: "-1", date: "" }, [/whole number of 1 or more/, /what you paid/, /today at the latest/]],
+])("says what is missing (%#)", (fields, edit, expected) => {
+  const row = item(fields);
+  const problems = rowProblems(row, rowValues(row, edit), edit);
+  expect(problems).toHaveLength(expected.length);
+  expected.forEach((pattern, i) => expect(problems[i]).toMatch(pattern));
+  expect(isReady(rowValues(row, edit))).toBe(expected.length === 0);
+});
+
+describe("rows that are in the portfolio already", () => {
+  const RIVALS_BOX = item().product!.id;
+  const holding = (change: Partial<HoldingWithProduct> = {}) =>
+    ({ product_id: RIVALS_BOX, quantity: 10, purchase_price_usd: 352.068, purchase_date: "2025-06-08", notes: "Imported from Collectr", ...change }) as HoldingWithProduct;
+  const find = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = []) =>
+    [...findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set<number>(), isAnswered: true } : null })), holdings)];
+
+  it("are found by product, quantity, cost and date", () => {
+    expect(find([item()], [holding()])).toEqual([[0, "same"]]);
+    expect(find([item()], [holding({ notes: "mine" })])).toEqual([[0, "same"]]);
+    expect(find([item()], [holding({ product_id: other.id })])).toEqual([]);
+    expect(find([item()], [])).toEqual([]);
+  });
+
+  it("are found whichever currency they were read in", () => {
+    const inCad = holding({ purchase_currency: "CAD", purchase_price_native: 352.068, purchase_price_usd: 251.48 });
+    expect(find([item()], [inCad])).toEqual([[0, "same"]]);
+  });
+
+  it("are found on another day when the file has no date", () => {
+    expect(find([item({ date: "" })], [holding({ purchase_date: "2025-01-01" })])).toEqual([[0, "same"]]);
+  });
+
+  it("need one holding each", () => {
+    expect(find(items({}, {}), [holding()])).toEqual([[0, "same"]]);
+    expect(find(items({}, {}), [holding(), holding()])).toEqual([[0, "same"], [1, "same"]]);
+  });
+
+  it("may come from an older export of the same collection", () => {
+    expect(find([item({ quantity: "12" })], [holding()])).toEqual([[0, "changed"]]);
+    expect(find([item({ quantity: "12" })], [holding({ notes: null })])).toEqual([]);
+    // The old row is still in the file, so the other one is a new purchase.
+    expect(find(items({ quantity: "2" }, {}), [holding()])).toEqual([[1, "same"]]);
+  });
+
+  it("are not confused with what this import has just saved", () => {
+    expect(find(items({}, {}), [holding()], [1])).toEqual([[1, "saved"]]);
+  });
+});
+
+describe("the holding a row becomes", () => {
+  const save = (row: ImportItem, currency: "USD" | "CAD") => {
+    const values = rowValues(row);
+    if (!isReady(values)) throw new Error("not ready");
+    return toHolding(row, values, currency);
+  };
+
+  it("keeps the cost in the currency of the file", () => {
+    const row = item({ cost: "400", quantity: "1" });
+    const rest = {
+      product_id: row.product!.id, quantity: 1, purchase_date: "2025-06-08", notes: "Imported from Collectr", client_idempotency_key: row.key,
+    };
+    expect(save(row, "CAD")).toEqual({ ...rest, purchase_currency: "CAD", purchase_price_native: 400 });
+    expect(save(row, "USD")).toEqual({ ...rest, purchase_currency: "USD", purchase_price_usd: 400 });
+  });
+
+  it("carries the note, and says when it does not fit", () => {
+    const row = item({ notes: 'shelf, "top"' });
+    expect([save(row, "USD").notes, isNoteCut(row)]).toEqual(['Imported from Collectr. shelf, "top"', false]);
+    const long = item({ notes: "n".repeat(NOTES_MAX_LEN) });
+    expect([save(long, "USD").notes?.length, isNoteCut(long)]).toEqual([NOTES_MAX_LEN, true]);
+    const emoji = item({ notes: `${"n".repeat(975)}\u{1F600} and more` });
+    expect(save(emoji, "USD").notes).toBe(`Imported from Collectr. ${"n".repeat(975)}`);
+  });
+});
+
+it("lists the portfolios of a file in its order", () => {
+  expect(portfoliosOf(items({ portfolio: "B" }, { portfolio: "A" }, { portfolio: "B" }))).toEqual([
+    { name: "B", rows: 2 }, { name: "A", rows: 1 },
+  ]);
+});

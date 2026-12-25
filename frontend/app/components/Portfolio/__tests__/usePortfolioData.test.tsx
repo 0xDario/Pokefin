@@ -16,6 +16,7 @@ jest.mock("../../../lib/portfolioApi", () => ({
   addHolding: jest.fn(),
   updateHolding: jest.fn(),
   deleteHolding: jest.fn(),
+  importHoldingRows: jest.fn(),
 }));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
@@ -30,6 +31,7 @@ const historyMock = api.fetchPortfolioHistory as jest.Mock;
 const addMock = api.addHolding as jest.Mock;
 const updateMock = api.updateHolding as jest.Mock;
 const deleteMock = api.deleteHolding as jest.Mock;
+const importMock = api.importHoldingRows as jest.Mock;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -323,6 +325,38 @@ describe("a write that fails", () => {
     const result = await failWith(new TypeError("secret detail"));
     await act(async () => expect(await result.current.addHolding(NEW)).toBe("Something went wrong. Please try again."));
     expect(logCaughtError).toHaveBeenCalledWith("portfolio_write_failed", expect.any(TypeError));
+  });
+});
+
+describe("an import", () => {
+  const rows = [{} as NewHoldingInput];
+  async function ready() {
+    historyMock.mockResolvedValue([]);
+    const { result } = renderHook(() => usePortfolioData());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    fetchPortfolioMock.mockClear();
+    return result;
+  }
+
+  it("is sent for the account on screen, passes the answers on and loads the holdings again", async () => {
+    const result = await ready();
+    const onAnswer = jest.fn();
+    importMock.mockResolvedValue([]);
+    let failure;
+    await act(async () => { failure = await result.current.importHoldings(rows, onAnswer); });
+    expect(failure).toBeNull();
+    expect(importMock).toHaveBeenCalledWith(rows, { "x-pokefin-account": "user-1" }, onAnswer);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("that fails half way says why, and still loads what was saved", async () => {
+    const result = await ready();
+    const problem = new PortfolioApiError("Too many requests.", 429);
+    importMock.mockRejectedValue(problem);
+    let failure;
+    await act(async () => { failure = await result.current.importHoldings(rows, jest.fn()); });
+    expect(failure).toBe(problem);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
   });
 });
 

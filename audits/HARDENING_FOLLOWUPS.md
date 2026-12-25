@@ -174,8 +174,8 @@ that needs no code change.
   and user rights (Art. 13/14).
 - "Export my data" button on `/account` calls the new
   `POST /api/account/export`, which invokes the `export_my_data()`
-  RPC (migration `0011`) and downloads a JSON of profile +
-  portfolios + holdings + lots + box recipes (Art. 15/20).
+  RPC (migration `0011`, now `0053`) and downloads a JSON of everything
+  we hold about the account (Art. 15/20).
 - Correction (2026-09-25 review, F020): the export RPC failed on every call
   until migration `0024`, because `0011` declared it `STABLE` while it
   inserts the `data_exported` audit row. No export succeeded before `0024`.
@@ -226,11 +226,19 @@ All probes should return the expected 401/403/429/redirect results.
   Differences from WP36: `purchase_price_native` is NULL for a USD price, a
   purchase before the first known rate (2025-07-04) uses that rate instead of
   being refused, and `portfolio_lots` is unchanged. All conversion on the site is
-  in `app/lib/purchaseCurrency.ts`. `export_my_data()` does not return the two
-  columns yet: the next migration that redefines it must add them. 0052 lets the
+  in `app/lib/purchaseCurrency.ts`. `export_my_data()` returns the
+  two columns from 0053 on. 0052 lets the
   chart's ALL range start at the first priced day. The site works before and
   after both: until 0051, a price in CAD is refused with a message and costs in
   CAD use today's rate, with a note.
+- **Migrations 0036_export_includes_box_recipe_currency and
+  0053_export_everything_readable: pending apply.** 0036 is WP38 step 2 as
+  written. 0053 replaces `export_my_data()` with a full body: recipe currency,
+  the price of a holding in the currency it was paid in, the names of products
+  and sets, the account events, the caller's part of `auth.audit_log_entries`,
+  and their open sessions. It works before and after 0051. The bodies in the
+  specs of WP34 (0044) and WP35 (0045) would drop most of these keys: start from
+  0053's body instead. `tests/test_export_my_data.py` fails when a key is lost.
 - **Migration 0031_user_table_write_limits: applied (2026-12-24, via Supabase MCP)** (WP21, review
   finding F133). A signed-in user can only change their own username, cannot
   write the unused `portfolio_lots`, and is limited to 1,000 holdings and 100
