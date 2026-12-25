@@ -18,7 +18,8 @@ import {
   calculateHoldingPerformance,
 } from "../portfolio";
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
-import type { MoneyView } from "../purchaseCurrency";
+import { formatMoney } from "../format";
+import { currentPriceIn, type MoneyView } from "../purchaseCurrency";
 
 // Helper to create a mock HoldingWithProduct
 function createMockHolding(overrides: Partial<{
@@ -392,6 +393,7 @@ describe("portfolio library functions", () => {
       latestRate: { rate: 1.4377, date: "2026-12-23" },
       dailyRates: [["2025-07-04", 1.36], ["2026-01-15", 1.3888], ["2026-01-16", 1.39]],
     };
+    const at14339: MoneyView = { ...view, latestRate: { rate: 1.4339, date: "2026-12-24" } };
     const bought = (purchase_date: string, price: Partial<HoldingWithProduct>) => ({
       ...createMockHolding({ quantity: 2, purchase_price_usd: 300, current_price: 367.936 }),
       purchase_date,
@@ -416,6 +418,61 @@ describe("portfolio library functions", () => {
       const usd = calculatePortfolioSummary([bought("2026-01-15", paid)], { ...view, currency: "USD" });
       expect(usd.total_cost_basis).toBe(187.2);
       expect(usd.converted_costs).toEqual({ paid_in: "CAD", earliest_rate_date: null, at_latest_rate: false });
+    });
+
+    // The dialog suggests the current price in CAD, rounded to cents: US$60.01 is C$86.05.
+    it("shows no gain on a holding that was just added at its suggested price", () => {
+      const justAdded = [60.01, 177.12, 170.07, 299.99].flatMap((usd) =>
+        [1, 10].map((quantity) => {
+          const cad = currentPriceIn(usd, at14339)!;
+          return {
+            ...createMockHolding({ quantity, current_price: usd, purchase_price_usd: Number((cad / 1.4339).toFixed(6)) }),
+            purchase_date: "2026-12-24",
+            purchase_currency: "CAD" as const,
+            purchase_price_native: cad,
+          };
+        })
+      );
+      expect(justAdded[0].purchase_price_native).toBe(86.05);
+      for (const view of [at14339, { ...at14339, currency: "USD" as const }]) {
+        for (const holding of justAdded) {
+          expect(calculateHoldingPerformance(holding, view)).toMatchObject({ gain_loss: 0, gain_loss_percent: 0 });
+        }
+        expect(calculatePortfolioSummary(justAdded, view)).toMatchObject({ total_gain_loss: 0, total_gain_loss_percent: 0 });
+      }
+    });
+
+    it("prints amounts that add up", () => {
+      const cents = (text: string) => Number(text.replace(/[^\d-]/g, ""));
+      const printed = (value: number | null) => cents(formatMoney(value, "CAD"));
+      const holdings = Array.from({ length: 400 }, (_, i) =>
+        createMockHolding({
+          id: i,
+          quantity: (i % 4) + 1,
+          purchase_price_usd: 5 + i * 0.77,
+          purchase_date: i % 2 ? "2026-01-15" : "2026-01-16",
+          current_price: 4 + i * 0.93,
+        })
+      );
+      let costs = 0;
+      let values = 0;
+      for (const holding of holdings) {
+        const one = calculateHoldingPerformance(holding, at14339);
+        expect(printed(one.gain_loss)).toBe(printed(one.current_value) - printed(one.cost_basis));
+        // What the card says one unit cost, times the quantity.
+        expect(printed(one.cost_basis)).toBe(holding.quantity * printed(one.purchase_price));
+        costs += printed(one.cost_basis);
+        values += printed(one.current_value);
+      }
+      const total = calculatePortfolioSummary(holdings, at14339);
+      expect(printed(total.total_cost_basis)).toBe(costs);
+      expect(printed(total.total_current_value)).toBe(values);
+      expect(printed(total.total_gain_loss)).toBe(values - costs);
+    });
+
+    it("keeps every decimal of a price that was entered", () => {
+      const three = createMockHolding({ quantity: 3, purchase_price_usd: 33.3333, current_price: 40 });
+      expect(calculateHoldingPerformance(three).cost_basis).toBe(100);
     });
 
     it("reports purchases before the first known rate", () => {

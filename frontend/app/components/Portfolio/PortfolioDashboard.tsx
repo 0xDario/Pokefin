@@ -148,7 +148,7 @@ export default function PortfolioDashboard() {
           <PortfolioSummaryCard summary={summary} />
         </div>
         <div className="lg:w-1/3">
-          <AllocationChart holdings={holdings} groupBy="set" />
+          <AllocationChart holdings={holdings} view={view} groupBy="set" />
         </div>
       </div>
 

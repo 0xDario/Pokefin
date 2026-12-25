@@ -44,7 +44,9 @@ export function PortfolioTooltip({
     | { rate?: DayRate | null; isPartial?: boolean; pricedProducts?: number; heldProducts?: number }
     | undefined;
   return (
-    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-emerald-500">
+    // 11rem is what a 320 px phone has next to the value axis. Recharts never
+    // starts a tooltip left of the axis, so a wider one ran off the screen.
+    <div className="max-w-44 sm:max-w-xs bg-slate-900 text-white px-3 py-2 sm:px-4 sm:py-3 rounded-lg shadow-xl border-2 border-emerald-500">
       <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-lg font-bold">
         <span className="text-emerald-400">{formatMoney(value, currency)}</span>

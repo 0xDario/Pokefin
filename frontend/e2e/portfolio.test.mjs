@@ -438,6 +438,74 @@ test("a phone 320 px wide shows every chart range and the whole product name", a
   assert.equal(await name.evaluate((el) => el.scrollWidth > el.clientWidth), false);
 });
 
+test("a holding added at its suggested price shows no gain, whatever the quantity", async () => {
+  const { page, user } = await openPortfolio();
+  await (await fillAddForm(page, { quantity: "7" })).save();
+  await visible(page.getByText("Holdings (1)"));
+  // US$60.01 at 1.38 is C$82.8138, and the form suggested C$82.81.
+  app.stack.sql(`update public.portfolio_holdings h set purchase_price_native = 82.81 from public.portfolios p
+    where p.id = h.portfolio_id and p.user_id = '${user.id}'`);
+  await page.route("**/api/portfolio", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.holdings[0].products.usd_price = 60.01;
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  assert.match(await page.locator("p", { hasText: /^Gain\/Loss$/ }).locator("..").innerText(), /^Gain\/Loss\s+C\$0\.00 \(0\.00%\)$/);
+  const tile = (label) => page.getByText(label, { exact: true }).locator("..").innerText();
+  assert.match(await tile("Total Value"), /C\$579\.67/);
+  assert.match(await tile("Cost Basis"), /C\$579\.67/);
+  assert.match(await tile("Unrealized G/L"), /\sC\$0\.00$/);
+  assert.match(await tile("ROI"), /\s0\.00%$/);
+});
+
+test("after an edit whose answer was lost, the old value can be put back", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 50, today()]);
+  await page.reload();
+  await page.route("**/api/portfolio/holdings/*", async (route) => {
+    await route.fetch();
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  await page.getByTitle("Edit").click();
+  await page.getByLabel("Quantity").fill("5");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await visible(page.getByRole("dialog").getByRole("alert"));
+  assert.equal(holdingsOf(user.id), "3:5");
+  await page.getByLabel("Quantity").fill("1");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await visible(page.getByText("Qty: 1"));
+  assert.equal(holdingsOf(user.id), "3:1");
+});
+
+test("the chart tooltip fits on a phone when only part of the portfolio had a price", async () => {
+  const { page, user } = await openPortfolio();
+  app.stack.sql(`insert into public.products (set_id, product_type_id, url, variant) values (1, 3, 'https://example.com/unpriced', 'Without a price')`);
+  const unpriced = app.stack.sql("select max(id) from public.products");
+  give(user, [3, 1, 50, daysAgo(35)], [unpriced, 1, 50, daysAgo(35)]);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.reload();
+    const plot = page.locator(".recharts-wrapper").last();
+    await visible(plot.locator("path.recharts-line-curve"));
+    await plot.scrollIntoViewIfNeeded();
+    const { x, y, width: plotWidth } = await plot.boundingBox();
+    for (const part of [0.35, 0.65, 0.95]) {
+      await page.mouse.move(x + plotWidth * part, y + 100, { steps: 3 });
+      const text = plot.getByText(/^1 of 2 products priced/);
+      await visible(text);
+      await page.waitForTimeout(500); // it slides to its place
+      const box = await text.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width, `${width} px at ${part}: ${JSON.stringify(box)}`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${width} px at ${part}`);
+    }
+    await page.mouse.move(0, 0);
+  }
+});
+
 test("migration 0051 can run twice, and only its trigger converts", () => {
   const count = () => app.stack.sql("select count(*) from public.portfolio_holdings where purchase_currency = 'CAD'");
   const before = count();

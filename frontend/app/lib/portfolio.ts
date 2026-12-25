@@ -25,7 +25,8 @@ import {
 } from "./priceFreshness";
 import { logCaughtError } from "./logger";
 import { rankBySearch } from "./productSearch";
-import { USD_VIEW, currentValueIn, purchasePriceIn, type MoneyView } from "./purchaseCurrency";
+import { roundToCents } from "./format";
+import { USD_VIEW, currentPriceIn, purchasePriceIn, type MoneyView } from "./purchaseCurrency";
 import type {
   HoldingWithProduct,
   PortfolioSummary,
@@ -107,6 +108,9 @@ async function applyFreshPricesToSearchResults<T extends ProductSearchResult>(
  * Gain/loss is deliberately measured against priced_cost_basis, not
  * total_cost_basis: comparing the value of the priced holdings to the cost of
  * all of them would read as a loss the size of the unpriced ones.
+ *
+ * Every amount is in whole cents and derived from the ones on screen, so a
+ * visitor who adds up the page gets the same numbers.
  */
 export function calculatePortfolioSummary(
   holdings: HoldingWithProduct[],
@@ -140,12 +144,17 @@ export function calculatePortfolioSummary(
     productIds.add(holding.product_id);
   }
 
+  // Adding cents as binary fractions leaves a trace (0.1 + 0.2).
+  totalCostBasis = roundToCents(totalCostBasis);
+  pricedCostBasis = roundToCents(pricedCostBasis);
+  pricedCurrentValue = roundToCents(pricedCurrentValue);
+
   // Null when holdings exist but none could be valued — "$0.00" would read as
   // a portfolio that lost everything. An empty portfolio really is worth zero.
   const currentValue =
     holdings.length > 0 && pricedHoldings === 0 ? null : pricedCurrentValue;
   const totalGainLoss =
-    currentValue === null ? null : currentValue - pricedCostBasis;
+    currentValue === null ? null : roundToCents(currentValue - pricedCostBasis);
 
   return {
     currency: view.currency,
@@ -175,11 +184,11 @@ export function calculateHoldingPerformance(
   view: MoneyView = USD_VIEW
 ): HoldingPerformance {
   const paid = purchasePriceIn(holding, view);
-  const costBasis = holding.quantity * paid.amount;
-  const currentPrice = currentValueIn(holding.products?.usd_price ?? null, view);
+  const costBasis = roundToCents(holding.quantity * paid.amount);
+  const currentPrice = currentPriceIn(holding.products?.usd_price ?? null, view);
   const currentValue =
-    currentPrice === null ? null : holding.quantity * currentPrice;
-  const gainLoss = currentValue === null ? null : currentValue - costBasis;
+    currentPrice === null ? null : roundToCents(holding.quantity * currentPrice);
+  const gainLoss = currentValue === null ? null : roundToCents(currentValue - costBasis);
 
   return {
     holding_id: holding.id,

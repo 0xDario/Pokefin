@@ -54,15 +54,15 @@ describe("a purchase price", () => {
 
   it("is converted at the rate of the purchase date in the other one", () => {
     const { amount, convertedAt } = purchasePriceIn(usd, cadView);
-    expect(amount).toBeCloseTo(416.64, 2);
+    expect(amount).toBe(416.64);
     expect(convertedAt?.date).toBe("2026-01-15");
-    expect(purchasePriceIn(cad, usdView).amount).toBe(93.59879);
+    expect(purchasePriceIn(cad, usdView).amount).toBe(93.6); // the amount that is printed
   });
 
   it("is in USD while there is no exchange rate, whatever the visitor chose", () => {
     const view = toMoneyView({ currency: "CAD", exchangeRate: null, exchangeRateDate: null }, []);
     expect(view.currency).toBe("USD");
-    expect(purchasePriceIn(cad, view)).toEqual({ amount: 93.59879, convertedAt: null });
+    expect(purchasePriceIn(cad, view)).toEqual({ amount: 93.6, convertedAt: null });
   });
 
   it("does not claim that a stored conversion used today's rate", () => {

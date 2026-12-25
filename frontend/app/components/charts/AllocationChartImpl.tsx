@@ -2,14 +2,15 @@
 
 import { useMemo } from "react";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
-import { useCurrency } from "../../context/CurrencyContext";
 import { formatMoney } from "../../lib/format";
 import { calculateHoldingPerformance } from "../../lib/portfolio";
+import type { MoneyView } from "../../lib/purchaseCurrency";
 import type { HoldingWithProduct, AllocationItem } from "../Portfolio/types";
 import type { ChartTooltipProps } from "./tooltipProps";
 
 export interface AllocationChartImplProps {
   holdings: HoldingWithProduct[];
+  view: MoneyView;
   groupBy?: "set" | "product_type";
 }
 
@@ -68,9 +69,9 @@ export function AllocationTooltip({
  */
 export default function AllocationChartImpl({
   holdings,
+  view,
   groupBy = "set",
 }: AllocationChartImplProps) {
-  const { currency, convertPrice } = useCurrency();
   // One pass over the holdings produces both the slices and the count of what
   // had to be left out: two memos calling calculateHoldingPerformance over the
   // same list did the arithmetic twice and let the two answers drift.
@@ -79,8 +80,7 @@ export default function AllocationChartImpl({
     let unpriced = 0;
 
     for (const holding of holdings) {
-      const perf = calculateHoldingPerformance(holding);
-      const value = convertPrice(perf.current_value);
+      const value = calculateHoldingPerformance(holding, view).current_value;
       if (value === null) {
         unpriced += 1;
         continue;
@@ -100,7 +100,7 @@ export default function AllocationChartImpl({
     }
 
     return { allocationData: toAllocation(groupMap, groupBy === "set" ? "set" : "type"), unpricedCount: unpriced };
-  }, [holdings, groupBy, convertPrice]);
+  }, [holdings, groupBy, view]);
 
   // Only an allocation with nothing in it is worth suppressing. An unpriced
   // holding is excluded from the slices and reported underneath — hiding the
@@ -145,7 +145,7 @@ export default function AllocationChartImpl({
                   <Cell key={`cell-${index}`} fill={entry.color} />
                 ))}
               </Pie>
-              <Tooltip content={<AllocationTooltip currency={currency} />} />
+              <Tooltip content={<AllocationTooltip currency={view.currency} />} />
             </PieChart>
           </ResponsiveContainer>
         </div>

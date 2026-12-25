@@ -8,7 +8,7 @@ import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import { maxPurchaseDateKey } from "../../../lib/validation";
 import type { Currency } from "../../../lib/currency";
-import { currentValueIn, toPurchasePriceInput, type MoneyView } from "../../../lib/purchaseCurrency";
+import { currentPriceIn, toPurchasePriceInput, type MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingFields from "./HoldingFields";
 import { parseHoldingForm, type HoldingFormValues } from "./holdingForm";
 import type { WriteResult } from "../hooks/usePortfolioData";
@@ -49,9 +49,9 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
   /** The product's market price today, in the currency it is paid in. */
   const marketPrice = (product: ProductSearchResult, currency: Currency): string => {
     if (!hasCurrentPrice(product)) return "";
-    if (currency === "USD") return (product.usd_price as number).toFixed(2);
-    if (!view.latestRate) return "";
-    return currentValueIn(product.usd_price, { ...view, currency, latestRate: view.latestRate })!.toFixed(2);
+    const { latestRate, dailyRates } = view;
+    if (currency === "USD") return currentPriceIn(product.usd_price, { ...view, currency })!.toFixed(2);
+    return latestRate ? currentPriceIn(product.usd_price, { currency, latestRate, dailyRates })!.toFixed(2) : "";
   };
 
   const suggest = (price: string) => {

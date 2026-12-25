@@ -7,11 +7,15 @@
  * is converted at the exchange rate of the purchase date, so a past cost never
  * changes. Current values use the latest rate, like every price on the site.
  *
+ * The price of one unit that was converted is rounded to cents, the amount on
+ * the page, before it is multiplied: ten at C$86.05 cost C$860.50. So something
+ * bought at today's price shows no gain, whatever its quantity.
+ *
  * The database converts by the same rule when it stores a CAD price
  * (apply_purchase_currency, migration 0051).
  */
 import type { Currency, ExchangeRateSnapshot } from "./currency";
-import { formatDateOnly, formatMoney } from "./format";
+import { formatDateOnly, formatMoney, roundToCents } from "./format";
 import { utcDateKey } from "./validation";
 
 /** The last rate of each day we have one for: [YYYY-MM-DD, CAD for one USD], oldest first. */
@@ -111,7 +115,7 @@ export function toPurchasePriceInput(amount: number, currency: Currency): Purcha
 }
 
 export type ShownPrice = {
-  /** In the currency on screen. */
+  /** In the currency on screen: as it was entered, or converted and rounded to cents. */
   amount: number;
   /** The rate it was converted with. Null when it is the amount that was entered, or the rate is unknown. */
   convertedAt: DayRate | null;
@@ -123,12 +127,12 @@ export function purchasePriceIn(holding: StoredPurchasePrice, view: MoneyView): 
   if (paid.currency === view.currency) return { amount: paid.amount, convertedAt: null };
   if (view.currency === "CAD") {
     const rate = rateForDay(holding.purchase_date, view);
-    return { amount: paid.amount * rate.rate, convertedAt: rate };
+    return { amount: roundToCents(paid.amount * rate.rate), convertedAt: rate };
   }
   // The database converted a CAD purchase when it was saved, never at today's rate.
   const rate = rateForDay(holding.purchase_date, view);
   return {
-    amount: holding.purchase_price_usd,
+    amount: roundToCents(holding.purchase_price_usd),
     convertedAt: rate?.basis === "latest" ? null : rate,
   };
 }
@@ -139,10 +143,10 @@ export function valueOnDay(usd: number | null, day: string, view: MoneyView): nu
   return usd * rateForDay(day, view).rate;
 }
 
-/** A current US dollar price in the currency on screen, at the latest rate. */
-export function currentValueIn(usd: number | null, view: MoneyView): number | null {
-  if (usd === null || view.currency === "USD") return usd;
-  return usd * view.latestRate.rate;
+/** The current US dollar price of one unit in the currency on screen, at the latest rate, in whole cents. */
+export function currentPriceIn(usd: number | null, view: MoneyView): number | null {
+  if (usd === null) return null;
+  return roundToCents(view.currency === "USD" ? usd : usd * view.latestRate.rate);
 }
 
 /** "Jan 15, 2026 rate", or what stands in for it. */

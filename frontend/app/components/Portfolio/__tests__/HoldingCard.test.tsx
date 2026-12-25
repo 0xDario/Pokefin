@@ -270,6 +270,28 @@ describe("HoldingCard", () => {
       expect(lossElement).toHaveClass("text-[var(--pf-loss-text)]");
     });
 
+    it("shows no sign and no colour when the gain prints as zero", () => {
+      const view: MoneyView = { currency: "CAD", latestRate: { rate: 1.4339, date: "2024-01-15" }, dailyRates: [] };
+      render(
+        <HoldingCard
+          view={view}
+          holding={createMockHolding({
+            current_price: 60.01,
+            purchase_price_usd: 60.011159,
+            purchase_currency: "CAD",
+            purchase_price_native: 86.05, // the suggested price: 60.01 * 1.4339 is 86.0483
+          })}
+          onEdit={mockOnEdit}
+          onDelete={mockOnDelete}
+        />
+      );
+
+      expect(screen.getByText("C$172.10")).toBeInTheDocument();
+      const gain = screen.getByText("C$0.00");
+      expect(gain).toHaveTextContent(/^C\$0\.00 \(0\.00%\)$/);
+      expect(gain).toHaveClass("text-slate-900");
+    });
+
     it("should display gain/loss percentage", () => {
       render(
         <HoldingCard

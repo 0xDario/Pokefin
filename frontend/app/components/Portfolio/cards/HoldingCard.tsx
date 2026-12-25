@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { formatDateOnly, formatMoney } from "../../../lib/format";
+import { formatDateOnly, formatMoney, formatSignedPercent } from "../../../lib/format";
 import { calculateHoldingPerformance, holdingNameParts } from "../../../lib/portfolio";
 import { paidPrice, type MoneyView } from "../../../lib/purchaseCurrency";
+import { gainColor } from "../shared/gainColor";
 import type { HoldingWithProduct } from "../types";
 
 interface HoldingCardProps {
@@ -13,12 +14,8 @@ interface HoldingCardProps {
   onDelete: (holding: HoldingWithProduct) => void;
 }
 
-const formatPercent = (value: number) => `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
-
 export default function HoldingCard({ holding, view, onEdit, onDelete }: HoldingCardProps) {
   const performance = calculateHoldingPerformance(holding, view);
-  const isPositive =
-    performance.gain_loss !== null && performance.gain_loss >= 0;
   const paid = paidPrice(holding);
 
   const product = holding.products;
@@ -119,17 +116,11 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
           </div>
           <div className="flex items-baseline justify-between gap-3 @2xs:block @2xs:text-right">
             <p className="text-xs text-slate-500">Gain/Loss</p>
-            <p className={`text-right font-semibold ${
-              performance.gain_loss === null
-                ? "text-slate-500"
-                : isPositive
-                  ? "text-[var(--pf-gain-text)]"
-                  : "text-[var(--pf-loss-text)]"
-            }`}>
+            <p className={`text-right font-semibold ${gainColor(performance.gain_loss)}`}>
               {formatMoney(performance.gain_loss, view.currency, { signed: true })}{" "}
               {performance.gain_loss_percent !== null && (
                 <span className="whitespace-nowrap text-xs">
-                  {`(${formatPercent(performance.gain_loss_percent)})`}
+                  {`(${formatSignedPercent(performance.gain_loss_percent)})`}
                 </span>
               )}
             </p>

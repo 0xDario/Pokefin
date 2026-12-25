@@ -207,7 +207,7 @@ const MONEY_FORMATTERS = {
 export interface FormatMoneyOptions {
   /** Default 2. Use 0 for chart axis ticks. */
   decimals?: 0 | 2;
-  /** Prefix "+" on zero and positive values (gains). Negative is always "-". */
+  /** Prefix "+" on gains. Negative is always "-", and what prints as zero has no sign. */
   signed?: boolean;
   /** Returned for null, undefined, NaN and Infinity. Default "--". */
   missing?: string;
@@ -227,8 +227,20 @@ export function formatMoney(
   // -0.001 must print "US$0.00", not "-US$0.00".
   const roundsToZero = !/[1-9]/.test(digits);
   const negative = value < 0 && !roundsToZero;
-  const sign = negative ? "-" : signed ? "+" : "";
+  const sign = negative ? "-" : signed && !roundsToZero ? "+" : "";
   return `${sign}${CURRENCY_SYMBOL[currency]}${digits}`;
+}
+
+/**
+ * The amount formatMoney prints, as a number. Round what a visitor can add up
+ * before calculating with it: a gain is the difference of the two amounts next
+ * to it. Works on the decimal digits, like Intl: 1.005 is 1.01, where
+ * Math.round(1.005 * 100) / 100 gives 1.
+ */
+export function roundToCents(value: number): number {
+  const [digits, exponent = "0"] = String(Math.abs(value)).split("e");
+  const amount = Math.round(Number(`${digits}e${Number(exponent) + 2}`)) / 100;
+  return value < 0 ? 0 - amount : amount;
 }
 
 const INTEGER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -236,4 +248,14 @@ const INTEGER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0
 /** 1234 -> "1,234". Counts and limits in copy. */
 export function formatInteger(value: number): string {
   return INTEGER_FORMAT.format(value);
+}
+
+/**
+ * 3.456 -> "+3.46%", -0.001 -> "0.00%". The sign comes from the rounded
+ * figure, so nothing prints as "-0.00%".
+ */
+export function formatSignedPercent(value: number): string {
+  const digits = Math.abs(value).toFixed(2);
+  if (Number(digits) === 0) return "0.00%";
+  return `${value > 0 ? "+" : "-"}${digits}%`;
 }
