@@ -188,12 +188,14 @@ export async function deleteHolding(holdingId: number, account?: AccountHeaders)
 /**
  * Sends rows in chunks of IMPORT_MAX_ROWS_PER_REQUEST, sequentially, and
  * returns one result per input row with `index` re-based onto `rows`. Throws
- * PortfolioApiError when a chunk fails as a whole; rows from earlier chunks
- * are already saved, and a retry with the same keys reports them "duplicate".
+ * PortfolioApiError when a chunk fails as a whole. Rows of earlier chunks are
+ * saved by then: `onAnswer` gets the results of each chunk as they arrive. A
+ * retry with the same keys reports a saved row as "duplicate".
  */
 export async function importHoldingRows(
   rows: NewHoldingInput[],
-  account?: AccountHeaders
+  account?: AccountHeaders,
+  onAnswer?: (results: ImportRowResult[]) => void
 ): Promise<ImportRowResult[]> {
   const results: ImportRowResult[] = [];
   for (let start = 0; start < rows.length; start += IMPORT_MAX_ROWS_PER_REQUEST) {
@@ -203,7 +205,9 @@ export async function importHoldingRows(
       body: { rows: chunk },
       account,
     });
-    for (const r of body.results) results.push({ ...r, index: r.index + start });
+    const answer = body.results.map((r) => ({ ...r, index: r.index + start }));
+    results.push(...answer);
+    onAnswer?.(answer);
   }
   return results;
 }

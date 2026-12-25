@@ -520,7 +520,7 @@ redefines an object, verify against that later file. `0002` reports a body
 `20260506`'s two dropped indexes report `MISSING` because `0014` drops them —
 both correct.
 Likewise `0011` reports a volatility `MISMATCH` for `export_my_data` once
-`0024` is applied, and `0025` prints no query at all because its indexes are
+`0024` is applied (and `0024` a body `MISMATCH` after `0053`), and `0025` prints no query at all because its indexes are
 created inside a `DO` block; check it with the query in that file's header.
 After `0027`, `0022` also reports a body `MISMATCH` for
 `get_market_product_volume_metrics`. After `0028`, `20260506` reports one for

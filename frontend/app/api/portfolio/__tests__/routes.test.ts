@@ -106,15 +106,12 @@ describe.each(ROUTES)("%s gates", (name, call) => {
     expectRepoUntouched();
   });
 
-  // The import route is another change.
-  if (!name.includes("/import")) {
-    it("refuses when the page shows another account than the session's", async () => {
-      const res = await call({ "x-pokefin-account": "user-2" });
-      expect(res.status).toBe(409);
-      expect((await res.json()).code).toBe("accountChanged");
-      expectRepoUntouched();
-    });
-  }
+  it("refuses when the page shows another account than the session's", async () => {
+    const res = await call({ "x-pokefin-account": "user-2" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("accountChanged");
+    expectRepoUntouched();
+  });
 
   if (!name.startsWith("GET")) {
     it("refuses a foreign origin", async () => {

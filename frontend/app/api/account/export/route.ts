@@ -6,8 +6,9 @@ import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 
 /**
  * GDPR Art. 15 / 20: data portability.
- * Returns a JSON blob with the caller's profile, portfolios, holdings,
- * lots, and box recipes. CSRF-gated identically to DELETE /api/account/delete.
+ * Returns everything we hold about the caller as JSON; what that is, is decided
+ * by export_my_data() (migration 0053). CSRF-gated identically to
+ * DELETE /api/account/delete.
  */
 export async function POST(request: NextRequest) {
   const csrf = rejectIfCsrfFails(request);

@@ -163,9 +163,9 @@ test("an import closed with Escape instead of Done still shows the new holdings"
   await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByLabel("Collectr CSV content").fill(COLLECTR_CSV);
   await page.getByRole("button", { name: "Process CSV" }).click();
-  await visible(page.getByRole("checkbox", { name: "Destined Rivals - Booster Box" }));
-  await page.getByRole("button", { name: "Import 1 Items" }).click();
-  await visible(page.getByText("Import Complete!"));
+  await visible(page.getByRole("checkbox", { name: "Destined Rivals Booster Box" }));
+  await page.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(page.getByText("Import complete"));
   await page.keyboard.press("Escape");
   await visible(page.getByText("Holdings (1)"));
 });
@@ -353,10 +353,10 @@ test("a corrected file can be chosen again under the same name", async () => {
     const upload = page.getByRole("button", { name: "Click to upload CSV file" });
     writeFileSync(file, "Name\nnothing useful\n");
     await choose(page, upload);
-    await visible(page.getByText(/^No Pokémon products found in a Collectr portfolio named "Sealed Product"/));
+    await visible(page.getByText(/^We can't read this file\./));
     writeFileSync(file, COLLECTR_CSV);
     await choose(page, upload);
-    await visible(page.getByRole("checkbox", { name: "Destined Rivals - Booster Box" }));
+    await visible(page.getByRole("checkbox", { name: "Destined Rivals Booster Box" }));
 
     await page.goto("/compare", { waitUntil: "networkidle" });
     const shopify = page.getByText("Upload Shopify CSV", { exact: true });

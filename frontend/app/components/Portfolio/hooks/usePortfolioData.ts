@@ -10,11 +10,13 @@ import {
   deleteHolding as sendDeletion,
   fetchPortfolio,
   fetchPortfolioHistory,
+  importHoldingRows,
   updateHolding as sendUpdate,
   PortfolioApiError,
 } from "../../../lib/portfolioApi";
 import { NO_DAILY_RATES, toMoneyView, type MoneyView } from "../../../lib/purchaseCurrency";
 import { logCaughtError } from "../../../lib/logger";
+import type { ImportRowResult } from "../../../lib/portfolioInput";
 import type {
   HoldingWithProduct,
   NewHoldingInput,
@@ -57,6 +59,15 @@ interface UsePortfolioDataReturn {
   addHolding: (input: NewHoldingInput) => WriteResult;
   updateHolding: (holdingId: number, updates: UpdateHolding) => WriteResult;
   deleteHolding: (holdingId: number) => WriteResult;
+  /**
+   * Save the rows of an import. `onAnswer` gets the results as they arrive. A
+   * failure can leave a part of the rows saved, so the holdings are loaded again
+   * in any case.
+   */
+  importHoldings: (
+    rows: NewHoldingInput[],
+    onAnswer: (results: ImportRowResult[]) => void
+  ) => Promise<PortfolioApiError | null>;
 }
 
 const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
@@ -325,6 +336,14 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     },
     [write, applyDeleted]
   );
+  const importHoldings = useCallback(
+    async (rows: NewHoldingInput[], onAnswer: (results: ImportRowResult[]) => void) => {
+      const failure = await write((account) => importHoldingRows(rows, account, onAnswer), () => {});
+      refresh();
+      return failure;
+    },
+    [write, refresh]
+  );
 
   return {
     portfolio,
@@ -346,5 +365,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     addHolding,
     updateHolding,
     deleteHolding,
+    importHoldings,
   };
 }
