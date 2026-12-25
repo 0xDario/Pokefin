@@ -5,7 +5,7 @@ import { CURRENCIES, type Currency } from "../../../lib/currency";
 import { CURRENCY_SYMBOL, formatInteger } from "../../../lib/format";
 import { NOTES_MAX_LEN } from "../../../lib/validation";
 import { conversionHint, type MoneyView } from "../../../lib/purchaseCurrency";
-import { dateLimits, notesLength, type HoldingFormValues } from "./holdingForm";
+import { dateLimits, notesLength, typedPrice, type HoldingFormValues } from "./holdingForm";
 
 interface HoldingFieldsProps {
   values: HoldingFormValues;
@@ -40,10 +40,10 @@ export default function HoldingFields({
   const id = useId();
   const { min, max } = dateLimits(storedDate);
 
-  const price = Number(values.price);
+  const price = typedPrice(values);
   // The dialog shows one currency and the page behind it another: say how they relate.
   const hint =
-    values.currency !== view.currency && values.date && price > 0
+    values.currency !== view.currency && values.date && price !== null && price > 0
       ? conversionHint(price, values.currency, values.date, view)
       : null;
   const length = notesLength(values.notes);
@@ -79,13 +79,12 @@ export default function HoldingFields({
             </span>
             <input
               id={`${id}-price`}
-              type="number"
-              // Not 0.01: a price of 3 for 100 has more decimals.
-              step="any"
-              min="0"
+              // Not a number field, see lib/typedAmount.ts.
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
               value={values.price}
               onChange={(e) => onChange({ price: e.target.value })}
-              onWheel={scrollInstead}
               aria-describedby={hint ? `${id}-hint` : undefined}
               className={`${FIELD} pl-12 pr-2 py-2`}
             />

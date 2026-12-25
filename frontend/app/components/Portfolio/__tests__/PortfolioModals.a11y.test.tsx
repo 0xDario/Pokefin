@@ -77,7 +77,7 @@ describe("AddHoldingModal", () => {
     expect(screen.getByRole("dialog", { name: "Add Holding" })).toBeInTheDocument();
     expect(combobox()).toHaveFocus();
     expect(screen.getByLabelText("Quantity")).toHaveAttribute("type", "number");
-    expect(screen.getByLabelText("Price Each (USD)")).toHaveAttribute("type", "number");
+    expect(screen.getByLabelText("Price Each (USD)")).toHaveAttribute("inputmode", "decimal");
     expect(screen.getByLabelText("Purchase Date")).toHaveAttribute("type", "date");
     expect(screen.getByLabelText("Notes (optional)").tagName).toBe("TEXTAREA");
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
@@ -89,10 +89,10 @@ describe("AddHoldingModal", () => {
     renderAdd();
     const price = () => screen.getByLabelText("Price Each (USD)");
     pick(1);
-    expect(price()).toHaveValue(100);
+    expect(price()).toHaveValue("100.00");
     fireEvent.click(screen.getByRole("button", { name: /^Clear selected product/ }));
     pick(2);
-    expect(price()).toHaveValue(null);
+    expect(price()).toHaveValue("");
   });
 
   it("announces an error", () => {

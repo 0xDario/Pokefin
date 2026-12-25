@@ -41,7 +41,7 @@ function renderModal(view: MoneyView = USD_VIEW) {
 }
 
 async function submit(price = "10") {
-  fireEvent.change(screen.getAllByRole("spinbutton")[1], { target: { value: price } }); // [0] is quantity
+  fireEvent.change(screen.getByLabelText(/^Price Each/), { target: { value: price } });
   fireEvent.click(screen.getByRole("button", { name: "Add Holding" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Add Holding" })).not.toBeDisabled());
 }
@@ -72,7 +72,7 @@ it("mints a new key when a field changed after a failure", async () => {
   addHoldingMock.mockResolvedValue(FAILED);
   renderModal();
   await submit();
-  fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "3" } });
   await submit();
   expect(keyOfCall(1)).not.toBe(keyOfCall(0));
 });
