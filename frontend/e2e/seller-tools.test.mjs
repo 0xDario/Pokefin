@@ -76,7 +76,7 @@ test("a shop with its own SKUs gets its products compared, and every row account
   assert.ok(!stored.includes("MY-1"), stored);
 });
 
-// Three guesses the seller can agree to, and a case the page warns about.
+// Three guesses the seller can agree to, a case and sleeves the page warns about.
 const DOUBTFUL = Buffer.from(
   [
     "Title,Variant SKU,Variant Price",
@@ -85,6 +85,7 @@ const DOUBTFUL = Buffer.from(
     "Destined Rivals Premium Collection,D-3,80",
     "Destined Rivals Booster Pack dented,D-4,12",
     "Destined Rivals Booster Box Case (6 boxes),D-5,2400",
+    "Destined Rivals Elite Trainer Box Card Sleeves,D-6,12",
   ].join("\n")
 );
 
@@ -92,14 +93,14 @@ test("many suggestions are accepted and taken back at once, but never a case", a
   const page = await app.newPage();
   await page.goto("/compare");
   await upload(page, "doubtful.csv", DOUBTFUL);
-  await page.getByRole("button", { name: "See the 5 rows that are not compared" }).click();
+  await page.getByRole("button", { name: "See the 6 rows that are not compared" }).click();
   await page.getByRole("button", { name: "Say yes to all 3 suggestions" }).click();
-  await visible(page.getByText("We read 5 product rows: 3 compared, 2 need your check."));
+  await visible(page.getByText("We read 6 product rows: 3 compared, 3 need your check."));
   await visible(page.getByText(/reads like a case or several units/));
   // The button is gone, so the keyboard goes on from the undo.
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Undo");
   await page.keyboard.press("Enter");
-  await visible(page.getByText("We read 5 product rows: 0 compared, 5 need your check."));
+  await visible(page.getByText("We read 6 product rows: 0 compared, 6 need your check."));
   assert.match(await page.evaluate(() => document.activeElement.textContent), /^Say yes to all 3/);
 });
 
@@ -107,7 +108,7 @@ test("after a choice the keyboard goes on with the next row", async () => {
   const page = await app.newPage();
   await page.goto("/compare");
   await upload(page, "doubtful.csv", DOUBTFUL);
-  await page.getByRole("tab", { name: "Not compared (5)" }).click();
+  await page.getByRole("tab", { name: "Not compared (6)" }).click();
   await page.getByRole("button", { name: "Row", exact: true }).click();
   const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label"));
   await page.getByRole("button", { name: "Choose product for Destined Rivals ETB dented" }).focus();
@@ -120,7 +121,7 @@ test("after a choice the keyboard goes on with the next row", async () => {
   await page.keyboard.press("Tab");
   assert.match(await focused(), /^Yes, compare it: Destined Rivals Booster Pack dented/);
   await page.keyboard.press("Enter");
-  await visible(page.getByRole("tab", { name: "Not compared (3)" }));
+  await visible(page.getByRole("tab", { name: "Not compared (4)" }));
   assert.match(await focused(), /^Yes, compare it: Destined Rivals Booster Box Case/);
 });
 
@@ -179,11 +180,17 @@ test("our SKU on a loose pack or two boxes is a question, not a comparison", asy
       "dri,Destined Rivals Booster Box,Box,SM-LOT-BB,745",
       "dri,,Single Pack,SM-LOT-BB,9.99",
       "dri,,2 Boxes,SM-LOT-BB,980",
+      "dri,,Nine Boxes,SM-LOT-BB,4400",
+      "dri,,½ Box,SM-LOT-BB,260",
+      "dri,,日本語,SM-LOT-BB,120",
     ].join("\n")
   ));
-  await visible(page.getByText("We read 3 product rows: 1 compared, 2 need your check."));
-  await page.getByRole("tab", { name: "Not compared (2)" }).click();
+  await visible(page.getByText("We read 6 product rows: 1 compared, 5 need your check."));
+  await page.getByRole("tab", { name: "Not compared (5)" }).click();
   await visible(page.getByText('but the title also says "2 Boxes".'));
+  await visible(page.getByText('but the title also says "Nine Boxes".'));
+  await visible(page.getByText(/reads like a part of a unit/));
+  await visible(page.getByText(/names another language/));
   assert.equal(await page.getByRole("button", { name: /^Say yes to/ }).count(), 0);
 });
 

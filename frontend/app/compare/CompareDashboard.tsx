@@ -27,7 +27,7 @@ import {
   compareTitles,
   comparisonRowKey,
   comparisonSortValue,
-  createFormatCad,
+  createCadFormat,
   type CompareSortKey,
   type MarketMarginSortKey,
   type NotComparedSortKey,
@@ -176,8 +176,8 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   // The extra column repeats the market price in USD next to CAD. Without a
   // rate it is the only market price there is.
   const showUsd = exchangeRate === null || (displayCurrency === "CAD" && usdColumnOn);
-  const formatCad = useMemo(
-    () => createFormatCad(displayCurrency, exchangeRate),
+  const money = useMemo(
+    () => createCadFormat(displayCurrency, exchangeRate),
     [displayCurrency, exchangeRate]
   );
   const columns = useMemo(() => {
@@ -190,12 +190,12 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
       if (row.product) setPicks({ [row.row.key]: row.product.id });
     };
     return {
-      comparison: buildCompareColumns({ formatCad, showUsd, thresholdPct, onChoose }),
-      shopifyMargin: buildShopifyMarginColumns({ formatCad, onChoose }),
-      marketMargin: buildMarketMarginColumns({ formatCad, showUsd, onChoose }),
-      notCompared: buildNotComparedColumns({ formatCad, onChoose, onAccept }),
+      comparison: buildCompareColumns({ money, showUsd, thresholdPct, onChoose }),
+      shopifyMargin: buildShopifyMarginColumns({ money, onChoose }),
+      marketMargin: buildMarketMarginColumns({ money, showUsd, onChoose }),
+      notCompared: buildNotComparedColumns({ money, onChoose, onAccept }),
     };
-  }, [formatCad, showUsd, thresholdPct, rememberRow]);
+  }, [money, showUsd, thresholdPct, rememberRow]);
 
   const activeTabMeta = COMPARE_TABS.find(({ id }) => id === tab) ?? COMPARE_TABS[0];
   const chosenRow = choosing === null ? undefined : allRows.find((row) => row.line === choosing);

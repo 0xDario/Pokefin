@@ -104,6 +104,25 @@ describe("CompareDashboard tables", () => {
     expect(screen.getByRole("button", { name: /USD column/ })).toHaveClass("invisible");
   });
 
+  it("prints gaps and profits that are the difference of the amounts beside them", async () => {
+    // 100, 40 and the market's 150 CAD are US$69.555, 27.822 and 104.333.
+    const lines = [[100, 40], [99.99, 33.33], [250.05, 180.1]].map(([price, cost], i) => `${i},Item ${i},SKU-A,${price},${cost}`);
+    await upload([HEADER, ...lines].join("\n"), currencyWrapper("USD", 1.4377));
+    const amounts = () =>
+      within(screen.getByRole("table")).getAllByRole("row").slice(1).map((row) =>
+        [...(row.textContent ?? "").matchAll(/([-+]?)US\$([\d,]+\.\d\d)/g)].map(([, sign, digits]) =>
+          Math.round(Number(`${sign}${digits.replace(",", "")}`) * 100)
+        )
+      );
+    const compared = amounts();
+    expect(compared).toHaveLength(3);
+    for (const [price, , market, gap] of compared) expect(gap).toBe(price - market);
+    openTab(/Shopify margin/);
+    for (const [price, cost, profit] of amounts()) expect(profit).toBe(price - cost);
+    openTab(/Market margin/);
+    for (const [market, cost, profit] of amounts()) expect(profit).toBe(market - cost);
+  });
+
   it("compares nothing without an exchange rate, and says so", async () => {
     await upload(CSV, currencyWrapper("CAD", null));
     const table = await screen.findByRole("table");
