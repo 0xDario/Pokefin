@@ -26,16 +26,13 @@ import {
   useNavigationCount,
   watchLinkClicks,
 } from "../../lib/locationSearch";
-import {
-  hideUnfilteredResults,
-  readEnteredValues,
-  useHydrated,
-} from "../../lib/prerenderedControls";
+import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
 import {
   filterProducts,
   getAvailableGenerations,
 } from "../ProductPrices/utils/filtering";
 import type { Product, VolumeMetricsSummary } from "../ProductPrices/types";
+import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
 import LocationSearchSignal from "../LocationSearchSignal";
 import NoResults from "../NoResults";
 import StickyHeaderTable from "../StickyHeaderTable";
@@ -123,8 +120,8 @@ export default function MarketView({
   };
 
   // Before the first paint after hydration: apply the URL, keep what the
-  // visitor entered while React was not running yet, and show the table again
-  // where hideUnfilteredResults hid it.
+  // visitor entered or clicked while React was not running yet, and show the
+  // table again where hideUnfilteredResults hid it.
   const rootRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const [, renderAgain] = useReducer((count: number) => count + 1, 0);
@@ -135,14 +132,19 @@ export default function MarketView({
     if (Object.keys(entered).length > 0) {
       const search = getLocationSearch();
       setAppliedUrl({ search, navigationCount });
+      const fromUrl = parseMarketQuery(search);
       updateUrlState({
-        ...parseMarketQuery(search),
+        ...fromUrl,
         ...entered,
-        ...(entered.sort && { dir: columnById(entered.sort).sort!.first }),
+        // On Back and on a reload the browser may have put the URL's own column
+        // back into the list. That is no new choice: the direction stays.
+        ...(entered.sort &&
+          entered.sort !== fromUrl.sort && { dir: columnById(entered.sort).sort!.first }),
       });
       setTyping(false);
     }
     resultsRef.current?.removeAttribute("data-url-pending");
+    replayEarlyClicks(rootRef.current);
   });
   useLayoutEffect(() => finishHydration(), []);
 
@@ -289,6 +291,7 @@ export default function MarketView({
 
   return (
     <div ref={rootRef} className="min-h-screen bg-[var(--pf-bg)] md:p-6">
+      <EarlyClickRecorder />
       {/* In its own boundary: it must not keep the table out of the static HTML. */}
       <Suspense fallback={null}>
         <LocationSearchSignal />
@@ -392,7 +395,8 @@ export default function MarketView({
               <StickyHeaderTable className="@container rounded-xl">
                 <table className={`${showAllColumns ? "md:min-w-[1440px]" : "lg:min-w-[900px]"} w-full table-fixed text-sm md:table-auto`}>
                   <thead className="hidden bg-slate-50 text-xs uppercase tracking-wide text-slate-500 md:table-header-group">
-                    <tr>
+                    {/* Of the headers clicked early, only the last one counts. */}
+                    <tr data-click-group>
                       <th className="sticky left-0 z-20 w-14 min-w-14 bg-slate-50 px-3 py-3 text-left">#</th>
                       {columns.map((column) => (
                         <th

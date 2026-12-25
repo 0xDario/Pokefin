@@ -1,20 +1,7 @@
-import { useSyncExternalStore } from "react";
-
 /**
  * For pages that are prerendered without filters and take them from the URL
- * once React runs (/prices and /market).
+ * once React runs (/prices and /market). See also components/EarlyClicks.tsx.
  */
-
-const subscribeToNothing = () => () => {};
-
-/** False on the server and during hydration, true from the next render on. */
-export function useHydrated(): boolean {
-  return useSyncExternalStore(
-    subscribeToNothing,
-    () => true,
-    () => false
-  );
-}
 
 /**
  * The text of an inline script that hides the element it is in when the URL

@@ -19,6 +19,7 @@ import GroupHeader from "./cards/GroupHeader";
 import ProductTypeGroupHeader from "./cards/ProductTypeGroupHeader";
 import NoResults from "../NoResults";
 import LocationSearchSignal from "../LocationSearchSignal";
+import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
 import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
 import { useLegacyCurrencyParam } from "./hooks/useLegacyCurrencyParam";
@@ -47,11 +48,7 @@ import {
   useNavigationCount,
   watchLinkClicks,
 } from "../../lib/locationSearch";
-import {
-  hideUnfilteredResults,
-  readEnteredValues,
-  useHydrated,
-} from "../../lib/prerenderedControls";
+import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
 import {
   ChartTimeframe,
   Product,
@@ -74,33 +71,6 @@ interface ProductPricesProps {
 // enough that typing a word produces one history write, short enough that a
 // copied link is current.
 const URL_WRITE_DEBOUNCE_MS = 250;
-
-// Remembers the buttons clicked before React is running. Also inline: nothing
-// else runs that early.
-const RECORD_EARLY_CLICKS = `(function(root){var clicks=root.earlyClicks=[];root.addEventListener("click",function(e){if(root.earlyClicks)clicks.push(e.target)},true)})(document.currentScript.parentElement)`;
-
-type RootElement = HTMLDivElement & { earlyClicks?: Element[] };
-
-/**
- * The buttons to click for the visitor. One per group, the last one: nothing
- * reacted, so a second click on "Filters" or "Price" is impatience, not a
- * wish to undo the first.
- */
-function takeEarlyClicks(root: RootElement): HTMLElement[] {
-  const lastInGroup = new Map<Element | null, HTMLElement>();
-  for (const target of root.earlyClicks ?? []) {
-    const button = target.closest("button");
-    if (button) lastInGroup.set(button.parentElement, button);
-  }
-  delete root.earlyClicks;
-  // A click while React is starting makes it finish at once and then handles
-  // that click itself. What came before it in the same group is outdated.
-  const current = window.event?.target;
-  if (current instanceof Element) {
-    lastInGroup.delete(current.closest("button")?.parentElement ?? null);
-  }
-  return Array.from(lastInGroup.values());
-}
 
 /**
  * Main ProductPrices container component
@@ -218,7 +188,7 @@ export default function ProductPrices({
   // connection. Take over what the visitor did meanwhile, on top of what the
   // URL says. Hydration leaves the values of the search box and the selects
   // alone, but the next render would reset them.
-  const rootRef = useRef<RootElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [, renderAgain] = useReducer((count: number) => count + 1, 0);
   const finishHydration = useEffectEvent(() => {
     const root = rootRef.current;
@@ -235,13 +205,7 @@ export default function ProductPrices({
       setTyping(false);
     }
 
-    // One task each, so that every handler sees the state the last one left.
-    const buttons = takeEarlyClicks(root);
-    const clickNext = () => {
-      buttons.shift()?.click();
-      if (buttons.length > 0) setTimeout(clickNext);
-    };
-    setTimeout(clickNext);
+    replayEarlyClicks(root);
   });
   useLayoutEffect(() => finishHydration(), []);
 
@@ -409,7 +373,7 @@ export default function ProductPrices({
 
   return (
     <div ref={rootRef} className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
-      {!hydrated && <script dangerouslySetInnerHTML={{ __html: RECORD_EARLY_CLICKS }} />}
+      <EarlyClickRecorder />
 
       {/* Re-announces the URL after App Router navigations. Its own boundary:
           it reads the App Router's search params, which must not bail the

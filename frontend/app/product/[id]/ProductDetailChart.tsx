@@ -1,7 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { EarlyClickRecorder, replayEarlyClicks } from "../../components/EarlyClicks";
 import {
   ChartTimeframe,
   PriceHistoryEntry,
@@ -52,6 +53,8 @@ export default function ProductDetailChart({
   priceWithheld,
 }: ProductDetailChartProps) {
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("3M");
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => replayEarlyClicks(rootRef.current), []);
   const radios = useRef<Partial<Record<ChartTimeframe, HTMLButtonElement | null>>>({});
 
   // A radio group is one Tab stop; the arrow keys move the selection.
@@ -90,7 +93,8 @@ export default function ProductDetailChart({
   };
 
   return (
-    <div>
+    <div ref={rootRef}>
+      <EarlyClickRecorder />
       <div className="flex items-center justify-between gap-3 mb-3">
         <h2 className="text-sm font-semibold text-slate-900">Price History</h2>
         <div

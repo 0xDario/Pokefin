@@ -171,6 +171,124 @@ test("a column chosen while the page is still loading is sorted highest first", 
   await visible(page.getByRole("button", { name: "Highest first" }));
 });
 
+/** Nothing a visitor presses gets an answer until the returned function is called. */
+async function holdScripts(page) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/_next/static/**/*.js*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  return release;
+}
+
+test("what is tapped on a phone before the JavaScript has loaded is done after it", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  const release = await holdScripts(page);
+  await page.goto("/market", { waitUntil: "commit" });
+  const show = (id) =>
+    page.locator("tbody tr").filter({ has: page.locator(`a[href="/product/${id}"]`) }).getByRole("button");
+  // Twice: nothing happened, so the second tap repeats the first.
+  await show(2).tap();
+  await show(2).tap();
+  await show(3).tap();
+  await page.getByRole("button", { name: "Highest first" }).tap();
+  release();
+  await visible(page.getByRole("button", { name: "Lowest first" }));
+  await visible(page.locator(".recharts-surface").nth(1));
+  assert.equal(await show(2).getAttribute("aria-expanded"), "true");
+  assert.equal(await show(3).getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator('tbody [aria-expanded="true"]').count(), 2);
+  await page.waitForURL("**/market?dir=asc");
+});
+
+test("the arrow pressed after an early choice of column turns that column round", async () => {
+  for (const [arrowFirst, search] of [[false, "?sort=vol_30d&dir=asc"], [true, "?sort=vol_30d"]]) {
+    const page = await app.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+    const release = await holdScripts(page);
+    await page.goto("/market", { waitUntil: "commit" });
+    const arrow = page.getByRole("button", { name: "Highest first" });
+    const select = page.getByLabel("Sort by");
+    if (arrowFirst) await arrow.tap();
+    await select.tap();
+    await select.selectOption("vol_30d");
+    if (!arrowFirst) await arrow.tap();
+    release();
+    await page.waitForURL(/sort=/);
+    await visible(page.getByRole("button", { name: arrowFirst ? "Highest first" : "Lowest first" }));
+    assert.equal(new URL(page.url()).search, search);
+  }
+});
+
+test("the last column header clicked before the JavaScript has loaded sorts the table", async () => {
+  const page = await app.newPage();
+  const release = await holdScripts(page);
+  await page.goto("/market", { waitUntil: "commit" });
+  for (const name of ["Price", "Set", "Price"]) await page.getByRole("button", { name, exact: true }).click();
+  await page.getByRole("button", { name: "Show all columns" }).click();
+  release();
+  await visible(page.getByRole("button", { name: "Show key columns" }));
+  await page.waitForURL("**/market?sort=price&cols=all");
+  assert.match(await page.locator('th[aria-sort="descending"]').innerText(), /^price\s*▼/i);
+});
+
+test("a chart range picked before the JavaScript has loaded is shown", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  const release = await holdScripts(page);
+  await page.goto("/product/2", { waitUntil: "commit" });
+  await page.getByRole("radio", { name: "6M" }).tap();
+  await page.getByRole("radio", { name: "1Y" }).tap();
+  release();
+  await visible(page.getByText(/^1Y return: /));
+  assert.equal(await page.getByRole("radio", { name: "1Y" }).getAttribute("aria-checked"), "true");
+});
+
+test("Back from another document keeps lowest first", async () => {
+  for (const viewport of [{ width: 390, height: 800 }, { width: 1280, height: 800 }]) {
+    const page = await app.newPage({ viewport });
+    const order = () => page.locator('tbody a[href^="/product/"]').evaluateAll((links) => links.map((a) => a.pathname));
+    await page.goto("/market?sort=price&dir=asc", { waitUntil: "networkidle" });
+    const before = await order();
+    await page.goto("/product/5");
+    await page.goBack({ waitUntil: "networkidle" });
+    // The browser had put the column back into the list before React ran.
+    assert.equal(await page.locator('select[data-url-key="sort"]').inputValue(), "price");
+    // Longer than the address bar needs to follow a choice.
+    await page.waitForTimeout(500);
+    assert.equal(new URL(page.url()).search, "?sort=price&dir=asc");
+    assert.deepEqual(await order(), before);
+    assert.equal(await page.locator('button[aria-label="Lowest first"]').count(), 1);
+  }
+});
+
+test("a tap or a click on a price chart draws no box around it, the keyboard still does", async () => {
+  const focused = (page) => page.evaluate(() => {
+    const el = document.activeElement;
+    return { chart: Boolean(el?.closest(".recharts-surface")), outline: getComputedStyle(el).outlineStyle };
+  });
+  for (const [path, options] of [
+    ["/product/2", {}],
+    ["/product/2", { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true }],
+    ["/market", {}],
+  ]) {
+    const page = await app.newPage(options);
+    await page.goto(path, { waitUntil: "networkidle" });
+    if (path === "/market") await page.getByRole("button", { name: /price chart/ }).first().click();
+    const chart = page.locator("svg.recharts-surface").first();
+    await visible(chart);
+    for (const position of [{ x: 150, y: 60 }, { x: 200, y: 130 }]) {
+      await (options.hasTouch ? chart.tap({ position }) : chart.click({ position }));
+      await page.waitForFunction(() => document.activeElement?.closest(".recharts-surface"));
+      assert.deepEqual(await focused(page), { chart: true, outline: "none" }, path);
+    }
+    // Leave the chart and come back to it with the keyboard.
+    do await page.keyboard.press("Shift+Tab");
+    while ((await focused(page)).chart);
+    await page.keyboard.press("Tab");
+    assert.deepEqual(await focused(page), { chart: true, outline: "auto" }, path);
+  }
+});
+
 for (const width of [390, 1180]) {
   test(`opening a second chart leaves its row where it was pressed (${width} px)`, async () => {
     const page = await app.newPage({ viewport: { width, height: 720 } });
