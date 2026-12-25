@@ -203,8 +203,30 @@ describe("market products fallback returns", () => {
     expect(returns).toMatchObject({ "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null });
   });
 
+  it("never measures a price against itself", async () => {
+    // Current for 14 days, so a 10-day-old price is shown. It is also the newest
+    // price from before the 7D window, where it used to give 0%.
+    mockDatabase([priced(10), priced(33, 400)]);
+    const [{ usd_price, returns }] = await getCachedMarketProductSummaries();
+    expect(usd_price).toBe(449.95);
+    expect(returns).toMatchObject({ "1D": null, "7D": null });
+    expect(returns?.["1M"]).toBeCloseTo(12.4875, 6);
+    // On the seventh day there is still nothing after it, on the sixth there is.
+    mockDatabase([priced(7), priced(9, 400)]);
+    expect((await getCachedMarketProductSummaries())[0].returns?.["7D"]).toBeNull();
+    mockDatabase([priced(6), priced(9, 400)]);
+    expect((await getCachedMarketProductSummaries())[0].returns?.["7D"]).toBeCloseTo(12.4875, 6);
+  });
+
+  it("gives no 1D return before today's price, or across a missed day", async () => {
+    mockDatabase([priced(1), priced(2, 400)]);
+    expect((await getCachedMarketProductSummaries())[0].returns?.["1D"]).toBeNull();
+    mockDatabase([priced(0), priced(2, 400)]);
+    expect((await getCachedMarketProductSummaries())[0].returns?.["1D"]).toBeNull();
+  });
+
   it("cuts nothing off at production size, in one request and seven rows a product", async () => {
-    const DAYS = 380;
+    const DAYS = 381;
     const products = Array.from({ length: 330 }, (_, i) => ({
       ...PRODUCT_ROW,
       id: i + 1,
@@ -244,6 +266,7 @@ describe("set analytics fallback", () => {
   it("covers the whole year for every set at production size", async () => {
     // 66 sets of 5 products. Each fell from 300 to 100 until 30 days ago, then
     // recovered to 200: the drawdown needs the old rows, the trend the new ones.
+    // The prices of more than a year ago are higher still, and do not count.
     const products = Array.from({ length: 330 }, (_, i) => ({
       ...PRODUCT_ROW,
       id: i + 1,
@@ -251,7 +274,7 @@ describe("set analytics fallback", () => {
       sets: [{ ...PRODUCT_ROW.sets[0], id: i % 66, code: `S${i % 66}`, name: `Set ${i % 66}` }],
     }));
     const priceOn = (daysAgo: number) =>
-      daysAgo >= 30 ? 100 + (200 * (daysAgo - 30)) / 336 : 200 - (100 * daysAgo) / 30;
+      daysAgo >= 30 ? 100 + (200 * (daysAgo - 30)) / 335 : 200 - (100 * daysAgo) / 30;
     mockDatabase(
       products.flatMap(({ id }) =>
         Array.from({ length: 380 }, (_, d) => priced(d, priceOn(d), id))
@@ -286,6 +309,28 @@ it("leaves a product without any price of its own out of a set's figures", async
   expect(row.maxDrawdown365).toBeCloseTo(50, 6);
 });
 
+it("leaves a missing return out of the scores instead of counting it as 0%", async () => {
+  // Set A has a year of prices. Set B, 40 days old, has only its 1M return.
+  const inSet = (id: number, code: string) => ({
+    ...PRODUCT_ROW, id, usd_price: 110, sets: [{ ...PRODUCT_ROW.sets[0], id, code, name: `Set ${code}` }],
+  });
+  mockDatabase(
+    [
+      ...[0, 7, 30].map((d) => priced(d, d === 30 ? 100 : 110, 1)),
+      ...[90, 365].map((d) => priced(d, 55, 1)),
+      ...[0, 7, 30, 40].map((d) => priced(d, d >= 30 ? 100 : 110, 2)),
+    ],
+    [inSet(1, "A"), inSet(2, "B")]
+  );
+  const rows = await getCachedSetAnalytics();
+  const a = rows.find((row) => row.code === "A")!;
+  const b = rows.find((row) => row.code === "B")!;
+  expect(a.momentumScore).toBeCloseTo(100 * 0.5 + 10 * 0.3 + 100 * 0.2, 6);
+  expect(b).toMatchObject({ avg90: null, avg365: null });
+  expect(b.momentumScore).toBeCloseTo(10, 6);
+  expect(b.investScore).not.toBeNull();
+});
+
 describe("history metrics", () => {
   it("covers every active product and its whole year at production size", async () => {
     const products = [
@@ -305,19 +350,22 @@ describe("history metrics", () => {
 
     expect(Object.keys(metrics)).toHaveLength(330);
     for (const id of [1, 50, 51, 330]) {
-      expect(metrics[id]).toEqual(getHistoryMetrics(historyOf(id).slice(-368)));
+      expect(metrics[id]).toEqual({
+        ...getHistoryMetrics(historyOf(id), historyOf(id)[0]),
+        last7Days: [7, 6, 5, 4, 3, 2, 1, 0].map((daysAgo) => priceOn(daysAgo, id)),
+      });
     }
     expect(metrics[1].cagr).toBeLessThan(0);
     expect(metrics[330].volatility30d).toBeGreaterThan(metrics[1].volatility30d!);
     expect(queries).toHaveLength(7);
-    expect(Math.max(...queries.map(({ rowsRead }) => rowsRead))).toBe(50 * (1 + 368));
+    expect(Math.max(...queries.map(({ rowsRead }) => rowsRead))).toBe(50 * (1 + 380 + 1));
   });
 
   it("stops after a last full page, and gives a product without prices no figures", async () => {
     mockDatabase([], Array.from({ length: 50 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 })));
     const metrics = await getCachedHistoryMetrics();
     expect(Object.keys(metrics)).toHaveLength(50);
-    expect(metrics[50]).toEqual({ cagr: null, maxDrawdown: null, volatility30d: null });
+    expect(metrics[50]).toEqual({ cagr: null, maxDrawdown: null, volatility30d: null, last7Days: [] });
     expect(queries).toHaveLength(2);
   });
 });

@@ -10,7 +10,6 @@ import {
   useReducer,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import ControlBar from "./controls/ControlBar";
 import SortControls from "./controls/SortControls";
@@ -20,6 +19,7 @@ import GroupHeader from "./cards/GroupHeader";
 import ProductTypeGroupHeader from "./cards/ProductTypeGroupHeader";
 import NoResults from "../NoResults";
 import LocationSearchSignal from "../LocationSearchSignal";
+import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
 import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
 import { useLegacyCurrencyParam } from "./hooks/useLegacyCurrencyParam";
@@ -48,6 +48,7 @@ import {
   useNavigationCount,
   watchLinkClicks,
 } from "../../lib/locationSearch";
+import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
 import {
   ChartTimeframe,
   Product,
@@ -71,63 +72,6 @@ interface ProductPricesProps {
 // copied link is current.
 const URL_WRITE_DEBOUNCE_MS = 250;
 
-// Runs while the browser reads the prerendered HTML, before anything after it
-// is painted. See [data-url-pending] in globals.css.
-const HIDE_UNFILTERED_RESULTS = `if(${JSON.stringify(PRICES_URL_KEYS)}.some(function(k){return this.has(k)},new URLSearchParams(location.search)))document.currentScript.parentElement.setAttribute("data-url-pending","")`;
-
-// Remembers the buttons clicked before React is running. Also inline: nothing
-// else runs that early.
-const RECORD_EARLY_CLICKS = `(function(root){var clicks=root.earlyClicks=[];root.addEventListener("click",function(e){if(root.earlyClicks)clicks.push(e.target)},true)})(document.currentScript.parentElement)`;
-
-type RootElement = HTMLDivElement & { earlyClicks?: Element[] };
-
-const subscribeToNothing = () => () => {};
-
-/** False on the server and during hydration, true from the next render on. */
-function useHydrated(): boolean {
-  return useSyncExternalStore(
-    subscribeToNothing,
-    () => true,
-    () => false
-  );
-}
-
-/**
- * The buttons to click for the visitor. One per group, the last one: nothing
- * reacted, so a second click on "Filters" or "Price" is impatience, not a
- * wish to undo the first.
- */
-function takeEarlyClicks(root: RootElement): HTMLElement[] {
-  const lastInGroup = new Map<Element | null, HTMLElement>();
-  for (const target of root.earlyClicks ?? []) {
-    const button = target.closest("button");
-    if (button) lastInGroup.set(button.parentElement, button);
-  }
-  delete root.earlyClicks;
-  // A click while React is starting makes it finish at once and then handles
-  // that click itself. What came before it in the same group is outdated.
-  const current = window.event?.target;
-  if (current instanceof Element) {
-    lastInGroup.delete(current.closest("button")?.parentElement ?? null);
-  }
-  return Array.from(lastInGroup.values());
-}
-
-/** What the visitor put into the search box and selects, where it differs from `rendered`. */
-function readEnteredValues(
-  root: HTMLElement,
-  rendered: PricesUrlState
-): Partial<Pick<PricesUrlState, "gen" | "type" | "q">> {
-  const entered: Partial<Pick<PricesUrlState, "gen" | "type" | "q">> = {};
-  root
-    .querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-url-key]")
-    .forEach((control) => {
-      const key = control.dataset.urlKey as "gen" | "type" | "q";
-      if (control.value !== rendered[key]) entered[key] = control.value;
-    });
-  return entered;
-}
-
 /**
  * Main ProductPrices container component
  * Mobile-first responsive design with modular architecture
@@ -143,7 +87,7 @@ export default function ProductPrices({
   const navigationCount = useNavigationCount();
   const hydrated = useHydrated();
   // The prerendered results are for no filters. When the URL has some, React
-  // leaves them alone (hidden, see HIDE_UNFILTERED_RESULTS) and replaces them
+  // leaves them alone (hidden, see hideUnfilteredResults) and replaces them
   // with the right ones, instead of first waking up every card of the catalog.
   const skipPrerenderedResults =
     !hydrated && typeof window !== "undefined" && hasPricesQuery(window.location.search);
@@ -244,7 +188,7 @@ export default function ProductPrices({
   // connection. Take over what the visitor did meanwhile, on top of what the
   // URL says. Hydration leaves the values of the search box and the selects
   // alone, but the next render would reset them.
-  const rootRef = useRef<RootElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [, renderAgain] = useReducer((count: number) => count + 1, 0);
   const finishHydration = useEffectEvent(() => {
     const root = rootRef.current;
@@ -253,7 +197,7 @@ export default function ProductPrices({
     // after painting the whole page once more.
     renderAgain();
 
-    const entered = readEnteredValues(root, urlState);
+    const entered = readEnteredValues<"gen" | "type" | "q">(root, urlState);
     if (Object.keys(entered).length > 0) {
       const search = getLocationSearch();
       setAppliedUrl({ search, navigationCount });
@@ -261,13 +205,7 @@ export default function ProductPrices({
       setTyping(false);
     }
 
-    // One task each, so that every handler sees the state the last one left.
-    const buttons = takeEarlyClicks(root);
-    const clickNext = () => {
-      buttons.shift()?.click();
-      if (buttons.length > 0) setTimeout(clickNext);
-    };
-    setTimeout(clickNext);
+    replayEarlyClicks(root);
   });
   useLayoutEffect(() => finishHydration(), []);
 
@@ -435,7 +373,7 @@ export default function ProductPrices({
 
   return (
     <div ref={rootRef} className="p-3 md:p-6 bg-[var(--pf-bg)] min-h-screen">
-      {!hydrated && <script dangerouslySetInnerHTML={{ __html: RECORD_EARLY_CLICKS }} />}
+      <EarlyClickRecorder />
 
       {/* Re-announces the URL after App Router navigations. Its own boundary:
           it reads the App Router's search params, which must not bail the
@@ -479,7 +417,7 @@ export default function ProductPrices({
         ) : (
           <div key="results" className="space-y-4 md:space-y-6">
             {!hydrated && (
-              <script dangerouslySetInnerHTML={{ __html: HIDE_UNFILTERED_RESULTS }} />
+              <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(PRICES_URL_KEYS) }} />
             )}
 
             {/* Results Count */}

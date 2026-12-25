@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { PriceHistoryEntry, ChartTimeframe } from "../types";
+import { PriceHistoryEntry, ChartTimeframe, ProductReturnMetrics } from "../types";
 
 // One height for the skeleton and the chart, set by CSS breakpoints, so the
 // first paint on a phone is already 150 px, with nothing to measure (F073).
@@ -27,6 +27,9 @@ interface ResponsivePriceChartProps {
   range: ChartTimeframe;
   className?: string;
   releaseDate?: string;
+  /** The product's returns and price state, so the chart agrees with them (see PriceChart). */
+  returns?: ProductReturnMetrics | null;
+  priceWithheld?: boolean;
 }
 
 /**
@@ -37,6 +40,8 @@ export default function ResponsivePriceChart({
   range,
   className = "",
   releaseDate,
+  returns,
+  priceWithheld,
 }: ResponsivePriceChartProps) {
   return (
     <div className={className}>
@@ -45,6 +50,8 @@ export default function ResponsivePriceChart({
         range={range}
         heightClassName={CHART_HEIGHT_CLASSES}
         releaseDate={releaseDate}
+        returns={returns}
+        priceWithheld={priceWithheld}
       />
     </div>
   );

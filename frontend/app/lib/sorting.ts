@@ -3,8 +3,7 @@
  * components/SortableTable, used by /compare).
  *
  * Kept in a plain module (no JSX, no Recharts) so the null-handling rules can
- * be unit tested without rendering a table. Moved from
- * components/MarketView/sorting.ts, which re-exports it.
+ * be unit tested without rendering a table.
  */
 
 export type SortDirection = "asc" | "desc";
@@ -46,7 +45,7 @@ function comparePresentValues(
  * The missing-vs-present decision is resolved BEFORE the ascending/descending
  * flip is applied. Resolving it afterwards (the old behaviour) inverted the
  * sink for descending sorts, so every descending column led with a block of
- * "--" rows, which is what "Vol (30d)", "Vol Δ" and "1Y" all did.
+ * "--" rows, which is what the units sold, volume trend and 1Y columns all did.
  */
 export function compareSortValues(
   valueA: SortValue,

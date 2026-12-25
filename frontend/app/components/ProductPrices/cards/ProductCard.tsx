@@ -1,6 +1,6 @@
 "use client";
 
-import { type CSSProperties, memo, useEffect, useRef, useState } from "react";
+import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import IntentLink from "../../IntentLink";
 import Price from "../../Price";
 import ProductImage from "../shared/ProductImage";
@@ -13,6 +13,7 @@ import MiniSparkline from "../../MarketView/MiniSparkline";
 import { Product, PriceHistoryEntry, ChartTimeframe, ViewMode } from "../types";
 import { type HistoryLoadingStore, useIsHistoryLoading } from "../hooks/historyLoadingStore";
 import { formatDateOnly, formatRecordedDate, formatTimestamp } from "../../../lib/format";
+import { getRangePrices, RETURN_WINDOW_DAYS } from "../../../lib/marketMath";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import type { CardHeights } from "../utils/cardHeights";
 
@@ -203,6 +204,12 @@ const ProductCard = memo(function ProductCard({
   // `history` to PriceHistoryEntry[] through this alias.
   const hasHistory = history !== undefined && history.length > 1;
 
+  // The days of the return beside it, however much history is loaded.
+  const sparklinePrices = useMemo(
+    () => getRangePrices(history, RETURN_WINDOW_DAYS[chartTimeframe]),
+    [history, chartTimeframe]
+  );
+
   if (viewMode === "flat") {
     // Only the flat card shows it, so only the flat card pays for it (F072).
     // Fixed zone with its label: identical on the server and in every browser.
@@ -253,7 +260,7 @@ const ProductCard = memo(function ProductCard({
             <p className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight tabular-nums">
               <Price usd={product.usd_price} />
             </p>
-            <MiniSparkline history={history} days={365} />
+            <MiniSparkline prices={sparklinePrices} />
           </div>
           <StalePriceNote product={product} />
 
@@ -284,6 +291,8 @@ const ProductCard = memo(function ProductCard({
                 data={history}
                 range={chartTimeframe}
                 releaseDate={product.sets?.release_date}
+                returns={product.returns}
+                priceWithheld={!hasCurrentPrice(product)}
               />
             )}
           </div>
@@ -361,7 +370,7 @@ const ProductCard = memo(function ProductCard({
 
             <div className="text-left @sm:text-right @sm:ml-2">
               <div className="flex flex-wrap items-center gap-x-3 @sm:justify-end">
-                <MiniSparkline history={history} days={365} />
+                <MiniSparkline prices={sparklinePrices} />
                 {/* Sized by the column too: "US$11,850.00" is wider than one of
                     three cards on a 1024px screen, and wider still in the fallback
                     font, before the web font has loaded. */}
@@ -401,6 +410,8 @@ const ProductCard = memo(function ProductCard({
                 data={history}
                 range={chartTimeframe}
                 releaseDate={product.sets?.release_date}
+                returns={product.returns}
+                priceWithheld={!hasCurrentPrice(product)}
               />
             )}
           </div>

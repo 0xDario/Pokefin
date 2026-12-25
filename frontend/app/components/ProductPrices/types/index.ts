@@ -93,8 +93,13 @@ export interface Product {
     label?: string;
   } | null;
   returns?: ProductReturnMetrics | null;
-  // /market only: from the last year of prices, computed on the server.
-  historyMetrics?: HistoryMetrics;
+  // /market only: from the product's price history, computed on the server.
+  historyMetrics?: MarketHistoryMetrics;
+}
+
+export interface MarketHistoryMetrics extends HistoryMetrics {
+  /** Daily prices (USD) of a 7D range, oldest first, for the sparkline. */
+  last7Days: number[];
 }
 
 export interface Generation {

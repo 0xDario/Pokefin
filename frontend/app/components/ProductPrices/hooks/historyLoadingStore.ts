@@ -3,12 +3,12 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Which products have a price-history request in flight.
+ * Which products have a price-history request in flight, and whose last one
+ * failed.
  *
  * Deliberately NOT React state in useProductData: a state update there
- * re-rendered the whole /prices card list twice per card (F070). Components
- * subscribe to exactly what they show: a card to its own id
- * (useIsHistoryLoading), MarketView to the whole list (useLoadingProductIds).
+ * re-rendered the whole /prices card list twice per card (F070). A card or
+ * table row subscribes to its own product id.
  */
 export type HistoryLoadingStore = {
   subscribe: (listener: () => void) => () => void;
@@ -17,12 +17,16 @@ export type HistoryLoadingStore = {
   getLoadingIds: () => readonly number[];
   start: (productId: number) => void;
   finish: (productId: number) => void;
+  /** The last request failed, so an empty history says nothing about the product. */
+  fail: (productId: number) => void;
+  hasFailed: (productId: number) => boolean;
 };
 
 const NO_IDS: readonly number[] = Object.freeze([]);
 
 export function createHistoryLoadingStore(): HistoryLoadingStore {
   const loading = new Set<number>();
+  const failed = new Set<number>();
   const listeners = new Set<() => void>();
   let snapshot: readonly number[] = NO_IDS;
 
@@ -43,18 +47,24 @@ export function createHistoryLoadingStore(): HistoryLoadingStore {
     start(productId) {
       if (loading.has(productId)) return;
       loading.add(productId);
+      failed.delete(productId);
       emit();
     },
     finish(productId) {
       if (!loading.delete(productId)) return;
       emit();
     },
+    fail(productId) {
+      if (failed.has(productId)) return;
+      failed.add(productId);
+      emit();
+    },
+    hasFailed: (productId) => failed.has(productId),
   };
 }
 
 const noopSubscribe = () => () => {};
 const alwaysFalse = () => false;
-const noIds = () => NO_IDS;
 
 /** True while `productId` has a history request in flight. Server render: false. */
 export function useIsHistoryLoading(
@@ -68,7 +78,7 @@ export function useIsHistoryLoading(
   );
 }
 
-/** Every product with a request in flight. Re-renders the caller on any change. */
-export function useLoadingProductIds(store: HistoryLoadingStore): readonly number[] {
-  return useSyncExternalStore(store.subscribe, store.getLoadingIds, noIds);
+/** True when `productId`'s last history request failed. Server render: false. */
+export function useHasHistoryFailed(store: HistoryLoadingStore, productId: number): boolean {
+  return useSyncExternalStore(store.subscribe, () => store.hasFailed(productId), alwaysFalse);
 }

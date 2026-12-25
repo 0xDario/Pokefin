@@ -2,7 +2,8 @@ import { useSyncExternalStore } from "react";
 
 /**
  * `window.location.search` as a React external store, plus a debounced,
- * navigation-free URL writer. Used by /prices (ProductPrices).
+ * navigation-free URL writer. Used by /prices (ProductPrices) and /market
+ * (MarketView).
  *
  * Why not `useSearchParams()` from next/navigation: in a statically
  * prerendered route it throws a client-side-rendering bailout, so everything

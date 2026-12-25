@@ -1,4 +1,5 @@
 import React from "react";
+import SignedPercent from "../../SignedPercent";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import { getReturnPercent, RETURN_WINDOW_DAYS } from "../../../lib/marketMath";
 import {
@@ -41,12 +42,12 @@ export default function ReturnMetrics({
   const labels = getMetricLabels(chartTimeframe);
   const metrics = labels
     .map((label) => {
-      const fromSummary = returnMetrics?.[label];
-      let value = fromSummary ?? null;
+      let value = returnMetrics?.[label] ?? null;
 
-      // Only fill a gap in the supplied metrics, never override a withheld
-      // one: with no current price there is nothing to measure a return to.
-      if (value === null && hasCurrentPrice({ usd_price: usdPrice })) {
+      // Measured here only when the server sent no returns at all. One null
+      // among them is a return it withheld, and with no current price there is
+      // nothing to measure a return to.
+      if (!returnMetrics && hasCurrentPrice({ usd_price: usdPrice })) {
         // Percent returns are the same in USD and CAD, so no conversion.
         value = getReturnPercent(history, RETURN_WINDOW_DAYS[label]);
       }
@@ -55,21 +56,9 @@ export default function ReturnMetrics({
         return null;
       }
 
-      const percentSign = value > 0 ? "+" : "";
-      const colorClass =
-        value > 0
-          ? "text-[var(--pf-gain-text)]"
-          : value < 0
-          ? "text-[var(--pf-loss-text)]"
-          : "text-slate-500";
-
       return (
         <p className="text-sm text-slate-600" key={label}>
-          {label}:{" "}
-          <span className={`font-bold ${colorClass}`}>
-            {percentSign}
-            {value.toFixed(2)}%
-          </span>
+          {label}: <SignedPercent value={value} className="font-bold" />
         </p>
       );
     })

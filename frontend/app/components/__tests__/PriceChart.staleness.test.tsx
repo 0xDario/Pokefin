@@ -84,10 +84,10 @@ describe("PriceChart with no usable price in the window", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("withholds ROI and CAGR when the endpoint has expired, but keeps drawdown", () => {
+  it("withholds the return when the endpoint has expired, but keeps drawdown", () => {
     // The nulls at the tail get filtered out of the price series, which
-    // silently promotes the last stale reading into the endpoint role. ROI and
-    // CAGR measure TO an endpoint and so have none; max drawdown describes the
+    // silently promotes the last stale reading into the endpoint role. A return
+    // measures TO an endpoint and so has none; max drawdown describes the
     // series that exists and survives.
     render(
       <PriceChart
@@ -100,16 +100,15 @@ describe("PriceChart with no usable price in the window", () => {
       />
     );
 
-    expect(screen.queryByText(/ROI:/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/CAGR:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/return/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Max DD/i)).toBeInTheDocument();
   });
 
   it("agrees with isPriceFresh at the tolerance boundary in a western timezone", () => {
-    // Rows are bucketed by LOCAL date, so a 04:00 UTC reading lands on the
-    // previous day west of UTC. Counting expiry in chart rows therefore
-    // expired it a day early and the chart contradicted the card. Exactly 14
-    // days old is the oldest still-fresh reading, so it must still plot.
+    // Rows used to be bucketed by LOCAL date, so a 04:00 UTC reading landed on
+    // the previous day west of UTC, expired a day early and contradicted the
+    // card. Exactly 14 days old is the oldest still-fresh reading, so it must
+    // still plot.
     const fourteenDaysAgo = isoDaysAgo(14).replace("T09:00:00", "T04:00:00");
 
     expect(isPriceFresh(fourteenDaysAgo)).toBe(true);

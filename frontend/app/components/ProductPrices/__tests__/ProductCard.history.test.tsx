@@ -67,9 +67,9 @@ function makeProduct(id = 1): Product {
   };
 }
 
-const HISTORY: PriceHistoryEntry[] = [1, 2, 3].map((day) => ({
-  usd_price: 100 + day,
-  recorded_at: `2026-09-0${day}T04:00:00`,
+const HISTORY: PriceHistoryEntry[] = [3, 2, 1].map((daysAgo) => ({
+  usd_price: 100 - daysAgo,
+  recorded_at: `${new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10)}T04:00:00`,
 }));
 
 const baseProps = {

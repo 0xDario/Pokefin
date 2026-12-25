@@ -7,7 +7,6 @@ import type {
 } from "../ProductPrices/types";
 import {
   daysSinceUtcMs,
-  getHistoryMetrics,
   getReturnPercent,
   perDay,
   releaseDateUtcMs,
@@ -87,14 +86,17 @@ export function buildMarketRow(
     convertPrice(product.usd_price as number)
   );
   const pricePerDay = perDay(price, daysSinceRelease);
-  // CAGR is a return like any other — its end point is the newest history
+  // CAGR is a return like any other: its end point is the newest history
   // row, which for a stale product is the price this row renders as "--".
   // Max drawdown and volatility stay ungated: they describe the recorded
   // series rather than measuring from it to today.
-  // The server's figures come first, so opening a chart does not change them.
-  const metrics = product.historyMetrics ?? getHistoryMetrics(history);
-  const cagr = derivedFromPrice(product, () => metrics.cagr);
-  const { maxDrawdown, volatility30d } = metrics;
+  // Only the server's figures. Computing them here once a chart has loaded the
+  // history gave one row a value in a column of blanks, and moved it to the
+  // top of the table while the visitor was opening it.
+  const metrics = product.historyMetrics;
+  const cagr = derivedFromPrice(product, () => metrics?.cagr ?? null);
+  const maxDrawdown = metrics?.maxDrawdown ?? null;
+  const volatility30d = metrics?.volatility30d ?? null;
   const unitsSold30d = volume?.units_sold_30d ?? null;
   const volumeTrend = getVolumeTrendPercent(
     unitsSold30d,
@@ -133,4 +135,41 @@ export function buildMarketRows(
       todayUtcMs
     )
   );
+}
+
+interface CachedMarketRow {
+  inputs: [Product, PriceHistoryEntry[] | undefined, VolumeMetricsSummary | undefined, unknown, number];
+  row: MarketRow;
+}
+
+/**
+ * A `buildMarketRows` with the same signature and results that hands back the
+ * SAME row object for a product whose inputs are all unchanged. That identity
+ * lets `memo(MarketTableRow)` skip every row except the one whose history just
+ * loaded (F125): useProductData replaces only the loaded product's entry in
+ * `priceHistory`.
+ *
+ * One builder per MarketView instance, made in a lazy useState. The cache is
+ * keyed by product id and so bounded by the catalog size.
+ */
+export function createMarketRowsBuilder(): typeof buildMarketRows {
+  const cache = new Map<number, CachedMarketRow>();
+
+  return (products, priceHistory, volumeMetrics, convertPrice, todayUtcMs) =>
+    products.map((product) => {
+      const inputs: CachedMarketRow["inputs"] = [
+        product,
+        priceHistory[product.id],
+        volumeMetrics[product.id],
+        convertPrice,
+        todayUtcMs,
+      ];
+      const cached = cache.get(product.id);
+      if (cached && cached.inputs.every((input, index) => input === inputs[index])) {
+        return cached.row;
+      }
+      const row = buildMarketRow(inputs[0], inputs[1], inputs[2], convertPrice, todayUtcMs);
+      cache.set(product.id, { inputs, row });
+      return row;
+    });
 }

@@ -321,17 +321,21 @@ All probes should return the expected 401/403/429/redirect results.
   anon). Never revoke `get_market_product_summaries` or `get_set_analytics`
   from anon while the site calls them with the publishable key. Revisit if
   the Postgres logs show statement timeouts on these functions after 0028.
-- **Open (WP18): the return-anchor age rule in the browser and fallback
-  paths.** `MarketView.tsx` now shows a return the server withheld as "--"
-  even after the row's chart loads its history. It still computes returns with
-  `getReturnPercent` when the server sent no returns object at all, and
-  `fetchProductsWithFallbackReturns` and `fetchSetAnalyticsFallback`
-  (`serverMarketData.ts`) do the same when the RPCs fail. None of these three
-  has the tolerance, so they can still show a long-span return. WP18's
-  shared `getReturnPercent`
-  (`app/lib/marketMath.ts`) must return null unless the anchor's UTC date is on
-  or after (target date - tolerance): 7 days for 7D and 1M, 14 days for 3M, 6M
-  and 1Y, none for 1D, the same values as the 0028 header.
+- **Pending: migrations 0037, 0054 and 0055** (market figures). 0037 ends the
+  sales windows on the last complete day, gives no total over a day without a
+  figure (the first and last day of a window included), and no prior window
+  until both 30-day windows are complete. 0054 measures `return_1d` from yesterday's price,
+  and only once today's exists, gives no return while the newest price is itself
+  the one it would start from, starts the 1-year drawdown and trend at the
+  1-year return's anchor, and gives a product with one or two prices no
+  drawdown or volatility of 0%. 0055 leaves a missing return out of a set's scores.
+  They can be applied in any order, before or after the code. First run
+  `audits/remediation/sql/market-data-live-vs-new-readonly.sql`: every row
+  marked "must be 0" has to be 0. The browser, the server fallbacks and the SQL
+  now share the return-anchor rule: at most 7 days before the target date for
+  7D and 1M, 14 days for 3M, 6M and 1Y, and exactly the day before for 1D
+  (`returnAnchorToleranceDays` in `frontend/app/lib/marketMath.ts`, which closes
+  WP18's open point). WP25's `ret_1d` allows 3 days and should follow this.
 - **Migration 0026_box_recipes_sharing_and_currency: applied to production
   2026-12-24** (WP06), ahead of the code that needs it. It shares its number with 0026_sets_era_number.sql, which is
   already applied; the two are independent. Input for WP21's baseline: the
