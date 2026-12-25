@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { startApp, visible } from "./app.mjs";
+import { PASSWORD, startApp, visible } from "./app.mjs";
 
 const HEADER =
   "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes";
@@ -185,6 +185,134 @@ test("an import whose dialog was closed says on the page what is missing", async
   await visible(page.getByText("Holdings (300)"));
   assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Import");
   assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "300");
+});
+
+test("an import that the end of the session stops says that a part is saved", async () => {
+  const { page, user, dialog, start } = await openImport();
+  let calls = 0;
+  await page.route("**/api/portfolio/import", (route) => {
+    calls += 1;
+    if (calls === 2) app.stack.sql(`delete from auth.sessions where user_id = '${user.id}'`);
+    return route.continue();
+  });
+  const text = csv(...Array.from({ length: 300 }, (_, i) => ({ cost: String(i + 1) })));
+  await start(text);
+  await dialog.getByRole("button", { name: "Import 300 rows" }).click();
+  await page.waitForURL(/\/auth\/login\?next=%2Fportfolio/);
+  await visible(page.getByText("Your session ended before your import was done. Sign in and import the file again to add what is missing."));
+  assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "250");
+
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await visible(page.getByText("Your import stopped early: 250 of 300 rows were saved. Your session had ended."));
+  await visible(page.getByText("Holdings (250)"));
+  // What the notices promise.
+  await start(text);
+  await dialog.getByRole("button", { name: "Import 50 rows" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await visible(page.getByText("Holdings (300)"));
+  assert.equal(await page.getByText("Your import stopped early").count(), 0);
+});
+
+test("an import that another account stops says that a part may be saved", async () => {
+  const { page, user, dialog, start } = await openImport();
+  const other = await app.createUser();
+  let calls = 0;
+  await page.route("**/api/portfolio/import", async (route) => {
+    calls += 1;
+    if (calls !== 2) return route.continue();
+    const headers = { "x-pokefin-request": "1", origin: new URL(page.url()).origin };
+    const signedIn = await page.request.post("/api/auth/sign-in", {
+      headers,
+      data: { email: other.email, password: PASSWORD, captchaToken: `other-${user.id}` },
+    });
+    assert.equal(signedIn.status(), 200, await signedIn.text());
+    // With the cookies as they are now, as the browser would send them.
+    const answer = await page.request.post("/api/portfolio/import", {
+      headers: { ...headers, "x-pokefin-account": user.id },
+      data: route.request().postDataJSON(),
+    });
+    return route.fulfill({ response: answer });
+  });
+  await start(csv(...Array.from({ length: 300 }, (_, i) => ({ cost: String(i + 1) }))));
+  await dialog.getByRole("button", { name: "Import 300 rows" }).click();
+  await visible(page.getByRole("alert").filter({ hasText: "so your import stopped. Any rows saved before that are in the account you started with." }));
+  assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "250");
+  assert.equal(holdings(other, "h.id"), "");
+  await visible(page.getByText("No holdings yet"));
+  // Nothing of the first account is shown to the second.
+  assert.equal(await page.getByText("Your import stopped early").count(), 0);
+});
+
+test("an import goes on when the page is left, and how it ended is said there", async () => {
+  const { page, user, dialog, start } = await openImport();
+  let calls = 0;
+  let answerSecond;
+  let refuseThird;
+  const second = new Promise((resolve) => (answerSecond = resolve));
+  const third = new Promise((resolve) => (refuseThird = resolve));
+  await page.route("**/api/portfolio/import", async (route) => {
+    calls += 1;
+    if (calls === 2) await second;
+    if (calls !== 3) return route.continue();
+    await third;
+    return route.fulfill({ status: 429, json: { error: "Too many requests", code: "rateLimited" } });
+  });
+  await start(csv(...Array.from({ length: 600 }, (_, i) => ({ cost: String(i + 1) }))));
+  await dialog.getByRole("button", { name: "Import 600 rows" }).click();
+  await visible(dialog.getByText("Importing 250 of 600…"));
+  await page.keyboard.press("Escape");
+  const header = page.getByRole("banner");
+  await header.getByRole("link", { name: "Prices" }).click();
+  await page.waitForURL("/prices");
+  answerSecond();
+  await page.goBack();
+  const notice = page.getByRole("status").filter({ hasText: /import/i });
+  await visible(notice.getByText("Importing 500 of 600… Keep Pokéfin open until it is done."));
+  assert.equal(await page.getByRole("button", { name: "Import", exact: true }).isDisabled(), true);
+  await header.getByRole("link", { name: "Prices" }).click();
+  await page.waitForURL("/prices");
+  refuseThird();
+  await page.goBack();
+  await visible(notice.getByText("Your import stopped early: 500 of 600 rows were saved. The reason: Too many requests."));
+  await visible(page.getByText("Holdings (500)"));
+  assert.equal(holdings(user, "count(*) over ()").split("\n")[0], "500");
+  await page.getByRole("button", { name: "Close this message" }).click();
+  assert.equal(await notice.count(), 0);
+});
+
+test("a cost of 0 in the file is asked about, and not taken for a gift", async () => {
+  const { user, dialog, start } = await openImport();
+  await start(csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "0.0000" }));
+  await visible(dialog.getByText("The file says the cost is 0. Enter what you paid for one, or 0 for a gift."));
+  await visible(dialog.getByRole("button", { name: "Import 1 row" }));
+  await dialog.getByRole("group", { name: "1 row has no cost, or a cost of 0. Save it with" }).getByLabel("a cost of 0").check();
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.equal(holdings(user, "concat_ws(' ', product_id, purchase_price_native)"), "1 400\n2 0");
+});
+
+test("today's market price says when there is none, and works once the prices load", async () => {
+  const { page, user, dialog, start } = await openImport({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const summaries = "**/rpc/get_market_product_summaries*";
+  await page.route(summaries, (route) =>
+    route.fulfill({ status: 500, json: { code: "57014", message: "canceling statement due to statement timeout" } })
+  );
+  await start(csv({ cost: "0" }));
+  await dialog.getByLabel("today's market price").check();
+  await visible(dialog.getByText(/^Today's prices could not be loaded\. To try again, press Back/));
+  await visible(dialog.getByText("Today's price could not be loaded. Enter what you paid for one, or 0 for a gift."));
+  assert.equal(await dialog.getByRole("button", { name: "Import 0 rows" }).isDisabled(), true);
+
+  await page.unroute(summaries);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await dialog.getByRole("button", { name: "Process CSV" }).click();
+  await dialog.getByLabel("today's market price").check();
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.equal(holdings(user, "concat_ws(' ', product_id, purchase_price_native)"), "1 745.2");
 });
 
 test("a long note with an emoji at the limit is saved", async () => {

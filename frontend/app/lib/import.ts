@@ -39,6 +39,8 @@ export type ProcessedImport = {
   items: ImportItem[];
   /** Rows the preview does not list, because Pokéfin does not track such things. */
   leftOut: { cards: number; otherGames: number };
+  /** False when no product has a price: then the prices could not be loaded. */
+  hasPrices: boolean;
   /** The currency of the costs as far as the file shows it, and how we know. */
   currency: { value: Currency; from: "named" | "prices" } | null;
 };
@@ -180,6 +182,7 @@ export async function processCollectrImport(text: string, usdToCad: number | nul
     data: {
       items,
       leftOut,
+      hasPrices: products.some(({ usd_price }) => usd_price !== null),
       currency: named ? { value: named, from: "named" } : guessed && { value: guessed, from: "prices" },
     },
   };
