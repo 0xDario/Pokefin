@@ -240,17 +240,24 @@ test("a card never shows one chart range as another", async () => {
       await visible(card.getByRole("button", { name: "Loading chart…" }));
       assert.equal(await figures.isVisible(), false, "figures of another range");
       assert.equal(await card.locator("polyline").count(), 0, "line of another range");
-      assert.ok(Math.abs((await card.boundingBox()).height - height) < 30, "the card jumps while loading");
     };
+    // 1Y shows three returns, 3M two: one line more.
+    const keepsHeight = async () => Math.abs((await card.boundingBox()).height - height) < 30;
     holding = true;
     await pick("1Y");
     await expectLoading();
+    assert.ok(await keepsHeight(), "the card jumps while loading");
     await answer((route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
     await visible(card.getByText("Chart did not load"));
 
     holding = true;
     await card.getByRole("button", { name: "Load chart again" }).click();
     await expectLoading();
+    // The failure closed the chart, so this one opens again, in a few frames.
+    for (let i = 0; !(await keepsHeight()); i++) {
+      assert.ok(i < 40, "no room for the chart on a retry");
+      await page.waitForTimeout(50);
+    }
     await answer((route) => route.continue());
     await visible(card.getByRole("button", { name: "Hide chart" }));
     await visible(figures);
