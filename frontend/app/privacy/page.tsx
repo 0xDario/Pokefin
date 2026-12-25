@@ -50,8 +50,8 @@ export default function PrivacyPage() {
         <li>
           <strong>Sign-in log</strong>: Supabase Auth records each sign-in,
           sign-out, password reset and password change with your email address
-          and, in some cases, your IP address. Only the operator can read
-          either log.
+          and, in some cases, your IP address, and keeps the browser and IP
+          address of each place where you are signed in.
         </li>
       </ul>
 
@@ -105,13 +105,13 @@ export default function PrivacyPage() {
       </p>
       <ul className="ml-6 list-disc space-y-1">
         <li>
-          <strong>Access &amp; portability</strong>: export your profile,
-          portfolios, holdings, lots and box recipes as a single JSON file
-          from your{" "}
+          <strong>Access &amp; portability</strong>: export everything listed
+          under &quot;Data we collect&quot;, except your scrambled password,
+          as a single JSON file from your{" "}
           <Link href="/account" prefetch={false} className="text-[var(--pf-pokeblue)] underline hover:text-[var(--pf-pokeblue-strong)]">
             account page
           </Link>
-          . Ask the operator for the log entries described above.
+          .
         </li>
         <li>
           <strong>Rectification</strong>: edit your username and portfolio

@@ -79,10 +79,10 @@ async function fetchRecordedAtForMissing(
   return fetchNewestPricedAtClient(missing);
 }
 
-async function applyFreshPricesToSearchResults(
-  products: ProductSearchResult[],
+async function applyFreshPricesToSearchResults<T extends ProductSearchResult>(
+  products: T[],
   productsById: Map<number, ProductWithPrice> | null
-): Promise<ProductSearchResult[]> {
+): Promise<T[]> {
   const missingRecordedAt = await fetchRecordedAtForMissing(
     productsById,
     products.map((product) => product.id)
@@ -214,7 +214,8 @@ export function holdingNameParts({ products }: HoldingWithProduct): { title: str
 // Product Search
 // ============================================
 
-type CatalogRow = ProductSearchResult & {
+/** A product with everything the search and the import matcher look at. */
+export type CatalogProduct = ProductSearchResult & {
   active: boolean;
   sets: {
     name: string;
@@ -228,9 +229,9 @@ type CatalogRow = ProductSearchResult & {
 const CATALOG_PAGE_SIZE = 1000; // PostgREST returns no more rows than this
 
 /** Every product, by id. Rejects when it cannot be read; the caller logs that. */
-async function fetchCatalog(): Promise<CatalogRow[]> {
+async function fetchCatalog(): Promise<CatalogProduct[]> {
   const supabase = await getSupabase();
-  const rows: CatalogRow[] = [];
+  const rows: CatalogProduct[] = [];
   for (;;) {
     const { data, error } = await supabase
       .from("products")
@@ -243,15 +244,27 @@ async function fetchCatalog(): Promise<CatalogRow[]> {
       .range(rows.length, rows.length + CATALOG_PAGE_SIZE - 1);
     // supabase-js returns a plain object, which the logger cannot describe.
     if (error) throw new Error(`${error.code || "no code"}: ${error.message}`);
-    const page = (data || []) as unknown as CatalogRow[];
+    const page = (data || []) as unknown as CatalogProduct[];
     rows.push(...page);
     if (page.length < CATALOG_PAGE_SIZE) return rows;
   }
 }
 
 const SEARCH_RESULTS_MAX = 50;
-/** A visitor who searches wants the names first: do not keep them waiting for slow prices. */
-const SEARCH_PRICES_WAIT_MS = 5_000;
+/** A visitor wants the names first: do not keep them waiting for slow prices. */
+const PRICES_WAIT_MS = 5_000;
+
+/** The products the site follows, and their prices when those come in time. */
+async function fetchActiveCatalog() {
+  const [catalog, productsById] = await Promise.all([
+    fetchCatalog(),
+    Promise.race([
+      getFreshProductsById(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), PRICES_WAIT_MS)),
+    ]),
+  ]);
+  return { catalog: catalog.filter((product) => product.active), productsById };
+}
 
 /** `total` counts every match; `products` stops at the best SEARCH_RESULTS_MAX. */
 export type ProductSearchAnswer = { products: ProductSearchResult[]; total: number };
@@ -265,14 +278,8 @@ export type ProductSearchAnswer = { products: ProductSearchResult[]; total: numb
  */
 export async function searchProducts(query: string): Promise<ProductSearchAnswer> {
   if (query.trim().length < 2) return { products: [], total: 0 };
-  const [catalog, productsById] = await Promise.all([
-    fetchCatalog(),
-    Promise.race([
-      getFreshProductsById(),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), SEARCH_PRICES_WAIT_MS)),
-    ]),
-  ]);
-  const matches = rankBySearch(catalog.filter((product) => product.active), query);
+  const { catalog, productsById } = await fetchActiveCatalog();
+  const matches = rankBySearch(catalog, query);
   return {
     products: await applyFreshPricesToSearchResults(matches.slice(0, SEARCH_RESULTS_MAX), productsById),
     total: matches.length,
@@ -280,10 +287,11 @@ export async function searchProducts(query: string): Promise<ProductSearchAnswer
 }
 
 /**
- * The catalog the Collectr import matches against. Rejects when it cannot be
- * read, for the same reason as searchProducts.
+ * The catalog the Collectr import matches against, without the products the
+ * site no longer follows. Rejects when it cannot be read, for the same reason
+ * as searchProducts.
  */
-export async function getAllProducts(): Promise<ProductSearchResult[]> {
-  const [catalog, productsById] = await Promise.all([fetchCatalog(), getFreshProductsById()]);
-  return await applyFreshPricesToSearchResults(catalog, productsById);
+export async function getAllProducts(): Promise<CatalogProduct[]> {
+  const { catalog, productsById } = await fetchActiveCatalog();
+  return applyFreshPricesToSearchResults(catalog, productsById);
 }

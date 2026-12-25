@@ -1,318 +1,156 @@
-// Mock supabase before importing
-jest.mock("../supabase", () => ({
-  supabase: {
-    from: jest.fn(() => ({
-      select: jest.fn(() => ({
-        in: jest.fn(() => ({
-          order: jest.fn(() => Promise.resolve({ data: [], error: null })),
-        })),
-        order: jest.fn(() => Promise.resolve({ data: [], error: null })),
-      })),
-    })),
-  },
-}));
+jest.mock("../portfolio", () => ({ getAllProducts: jest.fn() }));
 
-import { CSV_MAX_ROWS, matchProduct, parseCollectrCSV, calculateImportSummary } from "../import";
-import type { CollectrCSVRow, ImportMatchResult, ProductSearchResult } from "../../components/Portfolio/types";
+import { currencyFromPrices, matchRows, processCollectrImport } from "../import";
+import { readCollectrFile } from "../importFile";
+import { getAllProducts, type CatalogProduct } from "../portfolio";
+import { collectrCsv } from "../testing/collectr";
+import { REAL_CATALOGUE } from "../testing/realCatalogue";
 
-describe("parseCollectrCSV", () => {
-  it("should parse valid Collectr CSV content", () => {
-    const csvContent = `Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes
-Sealed Product,Pokemon,Destined Rivals,Destined Rivals Booster Box ,,,Normal,Ungraded,Near Mint,352.0680,10,538.64,0,false,2025-06-08,; ; ; ;
-Sealed Product,Pokemon,Destined Rivals,Destined Rivals Elite Trainer Box ,,,Normal,Ungraded,Near Mint,137.8199,5,178.44,0,false,2025-06-08,; `;
+const catalogue = getAllProducts as jest.Mock;
+beforeEach(() => catalogue.mockReset().mockResolvedValue(REAL_CATALOGUE));
 
-    const rows = parseCollectrCSV(csvContent);
+type Fields = Parameters<typeof collectrCsv>[0];
+function match(...fields: Fields[]) {
+  const read = readCollectrFile(collectrCsv(...fields));
+  if (!read.ok) throw new Error(read.error);
+  return matchRows(read.file.rows, REAL_CATALOGUE);
+}
+/** "SSP booster_box" or "CRE etb Ice Rider Calyrex". */
+const short = (product: CatalogProduct | null) =>
+  product && [product.sets?.code, product.product_types?.name, product.variant].filter(Boolean).join(" ");
+const row = (set: string, name: string, more: Fields = {}) => match({ set, name, ...more }).items[0];
 
-    expect(rows).toHaveLength(2);
+describe("one row for every product of the catalogue", () => {
+  const typeName = ({ product_types: type }: CatalogProduct) =>
+    type?.name === "miscellaneous" ? "" : type?.name === "pokemon_center_etb" ? "Pokemon Center Elite Trainer Box" : type?.label ?? "";
+  const styles: Array<[string, (p: CatalogProduct, set: string) => [set: string, name: string]]> = [
+    ["the version in front", (p, set) => [set, `${set} ${p.variant ?? ""} ${typeName(p)}`]],
+    ["the version in brackets", (p, set) => [set, `${set} ${typeName(p)}${p.variant ? ` [${p.variant}]` : ""}`]],
+    ["the set only in its own column", (p, set) => [set, `${typeName(p)} ${p.variant ? `(${p.variant})` : ""}`]],
+    ["the number of the set", (p, set) => [`${p.sets?.era_number}: ${set}`, `${set} ${typeName(p)} [${p.variant ?? "Sealed"}]`]],
+    ["the series", (p, set) => [`${p.sets?.generations?.name} - ${set}`, `${set} ${typeName(p)} ${p.variant ?? ""}`]],
+  ];
 
-    expect(rows[0].portfolioName).toBe("Sealed Product");
-    expect(rows[0].category).toBe("Pokemon");
-    expect(rows[0].set).toBe("Destined Rivals");
-    expect(rows[0].productName).toBe("Destined Rivals Booster Box");
-    expect(rows[0].averageCostPaid).toBe(352.068);
-    expect(rows[0].quantity).toBe(10);
-    expect(rows[0].marketPrice).toBe(538.64);
-    expect(rows[0].dateAdded).toBe("2025-06-08");
-
-    expect(rows[1].productName).toBe("Destined Rivals Elite Trainer Box");
-    expect(rows[1].quantity).toBe(5);
-  });
-
-  it("should handle empty CSV content", () => {
-    const rows = parseCollectrCSV("");
-    expect(rows).toHaveLength(0);
-  });
-
-  it("should handle header-only CSV", () => {
-    const csvContent = `Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price,Price Override,Watchlist,Date Added,Notes`;
-    const rows = parseCollectrCSV(csvContent);
-    expect(rows).toHaveLength(0);
-  });
-
-  it("should parse CSV with various product types", () => {
-    const csvContent = `Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price,Price Override,Watchlist,Date Added,Notes
-Sealed Product,Pokemon,Prismatic Evolutions,Prismatic Evolutions Booster Bundle ,,,Normal,Ungraded,Near Mint,75.77,5,79.29,0,false,2025-06-08,
-Sealed Product,Pokemon,White Flare,White Flare Elite Trainer Box ,,,Normal,Ungraded,Near Mint,120.50,6,107.00,0,true,2025-07-18,`;
-
-    const rows = parseCollectrCSV(csvContent);
-
-    expect(rows).toHaveLength(2);
-    expect(rows[0].productName).toBe("Prismatic Evolutions Booster Bundle");
-    expect(rows[1].productName).toBe("White Flare Elite Trainer Box");
-    expect(rows[1].watchlist).toBe(true);
+  it.each(styles)("is never matched to another product, written with %s", (_style, write) => {
+    const items = match(
+      ...REAL_CATALOGUE.map((product) => {
+        const [set, name] = write(product, product.sets!.name);
+        return { set, name: name.replace(/\s+/g, " ").trim() };
+      })
+    ).items;
+    expect(items).toHaveLength(REAL_CATALOGUE.length);
+    const wrong = items.filter(({ product }, i) => product !== null && product !== REAL_CATALOGUE[i]);
+    expect(wrong.map(({ productName, product }) => [productName, short(product)])).toEqual([]);
+    // "ETB Plus Zacian Elite Trainer Box" may well read like two products.
+    expect(items.filter(({ product }) => product === null).length).toBeLessThanOrEqual(2);
   });
 });
 
-describe("calculateImportSummary", () => {
-  it("should calculate summary correctly", () => {
-    const mockResults: ImportMatchResult[] = [
-      {
-        csvRow: {
-          portfolioName: "Sealed Product",
-          category: "Pokemon",
-          set: "Test Set",
-          productName: "Test Booster Box",
-          cardNumber: "",
-          rarity: "",
-          variance: "Normal",
-          grade: "Ungraded",
-          cardCondition: "Near Mint",
-          averageCostPaid: 100,
-          quantity: 5,
-          marketPrice: 120,
-          priceOverride: 0,
-          watchlist: false,
-          dateAdded: "2025-01-01",
-          notes: "",
-        },
-        matchedProduct: {
-          id: 1,
-          usd_price: 120,
-          image_url: null,
-          variant: null,
-          sets: { name: "Test Set", code: "TST" },
-          product_types: { name: "booster_box", label: "Booster Box" },
-        },
-        matchConfidence: "high",
-        importStatus: "imported",
-      },
-      {
-        csvRow: {
-          portfolioName: "Sealed Product",
-          category: "Pokemon",
-          set: "Test Set 2",
-          productName: "Test Collection",
-          cardNumber: "",
-          rarity: "",
-          variance: "Normal",
-          grade: "Ungraded",
-          cardCondition: "Near Mint",
-          averageCostPaid: 50,
-          quantity: 2,
-          marketPrice: 60,
-          priceOverride: 0,
-          watchlist: false,
-          dateAdded: "2025-01-02",
-          notes: "",
-        },
-        matchedProduct: null,
-        matchConfidence: "none",
-        importStatus: "skipped",
-      },
-      {
-        csvRow: {
-          portfolioName: "Sealed Product",
-          category: "Pokemon",
-          set: "Test Set 3",
-          productName: "Test ETB",
-          cardNumber: "",
-          rarity: "",
-          variance: "Normal",
-          grade: "Ungraded",
-          cardCondition: "Near Mint",
-          averageCostPaid: 80,
-          quantity: 3,
-          marketPrice: 90,
-          priceOverride: 0,
-          watchlist: false,
-          dateAdded: "2025-01-03",
-          notes: "",
-        },
-        matchedProduct: {
-          id: 2,
-          usd_price: 90,
-          image_url: null,
-          variant: null,
-          sets: { name: "Test Set 3", code: "TS3" },
-          product_types: { name: "elite_trainer_box", label: "Elite Trainer Box" },
-        },
-        matchConfidence: "exact",
-        importStatus: "error",
-        errorMessage: "Failed to add",
-      },
-    ];
-
-    const summary = calculateImportSummary(mockResults);
-
-    expect(summary.total).toBe(3);
-    expect(summary.matched).toBe(2);
-    expect(summary.unmatched).toBe(1);
-    expect(summary.imported).toBe(1);
-    expect(summary.skipped).toBe(1);
-    expect(summary.errors).toBe(1);
+describe("a row", () => {
+  it.each([
+    ["Scarlet & Violet 151", "151 Pokemon Center Elite Trainer Box", "MEW pokemon_center_etb"],
+    ["Destined Rivals", "Destined Rivals Ultra-Premium Collection", "DRI ultra_premium_collection"],
+    ["Perfect Order", "Perfect Order Elite Trainer Box", "POR etb"],
+    ["Mega Evolution - Perfect Order", "Perfect Order Booster Box", "POR booster_box"],
+    ["Scarlet & Violet 151", "Scarlet & Violet 151 Booster Pack", "MEW booster_pack"],
+    ["Pokémon GO", "Pokémon GO Elite Trainer Box", "PGO etb"],
+    ["Champion’s Path", "Champion’s Path Elite Trainer Box", "CPA etb"],
+    ["SV: Surging Sparks", "Surging Sparks Booster Box", "SSP booster_box"],
+    ["Surging Sparks", "Surging Sparks Archaludon ex Box", "SSP ex_box Archaludon ex"],
+    ["Fusion Strike", "Fusion Strike Build and Battle Box", "FST build_and_battle_box"],
+    ["Chilling Reign", "Chilling Reign Elite Trainer Box [Shadow Rider Calyrex]", "CRE etb Shadow Rider Calyrex"],
+    ["Miscellaneous Cards & Products", "Prismatic Evolutions Surprise Box", "PRE miscellaneous Surprise Box"],
+    ["", "Surging Sparks Booster Box", "SSP booster_box"],
+  ])("%s / %s is ticked as %s", (set, name, expected) => {
+    expect(short(row(set, name).product)).toBe(expected);
   });
 
-  it("should handle empty results", () => {
-    const summary = calculateImportSummary([]);
+  it.each([
+    ["a case", "Surging Sparks", "Surging Sparks Booster Box Case", "SSP booster_box", /case or several units.*enter how many and the cost of one/],
+    ["a version we cannot tell", "Chilling Reign", "Chilling Reign Elite Trainer Box", "CRE etb Ice Rider Calyrex", /several versions/],
+    ["a set inside another set's name", "XY - Flashfire", "Flashfire Booster Box", "XY booster_box", /flashfire/],
+    ["two sets", "Surging Sparks", "Destined Rivals Booster Box", "DRI booster_box", /several versions/],
+    ["a word that may matter", "Surging Sparks", "Surging Sparks Sleeved Booster Pack", "SSP booster_pack", /sleeved/],
+  ])("with %s is only a question", (_what, set, name, suggestion, reason) => {
+    const item = row(set, name);
+    expect(item).toMatchObject({ product: null, match: "doubtful" });
+    expect(item.suggestions.map(short)).toContain(suggestion);
+    expect(item.matchReason).toMatch(reason);
+    expect(item.matchReason).not.toMatch(/title/);
+  });
 
-    expect(summary.total).toBe(0);
-    expect(summary.matched).toBe(0);
-    expect(summary.unmatched).toBe(0);
-    expect(summary.imported).toBe(0);
-    expect(summary.skipped).toBe(0);
-    expect(summary.errors).toBe(0);
+  it.each([
+    ["Prismatic Evolutions", "Prismatic Evolutions Booster Box", /do not track a Booster Box for Prismatic Evolutions/],
+    ["Flashfire", "Flashfire Booster Box", /could not find a set/],
+    ["", "Booster Box", /could not find a set/],
+    ["Paldean Fates", "Paldean Fates Mini Tin", /does not name a sealed product we track/],
+    ["Surging Sparks", "Surging Sparks Booster Box (Japanese)", /another language/],
+  ])("%s / %s is something we do not track", (set, name, reason) => {
+    expect(row(set, name)).toMatchObject({ product: null, match: "other", matchReason: expect.stringMatching(reason) });
+  });
+
+  it("with a version in its own column needs a product of that version", () => {
+    expect(row("Surging Sparks", "Surging Sparks Booster Box", { variance: "Dented" }).product).toBeNull();
   });
 });
 
-describe("matchProduct", () => {
-  function row(set: string, productName: string): CollectrCSVRow {
-    return {
-      portfolioName: "Sealed Product", category: "Pokemon", set, productName,
-      cardNumber: "", rarity: "", variance: "", grade: "", cardCondition: "",
-      averageCostPaid: 100, quantity: 1, marketPrice: 0, priceOverride: 0,
-      watchlist: false, dateAdded: "", notes: "",
-    };
-  }
-  function product(id: number, setName: string, typeLabel: string, variant: string | null = null): ProductSearchResult {
-    return {
-      id, usd_price: 100, image_url: null, variant,
-      sets: { name: setName, code: "X" },
-      product_types: { name: typeLabel.toLowerCase().replace(/\W+/g, "_"), label: typeLabel },
-    };
-  }
+it("counts single cards and other games instead of listing them", () => {
+  const { items, leftOut } = match(
+    { name: "Charizard ex", number: "199/165", rarity: "Special Illustration Rare" },
+    { name: "Boxed Pikachu", number: "12", rarity: "Promo" },
+    { name: "Graded Mew", grade: "PSA 10" },
+    { name: "Booster Box", set: "Lorcana", category: "Disney Lorcana" },
+    { name: "Surging Sparks Booster Box", set: "Surging Sparks", category: "Pokémon", portfolio: "Main" },
+    { name: "Mini Tin" }
+  );
+  expect(leftOut).toEqual({ cards: 3, otherGames: 1 });
+  expect(items.map(({ productName, id }) => [productName, id])).toEqual([["Surging Sparks Booster Box", 4], ["Mini Tin", 5]]);
+  expect(new Set(items.map(({ key }) => key)).size).toBe(2);
+});
 
-  it("rejects unsupported product types", () => {
-    expect(matchProduct(row("Surging Sparks", "Surging Sparks Card Sleeves"), [])).toEqual({
-      product: null, confidence: "none", unmatchedReason: "Unsupported product type",
-    });
+describe("processCollectrImport", () => {
+  it("imports from every portfolio", async () => {
+    const result = await processCollectrImport(collectrCsv({ portfolio: "Main" }, { portfolio: "My Sealed" }), null);
+    expect(result.ok && result.data.items.map(({ portfolio, match: how }) => [portfolio, how])).toEqual([["Main", "sure"], ["My Sealed", "sure"]]);
   });
 
-  it("reports an unknown set", () => {
-    const r = matchProduct(row("Unknown Set", "Unknown Set Booster Box"), [product(1, "Surging Sparks", "Booster Box")]);
-    expect(r).toMatchObject({ product: null, confidence: "none", unmatchedReason: "Set not found in database" });
+  it("does not take a missing product list for an empty catalogue", async () => {
+    catalogue.mockResolvedValue([]);
+    await expect(processCollectrImport(collectrCsv({}), null)).rejects.toThrow("the product list is empty");
+    catalogue.mockRejectedValue(new Error("57014"));
+    await expect(processCollectrImport(collectrCsv({}), null)).rejects.toThrow("57014");
   });
 
-  it("reports a missing type within a known set", () => {
-    const r = matchProduct(row("Surging Sparks", "Surging Sparks Elite Trainer Box"), [product(1, "Surging Sparks", "Booster Box")]);
-    expect(r.unmatchedReason).toBe("No matching elite trainer boxes for this set");
+  it("says so when the file has only cards, and does not load the products for a file it cannot read", async () => {
+    expect(await processCollectrImport(collectrCsv({ name: "Mew", number: "1" }), null)).toEqual({
+      ok: false, error: expect.stringContaining("no sealed Pokémon products"),
+    });
+    catalogue.mockClear();
+    expect(await processCollectrImport("a,b\nc,d", null)).toMatchObject({ ok: false });
+    expect(catalogue).not.toHaveBeenCalled();
   });
 
-  it("matches a single candidate with high confidence, ignoring an SV: prefix", () => {
-    const products = [product(1, "Surging Sparks", "Booster Box"), product(2, "Surging Sparks", "Elite Trainer Box")];
-    expect(matchProduct(row("SV: Surging Sparks", "Surging Sparks Booster Box"), products)).toEqual({
-      product: products[0], confidence: "high",
-    });
-  });
-
-  it("prefers the exact set name among several candidates", () => {
-    const products = [product(3, "Surging Sparks Extra", "Booster Box"), product(1, "Surging Sparks", "Booster Box")];
-    expect(matchProduct(row("Surging Sparks", "Surging Sparks Booster Box"), products)).toEqual({
-      product: products[1], confidence: "exact",
-    });
-  });
-
-  it("uses the Pokemon Center hint to pick the variant", () => {
-    const products = [
-      product(10, "Prismatic Evolutions", "Elite Trainer Box"),
-      product(11, "Prismatic Evolutions", "Elite Trainer Box", "Pokemon Center"),
-    ];
-    expect(
-      matchProduct(row("Prismatic", "Prismatic Evolutions Pokemon Center Elite Trainer Box"), products)
-    ).toEqual({ product: products[1], confidence: "high" });
-    expect(matchProduct(row("Prismatic", "Prismatic Evolutions Elite Trainer Box"), products)).toEqual({
-      product: products[0], confidence: "low",
-    });
-  });
-
-  it("tells a tin from a mini tin", () => {
-    const products = [product(20, "Paldean Fates", "Tin"), product(21, "Paldean Fates", "Mini Tin")];
-    expect(matchProduct(row("Paldean Fates", "Paldean Fates Mini Tin"), products)).toEqual({
-      product: products[1], confidence: "high",
-    });
-    expect(matchProduct(row("Paldean Fates", "Paldean Fates Tin"), products)).toEqual({
-      product: products[0], confidence: "high",
-    });
-  });
-
-  it("matches a 3-pack blister, not a single one", () => {
-    const products = [product(30, "Stellar Crown", "3-Pack Blister"), product(31, "Stellar Crown", "Blister")];
-    expect(matchProduct(row("Stellar Crown", "Stellar Crown 3 Pack Blister"), products)).toEqual({
-      product: products[0], confidence: "high",
-    });
+  it("prefers the currency the file names", async () => {
+    const prices = Array(3).fill({ price: "100" });
+    const named = await processCollectrImport(collectrCsv({ cost: "C$5" }, ...prices).replace(/ \(As of .*?\)/, ""), 1.4);
+    expect(named.ok && named.data.currency).toEqual({ value: "CAD", from: "named" });
+    const guessed = await processCollectrImport(collectrCsv(...prices).replace(/ \(As of .*?\)/, ""), 1.4);
+    expect(guessed.ok && guessed.data.currency).toEqual({ value: "USD", from: "prices" });
   });
 });
 
-describe("parseCollectrCSV with RFC 4180 quoting (F003)", () => {
-  const HEADER =
-    "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price,Price Override,Watchlist,Date Added,Notes";
-  const row = (productName: string, notes: string) =>
-    `Sealed Product,Pokemon,Surging Sparks,${productName},,,Normal,Ungraded,Near Mint,200,2,250,0,false,2025-06-08,${notes}`;
-
-  it("keeps a multi-line quoted note in one row and does not lose the next row", () => {
-    const csv = [
-      HEADER,
-      row("Surging Sparks Booster Box", '"Bought at the shop.\nSecond line"'),
-      row("Surging Sparks Elite Trainer Box", ""),
-    ].join("\n");
-    const rows = parseCollectrCSV(csv);
-    expect(rows).toHaveLength(2);
-    expect(rows[0].notes).toBe("Bought at the shop.\nSecond line");
-    expect(rows[0].averageCostPaid).toBe(200);
-    expect(rows[0].quantity).toBe(2);
-    expect(rows[1].productName).toBe("Surging Sparks Elite Trainer Box");
-  });
-
-  it('keeps quote characters written as ""', () => {
-    const csv = [HEADER, row("Surging Sparks Booster Box", '"He said ""mint"", really"')].join("\n");
-    expect(parseCollectrCSV(csv)[0].notes).toBe('He said "mint", really');
-  });
-
-  it("keeps a literal quote in an unquoted note", () => {
-    const csv = [HEADER, row("Surging Sparks Booster Box", '12" shelf'), row("Surging Sparks Booster Bundle", "")].join("\n");
-    const rows = parseCollectrCSV(csv);
-    expect(rows).toHaveLength(2);
-    expect(rows[0].notes).toBe('12" shelf');
-  });
-
-  it("reads CRLF files and still trims padded fields", () => {
-    const csv = [HEADER, row("Surging Sparks Booster Box ", " padded ")].join("\r\n") + "\r\n";
-    const rows = parseCollectrCSV(csv);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].productName).toBe("Surging Sparks Booster Box");
-    expect(rows[0].portfolioName).toBe("Sealed Product");
-    expect(rows[0].notes).toBe("padded");
-  });
-
-  it("keeps a quoted comma inside the set name", () => {
-    const csv = [
-      HEADER,
-      'Sealed Product,Pokemon,"Scarlet & Violet, 151",151 Booster Bundle,,,Normal,Ungraded,Near Mint,60,3,70,0,false,2025-06-09,',
-    ].join("\n");
-    const [parsed] = parseCollectrCSV(csv);
-    expect(parsed.set).toBe("Scarlet & Violet, 151");
-    expect(parsed.quantity).toBe(3);
-  });
-
-  it("skips blank lines", () => {
-    const csv = [HEADER, "", row("Surging Sparks Booster Box", ""), "   ", ""].join("\n");
-    expect(parseCollectrCSV(csv)).toHaveLength(1);
-  });
-
-  it("caps at CSV_MAX_ROWS records and counts a multi-line record once", () => {
-    const lines = [HEADER, row("Box 0", '"first\nsecond"')];
-    for (let i = 1; i <= CSV_MAX_ROWS; i += 1) lines.push(row(`Box ${i}`, ""));
-    const rows = parseCollectrCSV(lines.join("\n"));
-    expect(rows).toHaveLength(CSV_MAX_ROWS);
-    expect(rows[CSV_MAX_ROWS - 1].productName).toBe(`Box ${CSV_MAX_ROWS - 1}`);
+describe("currencyFromPrices", () => {
+  const items = (...prices: number[]) => prices.map((marketPrice) => ({ marketPrice, product: REAL_CATALOGUE[0] }));
+  const now = new Date("2026-12-24T12:00:00Z");
+  it.each([
+    ["USD", items(98, 104, 300), "2026-12-20", 1.4],
+    ["CAD", items(138, 144, 100), "2026-12-20", 1.4],
+    [null, items(120, 120, 120), "2026-12-20", 1.4],
+    ["USD", items(98, 104, 100), null, 1.4],
+    [null, items(98, 104), "2026-12-20", 1.4], // too few
+    [null, items(98, 104, 100), "2026-10-01", 1.4], // too old
+    [null, items(98, 104, 100), "2026-12-20", null],
+  ])("is %s (%#)", (expected, rows, pricesAsOf, rate) => {
+    expect(currencyFromPrices({ pricesAsOf }, rows, rate, now)).toBe(expected);
   });
 });

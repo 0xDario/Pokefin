@@ -32,6 +32,7 @@ export default function PortfolioDashboard() {
     addHolding,
     updateHolding,
     deleteHolding,
+    importHoldings,
   } = usePortfolioData();
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -190,12 +191,15 @@ export default function PortfolioDashboard() {
         />
       )}
 
-      {/* Import Modal */}
-      {portfolio && (
+      {/* Import Modal: mounted only while open, like the Add Modal. An import
+          that is still running when it closes goes on in usePortfolioData. */}
+      {portfolio && isImportModalOpen && (
         <ImportHoldingsModal
-          isOpen={isImportModalOpen}
           onClose={() => setIsImportModalOpen(false)}
-          onSuccess={refresh}
+          holdings={holdings}
+          outdated={outdated}
+          refresh={refresh}
+          onImport={importHoldings}
         />
       )}
 

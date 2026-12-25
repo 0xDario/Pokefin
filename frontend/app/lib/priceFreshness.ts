@@ -103,11 +103,11 @@ export function applyGuardedPricesToHoldings(
   }));
 }
 
-export function applyGuardedPricesToSearchResults(
-  products: ProductSearchResult[],
+export function applyGuardedPricesToSearchResults<T extends ProductSearchResult>(
+  products: T[],
   productsById: Map<number, ProductWithPrice> | null,
   missingRecordedAt: Map<number, NewestPricedAt>
-): ProductSearchResult[] {
+): T[] {
   return products.map((product) => ({
     ...product,
     ...pickGuardedPrice(productsById, missingRecordedAt, product.id, product.usd_price),
