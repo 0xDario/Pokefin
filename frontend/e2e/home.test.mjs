@@ -130,9 +130,10 @@ test("on a phone the currency changes without opening the filters", async () => 
   for (const path of ["/prices", "/market"]) {
     await page.goto(path);
     await page.getByRole("button", { name: "USD" }).click();
-    await visible(page.getByText("US$540.00").first());
+    // Market View has two cells with the price, one of them for phones.
+    await visible(page.getByText("US$540.00").filter({ visible: true }).first());
     await page.getByRole("button", { name: "CAD" }).click();
-    await visible(page.getByText("C$745.20").first());
+    await visible(page.getByText("C$745.20").filter({ visible: true }).first());
   }
 });
 
@@ -157,7 +158,7 @@ test("a press in the header before the page's scripts have arrived is kept", asy
       }
       release();
       await visible(header.getByRole("button", { name: "USD", pressed: true }));
-      await visible(page.getByText("US$540.00").first());
+      await visible(page.getByText("US$540.00").filter({ visible: true }).first());
       if (width === 390) await visible(page.locator("#mobile-nav").getByRole("link", { name: "Prices" }));
       await page.context().close();
     }
@@ -236,7 +237,7 @@ test("a card never shows one chart range as another", async () => {
     await page.goto("/prices?view=flat&chart=3M&q=rapid");
     const card = page.locator(".pf-card-flat");
     await card.getByRole("button", { name: "Show full chart" }).click();
-    const figures = card.getByText(/^ROI: /);
+    const figures = card.getByText(/ return: |^Return since /);
     await visible(figures);
     if (width === 390) await page.getByRole("button", { name: /^Filters/ }).click();
     const { height } = await card.boundingBox();
@@ -271,7 +272,7 @@ test("a card never shows one chart range as another", async () => {
     const points = async () => (await card.locator("polyline").getAttribute("points")).split(" ").length;
     assert.equal(await points(), 41);
     await pick("7D");
-    await visible(card.getByText("7D:"));
+    await visible(card.getByText(/^7D: /));
     assert.equal(await points(), 8);
     await page.context().close();
   }
