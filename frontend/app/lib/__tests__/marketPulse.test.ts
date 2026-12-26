@@ -1,5 +1,6 @@
 import {
   getDaysOfSupply,
+  getDaysOnSale30d,
   getFreshUsdPrice,
   getLatestPriceRecordedAt,
   isListingsSnapshotFresh,
@@ -186,15 +187,54 @@ describe("getFreshUsdPrice", () => {
 describe("getDaysOfSupply", () => {
   it("divides available quantity by the daily sales rate", () => {
     // 60 units at 30 sold/30d = 1/day -> 60 days of supply.
-    expect(getDaysOfSupply(60, 30)).toBeCloseTo(60, 6);
+    expect(getDaysOfSupply(60, 30, 30)).toBeCloseTo(60, 6);
     // 10 units at 60 sold/30d = 2/day -> 5 days.
-    expect(getDaysOfSupply(10, 60)).toBeCloseTo(5, 6);
+    expect(getDaysOfSupply(10, 60, 30)).toBeCloseTo(5, 6);
+  });
+
+  it("uses the days a new product has been on sale", () => {
+    // 38 units in 10 days, not in 30: 115 days of supply, not 346.
+    expect(getDaysOfSupply(438, 38, 10)).toBeCloseTo(115.26, 2);
+    expect(getDaysOfSupply(70, 7, 7)).toBeCloseTo(70, 6);
+    expect(getDaysOfSupply(70, 6, 6)).toBeNull();
+    expect(getDaysOfSupply(70, 6, 0)).toBeNull();
   });
 
   it("returns null for null inputs or zero sales", () => {
-    expect(getDaysOfSupply(null, 30)).toBeNull();
-    expect(getDaysOfSupply(60, null)).toBeNull();
-    expect(getDaysOfSupply(60, 0)).toBeNull();
+    expect(getDaysOfSupply(null, 30, 30)).toBeNull();
+    expect(getDaysOfSupply(60, null, 30)).toBeNull();
+    expect(getDaysOfSupply(60, 0, 30)).toBeNull();
+  });
+});
+
+describe("getDaysOnSale30d", () => {
+  const TODAY_MS = Date.UTC(2026, 6, 6);
+  const today = new Date(TODAY_MS + 12 * 3_600_000);
+  const dayKey = (daysAgo: number) => new Date(TODAY_MS - daysAgo * 86_400_000).toISOString().slice(0, 10);
+  /** A figure for every day from `from` days ago up to today's partial one. */
+  const daily = (from: number, unitsOn: (daysAgo: number) => number | null = () => 4) =>
+    Array.from({ length: from + 1 }, (_, i) => makeSale(dayKey(from - i), unitsOn(from - i)));
+
+  it.each<[string, SalesHistoryEntry[], string | null, number]>([
+    ["an old product", daily(60), "2024-01-01", 30],
+    ["an old product that rarely sells", daily(60, (d) => (d === 3 ? 1 : 0)), "2024-01-01", 30],
+    ["a release 10 days ago, no rows before it", daily(10), dayKey(10), 10],
+    ["a release 10 days ago, zeros before it", daily(60, (d) => (d > 10 ? 0 : 4)), dayKey(10), 10],
+    ["a release 10 days ago that sold nothing at first", daily(60, (d) => (d > 4 ? 0 : 4)), dayKey(10), 10],
+    ["presales in the 5 days before a release 10 days ago", daily(60, (d) => (d > 15 ? 0 : 4)), dayKey(10), 15],
+    ["presales from before the window", daily(60, (d) => (d > 40 ? 0 : 4)), dayKey(10), 30],
+    ["presales of a set that is not out yet", daily(60, (d) => (d > 9 ? 0 : 4)), dayKey(-5), 9],
+    ["figures that begin after the release", daily(12), "2024-01-01", 12],
+    ["no release date", daily(12, () => 0), null, 12],
+    ["release day", daily(0), dayKey(0), 0],
+    ["no figures", [], dayKey(10), 0],
+  ])("counts the days behind the 30-day total: %s", (_name, sales, releaseDate, days) => {
+    expect(getDaysOnSale30d(sales, releaseDate, today)).toBe(days);
+  });
+
+  it("leaves out unread days and week rows", () => {
+    const sales = [...daily(20, (d) => (d === 5 ? null : 4)), makeSale(dayKey(28), 30, "week")];
+    expect(getDaysOnSale30d(sales, "2024-01-01", today)).toBe(19);
   });
 });
 
@@ -571,10 +611,10 @@ describe("volume windows end on the last complete day (review N02)", () => {
 });
 
 describe("getPulseMissingReason", () => {
-  const sales = [makeSale("2026-07-06", 3)];
+  const sales = [makeSale("2026-07-01", 3), makeSale("2026-07-06", 3)];
   const all = {
     hasPrice: true, priceReturn30d: 5, unitsSold30d: 42, unitsSoldPrior30d: 40,
-    salesHistory: sales, daysSinceRelease: 400, referenceDate: REFERENCE_DATE,
+    salesHistory: sales, releaseDate: "2025-06-01", referenceDate: REFERENCE_DATE,
   };
   const noTotals = { unitsSold30d: null, unitsSoldPrior30d: null };
 
@@ -587,9 +627,12 @@ describe("getPulseMissingReason", () => {
     ["a product priced for 20 days", { priceReturn30d: null }, /price from a month ago/, /sales/],
     ["no sales data", { ...noTotals, salesHistory: [] }, /^There are no recent sales figures\.$/, /price/],
     ["sales data that stopped", { ...noTotals, salesHistory: [makeSale("2026-07-01", 3)] }, /^There are no recent sales figures\.$/, /price/],
+    ["release day, with today's figure only", { ...noTotals, salesHistory: [makeSale("2026-07-06", 3)], releaseDate: "2026-07-06" }, /^The first full day of sales is not over yet, so there are no sales totals\.$/, /Some days|recent/],
+    ["the day after, not visited since", { ...noTotals, salesHistory: [makeSale("2026-07-05", 3)], releaseDate: "2026-07-05" }, /^The first full day of sales is not over yet/, /Some days|recent/],
     ["a day without sales data", noTotals, /^Some days of the last 30 have no sales figures, so there is no 30-day total\.$/, /recent/],
     ["sales data that could not be read", { ...noTotals, salesHistory: null }, /^The sales figures could not be loaded\. Try again in a few minutes\.$/, /recent/],
-    ["a new product", { unitsSoldPrior30d: null, daysSinceRelease: 45 }, /two full 30-day periods.*so far/, /price/],
+    ["a new product", { unitsSoldPrior30d: null, releaseDate: "2026-05-22" }, /two full 30-day periods.*so far/, /price/],
+    ["presales of a set that is not out yet", { unitsSoldPrior30d: null, releaseDate: "2026-07-20" }, /two full 30-day periods.*so far/, /price/],
     ["an old product with a hole", { unitsSoldPrior30d: null }, /two full 30-day periods.*some of those days have none/, /so far/],
     ["nothing sold before", { unitsSoldPrior30d: 0 }, /Nothing sold in the 30 days before/, /price/],
   ])("names what is missing: %s", (_name, missing, expected, notBlamed) => {
@@ -612,11 +655,17 @@ describe("getPulseSignal", () => {
     expect(getPulseSignal(-2, -20)).toBe("cooling");
   });
 
-  it("returns null below the thresholds", () => {
-    expect(getPulseSignal(1.99, 50)).toBeNull();
-    expect(getPulseSignal(5, 19.99)).toBeNull();
-    expect(getPulseSignal(0, 0)).toBeNull();
-    expect(getPulseSignal(-1, -19)).toBeNull();
+  it("says stable only when neither passed its threshold", () => {
+    expect(getPulseSignal(0, 0)).toBe("stable");
+    expect(getPulseSignal(-1.99, 19.99)).toBe("stable");
+    expect(getPulseSignal(1.99, -19.99)).toBe("stable");
+  });
+
+  it("names the one side that moved", () => {
+    expect(getPulseSignal(11.43, -15.38)).toBe("price_up");
+    expect(getPulseSignal(-11.03, 0)).toBe("price_down");
+    expect(getPulseSignal(1.99, 255.56)).toBe("sales_up");
+    expect(getPulseSignal(-1, -20)).toBe("sales_down");
   });
 
   it("returns null for null inputs", () => {
@@ -633,6 +682,13 @@ describe("PULSE_SIGNAL_META", () => {
     expect(PULSE_SIGNAL_META.thin_supply.label).toBe("Thin supply");
     expect(PULSE_SIGNAL_META.distribution.label).toBe("Distribution");
     expect(PULSE_SIGNAL_META.cooling.label).toBe("Cooling off");
+    expect(PULSE_SIGNAL_META.price_up.label).toBe("Price up, sales steady");
+    expect(PULSE_SIGNAL_META.price_down.label).toBe("Price down, sales steady");
+    expect(PULSE_SIGNAL_META.sales_up.label).toBe("Sales up, price steady");
+    expect(PULSE_SIGNAL_META.sales_down.label).toBe("Sales down, price steady");
+    expect(PULSE_SIGNAL_META.stable.description).toBe(
+      "In a month the price moved less than 2% and sales less than 20%."
+    );
 
     for (const meta of Object.values(PULSE_SIGNAL_META)) {
       expect(meta.label.length).toBeGreaterThan(0);

@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import ControlBar from "./controls/ControlBar";
+import { ReturnsCurrencyNote } from "./controls/CurrencySelector";
 import SortControls from "./controls/SortControls";
 import ProductGrid from "./cards/ProductGrid";
 import ProductCard from "./cards/ProductCard";
@@ -439,6 +440,10 @@ export default function ProductPrices({
                 }`}
               </div>
             )}
+
+            <p className="-mt-3 text-xs text-slate-500 md:-mt-5">
+              <ReturnsCurrencyNote />
+            </p>
 
             <SalesFiguresNotice failure={volumeFailure} />
 

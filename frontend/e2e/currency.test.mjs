@@ -321,6 +321,22 @@ test("an old link with ?currency=USD sets the preference and loses the parameter
   await visible(page.getByText("US$540.00").first());
 });
 
+test("a page in CAD says once that its returns are measured in US dollars", async () => {
+  const page = await app.newPage();
+  const note = page.getByText("Returns are measured on US dollar prices, so they are the same in both currencies.");
+  // home.test.mjs looks for it beside Top Movers, which need prices that move.
+  for (const path of ["/prices", "/market", "/product/1"]) {
+    await page.goto(path);
+    await visible(note);
+    assert.equal(await note.count(), 1, path);
+  }
+  await choose(page, /USD/);
+  await note.waitFor({ state: "hidden" });
+  await page.goto("/prices");
+  await visible(page.getByText("US$540.00").first());
+  assert.equal(await note.isVisible(), false);
+});
+
 test("the price chart on the product page follows the choice", async () => {
   const page = await app.newPage();
   await page.goto("/product/1");

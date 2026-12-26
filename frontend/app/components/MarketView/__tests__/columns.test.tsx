@@ -24,7 +24,14 @@ const cell = (id: string) => render(<>{columnById(id).render(row, money)}</>).co
 
 it("opens name-like and lower-is-better columns ascending, the rest descending", () => {
   const ascending = SORTABLE_COLUMNS.filter(({ sort }) => sort!.first === "asc").map(({ id }) => id);
-  expect(ascending).toEqual(["product", "set", "days_since_release", "max_drawdown", "volatility_30d"]);
+  expect(ascending).toEqual(["product", "set", "days_since_release", "volatility_30d"]);
+});
+
+it("sorts a drawdown by the negative figure it shows, the smallest fall first", () => {
+  const { value, first } = columnById("max_drawdown").sort!;
+  expect(first).toBe("desc");
+  expect(value(row)).toBe(-12.5);
+  expect(value({ ...row, maxDrawdown: null })).toBeNull();
 });
 
 it("gives every column its own name", () => {

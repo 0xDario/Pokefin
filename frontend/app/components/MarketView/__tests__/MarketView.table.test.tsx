@@ -165,6 +165,40 @@ it.each([[true, 10], [false, 3]])("spans the visible columns with an open chart 
   expect(wide ? screen.getAllByRole("columnheader").length : 3).toBe(span);
 });
 
+it("names each row by its product, for a screen reader moving down a column", () => {
+  view();
+  expect(screen.getAllByRole("rowheader")).toHaveLength(3);
+  expect(screen.getByRole("rowheader", { name: /^Booster Box ?Set 1 ?Xerneas$/ })).toHaveAttribute("scope", "row");
+});
+
+it("reads out how many products a search found", () => {
+  jest.useFakeTimers();
+  try {
+    view();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "set 3" } });
+    expect(screen.getByText("Found 1 product")).toBeInTheDocument();
+    act(() => void jest.advanceTimersByTime(1000));
+    expect(screen.getAllByRole("status").map((status) => status.textContent)).toContain("1 product found");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it("points the arrow at a drawdown the way the figures run", () => {
+  const products = [40.5, 0.47, 12].map((maxDrawdown, i) => ({
+    ...PRODUCTS[i],
+    historyMetrics: { cagr: null, maxDrawdown, volatility30d: null, last7Days: [] },
+  }));
+  render(<MarketView initialProducts={products} />);
+  const order = () => screen.getAllByRole("link").map((link) => link.getAttribute("href")!.split("/").at(-1));
+  fireEvent.change(screen.getByLabelText("Sort by"), { target: { value: "max_drawdown" } });
+  // -0.47%, -12.00%, -40.50%
+  expect(order()).toEqual(["2", "3", "1"]);
+  fireEvent.click(screen.getByRole("button", { name: "Highest first" }));
+  expect(order()).toEqual(["1", "3", "2"]);
+  expect(screen.getByRole("button", { name: "Lowest first" })).toBeInTheDocument();
+});
+
 describe("the query string", () => {
   const order = () => screen.getAllByRole("link").map((link) => link.getAttribute("href")!.split("/").at(-1));
   const openAt = (query: string) => {

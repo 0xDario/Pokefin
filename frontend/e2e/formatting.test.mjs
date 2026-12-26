@@ -203,7 +203,7 @@ test("the market table shows and sorts CAGR, drawdown and volatility before any 
   const columns = [/^cagr/i, /^max dd/i, /^volatility 30d/i].map((name) => headers.findIndex((h) => name.test(h.trim())));
   const rows = page.locator("tbody tr");
   const figures = async (row) => {
-    const cells = await row.getByRole("cell").allInnerTexts();
+    const cells = await row.locator("th, td").allInnerTexts();
     return columns.map((column) => cells[column].trim());
   };
   const pack = rows.filter({ hasText: "Booster Pack" });

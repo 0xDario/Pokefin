@@ -99,7 +99,7 @@ describe("buildMarketRow", () => {
   it.each([
     ["", null, null],
     ["2026-09-25", 0, null], // released today
-    ["2026-12-01", 0, null], // not released yet
+    ["2026-12-01", null, null], // not released yet
   ])("release date %p gives %p days and %p per day", (release_date, days, perDay) => {
     const product = makeProduct({ sets: { name: "Test Set", code: "TS", release_date } });
     const row = buildMarketRow(product, history, volume, identity, TODAY);

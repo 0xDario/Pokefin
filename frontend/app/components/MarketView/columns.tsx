@@ -141,7 +141,8 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
     title: "Largest fall from a peak to a later low over the last year",
     align: "right",
     render: (row) => <SignedPercent value={row.maxDrawdown === null ? null : -row.maxDrawdown} />,
-    sort: { value: (row) => row.maxDrawdown, first: "asc" },
+    // Sorted by the figure it shows, so the smallest fall is the highest.
+    sort: { value: (row) => (row.maxDrawdown === null ? null : -row.maxDrawdown), first: "desc" },
     phoneLabel: "Max DD 1Y",
   },
   {
