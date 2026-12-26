@@ -199,8 +199,54 @@ test("deleting a holding asks in a dialog that names it, and focus stays on the 
   await page.keyboard.press("Enter");
   await visible(page.getByText("Holdings (1)"));
   assert.equal(count(), "1");
-  // Its Delete button is gone, so the focus moves to a control that is not.
+  // Its Delete button is gone, so the focus moves to the holding next to it, and to a control that is always there after the last one.
+  await waitForFocus(page, page.getByRole("button", { name: /^Edit \d+ ×/ }), "the other card's Edit button");
+  await trash.press("Enter");
+  await confirm.press("Enter");
+  await visible(page.getByText("No holdings yet"));
   await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
+});
+
+test("deleting a holding far down the list leaves the visitor at that place", async () => {
+  const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
+  for (const [quantity, next] of [[8, 9], [12, 11]]) {
+    await page.getByRole("button", { name: `Delete ${quantity} ×` }).click();
+    await page.getByRole("button", { name: "Delete holding" }).click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    const edit = page.getByRole("button", { name: `Edit ${next} ×` });
+    await waitForFocus(page, edit, `the Edit button of ${next}`);
+    const { y } = await edit.boundingBox();
+    assert.ok(y > 64 && y < 844, `${next} at ${y}`);
+  }
+});
+
+test("what the keyboard focuses is never behind a notice that stays in sight", async () => {
+  const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
+  await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 503, json: { error: "Service temporarily unavailable. Please try again." } }));
+  for (const quantity of [11, 12]) {
+    await page.getByRole("button", { name: `Edit ${quantity} ×` }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    await dialog.getByLabel("Quantity").fill("99");
+    // Closed before the answer.
+    await dialog.getByRole("button", { name: "Save Changes" }).evaluate((save) => {
+      save.click();
+      document.querySelector("dialog [aria-label='Close']").click();
+    });
+    await visible(page.getByRole("alert").filter({ hasText: `not saved: ${quantity} ×` }));
+  }
+  await page.getByRole("button", { name: "Delete 12 ×" }).focus();
+  const covered = [];
+  for (let i = 0; i < 36; i += 1) {
+    await page.keyboard.press("Shift+Tab");
+    covered.push(...await page.evaluate(() => {
+      const el = document.activeElement;
+      const notices = document.querySelector("main .sticky");
+      return el.getBoundingClientRect().top < notices.getBoundingClientRect().bottom ? [el.getAttribute("aria-label") ?? el.textContent] : [];
+    }));
+  }
+  // Still in the list: 3 controls on each card.
+  assert.ok(await page.evaluate(() => window.scrollY) > 500);
+  assert.deepEqual(covered, []);
 });
 
 test("a form that failed to save keeps the focus on its button", async () => {

@@ -82,6 +82,8 @@ import { PortfolioApiError } from "../../../lib/portfolioApi";
 import { dropUnsavedChange, type UnsavedChange } from "../../../lib/portfolioMemory";
 import PortfolioDashboard from "../PortfolioDashboard";
 
+global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+
 const deleteHoldingMock = mockHookState.deleteHolding;
 
 beforeEach(() => {

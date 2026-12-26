@@ -91,7 +91,9 @@ export default function Dialog({
         closingFromPropRef.current = true;
         dialog.close();
       }
-      if (opener && opener.isConnected) opener.focus();
+      // The page behind cannot scroll, so the opener is where it was: in sight,
+      // unless the parent chose one elsewhere that must not move the page.
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [open, initialFocusRef]);
 

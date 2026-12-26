@@ -746,12 +746,19 @@ test("a form closed while it saves: the page says what was not saved, and opens 
   assert.ok(top.y >= header.y + header.height && top.y + top.height < 844, JSON.stringify(top));
   assert.equal(holdingsOf(user.id).split("\n")[0], "3:2");
 
+  const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label") ?? document.activeElement.textContent.trim());
+  const place = async (button) => Math.round((await button.boundingBox()).y);
+  const before = await place(row);
   await page.getByRole("button", { name: "Open the form" }).click();
   assert.equal(await notice.count(), 0);
   assert.equal(await dialog.getByLabel("Quantity").inputValue(), "40");
   await dialog.getByRole("button", { name: "Save Changes" }).click();
   await visible(page.getByText("Qty: 40"));
   assert.equal(holdingsOf(user.id).split("\n")[0], "3:40");
+  // The visitor is still where the holding is.
+  const saved = page.getByRole("button", { name: /^Edit 40 × .*Kangaskhan/ });
+  assert.equal(await place(saved), before);
+  assert.match(await focused(), /^Edit 40 × .*Kangaskhan/);
   await page.unroute("**/api/portfolio/holdings**");
 
   // An add whose answer is lost, although it was saved.
@@ -759,6 +766,7 @@ test("a form closed while it saves: the page says what was not saved, and opens 
   const { form, save } = await fillAddForm(page, { quantity: "7" });
   await save();
   await page.keyboard.press("Escape");
+  await saved.scrollIntoViewIfNeeded();
   add.letGo(async (route) => {
     await route.fetch();
     await route.abort("connectionreset");
@@ -767,6 +775,8 @@ test("a form closed while it saves: the page says what was not saved, and opens 
   await page.getByRole("button", { name: "Open the form" }).click();
   await form.getByRole("button", { name: "Add Holding" }).click();
   await form.waitFor({ state: "detached" });
+  assert.ok(await page.evaluate(() => window.scrollY) > 500);
+  assert.equal(await focused(), "Add Holding");
   assert.deepEqual(add.sent[1], add.sent[0]);
   assert.equal(holdingsOf(user.id).split("\n").filter((h) => h === "3:7").length, 1);
 });

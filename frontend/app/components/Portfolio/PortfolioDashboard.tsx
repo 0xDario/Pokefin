@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { usePortfolioData } from "./hooks";
 import { clearImportRun, type ImportRun } from "../../lib/importRun";
 import { purchaseName } from "../../lib/portfolio";
@@ -9,6 +10,7 @@ import PortfolioSummaryCard from "./shared/PortfolioSummaryCard";
 import PortfolioChart from "./shared/PortfolioChart";
 import AllocationChart from "./shared/AllocationChart";
 import PageNotice, { NOTICE_BUTTON } from "./shared/PageNotice";
+import StickyNotices from "./shared/StickyNotices";
 import HoldingsTable from "./cards/HoldingsTable";
 import AddHoldingModal from "./cards/AddHoldingModal";
 import EditHoldingModal from "./cards/EditHoldingModal";
@@ -17,6 +19,10 @@ import { LeftImportNotice } from "./cards/import/ImportNotice";
 import UnsavedNotice from "./cards/UnsavedNotice";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
+
+/** A button on a holding's card, while that holding is in the list. */
+const cardButton = (card: Element | null | undefined, title: "Edit" | "Delete") =>
+  card?.querySelector<HTMLElement>(`button[title="${title}"]`) ?? null;
 
 export default function PortfolioDashboard() {
   const {
@@ -62,9 +68,11 @@ export default function PortfolioDashboard() {
   const notSaved = unsaved.filter(
     (change) => change.kind !== "delete" || holdings.some((h) => h.id === change.holding.id)
   );
-  // Where the focus goes once the deleted row, and its button, are gone.
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Where the focus goes once the deleted holding, and its button, are gone.
+  const afterDeleteRef = useRef<HTMLElement>(null);
 
   // The page can be left while a holding is being deleted.
   const isMounted = useRef(false);
@@ -99,6 +107,10 @@ export default function PortfolioDashboard() {
   };
 
   const handleDelete = (holding: HoldingWithProduct) => {
+    // The holding next to it, so that the visitor stays at this place in the list.
+    const card = document.getElementById(`holding-${holding.id}`);
+    afterDeleteRef.current =
+      cardButton(card?.nextElementSibling ?? card?.previousElementSibling, "Edit") ?? addButtonRef.current;
     setDeleteError(null);
     setPendingDelete(holding);
   };
@@ -116,10 +128,23 @@ export default function PortfolioDashboard() {
   };
 
   const openUnsaved = (change: UnsavedChange) => {
-    dropUnsavedChange(change.id);
-    if (change.kind === "add") setAdding({ unsaved: change });
-    else if (change.kind === "edit") setEditing({ holding: change.holding, unsaved: change });
-    else handleDelete(change.holding);
+    // The dialog returns the focus to the holding that it is about. The notice will be gone by then.
+    if (change.kind !== "add") {
+      const card = document.getElementById(`holding-${change.holding.id}`);
+      cardButton(card, change.kind === "edit" ? "Edit" : "Delete")?.focus({ preventScroll: true });
+    }
+    const listTop = () => listRef.current?.getBoundingClientRect().top ?? 0;
+    const before = listTop();
+    flushSync(() => {
+      dropUnsavedChange(change.id);
+      if (change.kind === "add") setAdding({ unsaved: change });
+      else if (change.kind === "edit") setEditing({ holding: change.holding, unsaved: change });
+      else handleDelete(change.holding);
+    });
+    // The list moves up by the height of the notice. Browsers make up for that
+    // themselves, but not while a dialog opens.
+    const moved = listTop() - before;
+    if (moved !== 0) window.scrollBy(0, moved);
   };
 
   if (loading) {
@@ -214,7 +239,7 @@ export default function PortfolioDashboard() {
 
       {/* Stays in sight: the visitor may be far down the list, where they pressed Edit. */}
       {notSaved.length > 0 && (
-        <div className="sticky top-18 z-20 max-h-[40dvh] space-y-2 overflow-y-auto">
+        <StickyNotices>
           {notSaved.map((change) => (
             <UnsavedNotice
               key={change.id}
@@ -224,7 +249,7 @@ export default function PortfolioDashboard() {
               focusNext={addButtonRef}
             />
           ))}
-        </div>
+        </StickyNotices>
       )}
 
       {leftImport && <LeftImportNotice run={leftImport} onClose={closeImport} />}
@@ -267,14 +292,16 @@ export default function PortfolioDashboard() {
       />
 
       {/* Holdings Table */}
-      <HoldingsTable
-        holdings={holdings}
-        view={view}
-        sort={sort}
-        onSortChange={setSort}
-        onEdit={(holding) => setEditing({ holding })}
-        onDelete={handleDelete}
-      />
+      <div ref={listRef}>
+        <HoldingsTable
+          holdings={holdings}
+          view={view}
+          sort={sort}
+          onSortChange={setSort}
+          onEdit={(holding) => setEditing({ holding })}
+          onDelete={handleDelete}
+        />
+      </div>
 
       {/* Add Modal: mounted only while open, so every open starts with a
           fresh form, a fresh idempotency key and today's date computed in
@@ -311,7 +338,7 @@ export default function PortfolioDashboard() {
           tone="danger"
           busy={isDeleting}
           error={deleteError}
-          fallbackFocusRef={addButtonRef}
+          fallbackFocusRef={afterDeleteRef}
           onConfirm={confirmDelete}
           onDismiss={() => {
             setPendingDelete(null);

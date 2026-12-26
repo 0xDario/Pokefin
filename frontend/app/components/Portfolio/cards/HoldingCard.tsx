@@ -37,7 +37,11 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
   );
 
   return (
-    <div className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden">
+    // The id is for PortfolioDashboard, which gives the focus to the buttons of a card.
+    <div
+      id={`holding-${holding.id}`}
+      className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden"
+    >
       {/* On a phone the details go below the picture, over the full width: next
           to it there is no room for a large amount. */}
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 p-4 @sm:grid-rows-[auto_1fr]">
