@@ -156,11 +156,13 @@ function describeSales(
   const period =
     volumeUnfinished === "running"
       ? ` so far ${volumeIsWeekly ? "this week" : "today"}`
-      : volumeUnfinished === "past"
-        ? ` in part of that ${volumeIsWeekly ? "week" : "day"}`
-        : volumeIsWeekly
-          ? " (week)"
-          : "";
+      : volumeUnfinished === "checked"
+        ? " so far when last checked"
+        : volumeUnfinished === "past"
+          ? ` in part of that ${volumeIsWeekly ? "week" : "day"}`
+          : volumeIsWeekly
+            ? " (week)"
+            : "";
   return `${formatInteger(volume)} sold${period}`;
 }
 
@@ -229,14 +231,14 @@ function fillDays(
   lastDay: string
 ): DayPrice[] {
   const startMs = utcMidnightMs(now) - days * DAY_MS;
+  const startDay = new Date(startMs).toISOString().slice(0, 10);
   const endMs = dateKeyUtcMs(lastDay)!;
   const priceByDay = new Map(points.map((point) => [point.dateKey, point.price]));
   const newestDay = points.at(-1)?.dateKey ?? "";
 
   // The price a return starts from can be a few days older than the range.
-  const first = points[0];
-  const firstMs = first ? dateKeyUtcMs(first.dateKey)! : null;
-  let last = firstMs !== null && firstMs < startMs ? { ms: firstMs, day: first.dateKey, price: first.price } : null;
+  const before = points.findLast(({ dateKey }) => dateKey < startDay);
+  let last = before ? { ms: dateKeyUtcMs(before.dateKey)!, day: before.dateKey, price: before.price } : null;
 
   const result: DayPrice[] = [];
   for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
@@ -263,6 +265,9 @@ const AVERAGE = {
   "6M": { days: 42, name: "6-week average" },
   "1Y": { days: 98, name: "14-week average" },
 } as const;
+
+/** Its name when there never were that many days: each point averages all the prices up to it. */
+const AVERAGE_SO_FAR = "Average so far";
 
 /**
  * Memoized PriceChart component - only re-renders when its props or the
@@ -311,28 +316,33 @@ const PriceChart = memo(function PriceChart({
   // currency, so a USD/CAD toggle does not parse and bucket the history again
   // (F073). displayData applies the rate once.
 
+  const { now, dailyPoints, dailyRange, newestDay, recordedAt } = useMemo(() => {
+    const now = new Date();
+    const dailyPoints = toDailyPoints(data);
+    const dailyRange = rangePoints(dailyPoints, days, now);
+    const newestDay = dailyRange.points.at(-1)?.dateKey ?? "";
+    const recordedAt = data.find((entry) => recordedDayKey(entry.recorded_at) === newestDay)?.recorded_at;
+    return { now, dailyPoints, dailyRange, newestDay, recordedAt };
+  }, [data, days]);
+
   // Opt-in sales-volume series. Only computed when the salesHistory prop is
   // provided; without it the chart renders exactly as before.
   const volumeSeries = useMemo(() => {
     if (!salesHistory || salesHistory.length === 0) return null;
-    return buildVolumeSeries(salesHistory, range);
-  }, [salesHistory, range]);
+    return buildVolumeSeries(salesHistory, range, now, recordedAt);
+  }, [salesHistory, range, now, recordedAt]);
 
   // An empty series (nothing in the window has a figure) must render exactly
   // like the no-volume path rather than as a row of zero bars.
   const hasVolume = volumeSeries !== null && volumeSeries.length > 0;
   const lastSales = volumeSeries?.at(-1);
 
-  const { dailyRange, slicedData, newestDay, isStale } = useMemo(() => {
-    const now = new Date();
-    const dailyRange = rangePoints(toDailyPoints(data), days, now);
-
+  const isStale = !isPriceFresh(recordedAt, now);
+  const { slicedData, averageName } = useMemo(() => {
     // Prices are filed under their UTC day, which in the evening in Canada is
     // tomorrow. So the newest price goes by the visitor's own day, and no name
     // is later than today. The chart is never drawn on the server (LazyChart),
     // so the visitor's clock can decide.
-    const newestDay = dailyRange.points.at(-1)?.dateKey ?? "";
-    const recordedAt = data.find((entry) => recordedDayKey(entry.recorded_at) === newestDay)?.recorded_at;
     const today = localDateKey(now);
     const nameDay = (day: string) => {
       const name = day === newestDay ? localDateKey(parseRecordedAt(recordedAt)) : day;
@@ -341,22 +351,32 @@ const PriceChart = memo(function PriceChart({
 
     // Up to the visitor's today, or to a figure of the UTC day after it.
     const lastDay = [maxPurchaseDateKey(now), newestDay, lastSales?.date ?? ""].sort().at(-1)!;
-    const averageOver = AVERAGE[range].days;
+    const { days: averageOver, name } = AVERAGE[range];
+    let isFullAverage = false;
     const window: number[] = [];
-    const slicedData = fillDays(dailyRange.points, days, now, lastDay).map((point): ChartPoint => {
+    const averageUpTo = (price: number | null) => {
       // Across a gap it would draw a move nobody recorded.
-      if (point.price === null) window.length = 0;
-      else window.push(point.price);
+      if (price === null) window.length = 0;
+      else window.push(price);
       if (window.length > averageOver) window.shift();
+      return window.length > 0 ? window.reduce((sum, value) => sum + value, 0) / window.length : null;
+    };
+    // The first points average the days before the range, as far as they are here.
+    const dayBefore = new Date(utcMidnightMs(now) - (days + 1) * DAY_MS).toISOString().slice(0, 10);
+    for (const { price } of fillDays(dailyPoints, days + averageOver - 1, now, dayBefore)) averageUpTo(price);
+
+    const slicedData = fillDays(dailyRange.points, days, now, lastDay).map((point): ChartPoint => {
+      const trend = averageUpTo(point.price);
+      isFullAverage ||= window.length === averageOver;
       return {
         ...point,
         name: nameDay(point.day),
-        trend: window.length > 0 ? window.reduce((sum, price) => sum + price, 0) / window.length : null,
+        trend,
         recordedAt: point.day === newestDay ? recordedAt : undefined,
       };
     });
-    return { dailyRange, slicedData, newestDay, isStale: !isPriceFresh(recordedAt, now) };
-  }, [data, days, range, lastSales]);
+    return { slicedData, averageName: isFullAverage ? name : AVERAGE_SO_FAR };
+  }, [now, dailyPoints, dailyRange, days, range, newestDay, recordedAt, lastSales]);
 
   // Merge volume into the calendar the chart iterates.
   // Volume is never forward-filled. Dates without a figure get `undefined`,
@@ -615,14 +635,14 @@ const PriceChart = memo(function PriceChart({
             </span>
           )}
         </div>
-        <ChartKey average={AVERAGE[range].name} hasVolume={hasVolume} />
+        <ChartKey average={averageName} hasVolume={hasVolume} />
         <p id={summaryId} className="sr-only">
           {describeValues(
             slicedData.map(({ name, carriedFrom }) => ({ date: carriedFrom ?? name })),
             slicedData.map(({ price }) => convertUsd(price, currency, exchangeRate)),
             currency
           )}{" "}
-          The dashed line is the {AVERAGE[range].name}.
+          The dashed line is the {averageName.toLowerCase()}.
           {hasVolume && ` The bars show the units sold each ${lastSales?.isWeekly ? "week" : "day"}.`}
           {lastSales?.unfinished &&
             ` The last bar: ${describeSales(lastSales.volume, {

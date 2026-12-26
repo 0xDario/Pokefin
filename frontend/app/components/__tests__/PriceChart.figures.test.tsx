@@ -295,9 +295,10 @@ const daily = (bucket_date: string, quantity_sold: number) => ({
 });
 
 it.each(["1M", "3M", "6M", "1Y"] as const)("marks only the unfinished bar on %s, wherever it is drawn", (range) => {
-  // Thursday. The bar of the week that began on Monday moves to the next point.
+  // Thursday morning in Toronto. The bar of the week that began on Monday moves to the next point.
   const sales = Array.from({ length: 30 }, (_, i) => daily(day(29 - i), 10));
-  render(<PriceChart data={HISTORY} range={range} salesHistory={sales} />);
+  const readThisMorning = [...HISTORY.slice(0, -1), { ...HISTORY[549], recorded_at: `${day(0)}T10:00:00` }];
+  render(<PriceChart data={readThisMorning} range={range} salesHistory={sales} />);
   const bars = drawn.filter(({ volume }) => volume !== undefined);
   expect(bars.map(({ volumeUnfinished }) => volumeUnfinished)).toEqual([...bars.slice(1).map(() => undefined), "running"]);
   expect(bars.at(-1)!.volume).toBe(range === "1M" ? 10 : 40);
@@ -320,6 +321,47 @@ it.each([["7D", 3], ["1M", 5], ["3M", 20], ["6M", 42], ["1Y", 98]] as const)(
     render(<PriceChart data={HISTORY} range={range} releaseDate={day(20)} />);
     const prices = HISTORY.slice(-days).map((row) => row.usd_price);
     expect(drawn.at(-1)!.trend).toBeCloseTo(prices.reduce((sum, price) => sum + price, 0) / days, 6);
+  }
+);
+
+it.each(["7D", "1M"] as const)("does not call what was read the evening before 'today' on %s", (range) => {
+  // 04:00 UTC is 11 pm of December 23 in Toronto. It is the morning of the 24th now.
+  render(<PriceChart data={HISTORY} range={range} salesHistory={[daily(day(1), 5), daily(day(0), 0)]} />);
+  expect(drawn.at(-1)).toMatchObject({ name: "2026-12-23", volume: 0, volumeUnfinished: "checked" });
+  expect(screen.getByText(/The last bar: 0 sold so far when last checked\./)).toHaveClass("sr-only");
+});
+
+describe("the average of a product with a short history", () => {
+  const key = (container: HTMLElement) => container.querySelector('div[aria-hidden="true"]')!.textContent;
+
+  it.each([["1Y", 50], ["6M", 41], ["3M", 19], ["1M", 4], ["7D", 2]] as const)(
+    "does not have the name of more days than there are on %s",
+    (range, days) => {
+      const { container } = render(<PriceChart data={HISTORY.slice(-days)} range={range} />);
+      expect(key(container)).toBe("PriceAverage so far");
+      expect(screen.getByText(/The dashed line is the average so far\.$/)).toHaveClass("sr-only");
+      // Which is what it is: all prices up to the last one.
+      const prices = HISTORY.slice(-days).map((row) => row.usd_price);
+      expect(drawn.at(-1)!.trend).toBeCloseTo(prices.reduce((sum, price) => sum + price, 0) / days, 6);
+    }
+  );
+
+  it.each([["1Y", 98, "14-week"], ["6M", 42, "6-week"], ["3M", 20, "20-day"]] as const)(
+    "has its name from the day it averages that many on %s",
+    (range, days, name) => {
+      const { container } = render(<PriceChart data={HISTORY.slice(-days)} range={range} />);
+      expect(key(container)).toBe(`Price${name} average`);
+    }
+  );
+});
+
+it.each([["7D", 3], ["1M", 5], ["3M", 20], ["6M", 42], ["1Y", 98]] as const)(
+  "averages the days before the range too at the left end of %s",
+  (range, days) => {
+    render(<PriceChart data={HISTORY} range={range} />);
+    const first = 549 - RETURN_WINDOW_DAYS[range];
+    const prices = HISTORY.slice(first - days + 1, first + 1).map((row) => row.usd_price);
+    expect(drawn[0].trend).toBeCloseTo(prices.reduce((sum, price) => sum + price, 0) / days, 6);
   }
 );
 

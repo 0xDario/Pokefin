@@ -24,7 +24,7 @@ describe("buildVolumeSeries (daily timeframes)", () => {
   it("spans first covered day to last, and leaves out the days between that have no figure", () => {
     const sales = [makeSale("2026-07-06", 3), makeSale("2026-07-02", 1)];
 
-    const series = buildVolumeSeries(sales, "7D", REFERENCE_DATE);
+    const series = buildVolumeSeries(sales, "7D", REFERENCE_DATE, "2026-07-06T14:00:00");
 
     // Collection starts 07-02, so the series does too — days before the first
     // collected bucket were never observed and must not draw 0 bars. Nor were
@@ -238,10 +238,11 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
 
 it("follows the UTC day, like the prices it is drawn with", () => {
   // 9 pm in Toronto on July 5 is July 6 in UTC.
-  const series = buildVolumeSeries([makeSale("2026-07-06", 3)], "7D", new Date("2026-07-06T01:00:00Z"));
-  expect(series).toEqual([{ date: "2026-07-06", volume: 3, isWeekly: false, unfinished: "running" }]);
+  const series = buildVolumeSeries([makeSale("2026-07-06", 3)], "7D", new Date("2026-07-06T01:00:00Z"), "2026-07-06T00:12:00");
+  // The visitor's July 5 has a figure of its own, so this one is not "today".
+  expect(series).toEqual([{ date: "2026-07-06", volume: 3, isWeekly: false, unfinished: "checked" }]);
   // What was read on UTC July 5 is still from the visitor's today.
-  expect(buildVolumeSeries([makeSale("2026-07-05", 3)], "7D", new Date("2026-07-06T01:00:00Z"))).toMatchObject([
+  expect(buildVolumeSeries([makeSale("2026-07-05", 3)], "7D", new Date("2026-07-06T01:00:00Z"), "2026-07-05T20:00:00")).toMatchObject([
     { date: "2026-07-05", unfinished: "running" },
   ]);
 });
@@ -250,8 +251,9 @@ describe("a day or a week that was not over when its figure was read", () => {
   const daysFrom = (first: string, count: number) =>
     Array.from({ length: count }, (_, i) =>
       makeSale(new Date(Date.parse(first) + i * 86_400_000).toISOString().slice(0, 10), 10));
-  const marks = (sales: SalesHistoryEntry[], range: "7D" | "3M", now: string) =>
-    buildVolumeSeries(sales, range, new Date(now)).map(({ date, unfinished }) => [date, unfinished]).slice(-2);
+  /** Read at 14:00 UTC of the newest row's day, unless the test says when. */
+  const marks = (sales: SalesHistoryEntry[], range: "7D" | "3M", now: string, readAt = `${sales.at(-1)!.bucket_date}T14:00:00`) =>
+    buildVolumeSeries(sales, range, new Date(now), readAt).map(({ date, unfinished }) => [date, unfinished]).slice(-2);
 
   it("is the running week, also on its first and its last day", () => {
     // Monday June 29 and Sunday July 5.
@@ -283,8 +285,39 @@ describe("a day or a week that was not over when its figure was read", () => {
   });
 
   it("is not a 0 from before today: the scraper writes none for the day of its visit", () => {
-    expect(marks([makeSale("2026-07-04", 0), makeSale("2026-07-05", 0)], "7D", "2026-07-06T14:00:00Z")).toEqual([
+    expect(marks([makeSale("2026-07-04", 0), makeSale("2026-07-05", 0)], "7D", "2026-07-06T14:00:00Z", "2026-07-06T13:00:00")).toEqual([
       ["2026-07-04", undefined], ["2026-07-05", undefined],
     ]);
+    // A 0 for the day of the visit itself is not a whole day.
+    expect(marks([makeSale("2026-07-05", 0)], "7D", "2026-07-06T14:00:00Z")).toEqual([["2026-07-05", "past"]]);
+  });
+
+  // Jest runs in Toronto, where 04:00 UTC is midnight in summer and 03:59 the day before.
+  it.each([
+    ["the next afternoon", "2026-07-05T18:00:00Z"],
+    ["the same night", "2026-07-05T03:58:00Z"],
+    ["a day later", "2026-07-06T18:00:00Z"],
+  ])("is not 'today' when it was read the evening before, seen %s", (_, now) => {
+    const sales = [...daysFrom("2026-07-03", 2), makeSale("2026-07-05", 0)];
+    expect(marks(sales, "7D", now, "2026-07-05T03:30:00").at(-1)).toEqual(["2026-07-05", "checked"]);
+  });
+
+  it("is not 'this week' when it was read on Sunday evening", () => {
+    // Monday July 6 in UTC, and still Sunday in Toronto.
+    const sales = daysFrom("2026-06-29", 8);
+    expect(marks(sales, "3M", "2026-07-06T18:00:00Z", "2026-07-06T03:30:00")).toEqual([
+      ["2026-06-29", undefined], ["2026-07-06", "checked"],
+    ]);
+    // Read on Monday evening, it is.
+    expect(marks([...sales, makeSale("2026-07-07", 1)], "3M", "2026-07-07T18:00:00Z", "2026-07-07T03:30:00").at(-1)).toEqual([
+      "2026-07-06", "running",
+    ]);
+  });
+
+  it("does not say 'today' when no price tells when it was read", () => {
+    const sales = [makeSale("2026-07-05", 3)];
+    for (const readAt of [undefined, "2026-07-03T14:00:00"]) {
+      expect(buildVolumeSeries(sales, "7D", new Date("2026-07-05T18:00:00Z"), readAt)).toMatchObject([{ unfinished: "checked" }]);
+    }
   });
 });

@@ -199,6 +199,8 @@ describe("PriceTooltip on a day that is not like the others", () => {
   it.each([
     [{ volume: 4, volumeUnfinished: "running" }, "4 sold so far today"],
     [{ volume: 1234, volumeIsWeekly: true, volumeUnfinished: "running" }, "1,234 sold so far this week"],
+    [{ volume: 0, volumeUnfinished: "checked" }, "0 sold so far when last checked"],
+    [{ volume: 26, volumeIsWeekly: true, volumeUnfinished: "checked" }, "26 sold so far when last checked"],
     [{ volume: 4, volumeUnfinished: "past" }, "4 sold in part of that day"],
     [{ volume: 26, volumeIsWeekly: true, volumeUnfinished: "past" }, "26 sold in part of that week"],
   ])("says that a figure is not complete (%#)", (point, text) => {
@@ -223,6 +225,7 @@ it("draws the bar of an unfinished day or week lighter", () => {
   };
   expect(opacity("running")).toBeLessThan(opacity());
   expect(opacity("past")).toBe(opacity("running"));
+  expect(opacity("checked")).toBe(opacity("running"));
 });
 
 describe("PriceDot", () => {
