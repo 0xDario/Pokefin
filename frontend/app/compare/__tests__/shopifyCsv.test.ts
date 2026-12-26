@@ -164,6 +164,8 @@ describe("decodeCsvBytes", () => {
     const bytes = (text: string, e: number) => Uint8Array.from(Buffer.from(text, "latin1")).map((b) => (b === 1 ? e : b));
     expect(decodeCsvBytes(bytes("Title\rPok\x01mon\r", 0x8e))).toBe("Title\rPokémon\r");
     expect(decodeCsvBytes(bytes("Title\r\nPok\x01mon\r\n", 0xe9))).toBe("Title\r\nPokémon\r\n");
+    expect(decodeCsvBytes(bytes("Title\r\r\nPok\x01mon\r\r\n", 0xe9))).toBe("Title\r\r\nPokémon\r\r\n");
+    expect(decodeCsvBytes(bytes("Title\r\rPok\x01mon\r", 0x8e))).toBe("Title\r\rPokémon\r");
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Pokémon", "utf16le")]);
     expect(decodeCsvBytes(Uint8Array.from(utf16))).toBe("Pokémon");
   });

@@ -97,6 +97,7 @@ it.each([
   ["Destined Rivals Booster Box (Scarlet & Violet 10)", 3],
   ["Destined Rivals (Scarlet & Violet 10) Booster Box", 3],
   ["Prismatic Evolutions [Scarlet & Violet 8.5] ETB", 7],
+  ["Scarlet & Violet 10 Destined Rivals Booster Box (Scarlet & Violet 10)", 3],
   // LOT is the code of Lost Thunder.
   ["Lost Thunder (LOT) Booster Box", 38],
   ["Lost Thunder LOT Elite Trainer Box", 39],
@@ -298,6 +299,8 @@ it.each([
   "Destined Rivals Booster Box | Scarlet & Violet (10)",
   "Destined Rivals Booster Box | Scarlet & Violet 10 boxes",
   "Destined Rivals Booster Box (Scarlet & Violet 10 boxes)",
+  "Destined Rivals Booster Box (Scarlet & Violet 10) - Scarlet & Violet 10 boxes",
+  "Destined Rivals [Scarlet & Violet 10] Booster Box | Scarlet & Violet 10 sealed boxes",
   "Destined Rivals (Scarlet & Violet 9) Booster Box",
   "Destined Rivals (Scarlet & Violet, 10) Booster Box",
   "Mega Evolution - 2 Phantasmal Flames Booster Bundles",

@@ -930,10 +930,18 @@ export function createTitleMatcher(
             name.every((part, j) => words[i - name.length + j] === part)
         );
       if (!isNumber) return false;
-      const number = `${words[i - 1]}\\s+#?${word.replace(".", "\\.")}`;
+      // Look at this very number: a title can say "(Scarlet & Violet 10)" and
+      // then "Scarlet & Violet 10 boxes".
+      const before = words.filter((other, j) => j < i && other === word && words[j - 1] === words[i - 1]).length;
+      const places = title.matchAll(
+        new RegExp(
+          `(?:^|[^\\p{L}\\p{N}])${words[i - 1]}([^\\p{L}\\p{N}]*)${word.replace(".", "\\.")}(?![\\d.]*\\d)(\\s*[)\\]])?`,
+          "giu"
+        )
+      );
+      const [, between = "", bracket] = [...places][before] ?? [];
       // A bracket ends the name: "Destined Rivals (Scarlet & Violet 10) Booster Box".
-      const end = says.counts.some(({ at }) => at === i) ? "\\s*[)\\]]" : "(?![\\d.]*\\d)";
-      return new RegExp(number + end, "i").test(title);
+      return /^\s+#?$/.test(between) && (bracket !== undefined || !says.counts.some(({ at }) => at === i));
     };
 
     const checked = candidates.map((product) => {

@@ -193,7 +193,10 @@ export function decodeCsvBytes(bytes: Uint8Array): string {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     const lineEnd = bytes.findIndex((byte) => byte === CR || byte === LF);
-    const isMac = bytes[lineEnd] === CR && bytes[lineEnd + 1] !== LF;
+    let next = lineEnd;
+    while (bytes[next] === CR) next += 1;
+    // Some programs make CRCRLF of a CRLF. Only a CR without any LF is a Mac's.
+    const isMac = next > lineEnd && bytes[next] !== LF;
     return new TextDecoder(isMac ? "macintosh" : "windows-1252").decode(bytes);
   }
 }
