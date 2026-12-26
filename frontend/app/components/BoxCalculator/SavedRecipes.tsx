@@ -51,7 +51,7 @@ export default function SavedRecipes({
   }, [recipes.length]);
 
   return (
-    <div ref={focusRef} tabIndex={-1} role="group" aria-label="Saved recipes" className="min-h-10 text-sm outline-none sm:min-h-5">
+    <div ref={focusRef} tabIndex={-1} role="group" aria-label="Saved recipes" className="min-h-10 text-sm outline-hidden sm:min-h-5">
       {loading && <p className="text-slate-500">Loading saved recipes…</p>}
       {failed && (
         <p role="alert" className="text-rose-600">

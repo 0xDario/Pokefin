@@ -135,7 +135,7 @@ const MATCHED_BY: Record<MatchedBy, string> = {
 };
 
 const TEXT_BUTTON =
-  "font-semibold text-[var(--pf-pokeblue)] underline underline-offset-2 hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
+  "font-semibold text-[var(--pf-pokeblue)] underline underline-offset-2 hover:no-underline focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
 
 /** The shop's title and, under it, the product it was matched to and how. */
 function titleColumn<K extends AnySortKey>(onChoose: ChooseProduct): Column<K> {
@@ -330,7 +330,7 @@ export function buildMarketMarginColumns({
 }
 
 const ACTION_BUTTON =
-  "rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
+  "rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-400 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
 
 const STATUS_LABELS: Record<RowStatus, string> = {
   compared: "Compared",

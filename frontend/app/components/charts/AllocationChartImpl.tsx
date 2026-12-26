@@ -165,7 +165,7 @@ export default function AllocationChartImpl({
             <li key={item.color} className="flex items-center justify-between text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <span
-                  className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                  className="w-2.5 h-2.5 rounded-full flex-shrink-0 forced-color-adjust-none"
                   style={{ backgroundColor: item.color }}
                 ></span>
                 <span className="text-slate-700 truncate">

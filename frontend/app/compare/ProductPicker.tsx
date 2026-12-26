@@ -9,7 +9,7 @@ import { marketProductName, type MarketProduct } from "./marketProducts";
 
 const MAX_RESULTS = 20;
 const FOOTER_BUTTON =
-  "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
+  "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]";
 
 /** Lets the seller say which product an uploaded row is. */
 export default function ProductPicker({
@@ -80,7 +80,7 @@ export default function ProductPicker({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="destined rivals etb"
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)]"
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)]"
           />
         </div>
         <div>
@@ -93,7 +93,7 @@ export default function ProductPicker({
                 <button
                   type="button"
                   onClick={() => onPick(product.id)}
-                  className="flex w-full items-baseline justify-between gap-4 px-2 py-2.5 text-left text-sm hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--pf-pokeblue)]"
+                  className="flex w-full items-baseline justify-between gap-4 px-2 py-2.5 text-left text-sm hover:bg-slate-100 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--pf-pokeblue)]"
                 >
                   <span className="font-medium text-slate-900">
                     {marketProductName(product)}

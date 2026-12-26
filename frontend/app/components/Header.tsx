@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useLayoutEffect } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, type FocusEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
@@ -110,6 +110,18 @@ export default function Header() {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [mobileMenuOpen, dropdownOpen]);
 
+  // Tabbing out of an open menu closes it, or the focus would go on to buttons
+  // hidden behind it. Without a relatedTarget nothing else took the focus: the
+  // window lost it, or Safari was clicked on a link, which it does not focus.
+  const handleBlur = (event: FocusEvent) => {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node)) return;
+    if (!dropdownRef.current?.contains(next)) setDropdownOpen(false);
+    if (!mobileMenuRef.current?.contains(next) && !mobileMenuButtonRef.current?.contains(next)) {
+      setMobileMenuOpen(false);
+    }
+  };
+
   const handleSignOut = async () => {
     const { error } = await signOut();
     setDropdownOpen(false);
@@ -127,6 +139,7 @@ export default function Header() {
     <header
       ref={headerRef}
       data-site-header
+      onBlur={handleBlur}
       className="sticky top-0 z-50 bg-white border-b border-slate-200 shadow-[0_1px_0_rgba(15,23,42,0.04)]"
     >
       <EarlyClickRecorder />

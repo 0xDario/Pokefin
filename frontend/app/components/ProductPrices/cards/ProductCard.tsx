@@ -56,14 +56,15 @@ interface ProductCardProps {
   cardHeights?: CardHeights;
 }
 
-// Color the card's left edge based on 1M return so the catalog scans like a
-// finance dashboard. Neutral (zero or missing) gets no accent.
-function getAccentClass(oneMonthReturn: number | null | undefined): string {
-  if (oneMonthReturn === null || oneMonthReturn === undefined || Number.isNaN(oneMonthReturn)) {
+// Color the card's left edge by the return over the picked range, like the
+// sparkline, so the catalog scans like a finance dashboard. Neutral (zero or
+// missing) gets no accent.
+function getAccentClass(rangeReturn: number | null | undefined): string {
+  if (rangeReturn === null || rangeReturn === undefined || Number.isNaN(rangeReturn)) {
     return "border-l-4 border-l-transparent";
   }
-  if (oneMonthReturn > 0) return "border-l-4 border-l-[var(--pf-gain)]";
-  if (oneMonthReturn < 0) return "border-l-4 border-l-[var(--pf-loss)]";
+  if (rangeReturn > 0) return "border-l-4 border-l-[var(--pf-gain)]";
+  if (rangeReturn < 0) return "border-l-4 border-l-[var(--pf-loss)]";
   return "border-l-4 border-l-transparent";
 }
 
@@ -103,9 +104,11 @@ function StalePriceNote({ product }: { product: Product }) {
 }
 
 // Always rendered so the card never grows when history arrives (F071):
-// invisible (the box is kept) and disabled until there is something to show,
-// visible and disabled with a label while the picked range is loading.
+// invisible (the box is kept) and disabled until there is something to show.
+// While the picked range is loading it says so and does nothing, but is not
+// disabled: that would drop the keyboard focus after "Load chart again".
 function FullChartToggle({
+  productName,
   available,
   loading,
   failed,
@@ -113,6 +116,7 @@ function FullChartToggle({
   onToggle,
   onRetry,
 }: {
+  productName: string;
   available: boolean;
   loading: boolean;
   failed: boolean;
@@ -120,28 +124,25 @@ function FullChartToggle({
   onToggle: () => void;
   onRetry: () => void;
 }) {
-  if (failed) {
-    return (
-      <button
-        type="button"
-        onClick={onRetry}
-        className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:border-slate-300"
-      >
-        Load chart again
-      </button>
-    );
-  }
-
-  const label = loading ? "Loading chart…" : available && open ? "Hide chart" : "Show full chart";
+  const label = failed
+    ? "Load chart again"
+    : loading
+    ? "Loading chart…"
+    : available && open
+    ? "Hide chart"
+    : "Show full chart";
+  const hidden = !failed && !loading && !available;
 
   return (
     <button
       type="button"
-      onClick={onToggle}
-      disabled={!available}
-      className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors enabled:hover:bg-slate-50 enabled:hover:border-slate-300 disabled:cursor-default disabled:text-slate-400 ${
-        available || loading ? "" : "invisible"
-      }`}
+      onClick={failed ? onRetry : loading ? undefined : onToggle}
+      disabled={hidden}
+      aria-disabled={loading || undefined}
+      aria-label={`${label}: ${productName}`}
+      className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold transition-colors ${
+        loading ? "cursor-default text-slate-400" : "text-slate-700 hover:bg-slate-50 hover:border-slate-300"
+      } ${hidden ? "invisible" : ""}`}
     >
       {label}
     </button>
@@ -154,6 +155,7 @@ function FullChartToggle({
  * range under the name of another.
  */
 function FullChart({
+  productName,
   history,
   range,
   loading,
@@ -161,6 +163,7 @@ function FullChart({
   returns,
   priceWithheld,
 }: {
+  productName: string;
   history: PriceHistoryEntry[];
   range: ChartTimeframe;
   loading: boolean;
@@ -169,7 +172,7 @@ function FullChart({
   priceWithheld: boolean;
 }) {
   return (
-    <div className="relative">
+    <div role="group" aria-label={productName} className="relative">
       <div className={loading ? "invisible" : undefined}>
         <LazyPriceChart
           data={history}
@@ -265,12 +268,13 @@ const ProductCard = memo(function ProductCard({
 
   const setName = product.sets?.name || "Unknown Set";
   const productType = product.product_types?.label || product.product_types?.name || "Unknown Type";
+  const productName = `${setName} ${productType}${product.variant ? ` (${product.variant})` : ""}`;
   const generation = product.sets?.generations?.name || "Unknown Generation";
   const setCode = product.sets?.code || "N/A";
   const eraNumber = product.sets?.era_number ?? null;
   const releaseDate = formatDateOnly(product.sets?.release_date);
 
-  const accentClass = getAccentClass(product.returns?.["1M"]);
+  const accentClass = getAccentClass(product.returns?.[chartTimeframe]);
 
   // The same product has another height in each layout.
   const heightKey = `${viewMode === "flat" ? "flat" : showSetAsPrimary ? "type" : "set"}:${product.id}`;
@@ -399,6 +403,7 @@ const ProductCard = memo(function ProductCard({
 
           <div className="mt-3 space-y-2">
             <FullChartToggle
+              productName={productName}
               available={chartAvailable}
               loading={historyLoading}
               failed={historyFailed}
@@ -409,6 +414,7 @@ const ProductCard = memo(function ProductCard({
 
             {showFullChart && history && !historyFailed && (
               <FullChart
+                productName={productName}
                 history={history}
                 range={drawnRange}
                 loading={historyLoading}
@@ -423,6 +429,7 @@ const ProductCard = memo(function ProductCard({
             href={product.url}
             target="_blank"
             rel="noopener noreferrer"
+            aria-label={`View on TCGplayer: ${productName}`}
             className="inline-block text-sm font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)] hover:underline mt-2"
           >
             View on TCGplayer →
@@ -521,6 +528,7 @@ const ProductCard = memo(function ProductCard({
 
           <div className="mt-3 space-y-2">
             <FullChartToggle
+              productName={productName}
               available={chartAvailable}
               loading={historyLoading}
               failed={historyFailed}
@@ -531,6 +539,7 @@ const ProductCard = memo(function ProductCard({
 
             {showFullChart && history && !historyFailed && (
               <FullChart
+                productName={productName}
                 history={history}
                 range={drawnRange}
                 loading={historyLoading}
@@ -545,6 +554,7 @@ const ProductCard = memo(function ProductCard({
             href={product.url}
             target="_blank"
             rel="noopener noreferrer"
+            aria-label={`View on TCGplayer: ${productName}`}
             className="text-xs font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)] hover:underline mt-2 inline-block"
           >
             View on TCGplayer →

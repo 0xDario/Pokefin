@@ -5,7 +5,8 @@ jest.mock("recharts", () => ({}));
 import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AllocationTooltip, toAllocation } from "../AllocationChartImpl";
-import { PortfolioTooltip, chartValue, describeValues } from "../PortfolioChartImpl";
+import { describeValues } from "../describeValues";
+import { PortfolioTooltip, chartValue } from "../PortfolioChartImpl";
 import { PriceDot, PriceTooltip } from "../../PriceChart";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
@@ -129,6 +130,7 @@ it("describes the line in words", () => {
     "From C$20.00 on Sep 2, 2026 to C$15.00 on Sep 4, 2026. Lowest C$10.00 on Sep 3, 2026, highest C$20.00 on Sep 2, 2026. The left and right arrow keys go from day to day."
   );
   expect(describeValues(days, [null, null, null, 15], "CAD")).toBe("C$15.00 on Sep 4, 2026.");
+  expect(describeValues(days, [null, null, null, null], "CAD")).toBe("");
 });
 
 describe("PriceTooltip", () => {
@@ -147,6 +149,18 @@ describe("PriceTooltip", () => {
     render(<PriceTooltip active payload={payload} currency="USD" hasVolume={false} />);
     expect(screen.getByText("US$12.50")).toBeInTheDocument();
     expect(screen.queryByText(/sold/)).not.toBeInTheDocument();
+  });
+
+  it("puts what it shows into a region that is read out, days without a price too", () => {
+    const region = document.body.appendChild(document.createElement("p"));
+    const tooltip = (entries: typeof payload) => (
+      <PriceTooltip active label="2026-09-26" payload={entries} currency="USD" hasVolume announceIn={region} />
+    );
+    const { rerender } = render(tooltip(payload));
+    expect(region).toHaveTextContent("Sep 26, 2026: US$12.50, 7 sold (week)");
+    rerender(tooltip([{ dataKey: "price", value: null as unknown as number }]));
+    expect(region).toHaveTextContent("Sep 26, 2026: no price");
+    region.remove();
   });
 
   it("renders nothing for a day without a price", () => {

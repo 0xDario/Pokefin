@@ -18,7 +18,7 @@ function PokeballGlyph() {
 export const labelClass =
   "block text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5";
 export const fieldClass =
-  "w-full px-3.5 py-2.5 border border-slate-300 aria-invalid:border-rose-500 rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors";
+  "w-full px-3.5 py-2.5 border border-slate-300 aria-invalid:border-rose-500 rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors";
 export const linkClass =
   "font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)]";
 const buttonClass =

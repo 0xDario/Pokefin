@@ -521,3 +521,168 @@ test("the Shopify upload can be reached with the keyboard", async () => {
   await page.keyboard.press("Enter");
   assert.equal((await chooser).isMultiple(), false);
 });
+
+test("on a touch screen every field has text of 16 px, or iPhones enlarge the page", async () => {
+  const phone = { viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true };
+  const { page } = await openPortfolio({ holdings: 1, ...phone });
+  const check = async (page, where) => {
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll("input, select, textarea")]
+        .filter((el) => !["radio", "checkbox", "file", "hidden"].includes(el.type))
+        .filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16)
+        .map((el) => el.outerHTML.slice(0, 200))
+    );
+    assert.deepEqual(small, [], where);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, where);
+  };
+  for (const path of ["/", "/prices", "/market", "/box-calculator", "/compare", "/account", "/nope"]) {
+    await page.goto(path);
+    await page.waitForLoadState("networkidle");
+    await check(page, path);
+  }
+  await page.goto("/portfolio");
+  await page.getByRole("button", { name: "Add Holding" }).click();
+  await visible(page.getByRole("dialog"));
+  await check(page, "Add Holding");
+  const visitor = await app.newPage(phone);
+  for (const path of ["/auth/login", "/auth/signup", "/auth/forgot-password"]) {
+    await visitor.goto(path);
+    await check(visitor, path);
+  }
+  // A larger one stays larger, and a mouse gets the compact fields.
+  await page.goto("/box-calculator");
+  assert.equal(await page.getByLabel("Recipe name").evaluate((el) => getComputedStyle(el).fontSize), "18px");
+  const desktop = await app.newPage();
+  await desktop.goto("/prices");
+  assert.equal(await desktop.getByLabel("Search products").evaluate((el) => getComputedStyle(el).fontSize), "14px");
+});
+
+test("a Windows contrast theme shows the focus and the chosen button", async () => {
+  const page = await app.newPage({ forcedColors: "active" });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  const look = (locator) =>
+    locator.evaluate((el) => {
+      const { backgroundColor, outlineStyle, outlineColor } = getComputedStyle(el);
+      return { backgroundColor, outline: outlineStyle !== "none" && outlineColor !== "rgba(0, 0, 0, 0)" };
+    });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const pairs = [
+    [button("CAD"), button("USD")],
+    [page.getByRole("radio", { name: "3M" }), page.getByRole("radio", { name: "1Y" })],
+    [button("By Set"), button("Flat")],
+  ];
+  for (const [chosen, other] of pairs) {
+    assert.notEqual((await look(chosen)).backgroundColor, (await look(other)).backgroundColor);
+    for (const control of [chosen, other]) {
+      assert.equal((await look(control)).outline, false);
+      await control.focus();
+      assert.equal((await look(control)).outline, true, await control.textContent());
+    }
+  }
+  await page.goto("/compare", { waitUntil: "networkidle" });
+  const upload = page.getByLabel(/^Upload Shopify CSV/);
+  await page.keyboard.press("Tab");
+  await upload.focus();
+  assert.equal((await look(page.locator("label").filter({ has: upload }))).outline, true);
+});
+
+test("the menu closes when the focus leaves it, so nothing is focused behind it", async () => {
+  const { page } = await openPortfolio({ viewport: { width: 390, height: 844 } });
+  await page.getByRole("button", { name: "Open main menu" }).press("Enter");
+  await visible(page.locator("#mobile-nav"));
+  await page.getByRole("button", { name: "Sign Out" }).focus();
+  assert.equal(await page.locator("#mobile-nav").count(), 1);
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, page.getByRole("button", { name: "Import", exact: true }), "Import");
+  assert.equal(await page.locator("#mobile-nav").count(), 0);
+});
+
+test("Scroll to top takes the keyboard along", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 400 } });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const top = page.getByRole("button", { name: "Scroll to top" });
+  await visible(top);
+  await top.press("Enter");
+  await page.waitForFunction(() => window.scrollY === 0);
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, page.getByRole("combobox", { name: "Generation" }), "the first filter");
+  assert.ok(await page.evaluate(() => window.scrollY < 100));
+});
+
+test("going backwards, nothing is focused under the header or the frozen columns", async () => {
+  const page = await app.newPage({ viewport: { width: 1180, height: 420 } });
+  await page.goto("/market?cols=all", { waitUntil: "networkidle" });
+  const covered = () =>
+    page.evaluate(async () => {
+      // The pinned header follows in the next frame, before it is painted.
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const el = document.activeElement;
+      const box = el.getBoundingClientRect();
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return el === document.body || el.contains(top) || top?.contains(el) ? null : el.textContent;
+    });
+  await page.locator("tbody button").last().focus();
+  // The columns come into view one after the other, and back once for the rows.
+  let sideways = 0;
+  let scrolled = await page.locator(".pf-sticky-table").evaluate((el) => el.scrollLeft);
+  while (!(await focused(page.getByLabel("Search products")))) {
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await covered(), null);
+    const now = await page.locator(".pf-sticky-table").evaluate((el) => el.scrollLeft);
+    if (now !== scrolled) sideways += 1;
+    scrolled = now;
+  }
+  assert.ok(sideways <= 5, `the table moved sideways ${sideways} times`);
+});
+
+test("a slow product page leaves only the header to the keyboard, and gives the page back", async () => {
+  const page = await app.newPage();
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/product/*", async (route) => {
+    await held;
+    await route.abort();
+  });
+  const link = page.locator("main h3 >> xpath=..").first();
+  await link.press("Enter");
+  await visible(page.locator("[data-product-loading]"));
+  await page.waitForFunction(() => document.querySelector("main").inert);
+  for (let i = 0; i < 4; i += 1) {
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.closest("main, footer")), null);
+  }
+  release();
+});
+
+test("the chart has a name and a summary, and the arrow keys read out its days", async () => {
+  const page = await app.newPage();
+  await page.goto("/product/1");
+  const chart = page.getByRole("application", { name: "Price, last 90 days" });
+  await visible(chart);
+  const summary = await chart.evaluate((el) => document.getElementById(el.getAttribute("aria-describedby")).textContent);
+  assert.match(summary, /^From C\$[\d.,]+ on .+ to C\$[\d.,]+ on .+\. Lowest C\$.+, highest C\$/);
+  const announced = page.getByRole("status").filter({ hasText: /\d{4}: (C\$|no price)/ });
+  assert.equal(await announced.count(), 0);
+  await chart.focus();
+  await page.keyboard.press("ArrowRight");
+  await announced.waitFor({ state: "attached" });
+  const first = await announced.textContent();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(
+    ([el, before]) => el.textContent !== before && el.textContent !== "",
+    [await announced.elementHandle(), first]
+  );
+});
+
+test("another year on the visitor's clock does not make the browser draw the page again", async () => {
+  const page = await app.newPage({ timezoneId: "America/Toronto" });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const year = new Date().getUTCFullYear();
+  await page.clock.setFixedTime(new Date(`${year + 1}-06-01T12:00:00Z`));
+  await page.goto("/privacy", { waitUntil: "networkidle" });
+  await visible(page.getByText(`© ${year} Pokéfin`));
+  assert.deepEqual(errors, []);
+});

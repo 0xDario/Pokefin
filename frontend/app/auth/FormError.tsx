@@ -29,7 +29,7 @@ export default function FormError({
       id={id}
       role="alert"
       tabIndex={-1}
-      className="scroll-my-20 bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm focus:outline-none"
+      className="scroll-my-20 bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg mb-4 text-sm focus:outline-hidden"
     >
       {error.message}
     </div>

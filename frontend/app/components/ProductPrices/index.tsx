@@ -68,6 +68,29 @@ interface ProductPricesProps {
   initialVolumeMetrics?: Record<number, VolumeMetricsSummary>;
 }
 
+// Longer than the pause between two keystrokes, so that a screen reader is
+// told the count of the finished word and not one for every letter.
+const COUNT_ANNOUNCEMENT_DELAY_MS = 800;
+
+/** Says how many products the filters leave. An empty result has its own message. */
+function CountAnnouncement({ count }: { count: number }) {
+  const [text, setText] = useState("");
+  const announcedRef = useRef(count);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (announcedRef.current === count) return;
+      announcedRef.current = count;
+      setText(count === 0 ? "" : `${count} ${count === 1 ? "product" : "products"} found`);
+    }, COUNT_ANNOUNCEMENT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [count]);
+  return (
+    <p role="status" className="sr-only">
+      {text}
+    </p>
+  );
+}
+
 // Quiet period before filter/search changes are written to the URL. Long
 // enough that typing a word produces one history write, short enough that a
 // copied link is current.
@@ -416,6 +439,9 @@ export default function ProductPrices({
           onSortChange={(sort, dir) => updateUrlState({ sort, dir })}
           onViewModeChange={(view) => updateUrlState({ view })}
         />
+
+        {/* Outside the results, which are replaced once after hydration. */}
+        <CountAnnouncement count={filteredAndSortedProducts.length} />
 
         {skipPrerenderedResults ? (
           // Same element as below, so React takes over the prerendered one

@@ -153,6 +153,29 @@ describe("Header mobile menu", () => {
     expect(mobilePanel()).toBeNull();
   });
 
+  it("closes when the focus moves on to the page, and stays open when it is lost", async () => {
+    render(
+      <>
+        <Header />
+        <button>Import</button>
+      </>
+    );
+    const toggle = mobileToggle();
+    await tap(toggle);
+    const link = within(mobilePanel()!).getByRole("link", { name: "Prices" });
+    act(() => toggle.focus());
+    act(() => link.focus());
+    act(() => toggle.focus());
+    expect(mobilePanel()).not.toBeNull();
+    // Safari does not focus a link that is clicked: nothing takes the focus.
+    act(() => toggle.blur());
+    expect(mobilePanel()).not.toBeNull();
+    act(() => link.focus());
+    act(() => screen.getByRole("button", { name: "Import" }).focus());
+    expect(mobilePanel()).toBeNull();
+    expect(screen.getByRole("button", { name: "Import" })).toHaveFocus();
+  });
+
   it("closes when a link in the panel is chosen", async () => {
     render(<Header />);
     await tap(mobileToggle());
@@ -189,6 +212,16 @@ describe("Header user dropdown", () => {
 
     expect(userMenu()).toBeNull();
     expect(trigger).toHaveFocus();
+  });
+
+  it("closes when the focus leaves it", async () => {
+    render(<Header />);
+    const trigger = screen.getByRole("button", { name: /ash/i });
+    await tap(trigger);
+    act(() => within(userMenu()!).getByRole("button", { name: "Sign Out" }).focus());
+    expect(userMenu()).not.toBeNull();
+    act(() => mobileToggle().focus());
+    expect(userMenu()).toBeNull();
   });
 
   it("closes when the trigger is tapped again", async () => {

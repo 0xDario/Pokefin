@@ -466,7 +466,7 @@ function AccountSettings({ user }: { user: User }) {
                 ref={takeFocus}
                 role="status"
                 tabIndex={-1}
-                className="scroll-my-20 text-emerald-700 text-sm focus:outline-none"
+                className="scroll-my-20 text-emerald-700 text-sm focus:outline-hidden"
               >
                 Password updated. Your other devices have been signed out.
               </div>

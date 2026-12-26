@@ -78,6 +78,54 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* iPhones enlarge the page when a field with text under 16 px is tapped, and
+   leave it enlarged. On touch screens the small text sizes of a field are 16 px,
+   whether it inherits one or has a class such as text-sm. */
+@layer base {
+  @media (pointer: coarse) {
+    input,
+    select,
+    textarea {
+      font-size: 1rem;
+      --text-xs: 1rem;
+      --text-sm: 1rem;
+    }
+  }
+}
+
+/* What the keyboard focuses must not end up under the site header (4rem). */
+html {
+  scroll-padding-top: 4.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse {
+    animation: none;
+  }
+}
+
+/*
+ * Windows contrast themes replace every background colour and drop shadows, so
+ * the chosen button of a group would look like the others. A focus ring drawn
+ * as a shadow goes too: use outline-hidden for it, never outline-none.
+ */
+@media (forced-colors: active) {
+  :is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], [aria-current="page"]) {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+    outline-color: CanvasText;
+    & * {
+      color: inherit;
+    }
+  }
+  /* A label that stands for its hidden file field. */
+  label:has(> input[type="file"]:focus-visible) {
+    outline: 2px solid;
+    outline-offset: 2px;
+  }
+}
+
 /* Numeric data should align cleanly in tables and metrics. */
 .tabular-nums,
 table {
@@ -94,6 +142,20 @@ table {
   }
   .pf-sticky-table thead[data-stuck] th {
     box-shadow: inset 0 -1px 0 var(--color-slate-200), 0 2px 4px -2px rgba(15, 23, 42, 0.12);
+  }
+  /* What the keyboard focuses must not end up under the pinned header or the
+     frozen columns, which are up to 20rem wide. What is in those columns is in
+     view already: without its margin, the table would scroll back for it. */
+  @media (width >= 48rem) {
+    .pf-sticky-table {
+      scroll-padding-left: 20rem;
+    }
+    .pf-sticky-table [class*="sticky"] :is(a, button) {
+      scroll-margin-left: -20rem;
+    }
+    .pf-sticky-table tbody :is(a, button) {
+      scroll-margin-top: 5rem;
+    }
   }
 }
 

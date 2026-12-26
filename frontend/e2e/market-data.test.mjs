@@ -321,7 +321,7 @@ test("Back from a product, and a reload, keep Market View's search and sorting",
   page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
   page.on("pageerror", (error) => problems.push(String(error)));
   await page.goto("/market", { waitUntil: "networkidle" });
-  const search = page.getByPlaceholder(/^Search by name/);
+  const search = page.getByLabel("Search products");
   const list = async () => ({
     url: new URL(page.url()).search,
     search: await search.inputValue(),

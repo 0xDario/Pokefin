@@ -15,7 +15,7 @@ export default function ResultHeading({ children }: { children: ReactNode }) {
     <h1
       ref={takeLostFocus}
       tabIndex={-1}
-      className="scroll-my-20 text-2xl font-bold mb-3 text-slate-900 focus:outline-none"
+      className="scroll-my-20 text-2xl font-bold mb-3 text-slate-900 focus:outline-hidden"
     >
       {children}
     </h1>

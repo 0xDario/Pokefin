@@ -76,7 +76,7 @@ export default function CaptchaCheck({
   };
 
   return (
-    <div ref={measure} tabIndex={-1} className="focus:outline-none">
+    <div ref={measure} tabIndex={-1} className="focus:outline-hidden">
       {isNarrow !== null && (
         <Turnstile
           key={attempt}

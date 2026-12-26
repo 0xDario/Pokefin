@@ -9,7 +9,7 @@ export default function ProductSkeleton() {
       <span role="status" className="sr-only">
         Loading product…
       </span>
-      <div className="animate-pulse motion-reduce:animate-none" aria-hidden="true">
+      <div className="animate-pulse" aria-hidden="true">
         <div className="mb-4 h-4 w-48 rounded bg-slate-200" />
 
         <div className="grid gap-6 md:grid-cols-[300px_1fr]">
