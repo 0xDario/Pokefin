@@ -28,16 +28,18 @@ type IntentLinkProps = Omit<ComponentProps<typeof Link>, "href" | "prefetch"> & 
  * A product link for grids and lists. Next 16 prefetches a static route in
  * full when its Link enters the viewport, and product pages are ISR (WP11),
  * so a catalog scroll would fetch up to 306 product pages. This link never
- * prefetches on viewport entry: only after an 80 ms hover, on focus, and on
- * pointerdown (80 to 150 ms before the click on touch screens). A click that
- * has to wait for the page shows a skeleton of it meanwhile.
+ * prefetches on viewport entry, only once a mouse has rested on it for 80 ms.
+ * Not on pointerdown or focus either: the click would then always come before
+ * the answer, and if that one answer is lost, Next shows an empty page (see
+ * EmptyPageRescue). Without a prefetch, the click makes a request of its own
+ * and loads the page in full when it fails. A click that has to wait for the
+ * page shows a skeleton of it meanwhile.
  */
 export default function IntentLink({
   href,
-  onMouseEnter,
-  onMouseLeave,
-  onFocus,
-  onPointerDown,
+  onPointerEnter,
+  onPointerLeave,
+  onClick,
   children,
   ...rest
 }: IntentLinkProps) {
@@ -60,7 +62,6 @@ export default function IntentLink({
 
   const prefetchNow = () => {
     cancel();
-    if (prefetchedHrefs.has(href)) return;
     prefetchedHrefs.add(href);
     router.prefetch(href);
   };
@@ -70,23 +71,19 @@ export default function IntentLink({
       {...rest}
       href={href}
       prefetch={false}
-      onMouseEnter={(event) => {
-        onMouseEnter?.(event);
-        if (!prefetchedHrefs.has(href) && timerRef.current === null) {
+      onPointerEnter={(event) => {
+        onPointerEnter?.(event);
+        if (event.pointerType === "mouse" && !prefetchedHrefs.has(href) && timerRef.current === null) {
           timerRef.current = setTimeout(prefetchNow, INTENT_DWELL_MS);
         }
       }}
-      onMouseLeave={(event) => {
-        onMouseLeave?.(event);
+      onPointerLeave={(event) => {
+        onPointerLeave?.(event);
         cancel();
       }}
-      onFocus={(event) => {
-        onFocus?.(event);
-        prefetchNow();
-      }}
-      onPointerDown={(event) => {
-        onPointerDown?.(event);
-        prefetchNow();
+      onClick={(event) => {
+        onClick?.(event);
+        cancel();
       }}
     >
       {children}
