@@ -96,6 +96,53 @@ async function savesTwice(wait, contextOptions) {
   assert.equal(app.stack.sql(`select string_agg(is_public::text, ',') from public.box_recipes where user_id = '${user.id}'`), "false", where);
 }
 
+test("New keeps its place when the buttons for sharing appear", async () => {
+  for (const viewport of [PHONE.viewport, { width: 320, height: 640 }, { width: 1440, height: 900 }]) {
+    const { page, user } = await signedIn({ ...PHONE, viewport });
+    await page.goto("/box-calculator");
+    await page.getByLabel("Recipe name").fill("Mine alone");
+    await page.locator("select").first().selectOption({ index: 1 });
+    await page.getByRole("button", { name: "Add Packs" }).click();
+    const place = await centreOf(page.getByRole("button", { name: "New", exact: true }));
+    await page.getByRole("button", { name: "Save", exact: true }).tap();
+    await visible(page.getByRole("button", { name: "Make shareable" }));
+    await page.touchscreen.tap(...place);
+    // The next recipe has begun, and the one before is still private.
+    await page.waitForFunction(() => document.querySelector('[aria-label="Recipe name"]').value === "My Collection Box");
+    assert.equal(app.stack.sql(`select string_agg(is_public::text, ',') from public.box_recipes where user_id = '${user.id}'`), "false", `${viewport.width} px`);
+  }
+});
+
+test("a double tap on Search does not press what is there on the page of results", async () => {
+  // Widths at which a sort button is where Search was. The second time the tap
+  // comes before the scripts of the first page.
+  for (const [from, width, scripts, there] of [
+    ["/", 402, true, "Volume"],
+    ["/", 402, false, "Volume"],
+    ["/product/99999", 360, true, "Price"],
+  ]) {
+    const page = await app.newPage({ ...PHONE, viewport: { width, height: 844 } });
+    // However slow this machine is, the second tap comes in time.
+    await page.addInitScript(() => {
+      const click = JSON.parse(sessionStorage.getItem("lastClick"));
+      if (click) sessionStorage.setItem("lastClick", JSON.stringify({ ...click, at: performance.timeOrigin + performance.now() + 5000 }));
+    });
+    let blocked = !scripts;
+    await page.route("**/_next/static/chunks/*.js", (route) => (blocked ? route.abort() : route.continue()));
+    await page.goto(from, { waitUntil: "networkidle" });
+    await page.getByLabel("Search sealed products").fill("booster");
+    const place = await centreOf(page.getByRole("button", { name: "Search", exact: true }));
+    blocked = false;
+    await page.touchscreen.tap(...place);
+    await page.waitForURL("/prices?q=booster", { waitUntil: "commit" });
+    await visible(page.getByRole("button", { name: there, exact: true }));
+    assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest("button")?.textContent, place), there);
+    await page.touchscreen.tap(...place);
+    await page.waitForLoadState("networkidle");
+    assert.equal(new URL(page.url()).search, "?q=booster", `from ${from}, scripts ${scripts}`);
+  }
+});
+
 test("quick taps on neighbours all count", async () => {
   const page = await app.newPage(PHONE);
   await page.goto("/product/1");

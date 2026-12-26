@@ -191,3 +191,51 @@ it("covers a dialog that opened under the pointer, and the page behind one that 
   press(screen.getByText("Delete"), { after: 100 });
   expect(seen).toEqual(["ask", "dialog"]);
 });
+
+describe("across pages", () => {
+  const onClick = jest.fn();
+  /** This page has just been loaded by a click at (100, 100) on another one. */
+  function arrive() {
+    sessionStorage.setItem("lastClick", JSON.stringify({ at: performance.timeOrigin + clock, x: 100, y: 100 }));
+    delete (window as { guardsAcrossPages?: boolean }).guardsAcrossPages;
+    render(
+      <>
+        <SecondClickGuard />
+        <button onClick={onClick}>Volume</button>
+      </>
+    );
+  }
+  beforeEach(() => onClick.mockClear());
+  const pressVolume = (at: Parameters<typeof press>[1]) => press(screen.getByText("Volume"), at);
+
+  it("stops the second and third click when the first one has loaded this page", () => {
+    arrive();
+    pressVolume({ after: 150, x: 112, y: 95, pointerType: "touch" });
+    pressVolume({ after: 150, pointerType: "touch" });
+    expect(onClick).not.toHaveBeenCalled();
+    pressVolume({ after: 300, pointerType: "touch" });
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, Parameters<typeof press>[1]]>([
+    ["half a second later", { after: 501 }],
+    ["somewhere else with the mouse", { after: 100, x: 110 }],
+    ["somewhere else with a finger", { after: 100, x: 140, pointerType: "touch" }],
+  ])("lets a click through that comes %s", (_name, second) => {
+    arrive();
+    pressVolume(second);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the keyboard and click() alone", () => {
+    arrive();
+    screen.getByText("Volume").click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("remembers a click for the next page", () => {
+    arrive();
+    pressVolume({ after: 5000, x: 70, y: 95 });
+    expect(JSON.parse(sessionStorage.getItem("lastClick")!)).toEqual({ at: performance.timeOrigin + clock, x: 70, y: 95 });
+  });
+});

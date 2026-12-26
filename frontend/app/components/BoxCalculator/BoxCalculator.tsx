@@ -163,10 +163,11 @@ const PRIMARY_BUTTON =
   "px-4 py-2 text-sm font-medium bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] disabled:bg-slate-400 text-white rounded-lg transition-colors";
 /**
  * The buttons for sharing come and go after a save, and must never take the
- * place of Save: a second, impatient click would make the recipe public. The
- * row ends at the right edge from `sm` on, so there they go in front of it.
+ * place of Save or New: a click meant for those would make the recipe public.
+ * On a phone the row starts at the left edge, so they go behind the two. From
+ * `sm` on it ends at the right edge, so they go in front of them.
  */
-const BESIDE_SAVE = "sm:order-first";
+const BESIDE_SAVE = "order-last sm:order-first";
 
 /**
  * Reports ?recipe=. Alone under a <Suspense>, because useSearchParams leaves
