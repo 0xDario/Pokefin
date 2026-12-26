@@ -43,7 +43,7 @@ from urllib.parse import urlparse, parse_qs
 import requests
 from supabase import create_client
 from secrets_loader import load_supabase_credentials
-from tcgplayer_api import select_api_result
+from tcgplayer_api import is_usual_answer, select_api_result
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 import os
@@ -308,7 +308,8 @@ def _api_headers(referer=None):
 
 def _request_price_history(session, product_id, range_key, referer=None, timeout=15):
     """Returns (data, failure_reason). data is None when the request failed
-    (transport error, non-200, bad JSON) and failure_reason says why."""
+    (transport error, non-200, bad JSON, or not the answer we know how to read)
+    and failure_reason says why."""
     url = f"https://infinite-api.tcgplayer.com/price/history/{product_id}/detailed?range={range_key}"
     headers = _api_headers(referer)
     try:
@@ -322,10 +323,13 @@ def _request_price_history(session, product_id, range_key, referer=None, timeout
         return None, f"HTTP {response.status_code}"
 
     try:
-        return response.json(), None
+        data = response.json()
     except ValueError as e:
         logger.debug(f"API JSON decode failed for range={range_key}: {e}")
         return None, "invalid JSON"
+    if not is_usual_answer(data, "marketPrice"):
+        return None, "unexpected answer"
+    return data, None
 
 
 def fetch_price_history_json(session, product_id, range_key, referer=None, timeout=15):
@@ -475,7 +479,7 @@ def extract_historical_prices_api(product_id, referer=None, preferred_variant=No
                 break
 
         if data is None:
-            # Transport error, non-200 or bad JSON: a real failure, retry.
+            # Transport error, non-200, bad JSON or an unknown shape: retry.
             logger.warning(f"   No usable API response for {range_config['label']} ({failure_reason})")
             all_ranges_ok = False
             range_start = datetime.now(timezone.utc).date() - timedelta(days=range_config["covers_days"])

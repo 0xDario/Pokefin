@@ -397,8 +397,11 @@ def fetch_latest_market_data_from_api(session, product_id, referer=None,
         price, start = _newest_priced_bucket(buckets)
 
         if key == "month":
-            month_is_empty = not buckets
-            result["daily_buckets"] = buckets if price is not None else [
+            # A result without the key "buckets" says nothing about sales.
+            month_is_empty = not buckets and (selected is None or "buckets" in selected)
+            # A day without a readable count is left out: it would replace the
+            # count that an earlier run stored for that day.
+            result["daily_buckets"] = [
                 b for b in buckets
                 if _bucket_start(b) and _parse_bucket_count(b.get("quantitySold")) is not None
             ]
@@ -406,12 +409,14 @@ def fetch_latest_market_data_from_api(session, product_id, referer=None,
             # TCGplayer reports on this product, so its empty month means zero
             # sales, unless this range has a sale that may fall inside the same
             # 30 days. A bucket counts when any of its days does: the sale can
-            # be on any of them.
+            # be on any of them. So does one whose date cannot be read.
             window_start = today - timedelta(days=SALES_WINDOW_DAYS - 1)
             contradicted = any(
-                _bucket_start(b) is not None
-                and _bucket_start(b) + timedelta(days=bucket_days - 1) >= window_start
-                and _parse_bucket_count(b.get("quantitySold")) != 0
+                _bucket_start(b) is None
+                or (
+                    _bucket_start(b) + timedelta(days=bucket_days - 1) >= window_start
+                    and _parse_bucket_count(b.get("quantitySold")) != 0
+                )
                 for b in buckets
             )
             result["no_sales_last_month"] = not contradicted
@@ -1520,6 +1525,22 @@ def clear_pending_price(product_id):
 # Sales and listings rows are flushed at least this often (review F084).
 HISTORY_FLUSH_EVERY = 25
 
+# A run is judged as a whole only from this many products on that had a recent
+# price. Most runs of a day visit just the few products that never have one.
+MIN_PRODUCTS_TO_JUDGE = 10
+
+
+def _missing(what, recent, collected):
+    """
+    ["no <what> for ..."] when half or more of the products in `recent` are not
+    in `collected`, else []. One product without data is normal; half of them
+    at once means that TCGplayer changed its answer.
+    """
+    missing = len(recent - collected)
+    if len(recent) < MIN_PRODUCTS_TO_JUDGE or missing * 2 < len(recent):
+        return []
+    return [f"no {what} for {missing} of {len(recent)} products that had a recent price"]
+
 
 class HistoryWriter:
     """Buffers daily sales and listings rows, and counts what was written."""
@@ -1530,6 +1551,8 @@ class HistoryWriter:
         self.sales_written = self.sales_failed = 0
         self.listings_written = self.listings_failed = 0
         self.listings_refused = 0  # snapshots TCGplayer did not answer
+        self.with_sales = set()  # ids of products with a known sales count
+        self.with_listings = set()  # ids of products with at least one listing
 
     @property
     def rows_written(self):
@@ -1537,22 +1560,28 @@ class HistoryWriter:
 
     def add_sales(self, rows):
         for row in rows:
+            if row.get("quantity_sold") is not None:
+                self.with_sales.add(row.get("product_id"))
             key = (row.get("product_id"), row.get("bucket_date"), row.get("granularity"))
             self._sales.setdefault(key, row)
 
     def add_listing(self, row):
+        if row.get("active_listings"):
+            self.with_listings.add(row.get("product_id"))
         self._listings.append(row)
 
-    def problems(self):
+    def problems(self, recent=frozenset()):
         """
         What to report when half or more of the sales rows or listings
-        snapshots were lost: without it the site slowly turns to "--" while
-        every run looks fine.
+        snapshots were lost, or never came for the products in `recent` (ids):
+        without it the site slowly turns to "--" while every run looks fine.
         """
         found = []
         sales = self.sales_written + self.sales_failed
         if self.sales_failed and self.sales_failed * 2 >= sales:
             found.append(f"{self.sales_failed} of {sales} sales rows could not be stored")
+        else:
+            found += _missing("sales figures", recent, self.with_sales)
         lost = self.listings_failed + self.listings_refused
         listings = self.listings_written + lost
         if lost and lost * 2 >= listings:
@@ -1560,6 +1589,8 @@ class HistoryWriter:
                 f"{lost} of {listings} listings snapshots were lost "
                 f"({self.listings_refused} refused by TCGplayer, {self.listings_failed} not stored)"
             )
+        else:
+            found += _missing("listings", recent, self.with_listings)
         return found
 
     def flush(self, at_least=1):
@@ -1679,6 +1710,7 @@ def _capture_listings(product, tcgplayer_product_id, session, history):
             logger.warning(f"   TCGplayer did not answer the listings request ({refusals[-1]})")
             return
         if snapshot is None:
+            logger.info("   TCGplayer's answer has no listings data for this product")
             return
         history.add_listing({
             "product_id": product["id"],
@@ -1726,6 +1758,7 @@ def _visit_price(product, session, pending_prices, history, now):
         history.add_sales(sales_rows)
         logger.info(f"   Captured {len(sales_rows)} daily sales-volume rows")
     elif market.get("no_sales_last_month"):
+        history.with_sales.add(product_id)
         added, failed = _store_zero_sales_days(product_id, now.date())
         history.sales_written += added
         history.sales_failed += failed
@@ -1735,6 +1768,24 @@ def _visit_price(product, session, pending_prices, history, now):
     return outcome
 
 
+def oldest_recent_price():
+    """
+    From when on a product's price counts as recent: 14 days before the newest
+    price on the site. Not before today: after two weeks of failed runs no price
+    would be recent any more, and the runs would pass as good again.
+    """
+    newest = None
+    try:
+        rows = (
+            supabase.table("products").select("last_updated").gt("usd_price", 0)
+            .order("last_updated", desc=True, nullsfirst=False).limit(1).execute().data
+        )
+        newest = parse_timestamp(rows[0]["last_updated"]) if rows else None
+    except Exception as e:
+        logger.warning(f"Could not read when a price was last stored: {e}")
+    return (newest or datetime.now(timezone.utc)) - timedelta(days=PRICE_STALENESS_TOLERANCE_DAYS)
+
+
 def update_prices(history=None):
     """
     Main function to update product prices and images.
@@ -1742,8 +1793,10 @@ def update_prices(history=None):
     Returns the number of products whose row was updated. Raises PriceRunError
     when TCGplayer blocked the run partway, when half or more of the products
     visited, their sales rows or their listings could not be collected or stored,
-    or when Chrome was needed and could not start. Pass a HistoryWriter to learn how many sales and listings
-    rows were written, whichever way the run ends.
+    when half or more of the products that had a recent price came back without
+    a price, sales or listings, or when Chrome was needed and could not start.
+    Pass a HistoryWriter to learn how many sales and listings rows were written,
+    whichever way the run ends.
     """
     history = history or HistoryWriter()
 
@@ -1805,6 +1858,8 @@ def update_prices(history=None):
     api_session = requests.Session()
     browser = LazyBrowser()
     outcomes = Counter()  # one entry per price visit
+    recent_since = oldest_recent_price()
+    recent, priced, failed = set(), set(), set()  # product ids
     not_recent = []
     updated_count = 0
     refused_in_a_row = 0
@@ -1827,8 +1882,14 @@ def update_prices(history=None):
                     or last_updated_dt < price_interval_ago
                 )
                 if price_due:
+                    if product.get("usd_price") is not None and last_updated_dt and last_updated_dt >= recent_since:
+                        recent.add(product_id)
                     outcome = _visit_price(product, api_session, pending_prices, history, now)
                     outcomes[outcome] += 1
+                    if outcome == "priced":
+                        priced.add(product_id)
+                    elif outcome in ("refused", "write_failed"):
+                        failed.add(product_id)
                     updated = outcome == "priced"
                     if outcome in ("stale", "none"):
                         not_recent.append(product_id)
@@ -1843,6 +1904,7 @@ def update_prices(history=None):
             except Exception as e:
                 # One product must not cost the others their price.
                 outcomes["failed"] += 1
+                failed.add(product_id)
                 logger.error(f"   Visit failed for product {product_id}: {type(e).__name__}: {e}")
 
             updated_count += updated
@@ -1895,7 +1957,9 @@ def update_prices(history=None):
     failures = outcomes["refused"] + outcomes["write_failed"] + outcomes["failed"]
     if failures and failures * 2 >= visits:
         problems.append(f"{failures} of {visits} products could not be collected or stored")
-    problems.extend(history.problems())
+    else:
+        problems.extend(_missing("new price", recent, priced))
+    problems.extend(history.problems(recent - failed))
     if browser.error:
         problems.append(f"Chrome could not start ({browser.error})")
     if problems:

@@ -209,6 +209,19 @@ class TestZeroSales:
         result, _ = market({key: answer(bucket(start, "50", quantity))})
         assert result["no_sales_last_month"] is zero
 
+    @pytest.mark.parametrize("ranges", [
+        {"month": [{"language": "English"}], "quarter": answer(bucket(TODAY - timedelta(days=60), "50", "1"))},
+        {"quarter": answer({"startDate": "2026-12-20", "market": "50", "sold": "1"})},
+    ])
+    def test_an_answer_that_cannot_be_read_is_not_zero(self, ranges):
+        """29 invented zero days would say that the product stopped selling."""
+        assert market(ranges)[0]["no_sales_last_month"] is False
+
+    def test_a_day_without_a_count_does_not_replace_a_stored_one(self):
+        result, _ = market({"month": answer(bucket(TODAY, "50", None), bucket(TODAY - timedelta(days=1), "50", "2"))})
+        assert result["price"] == 50.0
+        assert [r["quantity_sold"] for r in result["sales_buckets"]] == [2]
+
     def test_a_coarser_range_does_not_undo_a_sale(self):
         result, _ = market({"quarter": answer(bucket(TODAY - timedelta(days=3), None, "2")),
                             "annual": answer(bucket(TODAY - timedelta(days=60), "50", "0"))})
@@ -341,8 +354,9 @@ class TestPendingPriceStore:
 class FakeDb:
     """Records every write in order; `fail` names (table, operation) pairs that raise."""
 
-    def __init__(self, fail=()):
+    def __init__(self, fail=(), rows=None):
         self.calls = []
+        self.rows = rows or {}  # {table: what a select returns}
         self.fail = set(fail)
 
     def table(self, name):
@@ -365,9 +379,9 @@ class FakeDb:
 
         for kind in ("insert", "update", "upsert", "delete"):
             getattr(table, kind).side_effect = op(kind)
-        for step in ("select", "eq", "gte", "order", "limit"):
+        for step in ("select", "eq", "gt", "gte", "order", "limit"):
             getattr(table, step).return_value = table
-        table.execute.return_value = MagicMock(data=[])
+        table.execute.return_value = MagicMock(data=self.rows.get(name, []))
         return table
 
     def did(self, name, kind):
@@ -584,6 +598,77 @@ class TestRunStatus:
         ok, hook = self._jobs(prices=main.PriceRunError("Chrome could not start", updated_count=40))
         assert ok is False
         hook.assert_called_once()
+
+
+class TestWholeRun:
+    """TCGplayer answers every request, but the answers hold (almost) nothing."""
+
+    NONE = {"status": "none", "price": None, "tcgplayer_product_id": "1"}
+    SOLD = {"bucket_date": "2026-12-23", "granularity": "day", "quantity_sold": 2}
+
+    def _run(self, visits, due=None, db=None):
+        """visits: (price or None, sales known, listings found) for each product."""
+        due = due or [product(i) for i in range(1, len(visits) + 1)]
+        markets = [
+            {**(priced(p) if p else self.NONE), "tcgplayer_product_id": str(d["id"]),
+             "sales_buckets": [{**self.SOLD, "product_id": d["id"]}] if sold else []}
+            for d, (p, sold, _) in zip(due, visits)
+        ]
+        snapshots = [
+            {"active_listings": n, "total_quantity_available": n, "lowest_listing_price": None} if n is not None else None
+            for _, _, n in visits
+        ]
+        with patch.object(main, "fetch_listings_snapshot", side_effect=snapshots):
+            return run(due, markets, db=db)[0]
+
+    GOOD, NOTHING = (110.0, True, 3), (None, False, None)
+
+    def test_nothing_at_all_fails_the_run(self):
+        result = self._run([self.NOTHING] * 12)
+        assert str(result) == (
+            "no new price for 12 of 12 products that had a recent price; "
+            "no sales figures for 12 of 12 products that had a recent price; "
+            "no listings for 12 of 12 products that had a recent price")
+
+    @pytest.mark.parametrize("visit, named", [
+        ((None, True, 3), "no new price"), ((1000.0, True, 3), "no new price"),  # 1000: held, not stored
+        ((110.0, False, 3), "no sales figures"), ((110.0, True, None), "no listings"), ((110.0, True, 0), "no listings"),
+    ])
+    def test_each_kind_of_data_is_judged_by_itself(self, visit, named):
+        result = self._run([visit] * 6 + [self.GOOD] * 6)
+        assert str(result) == f"{named} for 6 of 12 products that had a recent price"
+        assert self._run([visit] * 5 + [self.GOOD] * 7) in (7, 12)
+
+    def test_too_few_products_say_nothing(self):
+        assert self._run([self.NOTHING] * (main.MIN_PRODUCTS_TO_JUDGE - 1)) == 0
+
+    def test_products_without_a_recent_price_do_not_count(self):
+        old = [product(i, hours_ago=24 * 20) for i in range(1, 20)] + [product(i, price=None) for i in range(20, 40)]
+        due = old + [product(99, hours_ago=24)]
+        db = FakeDb(rows={"products": [{"last_updated": due[-1]["last_updated"]}]})
+        assert self._run([self.NOTHING] * 40, due=due, db=db) == 0
+
+    def test_it_still_fails_after_weeks_without_a_price(self):
+        """Two weeks in, no price is from the last 14 days; the runs must not turn good again."""
+        due = [product(i, hours_ago=24 * 40 + i) for i in range(1, 13)]
+        db = FakeDb(rows={"products": [{"last_updated": due[0]["last_updated"]}]})
+        assert "no new price for 12 of 12" in str(self._run([self.NOTHING] * 12, due=due, db=db))
+
+    def test_refusals_and_empty_answers_add_up(self):
+        due = [product(i) for i in range(1, 13)]
+        with patch.object(main, "MAX_CONSECUTIVE_REFUSALS", 99):
+            result = run(due, [REFUSED] * 4 + [{"status": "none", "price": None}] * 4 + [priced(110.0)] * 4)[0]
+        assert "no new price for 8 of 12" in str(result)
+
+    def test_a_blocked_run_gives_its_reason_once(self):
+        result = run([product(i) for i in range(1, 13)], [REFUSED] * 10)[0]
+        assert "10 of 10 products could not be collected" in str(result)
+        assert "recent price" not in str(result)
+
+    def test_an_unreadable_date_of_the_newest_price_does_not_stop_the_run(self):
+        with patch.object(main, "supabase", MagicMock(table=MagicMock(side_effect=RuntimeError("reset")))):
+            since = main.oldest_recent_price()
+        assert timedelta(days=13) < datetime.now(timezone.utc) - since < timedelta(days=15)
 
 
 class TestExitPaths:

@@ -8,6 +8,7 @@ Japanese box then got the English price and the English sales.
 """
 
 import re
+from datetime import datetime
 
 
 def requested_languages(preferred_language):
@@ -59,3 +60,38 @@ def select_api_result(data, preferred_variant=None, preferred_language=None):
             results = matches
 
     return results[0]
+
+
+def is_usual_answer(data, value_key):
+    """
+    Whether a price-history answer is built the way the backfills read it, with
+    value_key ("marketPrice", "quantitySold") in its buckets.
+
+    An empty result and an empty list of buckets are real answers: nothing was
+    sold. A missing key is not. Taken for "nothing sold", it would mark the
+    product as done, and a resumed backfill would never ask for it again.
+    """
+    if not isinstance(data, dict) or "result" not in data:
+        return False
+    results = data["result"] or []
+    return isinstance(results, list) and all(
+        isinstance(result, dict) and "buckets" in result and _are_usual_buckets(result["buckets"] or [], value_key)
+        for result in results
+    )
+
+
+def _are_usual_buckets(buckets, value_key):
+    if not isinstance(buckets, list):
+        return False
+    return not buckets or any(
+        isinstance(bucket, dict) and value_key in bucket and _is_day(bucket.get("bucketStartDate"))
+        for bucket in buckets
+    )
+
+
+def _is_day(value):
+    try:
+        datetime.strptime(str(value), "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
