@@ -1,7 +1,8 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useLayoutEffect, useRef, useState } from "react";
+import LazyChart from "../../components/charts/LazyChart";
+import RetryNotice from "../../components/RetryNotice";
 import { EarlyClickRecorder, replayEarlyClicks } from "../../components/EarlyClicks";
 import { TimeframeRadios } from "../../components/ProductPrices/controls/ChartTimeframeButtons";
 import {
@@ -11,24 +12,6 @@ import {
   SalesHistoryEntry,
 } from "../../components/ProductPrices/types";
 import { logCaughtError } from "../../lib/logger";
-
-const CHART_HEIGHT = 320;
-
-// Recharts (~109 KB gzip) is fetched only when a chart actually mounts.
-// The import specifier must match the other chart wrappers so all of them
-// share a single async chunk - see app/components/charts/ChartBundle.tsx.
-const PriceChart = dynamic(
-  () => import("../../components/charts/ChartBundle").then((m) => m.PriceChart),
-  {
-    ssr: false,
-    loading: () => (
-      <div
-        className="w-full animate-pulse rounded-lg border border-slate-200 bg-slate-100"
-        style={{ height: CHART_HEIGHT }}
-      />
-    ),
-  }
-);
 
 interface ProductDetailChartProps {
   productId: number;
@@ -80,37 +63,31 @@ export default function ProductDetailChart({
       </div>
 
       {history !== null && history.length > 1 ? (
-        <PriceChart
-          data={history}
-          range={timeframe}
-          height={CHART_HEIGHT}
-          releaseDate={releaseDate}
-          salesHistory={salesHistory}
-          returns={returns}
-          maxDrawdown1Y={maxDrawdown1Y}
-          priceWithheld={priceWithheld}
-        />
+        <LazyChart heightClassName="h-[320px]">
+          {({ PriceChart }) => (
+            <PriceChart
+              data={history}
+              range={timeframe}
+              height={320}
+              releaseDate={releaseDate}
+              salesHistory={salesHistory}
+              returns={returns}
+              maxDrawdown1Y={maxDrawdown1Y}
+              priceWithheld={priceWithheld}
+            />
+          )}
+        </LazyChart>
       ) : (
         <div className="flex h-[320px] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-sm text-slate-500">
           {history !== null ? (
             "Not enough price history yet for this product."
           ) : (
-            <div role="status" className="px-4 text-center">
-              <p>
-                {loading
-                  ? "Loading the price history…"
-                  : "The price history could not be loaded."}
-              </p>
-              {!loading && (
-                <button
-                  type="button"
-                  onClick={loadHistory}
-                  className="mt-1 min-h-11 px-3 font-semibold text-[var(--pf-pokeblue)] underline"
-                >
-                  Try again
-                </button>
-              )}
-            </div>
+            <RetryNotice
+              text="The price history could not be loaded."
+              busy={loading}
+              onRetry={loadHistory}
+              className="px-4 text-center"
+            />
           )}
         </div>
       )}

@@ -17,7 +17,7 @@ export default function RecentlyReleased({
   initialProducts,
   initialVolumeMetrics,
 }: RecentlyReleasedProps) {
-  const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
+  const { volumeMetrics } = useVolumeMetrics(initialVolumeMetrics);
   const { priceHistory, historyDays, historyLoadingStore, ensureHistoryLoaded } =
     useProductData({ initialProducts });
 

@@ -9,7 +9,7 @@ jest.mock("../clientMarketData", () => ({
   fetchNewestPricedAtClient: jest.fn().mockResolvedValue(new Map()),
 }));
 
-import { fetchMarketProductsClient } from "../clientMarketData";
+import { fetchMarketProductsClient, fetchNewestPricedAtClient } from "../clientMarketData";
 import { getAllProducts, searchProducts } from "../portfolio";
 
 const product = (id: number, set: [string, string, string], type: [string, string], variant: string | null = null) => ({
@@ -100,4 +100,10 @@ it("rejects when the query fails, instead of answering that nothing matches", as
   mockRange.mockResolvedValue({ data: null, error: { code: "57014", message: "canceling statement" } });
   await expect(searchProducts("surging")).rejects.toThrow("57014: canceling statement");
   await expect(getAllProducts()).rejects.toThrow("57014: canceling statement");
+});
+
+it("still finds a product whose price could not be read, and says so", async () => {
+  (fetchNewestPricedAtClient as jest.Mock).mockRejectedValueOnce(new Error("57014"));
+  const { products } = await searchProducts("destined rivals");
+  expect(products).toEqual([expect.objectContaining({ id: 4, usd_price: null, price_unavailable: true })]);
 });

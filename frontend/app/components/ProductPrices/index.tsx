@@ -26,6 +26,7 @@ import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
 import { useLegacyCurrencyParam } from "./hooks/useLegacyCurrencyParam";
 import { useVolumeMetrics } from "./hooks/useVolumeMetrics";
+import SalesFiguresNotice from "./shared/SalesFiguresNotice";
 import {
   filterProducts,
   getAvailableGenerations,
@@ -114,7 +115,7 @@ export default function ProductPrices({
   useLegacyCurrencyParam(locationSearch);
   // Resolved once here rather than per card: ~300 cards would otherwise each own
   // a useState/useEffect whose resolution re-renders through ProductCard's memo.
-  const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
+  const { volumeMetrics, volumeFailure } = useVolumeMetrics(initialVolumeMetrics);
 
   // Filter state
   const [selectedGeneration, setSelectedGeneration] = useState(initialUrlState.gen);
@@ -442,6 +443,8 @@ export default function ProductPrices({
             <p className="-mt-3 text-xs text-slate-500 md:-mt-5">
               <ReturnsCurrencyNote />
             </p>
+
+            <SalesFiguresNotice failure={volumeFailure} />
 
             {/* Loading State */}
             {loading && <div className="text-slate-600">Loading products…</div>}

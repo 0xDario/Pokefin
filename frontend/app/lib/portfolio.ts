@@ -72,12 +72,15 @@ async function getFreshProductsById(): Promise<Map<
 async function fetchRecordedAtForMissing(
   productsById: Map<number, ProductWithPrice> | null,
   productIds: number[]
-): Promise<Map<number, NewestPricedAt>> {
+): Promise<Map<number, NewestPricedAt> | null> {
   const missing = missingProductIds(productsById, productIds);
   if (missing.length === 0) return new Map();
   // Scoped to the unmatched ids and shared with the catalog fallback, so the
-  // paging and the fail-closed behaviour are defined once.
-  return fetchNewestPricedAtClient(missing);
+  // paging is defined once. Null, as above: no verdict was reached.
+  return fetchNewestPricedAtClient(missing).catch((error: unknown) => {
+    logCaughtError("client_price_freshness_failed", error);
+    return null;
+  });
 }
 
 async function applyFreshPricesToSearchResults<T extends ProductSearchResult>(

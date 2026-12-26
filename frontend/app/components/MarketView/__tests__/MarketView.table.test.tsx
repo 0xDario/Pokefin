@@ -8,11 +8,7 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ prefetch: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
-jest.mock("next/dynamic", () => () =>
-  function Chart() {
-    return <div data-testid="chart" />;
-  }
-);
+jest.mock("../../charts/ChartBundle", () => ({ PriceChart: () => <div data-testid="chart" /> }));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 jest.mock("../../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
@@ -32,7 +28,7 @@ jest.mock("../MarketProductCell", () => {
   };
 });
 
-import { fetchProductHistoryClient } from "../../../lib/clientMarketData";
+import { fetchProductHistoryClient, fetchVolumeMetrics } from "../../../lib/clientMarketData";
 import type { Product } from "../../ProductPrices/types";
 import { resetLocationSearchForTests } from "../../../lib/locationSearch";
 import MarketView from "../MarketView";
@@ -87,7 +83,7 @@ it("renders only the row that is opened, loaded or closed", async () => {
   const rendered = () => PRODUCTS.map(({ id }) => id).filter((id) => rowRenders[id] !== before[id]);
 
   await act(async () => fireEvent.click(seventh));
-  expect(screen.getByTestId("chart")).toBeInTheDocument();
+  expect(await screen.findByTestId("chart")).toBeInTheDocument();
   expect(rendered()).toEqual([7]);
 
   // Another row: the first one stays open. Closing it would move the row that
@@ -113,7 +109,7 @@ it("says that a history failed to load, and loads it on another try", async () =
   fetchHistory.mockResolvedValue(HISTORY);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByTestId("chart")).toBeInTheDocument();
+  expect(await screen.findByTestId("chart")).toBeInTheDocument();
 });
 
 it("does not call a product without prices a failure", async () => {
@@ -122,6 +118,26 @@ it("does not call a product without prices a failure", async () => {
   await act(async () => fireEvent.click(chartButton(2)));
   expect(screen.getByText(/no price history for this product yet/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+it("says once that the sales figures are missing, and gets them on another try", async () => {
+  const fetchVolume = fetchVolumeMetrics as jest.Mock;
+  fetchVolume.mockRejectedValueOnce(new Error("57014")).mockRejectedValueOnce(new Error("57014"));
+  await act(async () => void render(<MarketView initialProducts={PRODUCTS.slice(0, 3)} initialVolumeMetrics={{}} />));
+  expect(screen.getAllByText("The sales figures could not be loaded.")).toHaveLength(1);
+
+  const tryAgain = () => screen.getByRole("button", { name: "Try again" });
+  tryAgain().focus();
+  await act(async () => fireEvent.click(tryAgain()));
+  expect(tryAgain()).toHaveFocus();
+
+  fetchVolume.mockResolvedValueOnce({ 1: { units_sold_30d: 156, units_sold_prior_30d: 3 } });
+  await act(async () => fireEvent.click(tryAgain()));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("cell", { name: "156" })).toBeInTheDocument();
+  // The button is gone; the next Tab goes on from the list.
+  expect(document.activeElement).toContainElement(screen.getByRole("table"));
+  expect(document.body).not.toHaveFocus();
 });
 
 it("sorts from the phone's list too, and shows the figure it sorts by", () => {
@@ -145,7 +161,7 @@ it.each([[true, 10], [false, 3]])("spans the visible columns with an open chart 
   view();
   await act(async () => fireEvent.click(chartButton(2)));
   // Wide: #, the key columns and the button. Phone: product, price, button.
-  expect(screen.getByTestId("chart").closest("td")).toHaveAttribute("colspan", String(span));
+  expect((await screen.findByTestId("chart")).closest("td")).toHaveAttribute("colspan", String(span));
   expect(wide ? screen.getAllByRole("columnheader").length : 3).toBe(span);
 });
 

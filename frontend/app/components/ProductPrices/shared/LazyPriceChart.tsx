@@ -5,7 +5,7 @@ import ResponsivePriceChart from "./ResponsivePriceChart";
 import { ChartTimeframe, PriceHistoryEntry, ProductReturnMetrics } from "../types";
 
 // Defers mounting the chart until it scrolls near the viewport. Because
-// ResponsivePriceChart pulls PriceChart in through next/dynamic, this now
+// ResponsivePriceChart loads PriceChart through charts/LazyChart, this also
 // defers the recharts *download* too, not just the render. The placeholder
 // below must keep a non-zero height or the observer would never fire.
 

@@ -1226,6 +1226,9 @@ FX_RATE_MIN, FX_RATE_MAX = 0.5, 3.0
 # Four business days covers a long weekend plus a late publication; anything
 # older means collection is broken.
 FX_MAX_AGE_BUSINESS_DAYS = 4
+# How far back each run looks for rates it does not have. Further when the newest
+# stored rate is older than that.
+FX_LOOKBACK_DAYS = 365
 
 
 def business_days_between(earlier, later):
@@ -1239,43 +1242,36 @@ def business_days_between(earlier, later):
     return days
 
 
-def fetch_latest_boc_usd_cad(session=None):
+def fetch_boc_usd_cad(since, session=None):
     """
-    The newest (observation date, USD to CAD rate) from the Valet API.
+    {observation date: USD to CAD rate} from the Valet API, from `since` on.
     Raises on an HTTP error, an unexpected payload, or no usable observation.
     """
     http = session or requests
-    response = http.get(BOC_VALET_FXUSDCAD_URL, params={"recent": 5}, timeout=10)
+    response = http.get(BOC_VALET_FXUSDCAD_URL, params={"start_date": since.isoformat()}, timeout=10)
     response.raise_for_status()
     payload = response.json()
     observations = payload.get("observations") if isinstance(payload, dict) else None
     if not isinstance(observations, list):
         raise ValueError("Valet response has no 'observations' list")
-    best = None
+    rates = {}
     for obs in observations:
         try:
             day = date.fromisoformat(obs["d"])
             rate = float(obs["FXUSDCAD"]["v"])
         except (KeyError, TypeError, ValueError):
             continue  # holidays and malformed entries carry no value
-        if FX_RATE_MIN < rate < FX_RATE_MAX and (best is None or day > best[0]):
-            best = (day, rate)
-    if best is None:
+        if FX_RATE_MIN < rate < FX_RATE_MAX:
+            rates[day] = rate
+    if not rates:
         raise ValueError("Valet returned no usable FXUSDCAD observation")
-    return best
+    return rates
 
 
-def exchange_rate_stored_for(day):
-    """Whether exchange_rates already has a row for this observation date."""
-    result = (
-        supabase.table("exchange_rates")
-        .select("id")
-        .gte("recorded_at", day.isoformat())
-        .lt("recorded_at", (day + timedelta(days=1)).isoformat())
-        .limit(1)
-        .execute()
-    )
-    return bool(result.data)
+def stored_exchange_rate_days():
+    """Every date that has a row in exchange_rates (the function is from migration 0051)."""
+    result = supabase.rpc("get_daily_exchange_rates").execute()
+    return {date.fromisoformat(day) for day, _ in result.data or []}
 
 
 def newest_stored_exchange_rate_day():
@@ -1324,27 +1320,33 @@ class RateResult(NamedTuple):
 
 def fetch_and_store_exchange_rate():
     """
-    Store the newest Bank of Canada USD to CAD rate in exchange_rates, once
-    per observation date (the run every 4 hours used to insert the same rate
-    again each time). Never raises; a single failed attempt is not reported as
-    stale, because the next run retries.
+    Store every Bank of Canada USD to CAD rate that exchange_rates does not
+    have yet, one row per observation date. That is the newest one on a normal
+    day, and also the missed ones after the scraper was off: purchases and
+    portfolio values of those days are converted at their own rate. Never
+    raises; a single failed attempt is not reported as stale, because the next
+    run retries.
     """
     try:
-        logger.info("Fetching USD→CAD exchange rate from the Bank of Canada Valet API...")
-        rate_day, rate = fetch_latest_boc_usd_cad()
-        logger.info(f"USD→CAD Rate: {rate} (as of {rate_day})")
-        already_stored = exchange_rate_stored_for(rate_day)
-        if not already_stored:
-            supabase.table("exchange_rates").insert({
-                "usd_to_cad": rate,
-                "recorded_at": datetime(rate_day.year, rate_day.month, rate_day.day).isoformat(),
-            }).execute()
-            logger.info("Exchange rate stored.")
+        logger.info("Fetching USD→CAD exchange rates from the Bank of Canada Valet API...")
+        stored_days = stored_exchange_rate_days()
+        since = datetime.now(timezone.utc).date() - timedelta(days=FX_LOOKBACK_DAYS)
+        rates = fetch_boc_usd_cad(min(since, max(stored_days, default=since)))
+        newest = max(rates)
+        logger.info(f"USD→CAD Rate: {rates[newest]} (as of {newest})")
+        missing = sorted(rates.keys() - stored_days)
+        if missing:
+            # One request, so that either all of them are stored or none.
+            supabase.table("exchange_rates").insert([
+                {"usd_to_cad": rates[day], "recorded_at": f"{day.isoformat()}T00:00:00"}
+                for day in missing
+            ]).execute()
+            logger.info(f"Stored the exchange rate of {', '.join(map(str, missing))}.")
         else:
-            logger.info(f"Exchange rate for {rate_day} is already stored; nothing to write.")
-        return RateResult(stored=not already_stored, stale=_exchange_rate_is_stale(rate_day))
+            logger.info(f"Exchange rate for {newest} is already stored; nothing to write.")
+        return RateResult(stored=bool(missing), stale=_exchange_rate_is_stale(newest))
     except Exception as e:
-        logger.error(f"Failed to fetch or store exchange rate: {e}")
+        logger.error(f"Failed to fetch or store exchange rates: {e}")
         return RateResult(stored=False, stale=_exchange_rate_is_stale(newest_stored_exchange_rate_day()))
 
 

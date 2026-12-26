@@ -18,6 +18,7 @@ import { ReturnsCurrencyNote } from "../ProductPrices/controls/CurrencySelector"
 import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useCurrency } from "../../context/CurrencyContext";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
+import SalesFiguresNotice from "../ProductPrices/shared/SalesFiguresNotice";
 import { utcMidnightMs } from "../../lib/marketPulse";
 import { compareSortValues } from "../../lib/sorting";
 import {
@@ -82,7 +83,7 @@ export default function MarketView({
   } = useProductData({ initialProducts });
   const { currency, convertPrice, formatPrice } = useCurrency();
   // Session-cached, referentially stable Record keyed by product_id.
-  const volumeMetrics = useVolumeMetrics(initialVolumeMetrics);
+  const { volumeMetrics, volumeFailure } = useVolumeMetrics(initialVolumeMetrics);
 
   // The visitor's choices live in the query string, the way ProductPrices
   // (/prices) keeps its own; the comments there explain each step. "" on the
@@ -385,6 +386,8 @@ export default function MarketView({
               </div>
             </div>
           </div>
+
+          <SalesFiguresNotice failure={volumeFailure} />
 
           {loading && <div className="text-slate-600">Loading products…</div>}
 

@@ -111,6 +111,35 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     expect((await fetchMarketProductsClient())[0].usd_price).toBeNull();
   });
 
+  it("asks again for sales figures that failed to load, and reuses those that did", async () => {
+    const { fetchVolumeMetrics } = await import("../clientMarketData");
+    rpcMock.mockResolvedValueOnce({ data: null, error: { code: "57014", message: "timeout" } });
+    await expect(fetchVolumeMetrics()).rejects.toMatchObject({ code: "57014" });
+
+    const row = { product_id: 7, units_sold_30d: 3 };
+    rpcMock.mockResolvedValue({ data: [row], error: null });
+    await expect(fetchVolumeMetrics()).resolves.toEqual({ 7: row });
+    await fetchVolumeMetrics();
+    expect(rpcMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not call every price old when their dates could not be read", async () => {
+    const { fetchMarketProductsClient, fetchNewestPricedAtClient } = await import("../clientMarketData");
+    rpcMock.mockResolvedValue({ data: null, error: { code: "PGRST202" } });
+    fromMock.mockImplementation((table: string) => {
+      const answer = Promise.resolve(
+        table === "products" ? { data: [], error: null } : { data: null, error: { code: "57014" } }
+      );
+      const builder: object = new Proxy(answer, {
+        get: (target, key) =>
+          key === "then" ? target.then.bind(target) : () => builder,
+      });
+      return builder;
+    });
+    await expect(fetchNewestPricedAtClient([1])).rejects.toMatchObject({ code: "57014" });
+    await expect(fetchMarketProductsClient()).rejects.toMatchObject({ code: "57014" });
+  });
+
   it("expires cached price history on the same clock as the products cache", async () => {
     // Giving only the products cache a TTL made the two disagree: after the
     // hour the card showed a refreshed price while the chart still forward-
