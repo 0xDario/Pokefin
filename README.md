@@ -166,7 +166,8 @@ python main.py
   came back without a price, without sales figures or without listings. Its
   answers have probably changed, and the scraper needs an update. Fewer than 10
   such products say nothing about a run, and products without a recent price are
-  normal and do not count.
+  normal and do not count. But when a quarter or more of all products stop
+  getting a price, they count for as long as that lasts.
 - Chrome was needed and could not start.
 - The newest exchange rate is more than 4 business days old
   (`exchange_rate_stale` in the log).
@@ -264,8 +265,10 @@ timeout, returned as **504**, which the client library's own retry does not
 cover because it only retries 503 and 520 on GET. 500, 502 and 504 all arrive
 here unretried.
 
-Two things it needs:
+Three things it needs:
 
+- **Current prices.** When a quarter or more of the active products have no price
+  from the last 3 days, the generator says so, writes nothing and exits 1.
 - **Chrome or Chromium on PATH.** The PDF is produced by `--headless
   --print-to-pdf`; without a browser the generator exits non-zero rather than
   leaving last week's file in place. A Chrome that does not finish within 180

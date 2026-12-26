@@ -1770,20 +1770,23 @@ def _visit_price(product, session, pending_prices, history, now):
 
 def oldest_recent_price():
     """
-    From when on a product's price counts as recent: 14 days before the newest
-    price on the site. Not before today: after two weeks of failed runs no price
-    would be recent any more, and the runs would pass as good again.
+    From when on a product's price counts as recent: 14 days before the price
+    that a quarter of the products are not newer than. Few products stop selling,
+    so that price is from the last day, unless TCGplayer went silent for many of
+    them. Then it stays where they stopped, and they keep counting. Measured from
+    today, or from the newest price of all, the runs would pass as good again
+    after two weeks, just when the site stops showing those prices.
     """
-    newest = None
+    reference = None
     try:
         rows = (
             supabase.table("products").select("last_updated").gt("usd_price", 0)
-            .order("last_updated", desc=True, nullsfirst=False).limit(1).execute().data
+            .order("last_updated").execute().data
         )
-        newest = parse_timestamp(rows[0]["last_updated"]) if rows else None
+        reference = parse_timestamp(rows[(len(rows) - 1) // 4]["last_updated"]) if rows else None
     except Exception as e:
-        logger.warning(f"Could not read when a price was last stored: {e}")
-    return (newest or datetime.now(timezone.utc)) - timedelta(days=PRICE_STALENESS_TOLERANCE_DAYS)
+        logger.warning(f"Could not read when the prices were last stored: {e}")
+    return (reference or datetime.now(timezone.utc)) - timedelta(days=PRICE_STALENESS_TOLERANCE_DAYS)
 
 
 def update_prices(history=None):

@@ -379,9 +379,16 @@ class FakeDb:
 
         for kind in ("insert", "update", "upsert", "delete"):
             getattr(table, kind).side_effect = op(kind)
-        for step in ("select", "eq", "gt", "gte", "order", "limit"):
+        for step in ("select", "eq", "gt", "gte", "limit"):
             getattr(table, step).return_value = table
-        table.execute.return_value = MagicMock(data=self.rows.get(name, []))
+        rows = list(self.rows.get(name, []))
+
+        def order(column, desc=False, **_):
+            rows.sort(key=lambda row: row[column], reverse=desc)
+            return table
+
+        table.order.side_effect = order
+        table.execute.return_value = MagicMock(data=rows)
         return table
 
     def did(self, name, kind):
@@ -623,6 +630,11 @@ class TestWholeRun:
 
     GOOD, NOTHING = (110.0, True, 3), (None, False, None)
 
+    @staticmethod
+    def _site(old, working):
+        """A database whose products are `old` and `working` more that got a price today."""
+        return FakeDb(rows={"products": old + [product(1000 + i, hours_ago=1) for i in range(working)]})
+
     def test_nothing_at_all_fails_the_run(self):
         result = self._run([self.NOTHING] * 12)
         assert str(result) == (
@@ -645,14 +657,20 @@ class TestWholeRun:
     def test_products_without_a_recent_price_do_not_count(self):
         old = [product(i, hours_ago=24 * 20) for i in range(1, 20)] + [product(i, price=None) for i in range(20, 40)]
         due = old + [product(99, hours_ago=24)]
-        db = FakeDb(rows={"products": [{"last_updated": due[-1]["last_updated"]}]})
-        assert self._run([self.NOTHING] * 40, due=due, db=db) == 0
+        assert self._run([self.NOTHING] * 40, due=due, db=self._site(old[:19], working=58)) == 0
 
     def test_it_still_fails_after_weeks_without_a_price(self):
         """Two weeks in, no price is from the last 14 days; the runs must not turn good again."""
         due = [product(i, hours_ago=24 * 40 + i) for i in range(1, 13)]
         db = FakeDb(rows={"products": [{"last_updated": due[0]["last_updated"]}]})
         assert "no new price for 12 of 12" in str(self._run([self.NOTHING] * 12, due=due, db=db))
+
+    @pytest.mark.parametrize("working", [1, 9, 57])
+    def test_products_that_still_get_a_price_do_not_hide_the_rest(self, working):
+        """With 57 working products a quarter of the site has gone quiet."""
+        due = [product(i, hours_ago=24 * 15) for i in range(1, 20)]
+        result = self._run([self.NOTHING] * 19, due=due, db=self._site(due, working))
+        assert "no new price for 19 of 19" in str(result)
 
     def test_refusals_and_empty_answers_add_up(self):
         due = [product(i) for i in range(1, 13)]
