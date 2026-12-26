@@ -900,10 +900,33 @@ describe("the same recipe, changed on another device (boxbuyer-2)", () => {
       .mockResolvedValueOnce({ ok: true, recipe: { ...V2, name: "Renamed", updatedAt: "2026-09-01T00:02:00Z" } });
     await click("Update");
     const [first, second] = hook.saveRecipe.mock.calls;
-    expect(first).toMatchObject([{ updatedAt: V1.updatedAt }, expect.any(String), ["name"]]);
-    expect(second).toMatchObject([{ updatedAt: V2.updatedAt, retailPrice: 99 }, expect.any(String), ["name"]]);
+    expect(first).toMatchObject([{ updatedAt: V1.updatedAt }, expect.any(String), ["name"], null]);
+    expect(second).toMatchObject([{ updatedAt: V2.updatedAt, retailPrice: 99 }, expect.any(String), ["name"], null]);
     expect(retail()).toHaveValue("99");
     expect(screen.getByRole("button", { name: "Saved!" })).toBeInTheDocument();
+    expect(question()).toBeNull();
+  });
+
+  it.each(["stays", "leaves the page"])("asks when the visitor typed over its news before the answer, and %s", async (then) => {
+    const merged = { ...V2, name: "Renamed", updatedAt: "2026-09-01T00:02:00Z" };
+    const page = await visit();
+    await openSaved();
+    type(name(), "Renamed");
+    hook.saveRecipe.mockResolvedValueOnce(changed(V2));
+    const answer = pendingSave();
+    await click("Update");
+    type(retail(), "80");
+    if (then === "leaves the page") page.unmount();
+    hook.savedRecipes = [merged];
+    await answer({ ok: true, recipe: merged });
+    if (then === "leaves the page") await visit();
+    expect(retail()).toHaveValue("80");
+    expect(question()).toHaveTextContent("The newer version has different prices.");
+    hook.saveRecipe.mockResolvedValueOnce({ ok: true, recipe: { ...merged, retailPrice: 80, updatedAt: "2026-09-01T00:03:00Z" } });
+    await click("Save mine anyway");
+    expect(hook.saveRecipe.mock.calls[2]).toMatchObject([
+      { updatedAt: merged.updatedAt, retailPrice: 80 }, expect.any(String), ["amounts"], null,
+    ]);
     expect(question()).toBeNull();
   });
 
@@ -930,7 +953,7 @@ describe("the same recipe, changed on another device (boxbuyer-2)", () => {
     hook.saveRecipe.mockResolvedValueOnce({ ok: true, recipe: { ...V2, retailPrice: 81, updatedAt: "2026-09-01T00:02:00Z" } });
     await click("Save mine anyway");
     expect(hook.saveRecipe.mock.calls[1]).toMatchObject([
-      { id: 3, updatedAt: V2.updatedAt, retailPrice: 81 }, expect.any(String), ["amounts"],
+      { id: 3, updatedAt: V2.updatedAt, retailPrice: 81 }, expect.any(String), ["amounts"], null,
     ]);
     expect(question()).toBeNull();
   });
@@ -1051,6 +1074,70 @@ describe("the visitor's own share link (boxbuyer-4)", () => {
     await click("Open the shared recipe");
     expect(name()).toHaveValue("Theirs");
     expect(isOwn()).toBe(true);
+  });
+
+  it.each([
+    ["is still loading", { recipesLoading: true }],
+    ["could not be loaded", { recipesError: true }],
+    ["does not go that far", { remainingRecipes: 1 }],
+  ])("saves into the saved recipe when the list %s", async (_, list) => {
+    Object.assign(hook, list, { savedRecipes: [] });
+    await visit(CODE);
+    type(retail(), "80");
+    hook.saveRecipe
+      .mockResolvedValueOnce({ ok: false, reason: "changed", message: "It was changed elsewhere.", current: OWN })
+      .mockResolvedValueOnce({ ok: true, recipe: { ...OWN, retailPrice: 80, updatedAt: "2026-09-01T00:01:00Z" } });
+    await click("Save");
+    const [asked, saved] = hook.saveRecipe.mock.calls;
+    // Whose recipe it is, only the server knows.
+    expect(asked[0].id).toBeUndefined();
+    expect(asked[3]).toBe(CODE);
+    expect(saved).toMatchObject([{ id: 3, updatedAt: OWN.updatedAt, retailPrice: 80 }, expect.any(String), ["amounts"], null]);
+    expect(screen.getByRole("button", { name: "Saved!" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy share link" })).toBeInTheDocument();
+    Object.assign(hook, { recipesLoading: false, recipesError: false, remainingRecipes: 0 });
+  });
+
+  it("is still the saved one when the changes are found on the plain page", async () => {
+    hook.savedRecipes = [];
+    const page = await visit(CODE);
+    type(retail(), "80");
+    page.unmount();
+    hook.savedRecipes = [OWN];
+    await visit();
+    expect(retail()).toHaveValue("80");
+    expect(isOwn()).toBe(true);
+  });
+
+  it("does not name the link for a recipe that did not start from it", async () => {
+    hook.loadSharedRecipe.mockResolvedValue({ status: "failed" });
+    await visit(CODE);
+    build("Something else");
+    hook.saveRecipe.mockResolvedValue(failed);
+    await click("Save");
+    expect(hook.saveRecipe.mock.calls[0][3]).toBeNull();
+  });
+
+  it("does not take a friend's recipe that waited for it", async () => {
+    // Saved at the friend's link, and gone on to the own one before the answer.
+    const FRIENDS = "f".repeat(32);
+    hook.savedRecipes = [OWN];
+    hook.loadSharedRecipe.mockResolvedValueOnce({ status: "found", recipe: { ...THEIRS.recipe, name: "Friend's", retailPrice: 60 } });
+    const page = await visit(FRIENDS);
+    const answer = pendingSave();
+    await click("Save");
+    goTo(CODE);
+    page.rerender(<BoxCalculator />);
+    await settle();
+    await answer(failed);
+    expect(isOwn()).toBe(true);
+    await click("Friend's");
+    expect(name()).toHaveValue("Friend's");
+    expect(retail()).toHaveValue("60");
+    expect(isOwn()).toBe(false);
+    hook.saveRecipe.mockResolvedValue(failed);
+    await click("Save");
+    expect(hook.saveRecipe.mock.calls[1]).toMatchObject([{ name: "Friend's" }, hook.saveRecipe.mock.calls[0][1], expect.anything(), null]);
   });
 
   it("leaves a friend's link a copy", async () => {

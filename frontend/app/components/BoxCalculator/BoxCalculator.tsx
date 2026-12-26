@@ -127,14 +127,17 @@ const nameOf = (form: RecipeForm) => form.name.trim() || "Recipe without a name"
 const isWork = (form: RecipeForm) =>
   isUnconfirmed(form) || (isEdited(form) && form.packs.length > 0);
 
-/** The form shows the shared recipe of this address, perhaps with changes, and not one of its own. */
-const isFromLink = ({ form, sharedCode }: RecipeDraft, code: string | null | undefined): boolean =>
-  Boolean(code) &&
-  sharedCode === code &&
-  form.id === undefined &&
-  !isUnconfirmed(form) &&
-  form.baseline !== "" &&
-  form.baseline !== EMPTY_FORM.baseline;
+/** The link of the shared recipe that the form started from. null for one of its own, or a saved one. */
+const startedFrom = ({ form, sharedCode }: RecipeDraft): string | null =>
+  form.id === undefined && form.baseline !== EMPTY_FORM.baseline ? sharedCode : null;
+
+/** `draft` for the address `code`. One that waited elsewhere did not start from the link here. */
+const movedTo = (code: string | null, draft: RecipeDraft): RecipeDraft => {
+  if (code === null || code === draft.sharedCode) return draft;
+  const { form } = draft;
+  const moved = form.id === undefined ? { ...form, baseline: EMPTY_FORM.baseline } : form;
+  return { ...draft, form: moved, sharedCode: code };
+};
 
 /** The recipes that stay offered when the visitor goes on. */
 const keptIn = (notice: Notice | null): KeptRecipe[] => {
@@ -535,7 +538,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       }
       const aside = without(setAside(latest.current.sharedCode), wanted.id);
       show(
-        { ...stored, sharedCode: address.current ?? stored.sharedCode },
+        movedTo(address.current ?? null, stored),
         aside.replaced && !isWork(aside.replaced.form) ? aside : { kept: keptIn(aside) }
       );
     });
@@ -547,7 +550,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     else {
       newRef.current?.focus();
       show(
-        { ...replaced, sharedCode: address.current ?? replaced.sharedCode },
+        movedTo(address.current ?? null, replaced),
         without(latestNotice.current, replaced.id)
       );
     }
@@ -601,7 +604,12 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       // The page asks as long as the form is not on top of that version.
       const { current } = failure;
       setFound(current);
-      setForm((now) => ({ ...now, id: current.id, updatedAt: undefined }));
+      setForm((now) => ({
+        ...now,
+        id: current.id,
+        shareCode: current.shareCode ?? null,
+        updatedAt: undefined,
+      }));
       return;
     }
     if (failure.reason === "gone" && latest.current.form.id === recipeId) {
@@ -646,28 +654,31 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   // recipe could replace a new share code with an old one.
   const busy = saveStatus === "saving" || sharing;
   useFocusAfterBusy(busy);
-  // The pressed button can also be gone: "Make shareable" when there is a link,
-  // or all of them when the session has ended. Set while a request runs.
-  const passFocusOn = useRef(false);
+  // The button that had the focus can also be gone: "Make shareable" when there
+  // is a link, or all of them when the session has ended. The page learns of
+  // that a moment after the answer, when `busy` has cleared already.
+  const lastFocused = useRef<Element | null>(null);
   useEffect(() => {
-    if (busy || !passFocusOn.current) return;
-    passFocusOn.current = false;
+    if (busy || !lastFocused.current || lastFocused.current.isConnected) return;
+    lastFocused.current = null;
     if (document.activeElement === document.body) {
       (copyLinkRef.current ?? newRef.current)?.focus({ preventScroll: true });
     }
-  }, [busy]);
+  }, [busy, userId]);
 
   /**
    * Save what was changed in `form`. When the recipe has changed elsewhere, it
    * goes on top of that version. The answer is "changed" when both changed the
-   * same thing: then the visitor has to choose.
+   * same thing: then the visitor has to choose. The visitor's own shared recipe
+   * is such a version too, also when the list that would tell is not here yet.
    */
   const saveOnTop = async (sent: RecipeForm): Promise<RecipeResult> => {
     let mine = sent;
     for (let tries = 0; tries < 3; tries += 1) {
       const recipe = recipeFromForm(mine, currency, exchangeRate);
       if (recipe === null) break;
-      const result = await saveRecipe(recipe, mine.saveKey, changedParts(mine));
+      const link = startedFrom({ ...draft, form: mine });
+      const result = await saveRecipe(recipe, mine.saveKey, changedParts(mine), link);
       if (result.ok || result.reason !== "changed") return result;
       const next = rebase(mine, result.current);
       if (next.clashes.length > 0) return result;
@@ -692,7 +703,6 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     setCopyState("idle");
     setSaveStatus("saving");
     setSaid("");
-    passFocusOn.current = document.activeElement !== document.body;
 
     savingDraft.current = draftId;
     const sent = { ...draft, form: asSent(form, saveKey, own) };
@@ -712,7 +722,8 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       reportFailure(result, recipe.id);
       return;
     }
-    setFound(null);
+    // Asks at once when the visitor typed over what it has from another device.
+    setFound(result.recipe);
     setSaveStatus("saved");
     setSaid("Recipe saved.");
     flashTimer.current = setTimeout(() => setSaveStatus("idle"), 2000);
@@ -732,15 +743,13 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
 
   // ---- The same recipe, changed in another tab or on another device ----
 
-  // At the visitor's own share link, that is the recipe that the link shows.
-  const ownShared = sharedCode
-    ? savedRecipes.find((recipe) => recipe.shareCode === sharedCode)
-    : undefined;
+  // From the visitor's own share link, that is the recipe that the link shows.
+  const ownAt = (code: string | null | undefined) =>
+    code ? savedRecipes.find((recipe) => recipe.shareCode === code) : undefined;
+  const ownShared = ownAt(sharedCode);
   const inAccount =
     form.id === undefined
-      ? isFromLink(draft, sharedCode)
-        ? ownShared
-        : undefined
+      ? ownAt(startedFrom(draft))
       : found?.id === form.id && !(listed && isNewer(listed, formFromRecipe(found)))
         ? found
         : listed;
@@ -797,7 +806,6 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     setDialogError(null);
     setSaid("");
     const generation = formGeneration.current;
-    passFocusOn.current = document.activeElement !== document.body;
     const result = await setRecipeSharing(recipeId, makePublic);
     setSharing(false);
     if (generation !== formGeneration.current) {
@@ -919,7 +927,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   useEarlyInput(nameRef, (name) => edit((current) => ({ ...current, name })));
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div
+      className="max-w-4xl mx-auto space-y-6"
+      onFocus={(event) => (lastFocused.current = event.target)}
+    >
       <Suspense fallback={null}>
         <SharedCodeSignal onCode={handleSharedCode} />
       </Suspense>

@@ -179,6 +179,29 @@ describe("on top of a version from another device", () => {
     expect(changedParts(saved)).toEqual(["name"]);
   });
 
+  it("does not go on from a saved version whose news was typed over after Save", () => {
+    const pressed = { ...open, name: "R1 Costco" };
+    const typedOn = asSent({ ...pressed, packs: packs(5) }, "key", { ...v1, name: "R1 Costco" });
+    const merged = { ...v2, name: "R1 Costco" };
+    const saved = withSaved(typedOn, { recipe: merged, sent: contentOf(pressed) });
+    // Still what was typed, and the page asks about it.
+    expect(saved).toMatchObject({ name: "R1 Costco", packs: typedOn.packs });
+    expect(isNewer(merged, saved)).toBe(true);
+    const { form: next, clashes } = rebase(saved, merged);
+    expect(clashes).toEqual(["packs"]);
+    expect(changedParts(next)).toEqual(["packs"]);
+    expect(next.retail.text).toBe("99.99");
+  });
+
+  it("does not take its own amounts, stored in one currency, for another device's", () => {
+    const mixed = { ...open, promo: { text: "10", currency: "USD" as const } };
+    const stored = { ...v1, promoValue: 15, updatedAt: v2.updatedAt };
+    const typedOn = { ...asSent(mixed, "key", stored), retail: cad("50") };
+    const saved = withSaved(typedOn, { recipe: stored, sent: contentOf(mixed) });
+    expect(saved).toMatchObject({ retail: cad("50"), updatedAt: v2.updatedAt });
+    expect(isNewer(stored, saved)).toBe(false);
+  });
+
   it("knows which version is newer", () => {
     expect(isNewer(v2, open)).toBe(true);
     expect(isNewer(v1, open)).toBe(false);

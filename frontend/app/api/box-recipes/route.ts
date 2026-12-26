@@ -14,6 +14,7 @@ import {
   parseRecipeCursor,
   parseRecipeWrite,
   parseSeenVersion,
+  parseSharedCode,
 } from "../../lib/boxRecipes";
 import { recipeChanged, recipeWriteFailed } from "./recipeErrors";
 
@@ -70,6 +71,7 @@ const UNIQUE_VIOLATION = "23505";
  * With an idempotency key that is already used, an earlier attempt was saved
  * and only its answer got lost: that recipe gets the values sent now (200). Not
  * when it was changed since it was created, and the page can handle that (409).
+ * A recipe that started from the caller's own share link is not a new one (409).
  */
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
@@ -93,6 +95,18 @@ export async function POST(req: NextRequest) {
   const supabase = await createRouteSupabaseClient();
   const auth = await requireRouteUser(supabase, req);
   if (auth.response) return auth.response;
+
+  const sharedCode = parseSharedCode(body);
+  if (sharedCode !== null) {
+    const { data: own, error } = await supabase
+      .from("box_recipes")
+      .select(BOX_RECIPE_COLUMNS)
+      .eq("user_id", auth.user.id)
+      .eq("share_code", sharedCode)
+      .maybeSingle();
+    if (error) return recipeWriteFailed("recipe_owner_check_failed", error);
+    if (own) return recipeChanged(own);
+  }
 
   const recipe = { ...parsed.value, user_id: auth.user.id };
   const insert = (row: typeof recipe & { client_idempotency_key?: string }) =>

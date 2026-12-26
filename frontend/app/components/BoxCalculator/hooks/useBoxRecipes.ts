@@ -328,7 +328,8 @@ export function useBoxRecipes() {
         return { ok: false, reason: "failed", message: NETWORK_ERROR_MESSAGE };
       }
       if (refusal.code === RECIPE_CHANGED_CODE && refusal.recipe) {
-        upsertRow(refusal.recipe, init.method === "POST");
+        // What a POST finds is new to the list, or the visitor's own shared recipe.
+        upsertRow(refusal.recipe, init.method === "POST" && refusal.recipe.share_code === null);
         return {
           ok: false,
           reason: "changed",
@@ -392,13 +393,24 @@ export function useBoxRecipes() {
    * makes no copy. Of a saved one only `parts` are written, on top of the
    * version that `recipe.updatedAt` names. All of them when none is given:
    * "Update" without a change still finds out what became of the recipe.
+   * `sharedCode`: the link that a new recipe started from. The answer is
+   * "changed" when the recipe behind it is the visitor's own.
    */
   const saveRecipe = useCallback(
-    (recipe: BoxRecipe, saveKey?: string, parts: RecipePart[] = []): Promise<RecipeResult> =>
+    (
+      recipe: BoxRecipe,
+      saveKey?: string,
+      parts: RecipePart[] = [],
+      sharedCode: string | null = null
+    ): Promise<RecipeResult> =>
       write(
         recipe.id,
         recipe.id === undefined
-          ? { ...toWriteBody(recipe), idempotencyKey: saveKey }
+          ? {
+              ...toWriteBody(recipe),
+              idempotencyKey: saveKey,
+              ...(sharedCode !== null && { sharedCode }),
+            }
           : toWriteBody(recipe, parts.length > 0 ? parts : ALL_PARTS),
         "recipe_save_failed",
         "We couldn't save this recipe. Please try again."

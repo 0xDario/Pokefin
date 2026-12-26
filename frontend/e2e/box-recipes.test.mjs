@@ -492,6 +492,36 @@ test("two devices that change one recipe keep both changes, and are asked when t
   assert.equal(await question.count(), 0);
 });
 
+test("what another device saved is not lost when the visitor types on during a save", async () => {
+  const { page: phone, user } = await saveRecipe("Slow");
+  const computer = await otherDevice(user, "Slow");
+  await computer.getByRole("button", { name: "Increase Destined Rivals quantity" }).click();
+  await button(computer, "Update").click();
+  await visible(button(computer, "Saved!"));
+
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  await phone.route("**/api/box-recipes/*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await nameField(phone).fill("Slow phone");
+  await button(phone, "Update").click();
+  await visible(button(phone, "Saving…"));
+  // From 1 to 3 packs. The other device made it 2, and this page has not shown that yet.
+  const more = phone.getByRole("button", { name: "Increase Destined Rivals quantity" });
+  await more.click();
+  await more.click();
+  answer();
+  const question = phone.getByRole("alert").filter({ hasText: "changed in another tab or on another device" });
+  await visible(question.getByText(/The newer version has different packs/));
+  assert.equal(stored(user), 'Slow phone|75|5|[{"set_id": 1, "quantity": 2}]');
+  await question.getByRole("button", { name: "Save mine anyway" }).click();
+  await visible(button(phone, "Saved!"));
+  assert.equal(stored(user), 'Slow phone|75|5|[{"set_id": 1, "quantity": 3}]');
+  assert.equal(await question.count(), 0);
+});
+
 test("a change kept in the browser is put on top of what another device saved since", async () => {
   const { page: phone, user } = await saveRecipe("Kept");
   await phone.getByLabel(/^Retail/).fill("55");
@@ -565,6 +595,37 @@ test("your own share link opens your saved recipe, not a copy", async () => {
   await nameIs(page, "My UPC");
 });
 
+test("your own share link makes no copy while your saved recipes are missing", async () => {
+  const { page, user } = await saveRecipe("My UPC");
+  await button(page, "Make shareable").click();
+  await visible(button(page, "Copy share link"));
+  const link = `/box-calculator?recipe=${app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`)}`;
+  let letListThrough;
+  const held = new Promise((resolve) => (letListThrough = resolve));
+  let list = "failed";
+  await page.route("**/api/box-recipes", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    if (list === "failed") return route.fulfill({ status: 500, json: { error: "x" } });
+    await held;
+    return route.continue();
+  });
+  const more = page.getByRole("button", { name: "Increase Destined Rivals quantity" });
+  for (const [text, quantity] of [["Could not load your saved recipes", 2], ["Loading saved recipes", 3]]) {
+    await page.goto(link);
+    await nameIs(page, "My UPC");
+    await visible(page.getByText(text));
+    await more.click();
+    await button(page, "Save").click();
+    await visible(button(page, "Saved!"));
+    await visible(button(page, "Copy share link"));
+    assert.equal(stored(user), `My UPC|75|5|[{"set_id": 1, "quantity": ${quantity}}]`);
+    assert.equal(new URL(page.url()).search, new URL(link, page.url()).search);
+    list = "slow";
+  }
+  letListThrough();
+  await visible(button(page, "Show saved recipes (1)"));
+});
+
 test("a press on the currency switch before the scripts arrive counts", async () => {
   const page = await app.newPage();
   let letScriptsThrough;
@@ -583,8 +644,11 @@ test("when the session has ended, the recipe waits for the visitor to sign in ag
   const { page, user } = await saveRecipe("Expired");
   await page.context().clearCookies();
   await page.getByLabel(/^Retail/).fill("70");
-  await button(page, "Update").click();
+  await button(page, "Update").press("Enter");
   await visible(page.getByText(/You are no longer signed in, so this was not done/));
+  // The buttons went away with the session.
+  await visible(page.getByRole("link", { name: "Sign in to save" }));
+  await focusIsOn(page, "New");
   assert.equal(recipesOf(user.id), "Expired|75|5|CAD|false");
   await page.getByRole("link", { name: "Sign in to save" }).click();
   await page.getByLabel("Email").fill(user.email);

@@ -214,9 +214,21 @@ export function isNewer(recipe: BoxRecipe, form: RecipeForm): boolean {
 /** What the server has stored, and contentOf() the form when it was sent. */
 export type SavedVersion = { recipe: BoxRecipe; sent: string };
 
-/** Only what was sent is saved: the visitor can have typed on meanwhile. */
-export const withSaved = (form: RecipeForm, { recipe, sent }: SavedVersion): RecipeForm =>
-  rebase({ ...form, sent: undefined }, recipe, sent).form;
+/**
+ * Only what was sent is saved: the visitor can have typed on meanwhile. When
+ * the saved version has something else there, from another device, the form does
+ * not go on from it. The page then asks, as after any other change elsewhere.
+ */
+export function withSaved(form: RecipeForm, { recipe, sent }: SavedVersion): RecipeForm {
+  // Amounts in two currencies are stored in one. What replaced them since is compared with that.
+  const isRetyped = partsOf(contentOf(form)).amounts !== partsOf(sent).amounts;
+  const base = isRetyped ? (form.sent?.at(-1) ?? sent) : sent;
+  const typedOn = { ...form, sent: undefined };
+  const { form: next, clashes } = rebase(typedOn, recipe, base);
+  if (clashes.length === 0) return next;
+  const { id, shareCode } = next;
+  return { ...typedOn, id, shareCode, baseline: base, updatedAt: undefined };
+}
 
 /** `form` when it is sent to be saved, as `recipe` on its own: until the answer comes, both can be true. */
 export const asSent = (form: RecipeForm, saveKey: string, recipe: BoxRecipe): RecipeForm => ({

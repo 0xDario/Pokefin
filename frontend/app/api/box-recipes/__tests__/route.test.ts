@@ -200,6 +200,40 @@ describe("POST /api/box-recipes", () => {
     expect(await res.json()).toEqual({ error: "Could not save recipe. Please try again." });
   });
 
+  describe("from a share link", () => {
+    const CODE = "c".repeat(32);
+
+    it("makes no copy of the caller's own recipe, and hands that one out", async () => {
+      const own = { ...ROW, share_code: CODE, is_public: true };
+      const read = builder({ data: own, error: null });
+      mockFrom.mockReturnValue(read);
+      const res = await POST(post({ ...BODY, sharedCode: CODE }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: "recipeChanged", recipe: own });
+      expect(read.eq.mock.calls).toEqual([["user_id", "u1"], ["share_code", CODE]]);
+      expect(read.insert).not.toHaveBeenCalled();
+    });
+
+    it("saves a friend's as a new one, and nothing when it cannot tell whose it is", async () => {
+      const insert = builder({ data: ROW, error: null });
+      mockFrom.mockReturnValueOnce(builder({ data: null, error: null })).mockReturnValueOnce(insert);
+      expect((await POST(post({ ...BODY, sharedCode: CODE }))).status).toBe(201);
+      expect(insert.insert.mock.calls[0][0]).not.toHaveProperty("share_code");
+
+      const failed = builder({ data: null, error: { code: "57014" } });
+      mockFrom.mockReturnValueOnce(failed);
+      expect((await POST(post({ ...BODY, sharedCode: CODE }))).status).toBe(500);
+      expect(failed.insert).not.toHaveBeenCalled();
+    });
+
+    it("saves also from an address that names no recipe", async () => {
+      const insert = builder({ data: ROW, error: null });
+      mockFrom.mockReturnValueOnce(insert);
+      expect((await POST(post({ ...BODY, sharedCode: "no-code" }))).status).toBe(201);
+      expect(insert.insert).toHaveBeenCalled();
+    });
+  });
+
   describe("with an idempotency key (resilience-20)", () => {
     const KEY = "0b9f7a52-3c3f-4b54-9a63-2f6f0f3a1c11";
     /** Answers one insert after the other, then the update. */

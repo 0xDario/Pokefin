@@ -1077,17 +1077,31 @@ it("gives the focus to New when the recipe is gone by the time sharing stops", a
   expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
 });
 
-it("gives the focus to New when the session ends while a recipe is being shared", async () => {
-  hook.setRecipeSharing.mockImplementation(async () => {
-    signedIn(null);
-    return failure("signedOut");
-  });
-  render(<BoxCalculator />);
+it.each([
+  ["Update", hook.saveRecipe],
+  ["Make shareable", hook.setRecipeSharing],
+  ["Stop sharing", hook.setRecipeSharing],
+  ["Delete recipe Saved CAD box", hook.deleteRecipe],
+])("gives the focus to New when %s finds the session ended", async (label, request) => {
+  if (label === "Stop sharing") hook.savedRecipes = [{ ...SAVED, shareCode: "d".repeat(32), isPublic: true }];
+  request.mockResolvedValue(failure("signedOut"));
+  const { rerender } = render(<BoxCalculator />);
   openSavedAndLoad();
-  screen.getByRole("button", { name: "Make shareable" }).focus();
+  const pressed = screen.getByRole("button", { name: label });
+  pressed.focus();
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Make shareable" }));
+    fireEvent.click(pressed);
   });
-  expect(screen.queryByRole("button", { name: "Make shareable" })).toBeNull();
+  const dialog = screen.queryByRole("dialog");
+  if (dialog) {
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: /^(Stop sharing|Delete recipe)$/ }));
+    });
+  }
+  // The answer to this request comes first, and then the one about the session.
+  expect(pressed).toHaveFocus();
+  signedIn(null);
+  rerender(<BoxCalculator />);
+  expect(pressed).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
 });

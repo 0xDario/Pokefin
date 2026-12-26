@@ -201,6 +201,24 @@ it("hands over the newer version when the recipe has changed since, and lists it
   expect(mockAuth.accountChanged).not.toHaveBeenCalled();
 });
 
+it("names the share link that a new recipe started from, and counts the visitor's own only once", async () => {
+  // One of two is listed. The shared one is the other.
+  fetchMock.mockResolvedValueOnce(jsonResponse({ recipes: [{ ...ROW, id: 4 }], remaining: 1 }));
+  const { result } = renderHook(() => useBoxRecipes());
+  await waitFor(() => expect(result.current.recipesLoading).toBe(false));
+  const recipe = { ...ROW, share_code: "c".repeat(32), is_public: true };
+  fetchMock.mockResolvedValueOnce(jsonResponse({ error: "x", code: "recipeChanged", recipe }, 409));
+  await act(async () => {
+    expect(await result.current.saveRecipe(NEW, "a-key", [], "c".repeat(32))).toMatchObject({
+      reason: "changed",
+      current: { id: 3, shareCode: "c".repeat(32) },
+    });
+  });
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ sharedCode: "c".repeat(32) });
+  expect(result.current.savedRecipes.map((r) => r.id)).toEqual([3, 4]);
+  expect(result.current.remainingRecipes).toBe(0);
+});
+
 describe("a request that never gets an answer (badnetwork-3)", () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());

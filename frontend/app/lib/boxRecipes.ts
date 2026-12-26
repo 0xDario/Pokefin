@@ -77,6 +77,12 @@ export interface RecipeWriteBody {
    */
   idempotencyKey?: string;
   /**
+   * POST only: the code of the share link that this recipe started from. When
+   * the caller owns that recipe, no copy is made: the answer is 409 with
+   * RECIPE_CHANGED_CODE and that recipe.
+   */
+  sharedCode?: string;
+  /**
    * The updated_at of the version that this changes; null when the page does
    * not know it. A recipe that has changed since stays as it is, and the answer
    * is 409 with RECIPE_CHANGED_CODE and that recipe. Absent, from a page loaded
@@ -238,6 +244,12 @@ export function parseIdempotencyKey(body: unknown): string | null | undefined {
   const key = isPlainObject(body) ? body.idempotencyKey : undefined;
   if (key === undefined) return null;
   return isIdempotencyKey(key) ? key : undefined;
+}
+
+/** The share code of a POST body. null when absent, or when no recipe can have it. */
+export function parseSharedCode(body: unknown): string | null {
+  const code = isPlainObject(body) ? body.sharedCode : undefined;
+  return typeof code === "string" && SHARE_CODE_RE.test(code) ? code : null;
 }
 
 /** Where a page of the list ends: the last recipe on it. */
