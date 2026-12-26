@@ -12,8 +12,8 @@
  *  2. The bundler emitted the library twice - once for the catalog routes and
  *     once for `/portfolio` - so navigating between them re-downloaded it.
  *
- * Both are fixed by routing every consumer through THIS module via
- * `next/dynamic`. Same module specifier everywhere => one shared async chunk.
+ * Both are fixed by routing every consumer through THIS module, which only
+ * ./LazyChart imports, with import() => one shared async chunk.
  *
  * Never import this file statically from a component that renders eagerly, and
  * never import `recharts` (or PriceChart) directly from a route component -

@@ -1,10 +1,10 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRef } from "react";
 import { loginPathWithNext } from "../../../lib/redirects";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
+import LazyChart from "../../charts/LazyChart";
 import ChartHeader from "./ChartHeader";
 import type { PortfolioHistoryError, PortfolioHistoryPoint, PortfolioSummary, PortfolioTimeframe } from "../types";
 
@@ -23,23 +23,9 @@ interface PortfolioChartProps {
 
 const DEFAULT_HEIGHT = 250;
 
-// `loading` cannot see props, so the plot area is sized to DEFAULT_HEIGHT - the
-// only value any caller currently passes.
 function PlotSkeleton() {
   return <div className="w-full animate-pulse rounded-md bg-slate-100" style={{ height: DEFAULT_HEIGHT }} />;
 }
-
-// Recharts (~109 KB gzip) is fetched only when the dashboard mounts, and the
-// specifier matches the other chart wrappers so /portfolio and /prices share
-// one async chunk instead of shipping the library twice.
-// See app/components/charts/ChartBundle.tsx.
-const PortfolioChartImpl = dynamic(
-  () => import("../../charts/ChartBundle").then((m) => m.PortfolioChartImpl),
-  {
-    ssr: false,
-    loading: () => <PlotSkeleton />,
-  }
-);
 
 /** Not the empty state: the data exists but could not be loaded. */
 function PortfolioChartError({ error, onRetry }: { error: PortfolioHistoryError; onRetry: () => void }) {
@@ -96,7 +82,11 @@ export default function PortfolioChart({
         // data arrives. Only the chart signals loading; the rest of the dashboard
         // stays mounted (F053).
         <div aria-busy={loading} className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}>
-          <PortfolioChartImpl data={data} view={view} summary={summary} timeframe={timeframe} height={height} />
+          <LazyChart heightClassName="h-[250px]" placeholder={<PlotSkeleton />}>
+            {({ PortfolioChartImpl }) => (
+              <PortfolioChartImpl data={data} view={view} summary={summary} timeframe={timeframe} height={height} />
+            )}
+          </LazyChart>
         </div>
       ) : loading ? (
         // First load of a range: show the skeleton, not "No history".

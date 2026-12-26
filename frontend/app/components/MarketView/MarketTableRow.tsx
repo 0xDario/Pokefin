@@ -1,6 +1,5 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { memo, useSyncExternalStore, type ReactNode } from "react";
 import { hasCurrentPrice } from "../../lib/priceGuard";
 import {
@@ -8,21 +7,10 @@ import {
   useIsHistoryLoading,
   type HistoryLoadingStore,
 } from "../ProductPrices/hooks/historyLoadingStore";
+import LazyChart from "../charts/LazyChart";
 import type { MarketRow } from "./buildRows";
 import type { MarketColumn, MarketMoney } from "./columns";
 import { productTypeName } from "./MarketProductCell";
-
-// Must import through ChartBundle (never "../PriceChart" directly) so Recharts
-// stays in the single shared async chunk instead of forking a second copy.
-const PriceChart = dynamic(
-  () => import("../charts/ChartBundle").then((m) => m.PriceChart),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="h-[200px] w-full animate-pulse rounded-md border border-slate-200 bg-slate-100" />
-    ),
-  }
-);
 
 /** The range of the chart in an opened row. */
 export const MARKET_CHART_RANGE = "1Y";
@@ -198,15 +186,19 @@ function MarketRowChart({
         )}
       </div>
       <div className="mt-3">
-        <PriceChart
-          data={history}
-          range={MARKET_CHART_RANGE}
-          height={220}
-          releaseDate={product.sets?.release_date}
-          returns={product.returns}
-          maxDrawdown1Y={maxDrawdown}
-          priceWithheld={!hasCurrentPrice(product)}
-        />
+        <LazyChart heightClassName="h-[220px]">
+          {({ PriceChart }) => (
+            <PriceChart
+              data={history}
+              range={MARKET_CHART_RANGE}
+              height={220}
+              releaseDate={product.sets?.release_date}
+              returns={product.returns}
+              maxDrawdown1Y={maxDrawdown}
+              priceWithheld={!hasCurrentPrice(product)}
+            />
+          )}
+        </LazyChart>
       </div>
     </div>
   );
