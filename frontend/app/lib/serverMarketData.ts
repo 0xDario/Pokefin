@@ -54,6 +54,7 @@ import {
 } from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
+import { currentRead } from "./server/currentRead";
 
 /** How soon a page that had to render without some of its data tries again. */
 const RETRY_SECONDS = 5 * 60;
@@ -177,9 +178,8 @@ type RecordedPrice = { usd_price: number; recorded_at: string };
  * product_id -> newest recorded price, however old, for the portfolio route
  * handlers (holdings of deactivated products, which the summaries leave out).
  * Reads one row per product. Reference data, so it uses the same
- * anonymous client as the rest of this file. Fails closed: on any error it
- * returns an empty map, which withholds those products' prices instead of
- * trusting products.usd_price.
+ * anonymous client as the rest of this file. Rejects on any error: no answer
+ * does not mean that these products have no price.
  */
 export async function fetchNewestPricedAtForProducts(
   productIds: number[]
@@ -201,7 +201,7 @@ export async function fetchNewestPricedAtForProducts(
       .limit(1, { referencedTable: "product_price_history" });
     if (error) {
       logSupabaseError("server_price_freshness_failed", error);
-      return new Map();
+      throw new MarketReadError(error);
     }
     for (const row of data ?? []) {
       const newest = (row.product_price_history as RecordedPrice[])[0];
@@ -1017,6 +1017,13 @@ const getCachedSummaries = unstable_cache(
 export async function getCachedMarketProductSummaries(): Promise<Product[]> {
   return readForPage(getCachedSummaries);
 }
+
+/** The same for route handlers: never older than the last scrape, unless the database does not answer. */
+export const getCurrentMarketProductSummaries = currentRead(
+  "current-market-product-summaries",
+  fetchMarketProductSummaries,
+  getCachedSummaries
+);
 
 const getCachedVolumeMetricsRecord = unstable_cache(
   fetchVolumeMetrics,

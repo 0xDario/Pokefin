@@ -66,7 +66,13 @@ describe("a purchase price", () => {
   });
 
   it("does not claim that a stored conversion used today's rate", () => {
-    expect(purchasePriceIn(cad, { ...usdView, dailyRates: [] }).convertedAt).toBeNull();
+    expect(purchasePriceIn(cad, { ...usdView, dailyRates: [] })).toEqual({ amount: 93.6, convertedAt: null });
+  });
+
+  it("uses the rate of the purchase day also when that was published after the purchase was saved", () => {
+    // Saved on Jan 19 in the morning, at the rate of Jan 16.
+    const early = { ...cad, purchase_price_usd: 503.597122, purchase_price_native: 700, purchase_date: "2026-01-19" };
+    expect(purchasePriceIn(early, usdView)).toMatchObject({ amount: 507.25, convertedAt: { date: "2026-01-19", rate: 1.38 } });
   });
 
   it("converts a day of the chart at the rate of that day", () => {

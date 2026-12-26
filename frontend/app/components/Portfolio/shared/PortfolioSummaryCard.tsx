@@ -45,6 +45,9 @@ export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardPr
     formatMoney(value, summary.currency, options);
 
   const roi = summary.total_gain_loss_percent;
+  const priced = summary.holdings_count - summary.unpriced_holdings_count;
+  // Without any price there is no value to set a part of the cost against.
+  const isPartial = summary.unpriced_holdings_count > 0 && priced > 0;
 
   return (
     <div className="@container bg-white rounded-lg shadow-lg p-4 md:p-6 h-full">
@@ -59,9 +62,11 @@ export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardPr
           // The valuation covers only part of the portfolio, so it says so
           // rather than passing a partial sum off as the total.
           note={
-            summary.unpriced_holdings_count > 0
-              ? `${summary.holdings_count - summary.unpriced_holdings_count} of ${summary.holdings_count} priced`
-              : undefined
+            priced === 0 && summary.unavailable_prices_count > 0
+              ? "Prices not loaded"
+              : summary.unpriced_holdings_count > 0
+                ? `${priced} of ${summary.holdings_count} priced`
+                : undefined
           }
         />
         {/* The priced subset, not every holding: Total Value, Unrealized G/L
@@ -70,16 +75,8 @@ export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardPr
             larger basis does not equal the G/L shown next to it. */}
         <SummaryTile
           label="Cost Basis"
-          value={money(
-            summary.unpriced_holdings_count > 0
-              ? summary.priced_cost_basis
-              : summary.total_cost_basis
-          )}
-          note={
-            summary.unpriced_holdings_count > 0
-              ? `of ${money(summary.total_cost_basis)} total`
-              : undefined
-          }
+          value={money(isPartial ? summary.priced_cost_basis : summary.total_cost_basis)}
+          note={isPartial ? `of ${money(summary.total_cost_basis)} total` : undefined}
         />
         <SummaryTile
           label="Unrealized G/L"

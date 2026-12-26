@@ -5,7 +5,7 @@ jest.mock("recharts", () => ({}));
 import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AllocationTooltip, toAllocation } from "../AllocationChartImpl";
-import { PortfolioTooltip, chartValue } from "../PortfolioChartImpl";
+import { PortfolioTooltip, chartValue, describeValues } from "../PortfolioChartImpl";
 import { PriceDot, PriceTooltip } from "../../PriceChart";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
@@ -104,10 +104,31 @@ describe("PortfolioTooltip", () => {
     expect(screen.getByText(/2 of 3/)).toBeInTheDocument();
   });
 
+  it("is read out from a live region outside the chart, days without a price too", () => {
+    const region = document.body.appendChild(document.createElement("p"));
+    const day = (value: number | null) => (
+      <PortfolioTooltip active label="Sep 25" currency="USD" announceIn={region}
+        payload={[{ value, payload: { isPartial: value !== null, pricedProducts: 2, heldProducts: 3 } }]} />
+    );
+    const { rerender } = render(day(1500));
+    expect(region).toHaveTextContent("Sep 25: US$1,500.00, 2 of 3 products priced");
+    rerender(day(null));
+    expect(region).toHaveTextContent("Sep 25: no price");
+    region.remove();
+  });
+
   it("does not mention coverage when every product is priced", () => {
     render(<PortfolioTooltip active currency="USD" payload={[{ value: 1500, payload: { isPartial: false } }]} />);
     expect(screen.queryByText(/products priced/)).not.toBeInTheDocument();
   });
+});
+
+it("describes the line in words", () => {
+  const days = ["2026-09-01", "2026-09-02", "2026-09-03", "2026-09-04"].map((date) => ({ date, value: 1 }));
+  expect(describeValues(days, [null, 20, 10, 15], "CAD")).toBe(
+    "From C$20.00 on Sep 2, 2026 to C$15.00 on Sep 4, 2026. Lowest C$10.00 on Sep 3, 2026, highest C$20.00 on Sep 2, 2026. The left and right arrow keys go from day to day."
+  );
+  expect(describeValues(days, [null, null, null, 15], "CAD")).toBe("C$15.00 on Sep 4, 2026.");
 });
 
 describe("PriceTooltip", () => {

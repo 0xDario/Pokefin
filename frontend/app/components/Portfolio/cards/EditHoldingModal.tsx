@@ -1,13 +1,21 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Dialog from "../../ui/Dialog";
 import FormAlert from "../../ui/FormAlert";
 import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { holdingNameParts } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
+import ProductThumb from "../shared/ProductThumb";
 import HoldingFields from "./HoldingFields";
-import { changedFields, formValuesOf, parseHoldingForm, type HoldingFormValues } from "./holdingForm";
+import {
+  changedFields,
+  formValuesOf,
+  parseHoldingForm,
+  withoutCorrected,
+  type HoldingFormError,
+  type HoldingFormValues,
+} from "./holdingForm";
 import type { WriteResult } from "../hooks/usePortfolioData";
 import type { HoldingWithProduct, UpdateHolding } from "../types";
 
@@ -26,7 +34,8 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
   const [values, setValues] = useState(before);
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<HoldingFormError | null>(null);
+  const errorId = useId();
   const failedAttemptsRef = useRef<HoldingFormValues[]>([]);
   const quantityRef = useRef<HTMLInputElement>(null);
 
@@ -60,7 +69,7 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
     setLoading(false);
     if (problem) {
       failedAttemptsRef.current.push(values);
-      setError(problem);
+      setError({ field: null, message: problem });
     } else if (mountedRef.current) onClose();
   };
 
@@ -73,11 +82,7 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
       <form onSubmit={handleSubmit} className="p-4 space-y-4">
         {/* Product Display (read-only) */}
         <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
-          {holding.products?.image_url ? (
-            <img src={holding.products.image_url} alt="" className="w-12 h-12 object-cover rounded" />
-          ) : (
-            <div className="w-12 h-12 bg-slate-200 rounded"></div>
-          )}
+          <ProductThumb imageUrl={holding.products?.image_url} className="h-12 w-12" />
           <div className="min-w-0">
             <p className="font-medium text-slate-900">{title}</p>
             <p className="text-sm text-slate-500">{detail}</p>
@@ -86,13 +91,22 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
 
         <HoldingFields
           values={values}
-          onChange={(change) => setValues((current) => ({ ...current, ...change }))}
+          onChange={(change) => {
+            setValues((current) => ({ ...current, ...change }));
+            setError((current) => withoutCorrected(current, change));
+          }}
+          error={error}
+          errorId={errorId}
           view={view}
           storedDate={before.date}
           quantityRef={quantityRef}
         />
 
-        {error && <FormAlert message={error} className="text-rose-600 text-sm" />}
+        {error && (
+          <div id={errorId}>
+            <FormAlert message={error.message} className="text-rose-600 text-sm" />
+          </div>
+        )}
 
         <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
           <button

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { logCaughtError } from "../../../lib/logger";
 import { searchProducts } from "../../../lib/portfolio";
 import type { ProductSearchResult } from "../types";
+import { useLatePrices } from "./useLatePrices";
 
 interface UseProductSearchReturn {
   searchQuery: string;
@@ -66,6 +67,10 @@ export function useProductSearch(): UseProductSearchReturn {
       clearTimeout(timer);
     };
   }, [searchQuery, attempt]);
+
+  useLatePrices(response?.results ?? NO_RESULTS, (results) =>
+    setResponse((shown) => shown && { ...shown, results })
+  );
 
   const retry = useCallback(() => {
     setResponse(null);

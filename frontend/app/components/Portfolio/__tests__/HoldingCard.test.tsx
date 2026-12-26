@@ -8,6 +8,8 @@
  * - Performance display (gain/loss)
  */
 
+jest.mock("next/navigation", () => ({ useRouter: () => ({ prefetch: jest.fn() }) }));
+
 import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import HoldingCard from "../cards/HoldingCard";
@@ -34,6 +36,8 @@ function createMockHolding(overrides: Partial<{
   notes: string | null;
   purchase_currency: "USD" | "CAD";
   purchase_price_native: number | null;
+  active: boolean;
+  price_unavailable: boolean;
 }> = {}): HoldingWithProduct {
   // Handle null explicitly for current_price, variant, and image_url —
   // `"x" in overrides` doesn't narrow `undefined` out of a Partial<> field,
@@ -60,6 +64,8 @@ function createMockHolding(overrides: Partial<{
       image_url: imageUrl,
       variant: variant,
       url: "https://example.com/product",
+      active: overrides.active ?? true,
+      price_unavailable: overrides.price_unavailable ?? false,
       sets: {
         id: 1,
         name: overrides.set_name ?? "Scarlet & Violet",
@@ -134,37 +140,35 @@ describe("HoldingCard", () => {
       expect(screen.getByText("Booster Box")).toBeInTheDocument();
     });
 
-    it("should display the product image when available", () => {
-      render(
-        <HoldingCard
-          view={USD_VIEW}
-          holding={createMockHolding({
-            image_url: "https://example.com/card.jpg",
-            set_name: "Test Set",
-            product_type: "Booster Box",
-          })}
-          onEdit={mockOnEdit}
-          onDelete={mockOnDelete}
-        />
-      );
+    const show = (holding: HoldingWithProduct) =>
+      render(<HoldingCard view={USD_VIEW} holding={holding} onEdit={mockOnEdit} onDelete={mockOnDelete} />).container;
 
-      const img = screen.getByRole("img");
-      expect(img).toHaveAttribute("src", "https://example.com/card.jpg");
-      expect(img).toHaveAttribute("alt", "Test Set Booster Box (1st Edition)");
+    it("should load the small picture, and only near the screen", () => {
+      const img = show(createMockHolding({ image_url: "https://example.com/products/7.jpg" })).querySelector("img");
+      expect(img).toHaveAttribute("src", "https://example.com/products/7_thumb.webp");
+      expect(img).toHaveAttribute("loading", "lazy");
+    });
+
+    it("should lead to the product page with one tab stop, from the picture and the name", () => {
+      const container = show(createMockHolding({ set_name: "Test Set", product_type: "Booster Box" }));
+      const links = [...container.querySelectorAll('a[href="/product/100"]')];
+      expect(links).toHaveLength(2);
+      expect(links.filter((link) => link.getAttribute("tabindex") !== "-1")).toHaveLength(1);
+      expect(screen.getByRole("link")).toHaveAccessibleName("Test Set Booster Box (1st Edition)");
+      expect(links.flatMap((link) => [...link.querySelectorAll("button")])).toEqual([]);
+    });
+
+    it("should not link to a product without a page", () => {
+      expect(show(createMockHolding({ active: false })).querySelector("a")).toBeNull();
+    });
+
+    it("should tell a price that did not load from one that does not exist", () => {
+      show(createMockHolding({ current_price: null, price_unavailable: true }));
+      expect(screen.getByText("Price not loaded")).toBeInTheDocument();
     });
 
     it("should display placeholder when image is null", () => {
-      render(
-        <HoldingCard
-          view={USD_VIEW}
-          holding={createMockHolding({ image_url: null })}
-          onEdit={mockOnEdit}
-          onDelete={mockOnDelete}
-        />
-      );
-
-      // Should not have an img element
-      expect(screen.queryByRole("img")).not.toBeInTheDocument();
+      expect(show(createMockHolding({ image_url: null })).querySelector("img")).toBeNull();
     });
   });
 

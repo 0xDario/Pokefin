@@ -63,25 +63,38 @@ export const notesTooLongMessage = (length: number) =>
 /** Counted like clampNotes() on the server, which would cut off the rest. */
 export const notesLength = (notes: string) => notes.trim().length;
 
+/** What is wrong with the form, and the field to correct. No field: the save itself failed. */
+export type HoldingFormError = { field: keyof HoldingFormValues | "product" | null; message: string };
+
+/** The attributes that tie a field to the error about it. */
+export const fieldError = (error: HoldingFormError | null, field: HoldingFormError["field"], errorId: string, describedBy?: string) =>
+  error?.field === field
+    ? { "aria-invalid": true, "aria-describedby": [describedBy, errorId].filter(Boolean).join(" ") }
+    : { "aria-describedby": describedBy };
+
+/** Once its field is changed, the error no longer says anything about it. "Paid in" is a part of the price. */
+export const withoutCorrected = (error: HoldingFormError | null, change: Partial<HoldingFormValues>) =>
+  error?.field && (error.field in change || (error.field === "price" && "currency" in change)) ? null : error;
+
 /** The typed values as numbers, or the first problem. `known` are stored values, which are valid as they are. */
 export function parseHoldingForm(
   values: HoldingFormValues,
   known?: HoldingFormValues
-): { ok: true; value: ParsedHolding } | { ok: false; error: string } {
-  const fail = (error: string) => ({ ok: false, error }) as const;
+): { ok: true; value: ParsedHolding } | { ok: false; error: HoldingFormError } {
+  const fail = (field: keyof HoldingFormValues, message: string) => ({ ok: false, error: { field, message } }) as const;
   const quantity = Number(values.quantity); // 0 when it is empty
-  if (!isValidQuantity(quantity)) return fail(QUANTITY_MESSAGE);
+  if (!isValidQuantity(quantity)) return fail("quantity", QUANTITY_MESSAGE);
   // An empty price is not a gift.
-  if (amountDigits(values.price, values.currency) === "") return fail(PRICE_MISSING_MESSAGE);
-  if (namesOtherCurrency(values.price, values.currency)) return fail(otherCurrencyMessage(values.currency));
+  if (amountDigits(values.price, values.currency) === "") return fail("price", PRICE_MISSING_MESSAGE);
+  if (namesOtherCurrency(values.price, values.currency)) return fail("price", otherCurrencyMessage(values.currency));
   const price = typedPrice(values);
-  if (price === null) return fail(PRICE_UNREADABLE_MESSAGE);
-  if (!isValidPrice(price)) return fail(PRICE_MESSAGE);
+  if (price === null) return fail("price", PRICE_UNREADABLE_MESSAGE);
+  if (!isValidPrice(price)) return fail("price", PRICE_MESSAGE);
   if (values.date !== known?.date && !isValidPastDate(values.date, maxPurchaseDateKey())) {
-    return fail(DATE_MESSAGE);
+    return fail("date", DATE_MESSAGE);
   }
   const length = notesLength(values.notes);
-  if (length > NOTES_MAX_LEN) return fail(notesTooLongMessage(length));
+  if (length > NOTES_MAX_LEN) return fail("notes", notesTooLongMessage(length));
   return { ok: true, value: { quantity, price, date: values.date, notes: values.notes.trim() || null } };
 }
 

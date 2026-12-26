@@ -1,10 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ProductSearchResult } from "../types";
 
-jest.mock("../../../lib/portfolio", () => ({ searchProducts: jest.fn() }));
+jest.mock("../../../lib/portfolio", () => ({ searchProducts: jest.fn(), loadPrices: jest.fn() }));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 import { logCaughtError } from "../../../lib/logger";
-import { searchProducts } from "../../../lib/portfolio";
+import { loadPrices, searchProducts } from "../../../lib/portfolio";
 import { useProductSearch } from "../hooks/useProductSearch";
 
 const searchMock = searchProducts as jest.Mock;
@@ -87,4 +87,16 @@ it("reports a failed search in fixed words and logs the original", async () => {
   expect(result.current).toMatchObject({ loading: true, error: null });
   await act(async () => jest.advanceTimersByTime(300));
   expect(result.current).toMatchObject({ loading: false, results: [P1], total: 7, error: null });
+});
+
+it("fills in prices that arrive after the names", async () => {
+  const waiting = { ...P1, usd_price: null, price_unavailable: true };
+  const priced = { ...P1, usd_price: 5, price_unavailable: false };
+  (loadPrices as jest.Mock).mockResolvedValue([priced]);
+  const { result, type, answer } = setup();
+  type("pika");
+  await answer("pika", [waiting]);
+  expect(result.current.results).toEqual([waiting]);
+  await act(async () => jest.advanceTimersByTimeAsync(2_000));
+  expect(result.current).toMatchObject({ results: [priced], total: 1, loading: false });
 });

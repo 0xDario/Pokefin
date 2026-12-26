@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ProductSearchResult } from "../types";
 
 const mockResults: ProductSearchResult[] = [
@@ -33,6 +33,9 @@ jest.mock("../hooks", () => {
   };
 });
 
+jest.mock("../../../lib/portfolio", () => ({ loadPrices: jest.fn() }));
+
+import { loadPrices } from "../../../lib/portfolio";
 import ProductSearchSelect from "../shared/ProductSearchSelect";
 
 function Harness({ onSelectSpy, onSubmit }: { onSelectSpy: jest.Mock; onSubmit: jest.Mock }) {
@@ -188,5 +191,34 @@ describe("ProductSearchSelect combobox", () => {
     const { onSelectSpy } = setup("ob");
     fireEvent.click(screen.getAllByRole("option")[0]);
     expect(onSelectSpy).toHaveBeenCalledWith(mockResults[0]);
+  });
+});
+
+describe("a price that did not load", () => {
+  const product = { ...mockResults[0], usd_price: null, price_unavailable: true };
+  const show = (selectedProduct: ProductSearchResult, onSelect = jest.fn()) => {
+    const view = render(<ProductSearchSelect selectedProduct={selectedProduct} onSelect={onSelect} />);
+    return { ...view, onSelect };
+  };
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it("is not called a missing one, and is filled in when it arrives", async () => {
+    (loadPrices as jest.Mock).mockResolvedValueOnce([product]).mockResolvedValue([mockResults[0]]);
+    const { onSelect } = show(product);
+    expect(screen.getByText("Price not loaded")).toBeInTheDocument();
+    await act(async () => jest.advanceTimersByTimeAsync(2_000));
+    expect(loadPrices).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+    await act(async () => jest.advanceTimersByTimeAsync(5_000));
+    expect(onSelect).toHaveBeenCalledWith(mockResults[0]);
+  });
+
+  it("is not asked for when there is none, or after the field is gone", async () => {
+    (loadPrices as jest.Mock).mockReset();
+    show(mockResults[1]).unmount();
+    show(product).unmount();
+    await act(async () => jest.advanceTimersByTimeAsync(60_000));
+    expect(loadPrices).not.toHaveBeenCalled();
   });
 });

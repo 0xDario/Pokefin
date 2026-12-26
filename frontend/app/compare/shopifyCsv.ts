@@ -52,6 +52,7 @@ const COLUMNS = {
 type Column = keyof typeof COLUMNS;
 
 const DELIMITERS = [",", ";", "\t"];
+const [LF, CR] = [10, 13];
 
 /**
  * A money cell as a number, or null. Reads "1,299.99", "$64.12", "CA$1 299.00"
@@ -88,7 +89,7 @@ function findColumns(header: string[]): Partial<Record<Column, number>> {
 
 /** The delimiter that makes the most sense of the header line. */
 function detectDelimiter(text: string): string {
-  const header = text.slice(0, 20_000).split(/\r?\n/, 1)[0];
+  const header = text.slice(0, 20_000).split(/[\r\n]/, 1)[0];
   const score = (delimiter: string) =>
     Object.keys(findColumns(parseCsv(header, delimiter)[0] ?? [])).length;
   return DELIMITERS.reduce((best, next) => (score(next) > score(best) ? next : best));
@@ -132,19 +133,21 @@ export function parseShopifyCsv(text: string): ParsedShopifyCsv {
 
   const rows: ShopifyRow[] = [];
   let pictureRows = 0;
-  // Shopify writes the title on a product's first row only.
-  let lastHandle = "";
-  let lastTitle = "";
+  const read = (record: string[], column: Column) => (record[columns[column] ?? -1] ?? "").trim();
+  // Shopify writes the title on a product's first row only, and in a file that
+  // was sorted that row can be anywhere. The handle says which product a row is of.
+  const titles = new Map<string, string>();
+  for (const record of records.slice(1)) {
+    const [handle, title] = [read(record, "handle"), read(record, "title")];
+    if (handle && title && !titles.has(handle)) titles.set(handle, title);
+  }
 
   records.slice(1).forEach((record, index) => {
-    const cell = (column: Column) => (record[columns[column] ?? -1] ?? "").trim();
+    const cell = (column: Column) => read(record, column);
     if (record.every((field) => field.trim() === "")) return;
 
     const handle = cell("handle");
     const ownTitle = cell("title");
-    if (ownTitle) lastTitle = ownTitle;
-    else if (handle === "" || handle !== lastHandle) lastTitle = "";
-    lastHandle = handle;
 
     // A leading apostrophe is how spreadsheets mark a code as text.
     const sku = cell("sku").replace(/^'/, "");
@@ -160,7 +163,7 @@ export function parseShopifyCsv(text: string): ParsedShopifyCsv {
 
     const price = parseAmount(rawPrice);
     const cost = parseAmount(rawCost);
-    const name = lastTitle || sku || handle;
+    const name = ownTitle || titles.get(handle) || sku || handle;
     const title = options.length > 0 ? `${name} (${options.join(", ")})` : name;
     rows.push({
       line: index + 2,
@@ -181,13 +184,19 @@ export function parseShopifyCsv(text: string): ParsedShopifyCsv {
 
 /**
  * The text of an uploaded file. Shopify writes UTF-8; Excel's "CSV" option
- * writes Windows-1252 and its "Unicode Text" UTF-16.
+ * writes Windows-1252, its "CSV (Macintosh)" Mac Roman with a lone CR at the end
+ * of a line, and its "Unicode Text" UTF-16.
  */
 export function decodeCsvBytes(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return new TextDecoder("windows-1252").decode(bytes);
+    const lineEnd = bytes.findIndex((byte) => byte === CR || byte === LF);
+    let next = lineEnd;
+    while (bytes[next] === CR) next += 1;
+    // Some programs make CRCRLF of a CRLF. Only a CR without any LF is a Mac's.
+    const isMac = next > lineEnd && bytes[next] !== LF;
+    return new TextDecoder(isMac ? "macintosh" : "windows-1252").decode(bytes);
   }
 }

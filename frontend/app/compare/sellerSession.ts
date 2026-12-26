@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * What the seller uploaded and chose, kept while this tab is open so that a look
- * at another page does not lose it. In memory on purpose: the file holds the
+ * What the seller uploaded and chose, kept until the page is loaded again so that
+ * a look at another page does not lose it. In memory on purpose: the file holds the
  * shop's costs, and browser storage would keep those on a shared computer.
  */
 import { useSyncExternalStore } from "react";
@@ -27,6 +27,8 @@ export type SellerSession = {
   thresholdPct: number;
   usdColumnOn: boolean;
   tab: CompareTabId;
+  /** Rows drawn. Kept, so that Back from a product finds the row that led there. */
+  shownRows: number;
   sorts: {
     comparison: SortState<CompareSortKey>;
     shopifyMargin: SortState<ShopifyMarginSortKey>;
@@ -34,6 +36,9 @@ export type SellerSession = {
     notCompared: SortState<NotComparedSortKey>;
   };
 };
+
+/** Rows drawn at once. A shop can have thousands, and drawing them all freezes the tab. */
+export const PAGE_ROWS = 200;
 
 const INITIAL: SellerSession = {
   upload: null,
@@ -43,6 +48,7 @@ const INITIAL: SellerSession = {
   thresholdPct: 5,
   usdColumnOn: false,
   tab: "comparison",
+  shownRows: PAGE_ROWS,
   sorts: {
     comparison: { key: "differencePct", direction: "asc" },
     shopifyMargin: { key: "shopifyMargin", direction: "asc" },
@@ -97,7 +103,7 @@ export function setSort<K extends keyof SellerSession["sorts"]>(
 /** Forget the file and everything that belongs to it. */
 export function clearUpload(): void {
   updateSellerSession({
-    upload: null, picks: {}, acceptedTogether: null, search: "", tab: "comparison",
+    upload: null, picks: {}, acceptedTogether: null, search: "", tab: "comparison", shownRows: PAGE_ROWS,
   });
 }
 

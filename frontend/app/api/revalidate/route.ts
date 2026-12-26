@@ -60,6 +60,8 @@ export async function POST(req: NextRequest) {
   // through from another page kept getting the old prices until someone
   // happened to load that address directly.
   revalidateTag(CACHE_TAGS.marketPages, { expire: 0 });
+  // Likewise the portfolio's copy of the prices and rates (server/currentRead.ts).
+  revalidateTag(CACHE_TAGS.currentData, { expire: 0 });
 
   return NextResponse.json(
     { revalidated: SCRAPE_REVALIDATED_TAGS, at: new Date().toISOString() },
