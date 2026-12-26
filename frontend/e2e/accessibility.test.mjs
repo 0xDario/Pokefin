@@ -107,7 +107,7 @@ test("Escape closes the product list first, then the dialog, and focus returns t
   await dialog.waitFor({ state: "detached" });
   await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
 
-  const edit = page.getByRole("button", { name: /^Edit Destined Rivals/ });
+  const edit = page.getByRole("button", { name: /^Edit \d+ × Destined Rivals/ });
   await edit.press("Enter");
   await waitForFocus(page, dialog.getByLabel("Quantity"), "the quantity field");
   await page.keyboard.press("Escape");
@@ -177,11 +177,11 @@ test("deleting a holding asks in a dialog that names it, and focus stays on the 
   );
   const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
   const cancel = dialog.getByRole("button", { name: "Cancel" });
-  const trash = page.getByRole("button", { name: /^Delete Destined Rivals/ }).first();
+  const trash = page.getByRole("button", { name: /^Delete \d+ × Destined Rivals/ }).first();
 
   await trash.press("Enter");
   await waitForFocus(page, cancel, "Cancel");
-  await visible(dialog.getByText("Destined Rivals Booster Box will be removed from your portfolio."));
+  await visible(dialog.getByText(/^\d+ × Destined Rivals Booster Box, bought \w+ \d+, \d+, will be removed from your portfolio\./));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   await waitForFocus(page, trash, "the card's Delete button");
@@ -206,7 +206,7 @@ test("deleting a holding asks in a dialog that names it, and focus stays on the 
 test("a form that failed to save keeps the focus on its button", async () => {
   const { page } = await openPortfolio({ holdings: 1 });
   await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
-  await page.getByRole("button", { name: /^Edit Destined Rivals/ }).press("Enter");
+  await page.getByRole("button", { name: /^Edit \d+ × Destined Rivals/ }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Edit Holding" });
   await dialog.getByLabel("Quantity").fill("7");
   const save = dialog.getByRole("button", { name: "Save Changes" });
@@ -239,7 +239,7 @@ test("a deletion that is still running cannot be dismissed", async () => {
     await new Promise((resolve) => { answer = resolve; });
     await route.continue();
   });
-  await page.getByRole("button", { name: /^Delete Destined Rivals/ }).click();
+  await page.getByRole("button", { name: /^Delete \d+ × Destined Rivals/ }).click();
   const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
   await dialog.getByRole("button", { name: "Delete holding" }).click();
   await visible(dialog.getByRole("button", { name: "Deleting…" }));

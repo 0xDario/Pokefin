@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { formatDateOnly, formatMoney, formatSignedPercent } from "../../../lib/format";
-import { calculateHoldingPerformance, holdingNameParts } from "../../../lib/portfolio";
+import { calculateHoldingPerformance, holdingNameParts, purchaseName } from "../../../lib/portfolio";
 import { paidPrice, type MoneyView } from "../../../lib/purchaseCurrency";
 import IntentLink from "../../IntentLink";
 import { gainColor } from "../shared/gainColor";
@@ -22,7 +22,8 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
 
   const product = holding.products;
   const { title, detail } = holdingNameParts(holding);
-  const holdingName = detail ? `${title} ${detail}` : title;
+  // A product can be here several times, so its name alone does not say which purchase.
+  const purchase = purchaseName(holding);
 
   // Products the site no longer follows have no page.
   const pageHref = product?.active ? `/product/${holding.product_id}` : null;
@@ -71,7 +72,7 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
             onClick={() => onEdit(holding)}
             className="rounded p-2 text-slate-500 hover:bg-blue-50 hover:text-[var(--pf-pokeblue)]"
             title="Edit"
-            aria-label={`Edit ${holdingName}`}
+            aria-label={`Edit ${purchase}`}
           >
             <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -82,7 +83,7 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
             onClick={() => onDelete(holding)}
             className="rounded p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-700"
             title="Delete"
-            aria-label={`Delete ${holdingName}`}
+            aria-label={`Delete ${purchase}`}
           >
             <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -119,18 +120,20 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
 
       {/* Performance Bar */}
       {/* A card narrower than about 20rem has no room for two large amounts
-          side by side: each gets its own line, with its label. */}
+          side by side: each gets its own line, with its label. And because
+          the text size of a phone does not change the card's width, whatever
+          does not fit wraps. */}
       <div className="@container mt-auto px-4 py-3 bg-slate-50 border-t border-slate-200">
-        <div className="flex flex-col gap-1 @2xs:flex-row @2xs:justify-between @2xs:gap-4">
-          <div className="flex items-baseline justify-between gap-3 @2xs:block">
+        <div className="flex flex-col gap-x-4 gap-y-1 @2xs:flex-row @2xs:flex-wrap @2xs:justify-between">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 @2xs:block">
             <p className="text-xs text-slate-500">Market Value</p>
-            <p className="font-semibold text-slate-900">
+            <p className="ml-auto font-semibold text-slate-900">
               {product?.price_unavailable ? "Price not loaded" : formatMoney(performance.current_value, view.currency)}
             </p>
           </div>
-          <div className="flex items-baseline justify-between gap-3 @2xs:block @2xs:text-right">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 @2xs:ml-auto @2xs:block @2xs:text-right">
             <p className="text-xs text-slate-500">Gain/Loss</p>
-            <p className={`text-right font-semibold ${gainColor(performance.gain_loss)}`}>
+            <p className={`ml-auto text-right font-semibold ${gainColor(performance.gain_loss)}`}>
               {formatMoney(performance.gain_loss, view.currency, { signed: true })}{" "}
               {performance.gain_loss_percent !== null && (
                 <span className="whitespace-nowrap text-xs">

@@ -1,17 +1,20 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePortfolioData } from "./hooks";
 import { clearImportRun, type ImportRun } from "../../lib/importRun";
-import { holdingName } from "../../lib/portfolio";
+import { purchaseName } from "../../lib/portfolio";
+import { dropUnsavedChange, type UnsavedChange } from "../../lib/portfolioMemory";
 import PortfolioSummaryCard from "./shared/PortfolioSummaryCard";
 import PortfolioChart from "./shared/PortfolioChart";
 import AllocationChart from "./shared/AllocationChart";
+import PageNotice, { NOTICE_BUTTON } from "./shared/PageNotice";
 import HoldingsTable from "./cards/HoldingsTable";
 import AddHoldingModal from "./cards/AddHoldingModal";
 import EditHoldingModal from "./cards/EditHoldingModal";
 import ImportHoldingsModal from "./cards/ImportHoldingsModal";
 import { LeftImportNotice } from "./cards/import/ImportNotice";
+import UnsavedNotice from "./cards/UnsavedNotice";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
 
@@ -37,22 +40,40 @@ export default function PortfolioDashboard() {
     addHolding,
     updateHolding,
     deleteHolding,
+    unsaved,
     importHoldings,
     importRun,
   } = usePortfolioData();
 
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  // `unsaved`: opened again from the notice about a failed attempt.
+  const [adding, setAdding] = useState<{ unsaved?: Extract<UnsavedChange, { kind: "add" }> } | null>(null);
   // "behind": the dialog was closed while the import ran.
   const [importDialog, setImportDialog] = useState<"closed" | "open" | "behind">("closed");
-  const [editingHolding, setEditingHolding] = useState<HoldingWithProduct | null>(null);
+  const [editing, setEditing] = useState<{
+    holding: HoldingWithProduct;
+    unsaved?: Extract<UnsavedChange, { kind: "edit" }>;
+  } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<HoldingWithProduct | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // Closes by itself once the holding is gone, whichever way we learn of it.
   const deleting = pendingDelete && holdings.find((h) => h.id === pendingDelete.id);
+  // A deletion without a clear answer may have worked.
+  const notSaved = unsaved.filter(
+    (change) => change.kind !== "delete" || holdings.some((h) => h.id === change.holding.id)
+  );
   // Where the focus goes once the deleted row, and its button, are gone.
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
+
+  // The page can be left while a holding is being deleted.
+  const isMounted = useRef(false);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   // An import from before the visitor left this page, or from before the session
   // ended. Its dialog is gone.
@@ -86,10 +107,19 @@ export default function PortfolioDashboard() {
     if (!deleting) return;
     setIsDeleting(true);
     setDeleteError(null);
-    const problem = await deleteHolding(deleting.id);
+    const problem = await deleteHolding(deleting.id, () =>
+      isMounted.current ? null : { kind: "delete", holding: deleting }
+    );
     setIsDeleting(false);
     if (problem) setDeleteError(problem);
     else setPendingDelete(null);
+  };
+
+  const openUnsaved = (change: UnsavedChange) => {
+    dropUnsavedChange(change.id);
+    if (change.kind === "add") setAdding({ unsaved: change });
+    else if (change.kind === "edit") setEditing({ holding: change.holding, unsaved: change });
+    else handleDelete(change.holding);
   };
 
   if (loading) {
@@ -149,7 +179,7 @@ export default function PortfolioDashboard() {
         </button>
         <button
           ref={addButtonRef}
-          onClick={() => setIsAddModalOpen(true)}
+          onClick={() => setAdding({})}
           className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white font-medium rounded-lg transition-colors"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -160,7 +190,8 @@ export default function PortfolioDashboard() {
       </div>
 
       {(outdated || summary.unavailable_prices_count > 0) && (
-        <LoadNotice
+        <PageNotice
+          focusNext={importButtonRef}
           text={
             outdated
               ? "We couldn't refresh your holdings, so this page may be out of date."
@@ -168,10 +199,32 @@ export default function PortfolioDashboard() {
                 ? "Current prices could not be loaded, so values and gains are missing."
                 : "Some current prices could not be loaded, so some values are missing."
           }
-          refreshing={refreshing}
-          onRetry={refresh}
-          focusNext={importButtonRef}
-        />
+        >
+          {/* Not disabled while it loads: that would drop the keyboard focus. */}
+          <button
+            type="button"
+            onClick={() => !refreshing && refresh()}
+            aria-disabled={refreshing}
+            className={NOTICE_BUTTON}
+          >
+            {refreshing ? "Loading…" : "Try Again"}
+          </button>
+        </PageNotice>
+      )}
+
+      {/* Stays in sight: the visitor may be far down the list, where they pressed Edit. */}
+      {notSaved.length > 0 && (
+        <div className="sticky top-18 z-20 max-h-[40dvh] space-y-2 overflow-y-auto">
+          {notSaved.map((change) => (
+            <UnsavedNotice
+              key={change.id}
+              change={change}
+              onOpen={() => openUnsaved(change)}
+              onClose={() => dropUnsavedChange(change.id)}
+              focusNext={addButtonRef}
+            />
+          ))}
+        </div>
       )}
 
       {leftImport && <LeftImportNotice run={leftImport} onClose={closeImport} />}
@@ -219,30 +272,32 @@ export default function PortfolioDashboard() {
         view={view}
         sort={sort}
         onSortChange={setSort}
-        onEdit={setEditingHolding}
+        onEdit={(holding) => setEditing({ holding })}
         onDelete={handleDelete}
       />
 
       {/* Add Modal: mounted only while open, so every open starts with a
           fresh form, a fresh idempotency key and today's date computed in
           the browser (never during SSR). */}
-      {portfolio && isAddModalOpen && (
+      {portfolio && adding && (
         <AddHoldingModal
           isOpen
-          onClose={() => setIsAddModalOpen(false)}
+          onClose={() => setAdding(null)}
           onAdd={addHolding}
+          unsaved={adding.unsaved}
           view={view}
         />
       )}
 
       {/* Edit Modal: mounted per edit and keyed by holding, so the form is
           seeded from the holding on mount (no populate effect). */}
-      {editingHolding && (
+      {editing && (
         <EditHoldingModal
-          key={editingHolding.id}
-          holding={editingHolding}
+          key={editing.holding.id}
+          holding={editing.holding}
+          unsaved={editing.unsaved}
           isOpen
-          onClose={() => setEditingHolding(null)}
+          onClose={() => setEditing(null)}
           onSave={updateHolding}
           view={view}
         />
@@ -264,45 +319,11 @@ export default function PortfolioDashboard() {
           }}
         >
           <p>
-            {holdingName(deleting)} will be removed from your portfolio. This
+            {purchaseName(deleting)}, will be removed from your portfolio. This
             cannot be undone.
           </p>
         </ConfirmDialog>
       )}
-    </div>
-  );
-}
-
-/** What a load left missing, and another try. Gives the focus of its button to `focusNext` when it goes. */
-function LoadNotice({ text, refreshing, onRetry, focusNext }: {
-  text: string;
-  refreshing: boolean;
-  onRetry: () => void;
-  focusNext: RefObject<HTMLElement | null>;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const notice = ref.current;
-    const next = focusNext.current;
-    return () => {
-      if (notice?.contains(document.activeElement)) next?.focus({ preventScroll: true });
-    };
-  }, [focusNext]);
-  return (
-    <div
-      ref={ref}
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-    >
-      <p role="alert">{text}</p>
-      {/* Not disabled while it loads: that would drop the keyboard focus. */}
-      <button
-        type="button"
-        onClick={() => !refreshing && onRetry()}
-        aria-disabled={refreshing}
-        className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 aria-disabled:opacity-60"
-      >
-        {refreshing ? "Loading…" : "Try Again"}
-      </button>
     </div>
   );
 }

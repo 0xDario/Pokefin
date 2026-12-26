@@ -11,7 +11,7 @@ import { formatInteger } from "../../../lib/format";
 import type { Currency } from "../../../lib/currency";
 import { amountDigits, namesOtherCurrency } from "../../../lib/typedAmount";
 import { paidPrice, toPurchasePriceInput } from "../../../lib/purchaseCurrency";
-import type { HoldingWithProduct, UpdateHolding } from "../types";
+import type { HoldingWithProduct, ProductSearchResult, UpdateHolding } from "../types";
 
 /** What the Add and Edit forms hold: the text as typed. */
 export type HoldingFormValues = {
@@ -21,6 +21,22 @@ export type HoldingFormValues = {
   currency: Currency;
   date: string;
   notes: string;
+};
+
+/** The Add form as it was sent, to open it again after a failure. */
+export type AddDraft = {
+  product: ProductSearchResult;
+  values: HoldingFormValues;
+  isPriceTyped: boolean;
+  /** Its key, so that the same holding is not added twice. */
+  attempt: { signature: string; key: string };
+};
+
+/** The same for the Edit form. `failed`: see changedFields. */
+export type EditDraft = {
+  holding: HoldingWithProduct;
+  values: HoldingFormValues;
+  failed: HoldingFormValues[];
 };
 
 export type ParsedHolding = {

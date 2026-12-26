@@ -1,9 +1,11 @@
 /**
- * The portfolio as it was last shown, so that Back from a product finds the list
- * as it was, at once and at its full height, while it loads again. In memory
- * only, for one account, and gone when that account signs out (UploadPrivacy):
- * the next person at this computer must not see it, not even for a moment.
+ * What the portfolio knows outside its page: how it was last shown, and which
+ * changes could not be saved. In memory only, for one account, and gone when that
+ * account signs out (UploadPrivacy): the next person at this computer must not
+ * see it, not even for a moment.
  */
+import { useSyncExternalStore } from "react";
+import type { AddDraft, EditDraft } from "../components/Portfolio/cards/holdingForm";
 import type {
   HoldingSort,
   HoldingWithProduct,
@@ -11,6 +13,7 @@ import type {
   PortfolioPayload,
   PortfolioTimeframe,
 } from "../components/Portfolio/types";
+import type { PortfolioApiError } from "./portfolioApi";
 
 /**
  * Non-empty history already computed for this portfolio and this exact
@@ -24,6 +27,7 @@ export type HistoryCache = {
   byTimeframe: Partial<Record<PortfolioTimeframe, PortfolioHistoryPoint[]>>;
 };
 
+/** As last shown, so that Back from a product finds the list as it was, at once and at its full height. */
 export type KeptPortfolio = {
   userId: string;
   data: PortfolioPayload;
@@ -41,6 +45,85 @@ export function keepPortfolio(portfolio: KeptPortfolio): void {
   kept = portfolio;
 }
 
+/** A failed change with what the visitor had typed, for when the dialog that would have said so is gone. */
+export type LeftChange =
+  | ({ kind: "add" } & AddDraft)
+  | ({ kind: "edit" } & EditDraft)
+  | { kind: "delete"; holding: HoldingWithProduct };
+
+export type UnsavedChange = LeftChange & {
+  id: number;
+  userId: string;
+  /** What the dialog would have said. */
+  message: string;
+  reason: PortfolioApiError["reason"];
+};
+
+let unsaved: readonly UnsavedChange[] = [];
+const NOTHING_UNSAVED: readonly UnsavedChange[] = [];
+let lastUnsavedId = 0;
+/** Goes up when everything is forgotten: a save from before that may leave nothing here. */
+let forgotten = 0;
+const listeners = new Set<() => void>();
+
+function showUnsaved(next: readonly UnsavedChange[]): void {
+  unsaved = next;
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** Only ever one account's: another one that signs in empties the list. */
+export function useUnsavedChanges(userId: string | null): readonly UnsavedChange[] {
+  const all = useSyncExternalStore(subscribe, () => unsaved, () => NOTHING_UNSAVED);
+  return all.some((change) => change.userId !== userId) ? NOTHING_UNSAVED : all;
+}
+
+/** The visitor has seen it. */
+export function dropUnsavedChange(id: number): void {
+  showUnsaved(unsaved.filter((change) => change.id !== id));
+}
+
+export type HoldingsChange = (holdings: HoldingWithProduct[]) => HoldingWithProduct[];
+type OpenPage = { userId: string; change: (change: HoldingsChange) => void; reload: () => void };
+const openPages = new Set<OpenPage>();
+
+/** The page on screen, which gets the answers to all saves of its account. */
+export function openPortfolio(page: OpenPage): () => void {
+  openPages.add(page);
+  return () => void openPages.delete(page);
+}
+
+/**
+ * For the answer to a save, which can arrive when the page that sent it is gone,
+ * or replaced by another: visitors leave and come back while it runs.
+ */
+export function portfolioOf(userId: string) {
+  const startedAt = forgotten;
+  const pages = () => [...openPages].filter((page) => page.userId === userId);
+  return {
+    change(change: HoldingsChange) {
+      if (kept?.userId === userId) {
+        kept = { ...kept, data: { ...kept.data, holdings: change(kept.data.holdings) } };
+      }
+      for (const page of pages()) page.change(change);
+    },
+    reload() {
+      for (const page of pages()) page.reload();
+    },
+    leaveUnsaved(left: LeftChange, { message, reason }: Pick<UnsavedChange, "message" | "reason">) {
+      if (forgotten !== startedAt) return;
+      lastUnsavedId += 1;
+      showUnsaved([...unsaved, { ...left, id: lastUnsavedId, userId, message, reason }]);
+    },
+  };
+}
+
 export function forgetPortfolio(): void {
   kept = null;
+  forgotten += 1;
+  if (unsaved.length > 0) showUnsaved(NOTHING_UNSAVED);
 }
