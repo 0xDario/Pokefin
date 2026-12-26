@@ -685,7 +685,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     if (refusal || !recipe) return;
 
     const saveKey = form.saveKey ?? crypto.randomUUID();
-    setForm((current) => asSent(current, saveKey, recipe));
+    // Without what `start` has from the newer version: the visitor has not seen that.
+    const own = recipeFromForm(form, currency, exchangeRate) ?? recipe;
+    setForm((current) => asSent(current, saveKey, own));
     clearTimeout(flashTimer.current);
     setCopyState("idle");
     setSaveStatus("saving");
@@ -693,8 +695,8 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     passFocusOn.current = document.activeElement !== document.body;
 
     savingDraft.current = draftId;
-    const sent = { ...draft, form: asSent(form, saveKey, recipe) };
-    const result = await saveOnTop(asSent(start, saveKey, recipe));
+    const sent = { ...draft, form: asSent(form, saveKey, own) };
+    const result = await saveOnTop({ ...start, saveKey });
     if (result.ok) {
       settleSave({ draftId, saved: { recipe: result.recipe, sent: contentOf(form) } });
     }

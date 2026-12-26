@@ -181,6 +181,8 @@ export function rebase(
     shareCode: theirs.shareCode,
     updatedAt: theirs.updatedAt,
     baseline: theirs.baseline,
+    // Sent for an older version than this one, so it can no longer be written.
+    sent: undefined,
   };
   const clashes: RecipePart[] = [];
   for (const part of PARTS) {
@@ -211,12 +213,10 @@ export function isNewer(recipe: BoxRecipe, form: RecipeForm): boolean {
 export type SavedVersion = { recipe: BoxRecipe; sent: string };
 
 /** Only what was sent is saved: the visitor can have typed on meanwhile. */
-export const withSaved = (form: RecipeForm, { recipe, sent }: SavedVersion): RecipeForm => ({
-  ...rebase(form, recipe, sent).form,
-  sent: undefined,
-});
+export const withSaved = (form: RecipeForm, { recipe, sent }: SavedVersion): RecipeForm =>
+  rebase(form, recipe, sent).form;
 
-/** `form` when it is sent to be saved as `recipe`: until the answer comes, both can be true. */
+/** `form` when it is sent to be saved, as `recipe` on its own: until the answer comes, both can be true. */
 export const asSent = (form: RecipeForm, saveKey: string, recipe: BoxRecipe): RecipeForm => ({
   ...form,
   saveKey,

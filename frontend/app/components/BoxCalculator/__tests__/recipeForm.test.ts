@@ -142,6 +142,14 @@ describe("on top of a version from another device", () => {
     expect(rebase(mine, { ...v2, retailPrice: 70 }).clashes).toEqual(["amounts"]);
   });
 
+  it("forgets what was sent once it goes on from a newer version", () => {
+    const sent = asSent({ ...open, name: "R1 Costco" }, "key", { ...v1, name: "R1 Costco" });
+    const onV2 = rebase(sent, v2).form;
+    // The other device goes back to the price that was in that save.
+    const back = { ...v2, retailPrice: 45, updatedAt: "2026-09-01T00:02:00+00:00" };
+    expect(rebase({ ...onV2, retail: cad("70") }, back).clashes).toEqual(["amounts"]);
+  });
+
   it("asks about everything that differs when nothing is known about the version", () => {
     expect(rebase({ ...open, baseline: "" }, v2).clashes).toEqual(["packs", "amounts"]);
   });

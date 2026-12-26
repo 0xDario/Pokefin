@@ -935,6 +935,24 @@ describe("the same recipe, changed on another device (boxbuyer-2)", () => {
     expect(question()).toBeNull();
   });
 
+  it("asks about what came with the newer version when the answer to Save mine anyway is lost", async () => {
+    const other = { ...V2, packs: [{ id: "p9", setId: 7, quantity: 9 }] };
+    await visit();
+    await openSaved();
+    type(retail(), "80");
+    hook.saveRecipe.mockResolvedValueOnce(changed(other));
+    await click("Update");
+    hook.saveRecipe.mockResolvedValueOnce(failed);
+    await click("Save mine anyway");
+    // Changed from 2 packs. The visitor has never seen the 9.
+    await click("Increase Surging Sparks quantity");
+    hook.saveRecipe.mockResolvedValueOnce(
+      changed({ ...other, retailPrice: 80, updatedAt: "2026-09-01T00:02:00Z" })
+    );
+    await click("Update");
+    expect(question()).toHaveTextContent("The newer version has different packs.");
+  });
+
   it("does not ask about a save of its own whose answer was lost", async () => {
     await visit();
     await openSaved();
