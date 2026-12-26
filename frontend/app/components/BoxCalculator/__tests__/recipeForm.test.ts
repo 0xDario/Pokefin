@@ -142,6 +142,21 @@ describe("on top of a version from another device", () => {
     expect(rebase(mine, { ...v2, retailPrice: 70 }).clashes).toEqual(["amounts"]);
   });
 
+  it("keeps a change that was taken back after a save without an answer", () => {
+    const sent = asSent({ ...open, retail: cad("99.99") }, "key", { ...v1, retailPrice: 99.99 });
+    const { form: next, clashes } = rebase({ ...sent, retail: open.retail }, { ...v2, packs: v1.packs });
+    expect(clashes).toEqual([]);
+    expect(next.retail.text).toBe("45");
+    expect(changedParts(next)).toEqual(["amounts"]);
+  });
+
+  it("takes amounts in two currencies as saved when they were stored in one", () => {
+    const mixed = { ...open, promo: { text: "10", currency: "USD" as const } };
+    const stored = { ...v1, promoValue: 15, updatedAt: v2.updatedAt };
+    const saved = withSaved(asSent(mixed, "key", stored), { recipe: stored, sent: contentOf(mixed) });
+    expect(isEdited(saved)).toBe(false);
+  });
+
   it("forgets what was sent once it goes on from a newer version", () => {
     const sent = asSent({ ...open, name: "R1 Costco" }, "key", { ...v1, name: "R1 Costco" });
     const onV2 = rebase(sent, v2).form;

@@ -175,6 +175,7 @@ export function rebase(
   const theirs = formFromRecipe(recipe);
   const [mineNow, before, theirsNow] = [contentOf(form), base, theirs.baseline].map(partsOf);
   const sent = (form.sent ?? []).map(partsOf);
+  const lastSent = sent.at(-1);
   const next: RecipeForm = {
     ...form,
     id: theirs.id,
@@ -188,7 +189,8 @@ export function rebase(
   for (const part of PARTS) {
     // Equal: the form keeps its own, as it was typed.
     if (mineNow[part] === theirsNow[part]) continue;
-    if (mineNow[part] !== before[part]) {
+    // Put back to what it was after a save without an answer is a change, too.
+    if (mineNow[part] !== before[part] || (lastSent && mineNow[part] !== lastSent[part])) {
       const isNews =
         theirsNow[part] !== before[part] && !sent.some((past) => past[part] === theirsNow[part]);
       if (isNews) clashes.push(part);
@@ -214,7 +216,7 @@ export type SavedVersion = { recipe: BoxRecipe; sent: string };
 
 /** Only what was sent is saved: the visitor can have typed on meanwhile. */
 export const withSaved = (form: RecipeForm, { recipe, sent }: SavedVersion): RecipeForm =>
-  rebase(form, recipe, sent).form;
+  rebase({ ...form, sent: undefined }, recipe, sent).form;
 
 /** `form` when it is sent to be saved, as `recipe` on its own: until the answer comes, both can be true. */
 export const asSent = (form: RecipeForm, saveKey: string, recipe: BoxRecipe): RecipeForm => ({
