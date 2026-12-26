@@ -935,13 +935,14 @@ export function createTitleMatcher(
       const before = words.filter((other, j) => j < i && other === word && words[j - 1] === words[i - 1]).length;
       const places = title.matchAll(
         new RegExp(
-          `(?:^|[^\\p{L}\\p{N}])${words[i - 1]}([^\\p{L}\\p{N}]*)${word.replace(".", "\\.")}(?![\\d.]*\\d)(\\s*[)\\]])?`,
+          `(?:^|[^\\p{L}\\p{N}])${words[i - 1]}([^\\p{L}\\p{N}]*)${word.replace(".", "\\.")}(?![\\d.]*\\d)(\\s*(?:[)\\]\u2014]|[\\p{Pd}:\u2022\u00B7]\\s))?`,
           "giu"
         )
       );
-      const [, between = "", bracket] = [...places][before] ?? [];
-      // A bracket ends the name: "Destined Rivals (Scarlet & Violet 10) Booster Box".
-      return /^\s+#?$/.test(between) && (bracket !== undefined || !says.counts.some(({ at }) => at === i));
+      const [, between = "", end] = [...places][before] ?? [];
+      // A closing bracket or a dash ends the name: "(Scarlet & Violet 10) Booster Box",
+      // "Scarlet & Violet 10 - Booster Box". Not that of "Scarlet & Violet 10-Pack".
+      return /^\s+#?$/.test(between) && (end !== undefined || !says.counts.some(({ at }) => at === i));
     };
 
     const checked = candidates.map((product) => {
