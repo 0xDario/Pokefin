@@ -173,7 +173,8 @@ async function withFallback<T>(
   callFunction: () => Promise<T>,
   readTables: () => Promise<T>
 ): Promise<T> {
-  if (!tablesFirst.delete(key)) {
+  // During the pause the tables cannot be read either, so they keep their turn.
+  if (isDatabasePaused() || !tablesFirst.delete(key)) {
     try {
       return await callFunction();
     } catch (error) {

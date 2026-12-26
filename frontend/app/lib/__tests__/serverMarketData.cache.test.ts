@@ -368,12 +368,14 @@ describe("a database function that is always too slow", () => {
     mockIsPaused.mockReturnValue(true);
     rpcMock.mockImplementation(failingRpc("get_market_product_summaries"));
     expect(await getCachedMarketProductSummaries()).toHaveLength(2);
-    expect(rpcMock).toHaveBeenCalledTimes(1);
+    // Another page during the pause does not use up the turn of the tables.
+    expect(await getCachedMarketProductSummaries()).toHaveLength(2);
     expect(fromMock).not.toHaveBeenCalled();
 
     mockIsPaused.mockReturnValue(false);
+    rpcMock.mockClear();
     await getCachedMarketProductSummaries();
-    expect(rpcMock).toHaveBeenCalledTimes(1);
+    expect(rpcMock).not.toHaveBeenCalled();
     expect(fromMock).toHaveBeenCalledWith("products");
 
     // And the function again after that.
