@@ -161,6 +161,12 @@ const SECONDARY_BUTTON =
 const LINK_BUTTON = "font-medium text-[var(--pf-pokeblue)] underline";
 const PRIMARY_BUTTON =
   "px-4 py-2 text-sm font-medium bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] disabled:bg-slate-400 text-white rounded-lg transition-colors";
+/**
+ * The buttons for sharing come and go after a save, and must never take the
+ * place of Save: a second, impatient click would make the recipe public. The
+ * row ends at the right edge from `sm` on, so there they go in front of it.
+ */
+const BESIDE_SAVE = "sm:order-first";
 
 /**
  * Reports ?recipe=. Alone under a <Suspense>, because useSearchParams leaves
@@ -994,7 +1000,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                 onClick={() => void handleSetSharing(true)}
                 disabled={busy}
                 title="Anyone with the link can view the last saved version of this recipe"
-                className={SECONDARY_BUTTON}
+                className={`${SECONDARY_BUTTON} ${BESIDE_SAVE}`}
               >
                 {sharing ? "Sharing…" : "Make shareable"}
               </button>
@@ -1005,7 +1011,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                   type="button"
                   ref={copyLinkRef}
                   onClick={() => void handleCopyShareLink()}
-                  className={SECONDARY_BUTTON}
+                  className={`${SECONDARY_BUTTON} ${BESIDE_SAVE}`}
                 >
                   {copyState === "copied" ? "Copied!" : "Copy share link"}
                 </button>
@@ -1017,7 +1023,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                     setConfirmStopSharing(true);
                   }}
                   disabled={busy}
-                  className={SECONDARY_BUTTON}
+                  className={`${SECONDARY_BUTTON} ${BESIDE_SAVE}`}
                 >
                   Stop sharing
                 </button>
