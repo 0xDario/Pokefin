@@ -122,6 +122,8 @@ const cutOff = (page) =>
     const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let text; (text = texts.nextNode()); ) {
       if (!/\$\d|\d%/.test(text.data) || text.parentElement.closest("svg")) continue;
+      // Only read out by screen readers, so it has no place to fit.
+      if (text.parentElement.closest(".sr-only")) continue;
       const range = document.createRange();
       range.selectNodeContents(text);
       const { right, width } = range.getBoundingClientRect();
@@ -197,6 +199,8 @@ for (const font of FONTS) {
         await page.goto(path);
         await choose(page, new RegExp(currency));
         await visible(page.getByText(amount).first());
+        // Both charts are there too, not only their grey boxes.
+        if (path === "/portfolio") await visible(page.locator(".recharts-surface").nth(1));
         await fits(page, [320, 360, 390, 1024], `${path} in ${currency}`);
       }
     }

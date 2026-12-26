@@ -1350,6 +1350,7 @@ def fetch_and_store_exchange_rate():
         return RateResult(stored=False, stale=_exchange_rate_is_stale(newest_stored_exchange_rate_day()))
 
 
+# === Main Logic ===
 def fetch_products_needing_update(price_interval_ago, batch_size=500):
     """
     Fetch the products to visit now, using pagination: every product without a
