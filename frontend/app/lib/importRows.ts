@@ -222,7 +222,7 @@ function findChanged(
   rows: readonly RowOfProduct[],
   holdings: readonly HoldingWithProduct[]
 ): Map<RowOfProduct, HoldingWithProduct> {
-  if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) return findChangedBySize(rows, holdings);
+  if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) return findChangedAmongMany(rows, holdings);
   const changed = new Map<RowOfProduct, HoldingWithProduct>();
   const taken = new Set<HoldingWithProduct>();
   const pairs = rows.flatMap((row) =>
@@ -238,21 +238,31 @@ function findChanged(
   return changed;
 }
 
-/** The same for very many: the best reason first, and then the largest. The order of the file makes no difference here either. */
-function findChangedBySize(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]) {
-  const size = (row: RowOfProduct) => {
-    const { quantity, cost, isToday } = row.values;
-    return [isReady(row.values) ? 0 : 1, -(quantity ?? 0), -(cost ?? 0), isToday ? 0 : 1, Date.parse(dateInFile(row) ?? "") || 0];
+/**
+ * The same for very many: the best reason first, then the oldest rows, which were
+ * in the file the longest, and then the largest. The order of the file makes no
+ * difference here either.
+ */
+function findChangedAmongMany(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]) {
+  const rank = (row: RowOfProduct) => {
+    const { quantity, cost } = row.values;
+    const date = dateInFile(row);
+    return [
+      isReady(row.values) ? 0 : 1,
+      date === null ? Number.NEGATIVE_INFINITY : Date.parse(date),
+      -(quantity ?? 0),
+      -(cost ?? 0),
+    ];
   };
-  const rowsBySize = rows
-    .map((row) => ({ row, size: size(row) }))
-    .sort((a, b) => compareMisfits(a.size, b.size));
+  const sortedRows = rows
+    .map((row) => ({ row, rank: rank(row) }))
+    .sort((a, b) => compareMisfits(a.rank, b.rank));
   const left = new Set(
     [...holdings].sort((a, b) => b.quantity - a.quantity || paidPrice(b).amount - paidPrice(a).amount)
   );
   const changed = new Map<RowOfProduct, HoldingWithProduct>();
   for (const fits of [isSameDay, hasValuesOf, canBe]) {
-    for (const { row } of rowsBySize) {
+    for (const { row } of sortedRows) {
       if (changed.has(row)) continue;
       for (const holding of left) {
         if (!fits(row, holding)) continue;

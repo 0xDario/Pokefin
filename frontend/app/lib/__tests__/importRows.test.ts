@@ -194,6 +194,19 @@ describe("rows that are in the portfolio already", () => {
     }
   });
 
+  it("are not mistaken for a new and larger purchase among very many", () => {
+    const mine = Array.from({ length: 101 }, () => holding({ quantity: 8, purchase_price_usd: 95, purchase_date: "2025-06-30" }));
+    const corrected = mine.map(() => ({ quantity: "9", cost: "96" }));
+    const bought = { quantity: "10", cost: "100", date: "2025-12-01" };
+    for (const rows of [items(...corrected, bought), items(bought, ...corrected)]) {
+      const found = new Map(find(rows, mine));
+      expect(rows.filter(({ id }) => !found.has(id)).map(({ date }) => date)).toEqual(["2025-12-01"]);
+    }
+    // A row without a date can be any of them, so the new one does not go before it.
+    const rows = items(bought, ...corrected.map((lot) => ({ ...lot, date: "" })));
+    expect(new Map(find(rows, mine)).has(rows[0].id)).toBe(false);
+  });
+
   /** "quantity x cost date" of each row that was recognised, in every order of the file. */
   const inAnyOrder = (rows: Fields[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) => {
     const orders = rows.length === 1 ? [[0]] : rows.length === 2 ? [[0, 1], [1, 0]]
