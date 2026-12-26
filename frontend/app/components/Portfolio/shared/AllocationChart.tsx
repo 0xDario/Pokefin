@@ -1,7 +1,8 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import type { ReactNode } from "react";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
+import LazyChart from "../../charts/LazyChart";
 import type { HoldingWithProduct } from "../types";
 
 interface AllocationChartProps {
@@ -12,8 +13,7 @@ interface AllocationChartProps {
 
 // Mirrors the impl's card shell (heading + pie block + legend block) so
 // swapping in the real chart does not shift the dashboard grid. The heading is
-// a placeholder bar rather than text because `loading` cannot see `groupBy`;
-// h-7 matches the text-lg h2 line box it stands in for.
+// a placeholder bar; h-7 matches the text-lg h2 line box it stands in for.
 function AllocationChartSkeleton() {
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full flex flex-col">
@@ -32,39 +32,38 @@ function AllocationChartSkeleton() {
   );
 }
 
-// Recharts (~109 KB gzip) is fetched only when the dashboard mounts, and the
-// specifier matches the other chart wrappers so /portfolio and /prices share
-// one async chunk instead of shipping the library twice.
-// See app/components/charts/ChartBundle.tsx.
-const AllocationChartImpl = dynamic(
-  () => import("../../charts/ChartBundle").then((m) => m.AllocationChartImpl),
-  {
-    ssr: false,
-    loading: () => <AllocationChartSkeleton />,
-  }
-);
+/** The impl's card around a text that takes the place of the chart. */
+function AllocationCard({ groupBy, children }: { groupBy: "set" | "product_type"; children: ReactNode }) {
+  return (
+    <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full flex flex-col">
+      <h2 className="text-lg font-semibold text-slate-900 mb-4">
+        Allocation by {groupBy === "set" ? "Set" : "Product Type"}
+      </h2>
+      <div className="flex-1 flex items-center justify-center text-slate-500">{children}</div>
+    </div>
+  );
+}
 
 export default function AllocationChart({
   holdings,
   view,
   groupBy = "set",
 }: AllocationChartProps) {
-  // Answer the empty case here rather than inside the dynamic impl: a brand
+  // Answer the empty case here rather than inside the lazy impl: a brand
   // new portfolio would otherwise download the ~109 KB Recharts chunk and show
   // a skeleton purely to render this line of text. Kept byte-identical to the
   // impl's own empty state so the two paths look the same.
   if (holdings.length === 0) {
-    return (
-      <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full flex flex-col">
-        <h2 className="text-lg font-semibold text-slate-900 mb-4">
-          Allocation by {groupBy === "set" ? "Set" : "Product Type"}
-        </h2>
-        <div className="flex-1 flex items-center justify-center text-slate-500">
-          No holdings to display
-        </div>
-      </div>
-    );
+    return <AllocationCard groupBy={groupBy}>No holdings to display</AllocationCard>;
   }
 
-  return <AllocationChartImpl holdings={holdings} view={view} groupBy={groupBy} />;
+  return (
+    <LazyChart
+      heightClassName="h-full min-h-32"
+      placeholder={<AllocationChartSkeleton />}
+      frame={(message) => <AllocationCard groupBy={groupBy}>{message}</AllocationCard>}
+    >
+      {({ AllocationChartImpl }) => <AllocationChartImpl holdings={holdings} view={view} groupBy={groupBy} />}
+    </LazyChart>
+  );
 }

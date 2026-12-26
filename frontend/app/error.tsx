@@ -25,7 +25,10 @@ function wasJustTried(): boolean {
   }
 }
 
-export default function Error({
+/** A script of the page did not load. React keeps that failure for as long as the page is open. */
+const isMissingScript = (error: Error) => error.name === "ChunkLoadError";
+
+export default function ErrorPage({
   error,
   retry,
 }: {
@@ -38,8 +41,8 @@ export default function Error({
 
   const tryAgain = () => {
     rememberTry();
-    if (failedAgain) {
-      // Also gets the scripts again, in case one of those is the problem.
+    if (failedAgain || isMissingScript(error)) {
+      // Also gets the scripts again, in the version of the site that is live now.
       window.location.reload();
       return;
     }
@@ -60,7 +63,7 @@ export default function Error({
     <main className="min-h-screen flex items-center justify-center p-8">
       <div className="max-w-md text-center space-y-4">
         <h1 className="text-2xl font-semibold text-slate-900">Something went wrong</h1>
-        <p role="status" className="text-sm text-slate-600">
+        <p id="error-message" role="status" className="text-sm text-slate-600">
           {failedAgain
             ? "We still could not load this page. Please wait a minute before you try again."
             : "We could not load this page. This is usually over in a moment."}
@@ -68,9 +71,13 @@ export default function Error({
         <div className="flex flex-wrap items-center justify-center gap-3">
           <button
             type="button"
-            onClick={tryAgain}
-            disabled={retrying}
-            className="px-4 py-2 rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white text-sm font-semibold transition-colors disabled:cursor-default disabled:opacity-70"
+            onClick={() => !retrying && tryAgain()}
+            // Not disabled: that would drop the keyboard focus. After a failed
+            // try this is a new page, so the focus is put back on the button.
+            aria-disabled={retrying}
+            autoFocus={failedAgain}
+            aria-describedby="error-message"
+            className="px-4 py-2 rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white text-sm font-semibold transition-colors aria-disabled:cursor-default aria-disabled:opacity-70"
           >
             {retrying ? "Loading…" : "Try again"}
           </button>
