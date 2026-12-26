@@ -42,7 +42,7 @@ test("a shop with its own SKUs gets its products compared, and every row account
   await upload(page, "boutique.csv", SHOP);
   const row = (text) => page.getByRole("row").filter({ hasText: text });
 
-  await visible(page.getByText("We read 5 product rows: 3 compared, 1 need your check, 1 not matched to a product."));
+  await visible(page.getByText("We read 5 product rows: 3 compared, 1 needs your check, 1 not matched to a product."));
   await visible(row("MY-1").getByText("Pokémon Destined Rivals (Booster Box)"));
   await visible(row("MY-1").getByText("C$1,299.99"));
   assert.match(await row("MY-1").innerText(), /Destined Rivals Booster Box, matched by title/);
@@ -309,7 +309,7 @@ test("a file from Excel for Mac is read, and a reload asks once there are choice
   const mac = Buffer.from("Title,Variant SKU,Variant Price\rPok#mon Destined Rivals Booster Box,MY-1,700\rDestined Rivals Premium Collection,MY-3,80\r");
   mac[mac.indexOf("#")] = 0x8e;
   await upload(page, "mac.csv", mac);
-  await visible(page.getByText("We read 2 product rows: 1 compared, 1 need your check."));
+  await visible(page.getByText("We read 2 product rows: 1 compared, 1 needs your check."));
   await visible(page.getByText("Pokémon Destined Rivals Booster Box"));
 
   const questions = [];
@@ -364,4 +364,35 @@ test("a file chosen before the page's scripts arrive is read", async () => {
   await upload(page, "boutique.csv", SHOP);
   release();
   await visible(page.getByText(/We read 5 product rows/));
+});
+
+test("what is pressed and typed before the page's scripts arrive counts", async () => {
+  const page = await app.newPage();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto("/compare", { waitUntil: "commit" });
+  const threshold = page.getByRole("textbox", { name: "Threshold %" });
+  await threshold.fill("900");
+  // Twice: nothing happened, so the second press repeats the first.
+  await page.getByRole("button", { name: "Show USD column" }).click();
+  await page.getByRole("button", { name: "Show USD column" }).click();
+  await page.getByRole("tab", { name: "Shopify margin" }).click();
+  await page.getByRole("tab", { name: "Price comparison" }).click();
+  await page.getByRole("tab", { name: "Market margin" }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download our SKU list (CSV)" }).click();
+  release();
+  assert.equal((await download).suggestedFilename(), "pokefin-skus.csv");
+  await visible(page.getByRole("button", { name: "Hide USD column" }));
+  await visible(page.getByRole("tab", { name: "Market margin", selected: true }));
+
+  await upload(page, "boutique.csv", SHOP);
+  await visible(page.getByText(/We read 5 product rows/));
+  assert.equal(await threshold.inputValue(), "900");
+  // Judged with 5, not all of them would be close enough.
+  await visible(page.getByText("Within Threshold").locator("..").getByText("3", { exact: true }));
 });

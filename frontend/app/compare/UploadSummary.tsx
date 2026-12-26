@@ -4,9 +4,10 @@ import { formatInteger } from "../lib/format";
 import type { ComparisonRow, RowStatus } from "./compareMath";
 import type { SellerSession } from "./sellerSession";
 
-const LABELS: ReadonlyArray<[RowStatus, string]> = [
+/** `one`: the label for a single row, when it is another one. */
+const LABELS: ReadonlyArray<[status: RowStatus, label: string, one?: string]> = [
   ["compared", "compared"],
-  ["check", "need your check"],
+  ["check", "need your check", "needs your check"],
   ["noMarketPrice", "without a current market price"],
   ["noStorePrice", "without a price we can read"],
   ["leftOut", "left out by you"],
@@ -24,9 +25,10 @@ export default function UploadSummary({
   onShowNotCompared: () => void;
 }) {
   const count = (status: RowStatus) => rows.filter((row) => row.status === status).length;
-  const parts = LABELS.map(([status, label]) => ({ status, label, value: count(status) })).filter(
-    ({ value, status }) => value > 0 || status === "compared"
-  );
+  const parts = LABELS.map(([status, label, one = label]) => {
+    const value = count(status);
+    return { status, label: value === 1 ? one : label, value };
+  }).filter(({ value, status }) => value > 0 || status === "compared");
   const notCompared = rows.length - count("compared");
   const badCosts = rows.filter((row) => row.row.unreadableCost !== undefined);
   const plural = (n: number, noun: string) => `${formatInteger(n)} ${noun}${n === 1 ? "" : "s"}`;

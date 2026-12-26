@@ -99,6 +99,23 @@ describe("matching", () => {
     expect(match(shopify("PF-7", 700, 500, "Prismatic Evolutions Scarlet & Violet 5 ETB")).status).toBe("check");
   });
 
+  it.each([
+    ["PF-3", "Destined Rivals Booster Box - Scarlet & Violet 10 boxes"],
+    ["PF-3", "Destined Rivals Booster Box - Scarlet & Violet 10 Booster Boxes"],
+    ["PF-3", "Destined Rivals Booster Box - SV 10 boxes"],
+    ["PF-23", "Evolutions Booster Box - XY 12 boxes"],
+  ])("does not let the sku %s hide the boxes counted in %p", (sku, title) => {
+    expect(match(shopify(sku, 700, 500, title)).status).toBe("check");
+  });
+
+  it.each([
+    ["PF-3", "Destined Rivals Scarlet & Violet 10 Booster Box"],
+    ["PF-3", "Destined Rivals Booster Box - Scarlet & Violet 10 - Sealed"],
+    ["PF-23", "XY 12 Evolutions Booster Boxes"],
+  ])("trusts the sku %s on %p, where the number is the set's", (sku, title) => {
+    expect(match(shopify(sku, 700, 500, title)).status).toBe("compared");
+  });
+
   it("trusts the sku when the title counts the packs in the box or gives the set's code", () => {
     expect(match(shopify("PF-1", 170, 120, "Destined Rivals ETB with 9 Booster Packs")).status).toBe("compared");
     expect(match(shopify("PF-38", 700, 500, "Lost Thunder (LOT) Booster Box")).status).toBe("compared");
