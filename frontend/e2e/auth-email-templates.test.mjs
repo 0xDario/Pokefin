@@ -54,6 +54,12 @@ test("a confirmation link opened on another device signs in there", async () => 
   await phone.getByRole("button", { name: "Confirm email" }).click();
   await phone.waitForURL("/");
   await visible(inHeader(phone, /whitney/));
+  // Said on the page where the visitor lands, once.
+  const confirmed = phone.getByText("Your email address is confirmed, and you are signed in.");
+  await visible(confirmed);
+  await phone.reload();
+  await visible(inHeader(phone, /whitney/));
+  assert.equal(await confirmed.count(), 0);
   const session = (await phone.context().cookies()).filter((c) => c.name.startsWith("sb-"));
   assert.ok(session.length > 0 && session.every((c) => c.httpOnly));
 
@@ -84,6 +90,7 @@ test("someone who signs up to save something comes back to it", async () => {
   await page.getByRole("button", { name: "Confirm email" }).click();
   await page.waitForURL("/box-calculator");
   await visible(inHeader(page, /morty/));
+  await visible(page.getByText("Your email address is confirmed, and you are signed in."));
 });
 
 test("a reset link opened on another device changes the password", async () => {

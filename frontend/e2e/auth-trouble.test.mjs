@@ -547,3 +547,59 @@ test("a dozen open tabs follow a sign-in and a sign-out with one check each", as
   // The tab that signed out knows it already.
   assert.equal(signOut, 11);
 });
+
+test("a session check that is never answered ends, and a new one starts when the connection is back", async () => {
+  const { page } = await signedInPage();
+  const url = "**/api/auth/me";
+  let checks = 0;
+  const stall = () => { checks += 1; };
+  await page.route(url, stall);
+  await page.goto("/portfolio");
+  await page.waitForTimeout(2_500);
+  assert.equal(checks, 1);
+  await page.unroute(url, stall);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await visible(page.getByRole("heading", { name: "My Portfolio" }));
+
+  await page.route(url, stall);
+  await page.goto("/account");
+  // The check itself may take 10 s.
+  await unavailable(page).waitFor({ timeout: 20_000 });
+  await page.unroute(url, stall);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await visible(page.getByRole("heading", { name: "Account Settings" }));
+});
+
+test("what is entered before the page's scripts have arrived is kept", async () => {
+  const user = await app.createUser();
+  const early = async (path, values) => {
+    const page = await app.newPage();
+    let letScriptsThrough;
+    const held = new Promise((resolve) => (letScriptsThrough = resolve));
+    await page.route("**/_next/static/**/*.js", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(path, { waitUntil: "commit" });
+    for (const [label, value] of Object.entries(values)) {
+      await page.getByLabel(label, { exact: true }).fill(value);
+    }
+    letScriptsThrough();
+    // It is there once the page is alive, and the form knows the fields by then.
+    await page.locator('form button[type="submit"]:enabled').waitFor();
+    for (const [label, value] of Object.entries(values)) {
+      assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), value, `${label} on ${path}`);
+    }
+    return page;
+  };
+  await early("/auth/signup", {
+    Username: "early_bird",
+    Email: "early@example.com",
+    Password: PASSWORD,
+    "Confirm Password": PASSWORD,
+  });
+  await early("/auth/forgot-password", { Email: "early@example.com" });
+  const page = await early("/auth/login", { Email: user.email, Password: PASSWORD });
+  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  await page.waitForURL("/");
+});

@@ -77,6 +77,16 @@ describe("sending a new password", () => {
     expect(mockReplace).toHaveBeenCalledWith("/account");
   });
 
+  it("does not go on saying that the visitor is signed in after a sign-out in another tab", async () => {
+    const { rerender } = await send("saved-then-out", null);
+    expect(screen.getByText(/You are signed in/)).toBeInTheDocument();
+    mockAuth = signedInAs(null);
+    rerender(<ResetPasswordForm recoveryUserId="saved-then-out" linkFailure={null} />);
+    expect(title()).toBe("Password updated");
+    expect(screen.queryByText(/You are signed in/)).toBeNull();
+    expect(screen.getByText("Use your new password the next time you sign in.")).toBeInTheDocument();
+  });
+
   it("keeps the form after any other refusal", async () => {
     await send("again", { code: "samePassword", message: "Choose another one." });
     expect(screen.getByRole("alert")).toHaveTextContent("Choose another one.");

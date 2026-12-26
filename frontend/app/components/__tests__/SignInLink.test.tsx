@@ -21,3 +21,10 @@ it.each([
   render(<SignInLink href="/auth/login">Sign In</SignInLink>);
   expect(screen.getByRole("link", { name: "Sign In" })).toHaveAttribute("href", href);
 });
+
+it("asks search engines not to follow it", () => {
+  mockPathname = "/market";
+  mockSearch = "";
+  render(<SignInLink href="/auth/signup">Sign Up</SignInLink>);
+  expect(screen.getByRole("link", { name: "Sign Up" })).toHaveAttribute("rel", "nofollow");
+});

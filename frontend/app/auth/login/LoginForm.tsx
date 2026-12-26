@@ -7,10 +7,12 @@ import { UNKNOWN_RETRY_DELAYS_MS, useAuth } from "../../context/AuthContext";
 import { readLinkFailure, type LinkFailure } from "../../lib/linkFailure";
 import { safeReturnToPath } from "../../lib/redirects";
 import { SESSION_NOTICES } from "../../lib/sessionNotice";
+import { useEarlyInput } from "../../components/ui/useEarlyInput";
 import AuthLink from "../AuthLink";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import ResendConfirmation from "../ResendConfirmation";
 import FormError from "../FormError";
+import { problemProps, type FormProblem } from "../formProblem";
 import {
   FormCard,
   ResultCard,
@@ -135,7 +137,7 @@ function SkipWhenSignedIn({
 export default function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<{ message: string } | null>(null);
+  const [error, setError] = useState<FormProblem | null>(null);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
@@ -143,6 +145,10 @@ export default function LoginForm() {
   const [linkOutcome, setLinkOutcome] = useState<LinkOutcome | null>(null);
   const { signIn, sessionStatus, user, profile } = useAuth();
   const router = useRouter();
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  useEarlyInput(emailRef, setEmail);
+  useEarlyInput(passwordRef, setPassword);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -195,12 +201,14 @@ export default function LoginForm() {
         <div>
           <label htmlFor="email" className={labelClass}>Email</label>
           <input
+            ref={emailRef}
             id="email"
             name="email"
             type="email"
             autoComplete="username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            {...problemProps(error, "email")}
             required
             className={fieldClass}
             placeholder="you@example.com"
@@ -210,6 +218,7 @@ export default function LoginForm() {
         <div>
           <label htmlFor="password" className={labelClass}>Password</label>
           <input
+            ref={passwordRef}
             id="password"
             name="password"
             type="password"
