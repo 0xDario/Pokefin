@@ -254,6 +254,10 @@ function readForm(raw: unknown): RecipeForm | null {
     shareCode: typeof raw.shareCode === "string" ? raw.shareCode : null,
     saveKey: isIdempotencyKey(raw.saveKey) ? raw.saveKey : undefined,
     baseline: raw.baseline,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : undefined,
+    sent: Array.isArray(raw.sent)
+      ? raw.sent.filter((content) => typeof content === "string")
+      : undefined,
   };
 }
 

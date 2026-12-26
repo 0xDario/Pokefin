@@ -21,6 +21,7 @@ export interface BoxRecipe {
   shareCode?: string | null;
   isPublic?: boolean;
   createdAt?: string;
+  /** Names the version: every change gets a new one. */
   updatedAt?: string;
 }
 

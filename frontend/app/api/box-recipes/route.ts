@@ -13,8 +13,10 @@ import {
   parseIdempotencyKey,
   parseRecipeCursor,
   parseRecipeWrite,
+  parseSeenVersion,
+  parseSharedCode,
 } from "../../lib/boxRecipes";
-import { recipeWriteFailed } from "./recipeErrors";
+import { recipeChanged, recipeWriteFailed } from "./recipeErrors";
 
 /** 50 packs plus a 200-character name is ~4 KB of JSON. */
 const MAX_BODY_BYTES = 16 * 1024;
@@ -67,7 +69,9 @@ const UNIQUE_VIOLATION = "23505";
 /**
  * Create a recipe. share_code is minted by the database trigger, never here.
  * With an idempotency key that is already used, an earlier attempt was saved
- * and only its answer got lost: that recipe gets the values sent now (200).
+ * and only its answer got lost: that recipe gets the values sent now (200). Not
+ * when it was changed since it was created, and the page can handle that (409).
+ * A recipe that started from the caller's own share link is not a new one (409).
  */
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
@@ -85,10 +89,24 @@ export async function POST(req: NextRequest) {
   if (!parsed.ok) return jsonNoStore({ error: parsed.error }, 400);
   const key = parseIdempotencyKey(body);
   if (key === undefined) return jsonNoStore({ error: "Invalid idempotency key" }, 400);
+  const seen = parseSeenVersion(body);
+  if (seen === "invalid") return jsonNoStore({ error: "Invalid version" }, 400);
 
   const supabase = await createRouteSupabaseClient();
   const auth = await requireRouteUser(supabase, req);
   if (auth.response) return auth.response;
+
+  const sharedCode = parseSharedCode(body);
+  if (sharedCode !== null) {
+    const { data: own, error } = await supabase
+      .from("box_recipes")
+      .select(BOX_RECIPE_COLUMNS)
+      .eq("user_id", auth.user.id)
+      .eq("share_code", sharedCode)
+      .maybeSingle();
+    if (error) return recipeWriteFailed("recipe_owner_check_failed", error);
+    if (own) return recipeChanged(own);
+  }
 
   const recipe = { ...parsed.value, user_id: auth.user.id };
   const insert = (row: typeof recipe & { client_idempotency_key?: string }) =>
@@ -99,6 +117,16 @@ export async function POST(req: NextRequest) {
     ({ data, error } = await insert(recipe));
   }
   if (key && error?.code === UNIQUE_VIOLATION) {
+    if (seen !== undefined) {
+      const { data: earlier, error: readError } = await supabase
+        .from("box_recipes")
+        .select(BOX_RECIPE_COLUMNS)
+        .eq("user_id", auth.user.id)
+        .eq("client_idempotency_key", key)
+        .maybeSingle();
+      if (readError) return recipeWriteFailed("recipe_retry_check_failed", readError);
+      if (earlier && earlier.updated_at !== earlier.created_at) return recipeChanged(earlier);
+    }
     // Sharing has its own request, so it is not touched here.
     const values = { ...parsed.value };
     delete values.is_public;

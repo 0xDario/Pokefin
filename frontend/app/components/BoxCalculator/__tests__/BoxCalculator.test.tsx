@@ -976,3 +976,132 @@ it.each([
   // The sign and the amount stay on one line.
   expect(within(row).getByText(amount.split(" ")[0])).toHaveClass("whitespace-nowrap");
 });
+
+describe("what a screen reader is told (keyboard-4)", () => {
+  /** Everything that was put into the live region, one after the other. */
+  const listen = () => {
+    const region = document.querySelector('[aria-live="polite"]') as HTMLElement;
+    const heard: string[] = [];
+    new MutationObserver(() => {
+      if (region.textContent) heard.push(region.textContent);
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+    return heard;
+  };
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+  const wait = (ms: number) => act(async () => jest.advanceTimersByTimeAsync(ms));
+
+  it("the verdict, once the typing stops", async () => {
+    render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+    const heard = listen();
+    add("2");
+    for (const text of ["1", "10", "10.5"]) {
+      type(retail(), text);
+      await wait(300);
+    }
+    expect(heard).toEqual([]);
+    await wait(1000);
+    expect(heard).toEqual(["Good Deal. 30.0% below NAV."]);
+    fireEvent.click(screen.getByRole("button", { name: "Decrease Surging Sparks quantity" }));
+    await wait(1000);
+    expect(heard.at(-1)).toBe("Overpriced. 40.0% above NAV.");
+  });
+
+  it("that a recipe was saved, each time, that it is shared and that the link was copied", async () => {
+    const shared = { ...SAVED, shareCode: "d".repeat(32), isPublic: true };
+    hook.saveRecipe.mockResolvedValue(done(SAVED));
+    hook.setRecipeSharing.mockImplementation(async (_id: number, on: boolean) => {
+      hook.savedRecipes = [on ? shared : SAVED];
+      return done(hook.savedRecipes[0]);
+    });
+    writeText.mockResolvedValue(undefined);
+    render(<BoxCalculator />);
+    openSavedAndLoad();
+    await wait(1000);
+    const heard = listen();
+    const press = (label: RegExp) =>
+      act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: label }));
+      });
+    await press(/^Update$/);
+    await wait(3000);
+    await press(/^Update$/);
+    await press(/^Make shareable$/);
+    await press(/^Copy share link$/);
+    fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop sharing" }));
+    });
+    expect(heard).toEqual([
+      "Recipe saved.",
+      "Recipe saved.",
+      "This recipe is shared. You can copy its link.",
+      "Link copied.",
+      "Sharing stopped.",
+    ]);
+  });
+});
+
+it("keeps the keyboard on the quantity buttons at their limits (keyboard-7)", () => {
+  render(<BoxCalculator />);
+  add("2");
+  const minus = screen.getByRole("button", { name: "Decrease Surging Sparks quantity" });
+  minus.focus();
+  fireEvent.click(minus);
+  fireEvent.click(minus);
+  expect(screen.getByText("1", { selector: "span" })).toBeInTheDocument();
+  expect(minus).toHaveFocus();
+  expect(minus).toBeEnabled();
+  expect(minus).toHaveAttribute("aria-disabled", "true");
+  add("99999");
+  const plus = screen.getByRole("button", { name: "Increase Surging Sparks quantity" });
+  expect(plus).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(plus);
+  expect(screen.getByText("100000", { selector: "span" })).toBeInTheDocument();
+});
+
+it("gives the focus to New when the recipe is gone by the time sharing stops", async () => {
+  hook.savedRecipes = [{ ...SAVED, shareCode: "d".repeat(32), isPublic: true }];
+  hook.setRecipeSharing.mockImplementation(async () => {
+    hook.savedRecipes = [];
+    return failure("gone");
+  });
+  render(<BoxCalculator />);
+  openSavedAndLoad();
+  screen.getByRole("button", { name: "Stop sharing" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop sharing" }));
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
+});
+
+it.each([
+  ["Update", hook.saveRecipe],
+  ["Make shareable", hook.setRecipeSharing],
+  ["Stop sharing", hook.setRecipeSharing],
+  ["Delete recipe Saved CAD box", hook.deleteRecipe],
+])("gives the focus to New when %s finds the session ended", async (label, request) => {
+  if (label === "Stop sharing") hook.savedRecipes = [{ ...SAVED, shareCode: "d".repeat(32), isPublic: true }];
+  request.mockResolvedValue(failure("signedOut"));
+  const { rerender } = render(<BoxCalculator />);
+  openSavedAndLoad();
+  const pressed = screen.getByRole("button", { name: label });
+  pressed.focus();
+  await act(async () => {
+    fireEvent.click(pressed);
+  });
+  const dialog = screen.queryByRole("dialog");
+  if (dialog) {
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: /^(Stop sharing|Delete recipe)$/ }));
+    });
+  }
+  // The answer to this request comes first, and then the one about the session.
+  expect(pressed).toHaveFocus();
+  signedIn(null);
+  rerender(<BoxCalculator />);
+  expect(pressed).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
+});
