@@ -90,6 +90,7 @@ test("Top Movers names the exact product, once, and View all sorts by the same c
     "Elite Trainer Box | Single Strike Urshifu | Battle Styles | C$143.52 | +4.0%",
     "Booster Box | Battle Styles | C$262.20 | -5.0%",
   ]);
+  await visible(page.getByText("Returns are measured on US dollar prices, so they are the same in both currencies."));
 
   await page.getByRole("link", { name: /^View all/ }).click();
   await page.waitForURL("**/prices?sort=change&view=flat&chart=7D");

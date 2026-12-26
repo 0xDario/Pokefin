@@ -320,7 +320,8 @@ test("an old link with ?currency=USD sets the preference and loses the parameter
 test("a page in CAD says once that its returns are measured in US dollars", async () => {
   const page = await app.newPage();
   const note = page.getByText("Returns are measured on US dollar prices, so they are the same in both currencies.");
-  for (const path of ["/", "/prices", "/market", "/product/1"]) {
+  // home.test.mjs looks for it beside Top Movers, which need prices that move.
+  for (const path of ["/prices", "/market", "/product/1"]) {
     await page.goto(path);
     await visible(note);
     assert.equal(await note.count(), 1, path);
