@@ -1,0 +1,102 @@
+// A click must never end on an empty page: not when a request is lost on the
+// way, and not in a tab that is older than the latest release.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { startApp, visible } from "./app.mjs";
+
+let app;
+before(async () => {
+  app = await startApp({ seed: readFileSync(new URL("./seed.sql", import.meta.url), "utf8") });
+}, { timeout: 180_000 });
+after(() => app?.stop());
+
+const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+const DESKTOP = { viewport: { width: 1440, height: 900 } };
+
+/** The requests by which Next loads a product page into an open tab. */
+const PRODUCT_DATA = /\/product\/\d+\?.*_rsc=/;
+const lost = (route) => route.abort("connectionreset");
+const refused = (route) => route.fulfill({ status: 503, body: "" });
+
+/** The answer of another release: the same page with another build id. */
+async function otherRelease(route) {
+  const response = await route.fetch();
+  const body = await response.text();
+  const buildId = readFileSync(new URL("../.next/BUILD_ID", import.meta.url), "utf8").trim();
+  assert.ok(body.includes(buildId), "the answer does not name its release");
+  await route.fulfill({ response, body: body.replaceAll(buildId, "another-release") });
+}
+
+const tap = (link) => link.tap();
+const click = (link) => link.click();
+const enter = async (link) => {
+  await link.focus();
+  await link.press("Enter");
+};
+/** The mouse rests on the link just long enough to start the prefetch. */
+const hoverAndClick = async (link) => {
+  await link.scrollIntoViewIfNeeded();
+  await link.hover();
+  await link.page().waitForTimeout(150);
+  await link.click();
+};
+
+const productLink = (page, id) => page.locator(`main a[href="/product/${id}"]`).first();
+const shows = async (page, id) => {
+  await page.waitForURL(`**/product/${id}`);
+  await visible(page.getByRole("heading", { name: "Return Metrics" }));
+  assert.match(await page.title(), /Pokéfin$/);
+};
+
+/**
+ * A visitor who has opened one product, and gone back. From then on, Next asks
+ * only for the part of a product page that changes, and that is the request
+ * that can leave the page empty.
+ */
+async function tabThatKnowsProducts(contextOptions) {
+  const page = await app.newPage(contextOptions);
+  await page.goto("/product/1");
+  await productLink(page, 2).click();
+  await shows(page, 2);
+  await page.goBack();
+  await shows(page, 1);
+  await page.waitForLoadState("networkidle");
+  return page;
+}
+
+for (const [what, contextOptions, answer, times, open] of [
+  ["a tap, and one lost request", PHONE, lost, 1, tap],
+  ["a tap, and one refused request", PHONE, refused, 1, tap],
+  ["a tap in a tab from before a release", PHONE, otherRelease, undefined, tap],
+  ["a click, and one lost request", DESKTOP, lost, 1, click],
+  ["a click right after pointing at the link, and one lost request", DESKTOP, lost, 1, hoverAndClick],
+  ["a click right after pointing at the link, in a tab from before a release", DESKTOP, otherRelease, undefined, hoverAndClick],
+  ["the Enter key, and one lost request", DESKTOP, lost, 1, enter],
+]) {
+  test(`the product opens after ${what}`, async () => {
+    const page = await tabThatKnowsProducts(contextOptions);
+    // Slow enough for the click to come before the answer.
+    await page.route(PRODUCT_DATA, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await answer(route);
+    }, { times });
+    await open(productLink(page, 3));
+    await shows(page, 3);
+  });
+}
+
+test("a page of the menu opens when the request for its content is lost", async () => {
+  const page = await app.newPage(DESKTOP);
+  // Only the page itself: Next knows by then where it belongs.
+  await page.route(/\/market\?.*_rsc=/, async (route) => {
+    if (!/__PAGE__/.test(route.request().headers()["next-router-segment-prefetch"] ?? "")) return route.continue();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await lost(route);
+  }, { times: 4 });
+  await page.goto("/box-calculator");
+  await page.waitForTimeout(800);
+  await page.getByRole("banner").getByRole("link", { name: "Market View" }).click();
+  await page.waitForURL("**/market");
+  await visible(page.getByRole("heading", { level: 1, name: "Market View" }));
+});

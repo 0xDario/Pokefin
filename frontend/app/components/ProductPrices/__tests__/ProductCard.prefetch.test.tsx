@@ -1,6 +1,7 @@
-import { fireEvent, render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
+import { pointer } from "../../../lib/testing/pointer";
 import ProductCard from "../cards/ProductCard";
-import { resetIntentPrefetchForTests } from "../../IntentLink";
+import { INTENT_DWELL_MS, resetIntentPrefetchForTests } from "../../IntentLink";
 import type { Product } from "../types";
 
 const mockPrefetch = jest.fn();
@@ -45,10 +46,17 @@ const baseProps = {
   onLoadChart: jest.fn(),
 };
 
+beforeAll(() => jest.useFakeTimers());
+afterAll(() => jest.useRealTimers());
 beforeEach(() => {
   jest.clearAllMocks();
   resetIntentPrefetchForTests();
 });
+
+function restMouseOn(link: Element) {
+  pointer("pointerover", link);
+  act(() => { jest.advanceTimersByTime(INTENT_DWELL_MS); });
+}
 
 it.each(["flat", "grouped"] as const)("%s card: loads the product page on intent only, once", (viewMode) => {
   const { container } = render(<ProductCard {...baseProps} product={makeProduct()} viewMode={viewMode} />);
@@ -56,8 +64,8 @@ it.each(["flat", "grouped"] as const)("%s card: loads the product page on intent
 
   const links = container.querySelectorAll<HTMLAnchorElement>('a[href="/product/1"]');
   expect(links).toHaveLength(2);
-  fireEvent.focus(links[0]);
+  restMouseOn(links[0]);
   expect(mockPrefetch.mock.calls).toEqual([["/product/1"]]);
-  fireEvent.focus(links[1]);
+  restMouseOn(links[1]);
   expect(mockPrefetch).toHaveBeenCalledTimes(1);
 });
