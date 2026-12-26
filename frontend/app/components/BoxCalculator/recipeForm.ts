@@ -37,6 +37,10 @@ export interface RecipeForm {
   saveKey?: string;
   /** contentOf() the version that is saved, or that the form started from. */
   baseline: string;
+  /** When that version was saved, as the server says it. Absent: not saved, or not known. */
+  updatedAt?: string;
+  /** contentOf() what was sent since then. No answer came, so the account may have it. */
+  sent?: string[];
 }
 
 const NO_AMOUNT: TypedAmount = { text: "", currency: "CAD" };
@@ -105,7 +109,7 @@ export function withCurrency(form: RecipeForm, next: Currency, rate: number | nu
 }
 
 /** Compares equal for two forms that would save the same recipe. */
-function contentOf(form: Pick<RecipeForm, "name" | "packs" | "promo" | "retail">): string {
+export function contentOf(form: Pick<RecipeForm, "name" | "packs" | "promo" | "retail">): string {
   const amount = (typed: TypedAmount) => {
     const value = parseAmount(typed.text, typed.currency);
     return value === 0 ? 0 : [value ?? typed.text, typed.currency];
@@ -129,13 +133,94 @@ export const isUnsaved = (form: RecipeForm): boolean => isEdited(form) || isUnco
 export const isUnconfirmed = (form: RecipeForm): boolean =>
   form.saveKey !== undefined && form.id === undefined;
 
-/** What the server stored: the recipe, and contentOf() what was sent. */
-export type SavedVersion = Pick<RecipeForm, "shareCode" | "baseline"> & { id: number };
+/** What is changed and saved as one. The two amounts share a currency. */
+export type RecipePart = "name" | "packs" | "amounts";
+const PARTS: readonly RecipePart[] = ["name", "packs", "amounts"];
+
+/** contentOf(), part by part. Of "" no part equals anything. */
+function partsOf(content: string): Partial<Record<RecipePart, string>> {
+  let fields: unknown;
+  try {
+    fields = JSON.parse(content);
+  } catch {
+    return {};
+  }
+  if (!Array.isArray(fields)) return {};
+  const [name, packs, promo, retail] = fields as unknown[];
+  return {
+    name: JSON.stringify(name),
+    packs: JSON.stringify(packs),
+    amounts: JSON.stringify([promo, retail]),
+  };
+}
+
+/** The parts that differ from the version the form started from. */
+export function changedParts(form: RecipeForm): RecipePart[] {
+  const now = partsOf(contentOf(form));
+  const before = partsOf(form.baseline);
+  return PARTS.filter((part) => now[part] !== before[part]);
+}
+
+/**
+ * `form` on top of `recipe`, the version that is in the account now. The parts
+ * that the visitor has not changed since `base` come from it. `clashes` are the
+ * parts that were changed in both, in different ways: the form's are kept, and
+ * only the visitor knows whether that is right.
+ */
+export function rebase(
+  form: RecipeForm,
+  recipe: BoxRecipe,
+  base = form.baseline
+): { form: RecipeForm; clashes: RecipePart[] } {
+  const theirs = formFromRecipe(recipe);
+  const [mineNow, before, theirsNow] = [contentOf(form), base, theirs.baseline].map(partsOf);
+  const sent = (form.sent ?? []).map(partsOf);
+  const next: RecipeForm = {
+    ...form,
+    id: theirs.id,
+    shareCode: theirs.shareCode,
+    updatedAt: theirs.updatedAt,
+    baseline: theirs.baseline,
+  };
+  const clashes: RecipePart[] = [];
+  for (const part of PARTS) {
+    // Equal: the form keeps its own, as it was typed.
+    if (mineNow[part] === theirsNow[part]) continue;
+    if (mineNow[part] !== before[part]) {
+      const isNews =
+        theirsNow[part] !== before[part] && !sent.some((past) => past[part] === theirsNow[part]);
+      if (isNews) clashes.push(part);
+    } else if (part === "name") next.name = theirs.name;
+    else if (part === "packs") next.packs = theirs.packs;
+    else {
+      next.promo = theirs.promo;
+      next.retail = theirs.retail;
+      next.amountsCurrency = theirs.amountsCurrency;
+    }
+  }
+  return { form: next, clashes };
+}
+
+/** Whether `recipe` was saved after the version that the form started from. */
+export function isNewer(recipe: BoxRecipe, form: RecipeForm): boolean {
+  if (!recipe.updatedAt) return false;
+  return !form.updatedAt || Date.parse(recipe.updatedAt) > Date.parse(form.updatedAt);
+}
+
+/** What the server has stored, and contentOf() the form when it was sent. */
+export type SavedVersion = { recipe: BoxRecipe; sent: string };
 
 /** Only what was sent is saved: the visitor can have typed on meanwhile. */
-export const withSaved = (form: RecipeForm, saved: SavedVersion): RecipeForm => ({
+export const withSaved = (form: RecipeForm, { recipe, sent }: SavedVersion): RecipeForm => ({
+  ...rebase(form, recipe, sent).form,
+  sent: undefined,
+});
+
+/** `form` when it is sent to be saved as `recipe`: until the answer comes, both can be true. */
+export const asSent = (form: RecipeForm, saveKey: string, recipe: BoxRecipe): RecipeForm => ({
   ...form,
-  ...saved,
+  saveKey,
+  sent: [...(form.sent ?? []), formFromRecipe(recipe).baseline].slice(-5),
 });
 
 /** `form` as a recipe that was never saved: the saved one is gone. */
@@ -145,6 +230,8 @@ export const asNew = (form: RecipeForm): RecipeForm => ({
   shareCode: null,
   saveKey: undefined,
   baseline: "",
+  updatedAt: undefined,
+  sent: undefined,
 });
 
 /** `form`, with what it holds now as its saved version. */
@@ -171,6 +258,7 @@ export function formFromRecipe(recipe: BoxRecipe): RecipeForm {
       recipe.retailPrice === 0 && recipe.promoValue === 0 ? null : recipe.currency,
     id: recipe.id,
     shareCode: recipe.shareCode ?? null,
+    updatedAt: recipe.updatedAt,
     baseline: "",
   });
 }
@@ -196,7 +284,15 @@ export function recipeFromForm(
   const retailPrice = shownAmount(retail, currency, rate);
   const promoValue = shownAmount(promo, currency, rate);
   if (retailPrice === null || promoValue === null) return null;
-  return { id: form.id, name: form.name.trim(), retailPrice, promoValue, packs: form.packs, currency };
+  return {
+    id: form.id,
+    updatedAt: form.updatedAt,
+    name: form.name.trim(),
+    retailPrice,
+    promoValue,
+    packs: form.packs,
+    currency,
+  };
 }
 
 /** Why the form cannot be saved as it is, or null. `recipe` is recipeFromForm()'s. */

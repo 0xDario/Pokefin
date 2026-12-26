@@ -226,6 +226,23 @@ describe("POST /api/box-recipes", () => {
       expect(update.eq).toHaveBeenCalledWith("client_idempotency_key", KEY);
     });
 
+    it("does not overwrite that recipe when it was changed since, for a page that can ask", async () => {
+      const changed = { ...ROW, name: "Changed", updated_at: "2026-09-01T00:05:00Z" };
+      const duplicate = { data: null, error: { code: "23505" } };
+      const [, read] = answers(duplicate, { data: changed, error: null });
+      const res = await POST(post({ ...BODY, idempotencyKey: KEY, updatedAt: null }));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: "recipeChanged", recipe: changed });
+      expect(read.eq).toHaveBeenCalledWith("user_id", "u1");
+      expect(read.eq).toHaveBeenCalledWith("client_idempotency_key", KEY);
+      expect(mockFrom).toHaveBeenCalledTimes(2);
+
+      answers(duplicate, { data: ROW, error: null }, { data: ROW, error: null });
+      expect((await POST(post({ ...BODY, idempotencyKey: KEY, updatedAt: null }))).status).toBe(200);
+      answers(duplicate, { data: null, error: { code: "XX000" } });
+      expect((await POST(post({ ...BODY, idempotencyKey: KEY, updatedAt: null }))).status).toBe(500);
+    });
+
     it.each(["PGRST204", "42703"])("saves without it before migration 0050 (%s)", async (code) => {
       const [, second] = answers({ data: null, error: { code } }, { data: ROW, error: null });
       expect((await POST(post({ ...BODY, idempotencyKey: KEY }))).status).toBe(201);

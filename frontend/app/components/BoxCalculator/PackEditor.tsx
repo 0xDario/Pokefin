@@ -20,7 +20,7 @@ interface PackEditorProps {
 }
 
 const STEP_BUTTON =
-  "w-8 h-9 sm:w-9 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 disabled:opacity-40 text-sm font-bold text-slate-700 transition-colors";
+  "w-8 h-9 sm:w-9 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 aria-disabled:cursor-default aria-disabled:opacity-40 text-sm font-bold text-slate-700 transition-colors";
 
 /** The packs in the box, and the form that adds one. */
 export default function PackEditor({
@@ -89,8 +89,12 @@ export default function PackEditor({
   const addEarly = (fields: FormData) =>
     add(String(fields.get("set") ?? ""), String(fields.get("quantity") ?? ""), early.current);
 
-  const setPackQuantity = (id: string, next: number) =>
+  // At a limit its button stays pressable and does nothing: switched off, it
+  // would drop the keyboard focus.
+  const setPackQuantity = (id: string, next: number) => {
+    if (next < 1 || next > QUANTITY_MAX) return;
     onChange((current) => current.map((pack) => (pack.id === id ? { ...pack, quantity: next } : pack)));
+  };
 
   const removePack = (id: string) => {
     onChange((current) => current.filter((pack) => pack.id !== id));
@@ -219,7 +223,7 @@ export default function PackEditor({
                       type="button"
                       onClick={() => setPackQuantity(pack.id, pack.quantity - 1)}
                       aria-label={`Decrease ${pack.setName} quantity`}
-                      disabled={pack.quantity <= 1}
+                      aria-disabled={pack.quantity <= 1}
                       className={STEP_BUTTON}
                     >
                       -
@@ -231,7 +235,7 @@ export default function PackEditor({
                       type="button"
                       onClick={() => setPackQuantity(pack.id, pack.quantity + 1)}
                       aria-label={`Increase ${pack.setName} quantity`}
-                      disabled={pack.quantity >= QUANTITY_MAX}
+                      aria-disabled={pack.quantity >= QUANTITY_MAX}
                       className={STEP_BUTTON}
                     >
                       +

@@ -2,6 +2,7 @@ import "server-only";
 
 import { logSupabaseError } from "../../lib/logger";
 import { jsonNoStore } from "../../lib/routeAuth";
+import { RECIPE_CHANGED_CODE, type BoxRecipeRow } from "../../lib/boxRecipes";
 import { RECIPES_FULL_MESSAGE, ROW_LIMIT_CODE } from "../../lib/rowLimits";
 
 /**
@@ -23,4 +24,16 @@ export function recipeWriteFailed(
   }
   logSupabaseError(label, error);
   return jsonNoStore({ error: "Could not save recipe. Please try again." }, 500);
+}
+
+/** Nothing was written: the page has not seen `recipe`, the version there is now. */
+export function recipeChanged(recipe: BoxRecipeRow) {
+  return jsonNoStore(
+    {
+      error: "This recipe was changed in another tab or on another device.",
+      code: RECIPE_CHANGED_CODE,
+      recipe,
+    },
+    409
+  );
 }

@@ -60,8 +60,11 @@ test("every page has its own title, address and preview, on the host the site is
     const head = await headOf(path);
     const address = path === "/" ? PUBLIC_ORIGIN : `${PUBLIC_ORIGIN}${path}`;
     assert.deepEqual(head.title, [title], path);
-    assert.deepEqual(head.canonical, [address], path);
-    assert.deepEqual(head.url, [address], path);
+    // A shared recipe is named by the query (?recipe=), which the static page
+    // does not know. So it names no address, and the one that was opened counts.
+    const named = path === "/box-calculator" ? [] : [address];
+    assert.deepEqual(head.canonical, named, path);
+    assert.deepEqual(head.url, named, path);
     if (path === "/product/1") assert.deepEqual(head.image, [IMAGE]);
     else if (path === "/product/3") assert.deepEqual(head.image, [], "it has no picture");
     else assert.ok(head.image.length === 1 && head.image[0].startsWith(`${PUBLIC_ORIGIN}/opengraph-image`), path);

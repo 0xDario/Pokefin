@@ -11,6 +11,10 @@ function distanceFromNav({ premiumDiscount, premiumDiscountPercent }: NavResult)
   return `${percent === 0 ? "Less than 0.1" : percent.toFixed(1)}% ${side} NAV`;
 }
 
+/** The verdict in words, for who cannot see the banner appear. */
+export const verdictText = (result: NavResult): string =>
+  `${PACK_VALUE_LABELS[result.signal]}. ${distanceFromNav(result)}.`;
+
 /** The verdict and what it is based on. */
 export default function NavResults({
   navResult,

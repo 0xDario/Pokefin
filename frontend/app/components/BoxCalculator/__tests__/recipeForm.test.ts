@@ -1,14 +1,21 @@
 import {
   EMPTY_FORM,
+  asSent,
+  changedParts,
+  contentOf,
   formFromRecipe,
   isEdited,
+  isNewer,
   parseAmount,
   parseQuantity,
+  rebase,
   recipeFromForm,
   shownText,
   withCurrency,
+  withSaved,
   type RecipeForm,
 } from "../recipeForm";
+import type { BoxRecipe } from "../types";
 
 it.each([
   ["", 0], [".", 0], ["0", 0], ["0.", 0], ["0.05", 0.05], [".5", 0.5], ["45", 45], ["45.99", 45.99],
@@ -95,4 +102,66 @@ it("opens in the currency of its amounts, and follows the site when it has none"
   const recipe = { name: "Box", retailPrice: 45, promoValue: 0, currency: "CAD", packs: [] } as const;
   expect(formFromRecipe({ ...recipe, packs: [] }).amountsCurrency).toBe("CAD");
   expect(formFromRecipe({ ...recipe, packs: [], retailPrice: 0 }).amountsCurrency).toBeNull();
+});
+
+describe("on top of a version from another device", () => {
+  const packs = (quantity: number) => [{ id: `q${quantity}`, setId: 7, quantity }];
+  const v1: BoxRecipe = {
+    id: 1, name: "R1", retailPrice: 45, promoValue: 0, currency: "CAD", packs: packs(4),
+    shareCode: null, updatedAt: "2026-09-01T00:00:00.000001+00:00",
+  };
+  const v2: BoxRecipe = { ...v1, retailPrice: 99.99, packs: packs(6), updatedAt: "2026-09-01T00:01:00+00:00" };
+  const open = formFromRecipe(v1);
+  const cad = (text: string) => ({ text, currency: "CAD" as const });
+
+  it("keeps what was changed here and takes the rest from there", () => {
+    const mine = { ...open, name: "R1 Costco" };
+    expect(changedParts(mine)).toEqual(["name"]);
+    const { form: next, clashes } = rebase(mine, v2);
+    expect(clashes).toEqual([]);
+    expect(next).toMatchObject({ id: 1, name: "R1 Costco", retail: cad("99.99"), packs: v2.packs, updatedAt: v2.updatedAt });
+    expect(changedParts(next)).toEqual(["name"]);
+  });
+
+  it("asks only about what both changed, in different ways", () => {
+    const mine = { ...open, retail: cad("55"), packs: [{ ...open.packs[0], quantity: 6 }] };
+    const { form: next, clashes } = rebase(mine, v2);
+    // The packs are the same by now.
+    expect(clashes).toEqual(["amounts"]);
+    expect(next.packs).toBe(mine.packs);
+    expect(changedParts(next)).toEqual(["amounts"]);
+    // The currency belongs to the amounts.
+    const usd = { text: "45", currency: "USD" as const };
+    expect(rebase({ ...open, retail: usd }, v2).clashes).toEqual(["amounts"]);
+  });
+
+  it("does not take a save of its own, whose answer was lost, for another device's", () => {
+    const sent = asSent({ ...open, retail: cad("99,99") }, "key", { ...v1, retailPrice: 99.99 });
+    const mine = { ...sent, retail: cad("80") };
+    expect(rebase(mine, { ...v2, packs: v1.packs }).clashes).toEqual([]);
+    expect(rebase(mine, { ...v2, retailPrice: 70 }).clashes).toEqual(["amounts"]);
+  });
+
+  it("asks about everything that differs when nothing is known about the version", () => {
+    expect(rebase({ ...open, baseline: "" }, v2).clashes).toEqual(["packs", "amounts"]);
+  });
+
+  it("shows what was stored, and keeps what was typed after Save", () => {
+    const pressed = { ...open, name: "R1 Costco" };
+    const typedOn = { ...pressed, name: "R1 Costco 2", retail: cad("99.990") };
+    const saved = withSaved(typedOn, { recipe: { ...v2, name: "R1 Costco" }, sent: contentOf(pressed) });
+    expect(saved).toMatchObject({ name: "R1 Costco 2", packs: v2.packs, updatedAt: v2.updatedAt });
+    // The same amount stays as it was typed.
+    expect(saved.retail.text).toBe("99.990");
+    expect(changedParts(saved)).toEqual(["name"]);
+  });
+
+  it("knows which version is newer", () => {
+    expect(isNewer(v2, open)).toBe(true);
+    expect(isNewer(v1, open)).toBe(false);
+    expect(isNewer(v1, formFromRecipe(v2))).toBe(false);
+    // From a browser that kept it before versions were kept.
+    expect(isNewer(v1, { ...open, updatedAt: undefined })).toBe(true);
+    expect(isNewer({ ...v1, updatedAt: undefined }, { ...open, updatedAt: undefined })).toBe(false);
+  });
 });

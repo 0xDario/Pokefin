@@ -6,7 +6,9 @@ import { ACCOUNT_CHANGED_CODE } from "../../../lib/accountHeader";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
 import { logCaughtError, logHttpFailure } from "../../../lib/logger";
 import { NETWORK_ERROR_MESSAGE, apiFailureMessage } from "../../../lib/userMessages";
+import { withTimeLimit } from "../../../lib/requests";
 import {
+  RECIPE_CHANGED_CODE,
   recipeCursorQuery,
   type BoxRecipeRow,
   type RecipePage,
@@ -14,6 +16,7 @@ import {
   type SharedRecipeRow,
 } from "../../../lib/boxRecipes";
 import { fetchSharedRecipe } from "../sharedRecipe";
+import type { RecipePart } from "../recipeForm";
 import type { BoxRecipe, PackEntry } from "../types";
 
 // Box recipes live behind cookie-backed route handlers. The browser Supabase
@@ -26,6 +29,9 @@ const WRITE_HEADERS = {
   "Content-Type": "application/json",
   "x-pokefin-request": "1",
 } as const;
+
+/** Longer than our routes may take, so it only ends a request that got stuck. */
+const REQUEST_TIMEOUT_MS = 30_000;
 
 // Module-level so "no rows" keeps one identity and the useMemo below holds.
 const NO_ROWS: BoxRecipeRow[] = [];
@@ -42,7 +48,9 @@ export type RecipeFailure = {
   reason: "gone" | "signedOut" | "accountChanged" | "failed";
   message: string;
 };
-export type RecipeResult = { ok: true; recipe: BoxRecipe } | RecipeFailure;
+/** Nothing was saved: `current` is newer than the version that was changed. */
+export type RecipeChanged = { ok: false; reason: "changed"; message: string; current: BoxRecipe };
+export type RecipeResult = { ok: true; recipe: BoxRecipe } | RecipeFailure | RecipeChanged;
 
 export type SharedRecipeResult =
   | { status: "found"; recipe: BoxRecipe }
@@ -109,21 +117,28 @@ export function sharedRowToRecipe(row: SharedRecipeRow): BoxRecipe {
   };
 }
 
+const ALL_PARTS: readonly RecipePart[] = ["name", "packs", "amounts"];
+
 /** The body for POST/PATCH. Never includes isPublic: see setRecipeSharing. */
-function toWriteBody(recipe: BoxRecipe): RecipeWriteBody {
+function toWriteBody(recipe: BoxRecipe, parts = ALL_PARTS): RecipeWriteBody {
   return {
-    name: recipe.name,
-    retailPrice: recipe.retailPrice,
-    promoValue: recipe.promoValue,
-    packs: recipe.packs.map((p) => ({ setId: p.setId, quantity: p.quantity })),
-    currency: recipe.currency,
+    updatedAt: recipe.updatedAt ?? null,
+    ...(parts.includes("name") && { name: recipe.name }),
+    ...(parts.includes("packs") && {
+      packs: recipe.packs.map((p) => ({ setId: p.setId, quantity: p.quantity })),
+    }),
+    ...(parts.includes("amounts") && {
+      retailPrice: recipe.retailPrice,
+      promoValue: recipe.promoValue,
+      currency: recipe.currency,
+    }),
   };
 }
 
 /** One page of the list, or null when it could not be read. `refusal`: because of the session. */
 type ListAnswer = { page: RecipePage | null; refusal?: "signedOut" | "accountChanged" };
 
-type Refusal = { error?: unknown; code?: unknown };
+type Refusal = { error?: unknown; code?: unknown; recipe?: BoxRecipeRow };
 
 /** The body of a refusal. Empty when it is not one of our answers. */
 async function readRefusal(res: Response): Promise<Refusal> {
@@ -170,23 +185,25 @@ export function useBoxRecipes() {
     async (after?: BoxRecipeRow): Promise<ListAnswer> => {
       const url = after ? `${API}?${recipeCursorQuery(after)}` : API;
       try {
-        const res = await fetch(url, {
-          headers: { ...READ_HEADERS, ...accountHeaders() },
-          cache: "no-store",
+        return await withTimeLimit(REQUEST_TIMEOUT_MS, async (signal): Promise<ListAnswer> => {
+          const res = await fetch(url, {
+            headers: { ...READ_HEADERS, ...accountHeaders() },
+            cache: "no-store",
+            signal,
+          });
+          if (res.ok) {
+            const body = (await res.json()) as Partial<RecipePage>;
+            return { page: { recipes: body.recipes ?? [], remaining: body.remaining ?? 0 } };
+          }
+          logHttpFailure("recipes_load_failed", res.status);
+          if (res.status === 401) return { page: null, refusal: "signedOut" };
+          const { code } = await readRefusal(res);
+          return { page: null, refusal: code === ACCOUNT_CHANGED_CODE ? code : undefined };
         });
-        if (res.ok) {
-          const body = (await res.json()) as Partial<RecipePage>;
-          return { page: { recipes: body.recipes ?? [], remaining: body.remaining ?? 0 } };
-        }
-        logHttpFailure("recipes_load_failed", res.status);
-        if (res.status === 401) return { page: null, refusal: "signedOut" };
-        if ((await readRefusal(res)).code === ACCOUNT_CHANGED_CODE) {
-          return { page: null, refusal: "accountChanged" };
-        }
       } catch (error) {
         logCaughtError("recipes_load_failed", error);
+        return { page: null };
       }
-      return { page: null };
     },
     [accountHeaders]
   );
@@ -281,47 +298,64 @@ export function useBoxRecipes() {
 
   /** Send one change. Never repeated by itself: the visitor decides that. */
   const send = useCallback(
-    async (
+    async <T>(
       path: string,
       init: { method: string; headers: Record<string, string>; body?: string },
       label: string,
       fallback: string
-    ): Promise<{ ok: true; res: Response } | RecipeFailure> => {
+    ): Promise<{ ok: true; body: T } | RecipeFailure | RecipeChanged> => {
       const signedOut = {
         ok: false,
         reason: "signedOut",
         message: AUTH_MESSAGES.sessionExpired,
       } as const;
       if (!userId) return signedOut;
-      let res: Response;
+      let status: number;
+      let refusal: Refusal;
       try {
-        res = await fetch(path, { ...init, headers: { ...init.headers, ...accountHeaders() } });
+        const answer = await withTimeLimit(REQUEST_TIMEOUT_MS, async (signal) => {
+          const headers = { ...init.headers, ...accountHeaders() };
+          const res = await fetch(path, { ...init, headers, signal });
+          return res.ok
+            ? { ok: true as const, body: (await res.json()) as T }
+            : { ok: false as const, status: res.status, refusal: await readRefusal(res) };
+        });
+        if (answer.ok) return answer;
+        ({ status, refusal } = answer);
       } catch (error) {
+        // No answer in time, or the connection broke off, perhaps in the middle of it.
         logCaughtError(label, error);
         return { ok: false, reason: "failed", message: NETWORK_ERROR_MESSAGE };
       }
-      if (res.ok) return { ok: true, res };
-      logHttpFailure(label, res.status);
-      if (res.status === 401) {
+      if (refusal.code === RECIPE_CHANGED_CODE && refusal.recipe) {
+        upsertRow(refusal.recipe, init.method === "POST");
+        return {
+          ok: false,
+          reason: "changed",
+          message: "It was changed in another tab or on another device.",
+          current: rowToRecipe(refusal.recipe),
+        };
+      }
+      logHttpFailure(label, status);
+      if (status === 401) {
         // The login form then says that nothing was changed.
         sessionEnded();
         return signedOut;
       }
-      const refusal = await readRefusal(res);
       if (refusal.code === ACCOUNT_CHANGED_CODE) {
         accountChanged();
         return { ok: false, reason: "accountChanged", message: AUTH_MESSAGES.accountChanged };
       }
       return {
         ok: false,
-        reason: res.status === 404 ? "gone" : "failed",
+        reason: status === 404 ? "gone" : "failed",
         message:
           refusal.code === RECIPE_LIMIT_CODE && typeof refusal.error === "string"
             ? refusal.error
-            : apiFailureMessage(res.status, fallback),
+            : apiFailureMessage(status, fallback),
       };
     },
-    [userId, accountHeaders, accountChanged, sessionEnded]
+    [userId, accountHeaders, accountChanged, sessionEnded, upsertRow]
   );
 
   /** POST or PATCH a recipe and put the answer in the list. */
@@ -332,41 +366,40 @@ export function useBoxRecipes() {
       label: string,
       fallback: string
     ): Promise<RecipeResult> => {
-      const answer = await send(
-        recipeId === undefined ? API : `${API}/${recipeId}`,
+      const isNew = recipeId === undefined;
+      const answer = await send<{ recipe: BoxRecipeRow }>(
+        isNew ? API : `${API}/${recipeId}`,
         {
-          method: recipeId === undefined ? "POST" : "PATCH",
+          method: isNew ? "POST" : "PATCH",
           headers: WRITE_HEADERS,
           body: JSON.stringify(body),
         },
         label,
         fallback
       );
-      if (!answer.ok) {
-        if (answer.reason === "gone" && recipeId !== undefined) dropRow(recipeId);
-        return answer;
+      if (answer.ok) {
+        upsertRow(answer.body.recipe, isNew);
+        return { ok: true, recipe: rowToRecipe(answer.body.recipe) };
       }
-      try {
-        const { recipe } = (await answer.res.json()) as { recipe: BoxRecipeRow };
-        upsertRow(recipe, recipeId === undefined);
-        return { ok: true, recipe: rowToRecipe(recipe) };
-      } catch (error) {
-        // The connection broke off in the middle of the answer.
-        logCaughtError(label, error);
-        return { ok: false, reason: "failed", message: NETWORK_ERROR_MESSAGE };
-      }
+      if (answer.reason === "gone" && !isNew) dropRow(recipeId);
+      return answer;
     },
     [send, upsertRow, dropRow]
   );
 
-  /** `saveKey` names a new recipe, so that saving it again after a lost answer makes no copy. */
+  /**
+   * `saveKey` names a new recipe, so that saving it again after a lost answer
+   * makes no copy. Of a saved one only `parts` are written, on top of the
+   * version that `recipe.updatedAt` names. All of them when none is given:
+   * "Update" without a change still finds out what became of the recipe.
+   */
   const saveRecipe = useCallback(
-    (recipe: BoxRecipe, saveKey?: string): Promise<RecipeResult> =>
+    (recipe: BoxRecipe, saveKey?: string, parts: RecipePart[] = []): Promise<RecipeResult> =>
       write(
         recipe.id,
         recipe.id === undefined
           ? { ...toWriteBody(recipe), idempotencyKey: saveKey }
-          : toWriteBody(recipe),
+          : toWriteBody(recipe, parts.length > 0 ? parts : ALL_PARTS),
         "recipe_save_failed",
         "We couldn't save this recipe. Please try again."
       ),
@@ -389,7 +422,7 @@ export function useBoxRecipes() {
   );
 
   const deleteRecipe = useCallback(
-    async (recipeId: number): Promise<{ ok: true } | RecipeFailure> => {
+    async (recipeId: number): Promise<{ ok: true } | RecipeFailure | RecipeChanged> => {
       const answer = await send(
         `${API}/${recipeId}`,
         { method: "DELETE", headers: READ_HEADERS },
