@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import ResultHeading from "./ResultHeading";
 
 /** Building blocks shared by the sign-in, sign-up and password pages. */
 
@@ -17,7 +18,7 @@ function PokeballGlyph() {
 export const labelClass =
   "block text-xs font-semibold uppercase tracking-wide text-slate-500 mb-1.5";
 export const fieldClass =
-  "w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors";
+  "w-full px-3.5 py-2.5 border border-slate-300 aria-invalid:border-rose-500 rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors";
 export const linkClass =
   "font-semibold text-[var(--pf-pokeblue)] hover:text-[var(--pf-pokeblue-strong)]";
 const buttonClass =
@@ -68,7 +69,7 @@ export function ResultCard({ icon, title, children }: { icon: keyof typeof ICONS
       >
         {glyph}
       </div>
-      <h1 className="text-2xl font-bold mb-3 text-slate-900">{title}</h1>
+      <ResultHeading>{title}</ResultHeading>
       <div className="space-y-4 text-slate-600">{children}</div>
     </Shell>
   );
@@ -76,11 +77,11 @@ export function ResultCard({ icon, title, children }: { icon: keyof typeof ICONS
 
 export function LoadingCard({ text = "Loading…" }: { text?: string }) {
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
+    <main className="min-h-[calc(100vh-4rem)] flex items-center justify-center p-4">
       <div className="text-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)] mx-auto" />
         <p className="mt-4 text-slate-500">{text}</p>
       </div>
-    </div>
+    </main>
   );
 }

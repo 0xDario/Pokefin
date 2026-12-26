@@ -2,21 +2,25 @@
 
 import { useRef, useState } from "react";
 import Link from "next/link";
+import { useEarlyInput } from "../../components/ui/useEarlyInput";
 import { useAuth } from "../../context/AuthContext";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import { useEmailWait } from "../useEmailWait";
 import FormError from "../FormError";
+import { problemProps, type FormProblem } from "../formProblem";
 import { FormCard, ResultCard, fieldClass, labelClass, linkClass, submitClass } from "../authUi";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
-  const [error, setError] = useState<{ message: string } | null>(null);
+  const [error, setError] = useState<FormProblem | null>(null);
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
   const captcha = useRef<CaptchaHandle>(null);
   const { resetPassword } = useAuth();
   const { waiting, start: startWaiting } = useEmailWait();
+  const emailRef = useRef<HTMLInputElement>(null);
+  useEarlyInput(emailRef, setEmail);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,12 +76,16 @@ export default function ForgotPasswordPage() {
         <div>
           <label htmlFor="email" className={labelClass}>Email</label>
           <input
+            ref={emailRef}
+            // Only after "Ask again", which went away with the focus on it.
+            autoFocus={email !== ""}
             id="email"
             name="email"
             type="email"
             autoComplete="username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            {...problemProps(error, "email")}
             required
             className={fieldClass}
             placeholder="you@example.com"

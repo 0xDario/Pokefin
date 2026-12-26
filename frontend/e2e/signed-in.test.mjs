@@ -42,8 +42,11 @@ test("the username can be changed on the account page", async () => {
   const field = page.getByLabel("Username");
   await page.waitForFunction((v) => document.querySelector("#username")?.value === v, user.username);
   await field.fill(`${user.username}_new`);
-  await page.getByRole("button", { name: "Update Username" }).click();
+  const update = page.getByRole("button", { name: "Update Username" });
+  await update.press("Enter");
   await visible(page.getByText("Username updated."));
+  // The button was switched off meanwhile. The keyboard must not lose its place.
+  assert.ok(await update.evaluate((el) => el === document.activeElement));
   assert.equal(app.stack.sql(`select username from public.profiles where id = '${user.id}'`), `${user.username}_new`);
 });
 

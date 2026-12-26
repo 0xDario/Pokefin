@@ -26,6 +26,14 @@ export const RETURN_COOKIE = "pf-return-to";
 export const RETURN_MAX_AGE_SECONDS = 24 * 60 * 60;
 
 /**
+ * The id of the account whose address was just confirmed here. The next session
+ * check takes it, and the page where the visitor landed says that it worked.
+ */
+export const CONFIRMED_COOKIE = "pf-confirmed";
+export const CONFIRMED_COOKIE_PATH = "/api/auth/me";
+export const CONFIRMED_MAX_AGE_SECONDS = 5 * 60;
+
+/**
  * A receipt: the id of the account this browser just deleted. The page may
  * never hear the answer, and without a session nothing else can prove it.
  */

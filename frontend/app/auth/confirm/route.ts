@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  CONFIRMED_COOKIE,
+  CONFIRMED_COOKIE_PATH,
+  CONFIRMED_MAX_AGE_SECONDS,
   EMAIL_LINK_LIMIT,
   EMAIL_LINK_MAX_AGE_SECONDS,
   RECOVERY_COOKIE,
@@ -98,6 +101,10 @@ export async function POST(request: NextRequest) {
   response.cookies.set(emailLinkCookie(id), "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
   if (!failure && link.type === "email") {
     response.cookies.set(RETURN_COOKIE, "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
+    response.cookies.set(CONFIRMED_COOKIE, data.user?.id ?? "", {
+      ...hardenCookieOptions({ path: CONFIRMED_COOKIE_PATH }),
+      maxAge: CONFIRMED_MAX_AGE_SECONDS,
+    });
   }
   if (!failure && link.type === "recovery" && data.user) {
     response.cookies.set(RECOVERY_COOKIE, data.user.id, {

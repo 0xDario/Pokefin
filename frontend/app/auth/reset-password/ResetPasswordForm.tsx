@@ -8,6 +8,7 @@ import { useAuth } from "../../context/AuthContext";
 import type { LinkFailure } from "../../lib/linkFailure";
 import { PASSWORD_HINT, PASSWORD_MIN_LENGTH, passwordProblem } from "../../lib/validation";
 import FormError from "../FormError";
+import { problemProps, type FormProblem } from "../formProblem";
 import { FormCard, LoadingCard, ResultCard, actionClass, fieldClass, labelClass, submitClass } from "../authUi";
 
 const LINK_FAILED: Record<LinkFailure | "spent", { title: string; text: string }> = {
@@ -58,7 +59,7 @@ export default function ResetPasswordForm({
   const { user, loading: authLoading, sessionStatus, refreshSession, updatePassword } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState<{ message: string } | null>(null);
+  const [error, setError] = useState<FormProblem | null>(null);
   const [outcome, setOutcome] = useState<"saved" | "spent" | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
@@ -75,13 +76,13 @@ export default function ResetPasswordForm({
     setError(null);
 
     if (password !== confirmPassword) {
-      setError({ message: "Passwords do not match" });
+      setError({ message: "Passwords do not match", field: "confirmPassword" });
       return;
     }
 
     const problem = passwordProblem(password);
     if (problem) {
-      setError({ message: problem });
+      setError({ message: problem, field: "password" });
       return;
     }
 
@@ -142,6 +143,7 @@ export default function ResetPasswordForm({
             minLength={PASSWORD_MIN_LENGTH}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            {...problemProps(error, "password")}
             required
             className={fieldClass}
             placeholder="••••••••"
@@ -158,6 +160,7 @@ export default function ResetPasswordForm({
             minLength={PASSWORD_MIN_LENGTH}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
+            {...problemProps(error, "confirmPassword")}
             required
             className={fieldClass}
             placeholder="••••••••"

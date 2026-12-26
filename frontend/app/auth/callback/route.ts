@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { RECOVERY_COOKIE, RECOVERY_MAX_AGE_SECONDS, RETURN_COOKIE } from "../../lib/authCookies";
+import {
+  CONFIRMED_COOKIE,
+  CONFIRMED_COOKIE_PATH,
+  CONFIRMED_MAX_AGE_SECONDS,
+  RECOVERY_COOKIE,
+  RECOVERY_MAX_AGE_SECONDS,
+  RETURN_COOKIE,
+} from "../../lib/authCookies";
 import {
   RESET_PASSWORD_PATH,
   failedLinkPath,
@@ -50,6 +57,10 @@ export async function GET(request: NextRequest) {
   if (type !== "recovery" && redirectType !== "recovery") {
     const response = go(next === "/" ? safeReturnToPath(request.cookies.get(RETURN_COOKIE)?.value) : next);
     response.cookies.set(RETURN_COOKIE, "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
+    response.cookies.set(CONFIRMED_COOKIE, data.user?.id ?? "", {
+      ...hardenCookieOptions({ path: CONFIRMED_COOKIE_PATH }),
+      maxAge: CONFIRMED_MAX_AGE_SECONDS,
+    });
     return applyTo(response);
   }
 

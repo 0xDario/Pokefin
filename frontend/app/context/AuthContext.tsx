@@ -13,6 +13,8 @@ import {
 import type { AuthError, User } from "@supabase/supabase-js";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER } from "../lib/accountHeader";
 import { AUTH_MESSAGES } from "../lib/authErrors";
+import { ACCOUNT_REQUEST_LIMIT_MS, SESSION_CHECK_LIMIT_MS } from "../lib/authLimits";
+import { withTimeLimit } from "../lib/requests";
 import type { SessionNotice } from "../lib/sessionNotice";
 import { NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
 import AuthNotice, { type AuthNoticeContent } from "./AuthNotice";
@@ -28,6 +30,13 @@ export interface UserProfile {
   id: string;
   username: string | null;
   email: string | null;
+}
+
+export interface UsernameResult {
+  /** Ready to show. */
+  error: string | null;
+  /** The error is about the username itself: taken, or not allowed. */
+  refused?: boolean;
 }
 
 interface AuthContextType {
@@ -61,13 +70,16 @@ interface AuthContextType {
   resendConfirmation: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   resetPassword: (email: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
   updatePassword: (newPassword: string, currentPassword?: string, captchaToken?: string) => Promise<{ error: AuthError | null }>;
-  /** PATCH /api/profile. Returns a user-safe message on failure. */
-  updateUsername: (username: string) => Promise<{ error: string | null }>;
+  /** PATCH /api/profile. */
+  updateUsername: (username: string) => Promise<UsernameResult>;
 }
 
 /** A window focus re-checks the session at most this often. */
 export const FOCUS_REFRESH_MIN_INTERVAL_MS = 30_000;
-/** After a failed check, focus and "online" events retry at most this often (bounds a flapping connection). */
+/**
+ * After a failed check, or while one is still waiting for its answer, focus and
+ * "online" events start a new one at most this often (bounds a flapping connection).
+ */
 export const FAILED_RETRY_MIN_INTERVAL_MS = 2_000;
 /**
  * While no check has succeeded yet, or none could read the profile, try again
@@ -89,6 +101,10 @@ const AFTER_LOST_PASSWORD_ANSWER: Record<string, string> = {
   samePassword:
     "This is already your password. Your earlier change was probably saved before the connection was lost, so you can sign in with it.",
 };
+const EMAIL_CONFIRMED = "Your email address is confirmed, and you are signed in.";
+const SIGNING_OUT = "Signing you out…";
+/** Signing out usually takes less, and then needs no words. */
+export const SIGNING_OUT_NOTICE_AFTER_MS = 1_000;
 const ACCOUNT_DELETED = "Your account and everything saved in it have been deleted.";
 
 /**
@@ -130,6 +146,7 @@ type MeResponse = {
   profile?: UserProfile | null;
   profileError?: boolean;
   accountGone?: boolean;
+  emailConfirmed?: boolean;
 };
 
 const INITIAL_SNAPSHOT: AuthSnapshot = {
@@ -225,6 +242,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // (network error, 429, 5xx, unreadable body). Lets focus and "online" retry at once.
   const lastRefreshFailed = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
+  // Gives up on the check in flight, and starts another in its place.
+  const replaceCheck = useRef<() => void>(() => {});
   // What another tab reported since the last check here that got an answer
   // (`id: null` means none; `signedOut` that the visitor signed out there).
   const heard = useRef<{ id: string | null; signedOut: boolean } | undefined>(undefined);
@@ -300,17 +319,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (document.visibilityState === "visible") void (inFlight.current ?? start(notice));
       }, delay);
     };
+    const replaced = new AbortController();
+    replaceCheck.current = () => replaced.abort();
     const request = (async () => {
       let res: Response;
+      let body: MeResponse | null;
       try {
-        res = await fetch("/api/auth/me", {
-          method: "GET",
-          credentials: "same-origin",
-          cache: "no-store",
-        });
+        [res, body] = await withTimeLimit(
+          SESSION_CHECK_LIMIT_MS,
+          async (signal) => {
+            const res = await fetch("/api/auth/me", {
+              method: "GET",
+              credentials: "same-origin",
+              cache: "no-store",
+              signal,
+            });
+            return [res, res.ok ? ((await res.json()) as MeResponse) : null] as const;
+          },
+          replaced.signal
+        );
       } catch {
         // Says nothing about the session: keep state.
-        if (gen === generation.current) failed();
+        if (gen !== generation.current) return;
+        // Whoever waits for this check gets the answer to the new one.
+        if (replaced.signal.aborted) return start(notice);
+        failed();
         return;
       }
       if (gen !== generation.current) return;
@@ -319,19 +352,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         showSignedOut();
         return;
       }
-      if (!res.ok) {
+      if (!body) {
         failed(); // 429, 5xx, 503 "unavailable": transient, keep state.
         return;
       }
-      let body: MeResponse;
-      try {
-        body = (await res.json()) as MeResponse;
-      } catch {
-        failed();
-        return;
-      }
-      if (gen !== generation.current) return;
       if (isOutdated(body.user?.id ?? null)) return start(notice);
+      if (body.emailConfirmed) setNotice({ tone: "status", text: EMAIL_CONFIRMED });
       if (body.user && body.profileError) {
         apply({ user: body.user, profileUnavailable: true });
         heard.current = undefined;
@@ -380,14 +406,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const onOnline = () => {
       if (document.visibilityState === "visible") recheck();
     };
-    // Retry at once if the last check failed, otherwise the normal 30 s limit applies.
+    // Retry at once if the last check failed, otherwise the normal 30 s limit
+    // applies. A check still without an answer was probably sent over a
+    // connection that is gone by now.
     const recheck = () => {
-      const minInterval = lastRefreshFailed.current
-        ? FAILED_RETRY_MIN_INTERVAL_MS
-        : FOCUS_REFRESH_MIN_INTERVAL_MS;
-      if (Date.now() - lastRefreshStartedAt.current >= minInterval) void refreshSession();
+      const minInterval =
+        lastRefreshFailed.current || inFlight.current
+          ? FAILED_RETRY_MIN_INTERVAL_MS
+          : FOCUS_REFRESH_MIN_INTERVAL_MS;
+      if (Date.now() - lastRefreshStartedAt.current < minInterval) return;
+      if (inFlight.current) replaceCheck.current();
+      else void refreshSession();
     };
     window.addEventListener("focus", onFocus);
+    // A phone that comes back from another app does not always report a focus.
+    document.addEventListener("visibilitychange", onFocus);
     window.addEventListener("online", onOnline);
     // Another tab signed in, signed out or switched accounts: show the same
     // here at once, instead of acting for an account that is no longer signed in.
@@ -411,6 +444,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       channel.current?.close();
       channel.current = null;
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
       window.removeEventListener("online", onOnline);
     };
   }, [refreshSession, startRefresh]);
@@ -431,23 +465,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void startRefresh();
   }, [startRefresh]);
 
-  /** POST to one of our auth routes. `error` is ready to show. */
+  /**
+   * POST to one of our auth routes. `error` is ready to show. `body` is null
+   * when the request worked and its answer could not be read.
+   */
   const post = useCallback(
     async (path: string, payload: object, fallback: string, headers = {}) => {
-      let res: Response;
       try {
-        res = await fetch(path, {
-          method: "POST",
-          headers: { ...FETCH_HEADERS, ...headers },
-          credentials: "same-origin",
-          body: JSON.stringify(payload),
+        return await withTimeLimit(ACCOUNT_REQUEST_LIMIT_MS, async (signal) => {
+          const res = await fetch(path, {
+            method: "POST",
+            headers: { ...FETCH_HEADERS, ...headers },
+            credentials: "same-origin",
+            body: JSON.stringify(payload),
+            signal,
+          });
+          if (res.ok) {
+            const body: { user?: User | null } | null = await res.json().catch(() => null);
+            return { body, error: null };
+          }
+          const { message, code } = await readFailure(res, fallback);
+          return { body: null, error: asAuthError(message, res.status, code) };
         });
       } catch {
-        return { res: null, error: asAuthError(NETWORK_ERROR_MESSAGE) };
+        return { body: null, error: asAuthError(NETWORK_ERROR_MESSAGE) };
       }
-      if (res.ok) return { res, error: null };
-      const { message, code } = await readFailure(res, fallback);
-      return { res: null, error: asAuthError(message, res.status, code) };
     },
     []
   );
@@ -471,18 +513,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback(
     async (email: string, password: string, captchaToken?: string) => {
-      const { res, error } = await post(
+      const { body, error } = await post(
         "/api/auth/sign-in",
         { email, password, captchaToken },
         "We couldn't sign you in. Please try again."
       );
       if (error) return { error };
-      let signedInUser: User | null = null;
-      try {
-        signedInUser = ((await res.json()) as { user: User | null }).user ?? null;
-      } catch {
-        /* The answer got lost on the way; the check below finds the session. */
-      }
+      // Without one, the answer got lost on the way; the check below finds the session.
+      const signedInUser = body?.user ?? null;
       invalidatePending();
       setNotice(null);
       if (signedInUser) apply({ user: signedInUser, profile: undefined });
@@ -496,16 +534,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     invalidatePending();
     let signedOut = false;
+    const slow = setTimeout(
+      () => setNotice({ tone: "status", text: SIGNING_OUT }),
+      SIGNING_OUT_NOTICE_AFTER_MS
+    );
     try {
-      const res = await fetch("/api/auth/sign-out", {
-        method: "POST",
-        headers: FETCH_HEADERS,
-        credentials: "same-origin",
-      });
+      const res = await withTimeLimit(ACCOUNT_REQUEST_LIMIT_MS, (signal) =>
+        fetch("/api/auth/sign-out", {
+          method: "POST",
+          headers: FETCH_HEADERS,
+          credentials: "same-origin",
+          signal,
+        })
+      );
       signedOut = res.ok;
     } catch {
       /* The session cookie is still there, so the visitor is still signed in. */
     }
+    clearTimeout(slow);
     if (!signedOut) {
       setNotice({ tone: "alert", text: SIGN_OUT_FAILED });
       return { error: SIGN_OUT_FAILED };
@@ -582,14 +628,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateUsername = useCallback(
-    async (username: string): Promise<{ error: string | null }> => {
+    async (username: string): Promise<UsernameResult> => {
       let res: Response;
+      let failure: Failure | null;
+      let saved: UserProfile | null | undefined;
       try {
-        res = await fetch("/api/profile", {
-          method: "PATCH",
-          headers: { ...FETCH_HEADERS, ...accountHeaders() },
-          credentials: "same-origin",
-          body: JSON.stringify({ username }),
+        [res, failure, saved] = await withTimeLimit(ACCOUNT_REQUEST_LIMIT_MS, async (signal) => {
+          const res = await fetch("/api/profile", {
+            method: "PATCH",
+            headers: { ...FETCH_HEADERS, ...accountHeaders() },
+            credentials: "same-origin",
+            body: JSON.stringify({ username }),
+            signal,
+          });
+          if (!res.ok) return [res, await readFailure(res, USERNAME_UPDATE_FAILED), null] as const;
+          // Saved, even if the body is unreadable; the next refresh brings the profile.
+          const body: { profile?: UserProfile | null } | null = await res.json().catch(() => null);
+          return [res, null, body?.profile] as const;
         });
       } catch {
         return { error: NETWORK_ERROR_MESSAGE };
@@ -599,24 +654,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         apply({ user: null, profile: null, sessionNotice: "nothing_changed" });
         return { error: AUTH_MESSAGES.sessionExpired };
       }
-      if (!res.ok) {
-        const { message, code } = await readFailure(res, USERNAME_UPDATE_FAILED);
-        if (code === ACCOUNT_CHANGED_CODE) accountChanged();
-        return { error: message };
+      if (failure) {
+        const isOtherAccount = failure.code === ACCOUNT_CHANGED_CODE;
+        if (isOtherAccount) accountChanged();
+        const refused = !isOtherAccount && (res.status === 400 || res.status === 409);
+        return { error: failure.message, refused };
       }
-      try {
-        const body = (await res.json()) as { profile?: UserProfile | null };
-        const saved = body.profile;
-        if (saved) {
-          // A session check still in flight may have read the old name.
-          invalidatePending();
-          const { user } = shown.current;
-          if (user?.id === saved.id) apply({ user, profile: saved });
-          // The dropped check was also the one to look into this report.
-          if (heard.current) void startRefresh();
-        }
-      } catch {
-        /* Saved, but the body was unreadable; the next refresh brings the profile. */
+      if (saved) {
+        // A session check still in flight may have read the old name.
+        invalidatePending();
+        const { user } = shown.current;
+        if (user?.id === saved.id) apply({ user, profile: saved });
+        // The dropped check was also the one to look into this report.
+        if (heard.current) void startRefresh();
       }
       return { error: null };
     },
@@ -666,7 +716,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider value={value}>
       {children}
-      {notice && <AuthNotice {...notice} onDismiss={() => setNotice(null)} />}
+      {/* Keyed: a new text is announced only as a new element. */}
+      {notice && <AuthNotice key={notice.text} {...notice} onDismiss={() => setNotice(null)} />}
     </AuthContext.Provider>
   );
 }

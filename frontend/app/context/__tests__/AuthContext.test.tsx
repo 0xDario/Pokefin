@@ -6,6 +6,7 @@
  */
 import React from "react";
 import { AUTH_MESSAGES } from "../../lib/authErrors";
+import { ACCOUNT_REQUEST_LIMIT_MS, SESSION_CHECK_LIMIT_MS } from "../../lib/authLimits";
 import { NETWORK_ERROR_MESSAGE } from "../../lib/userMessages";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import {
@@ -13,6 +14,7 @@ import {
   PASSWORD_ANSWER_LOST,
   FOCUS_REFRESH_MIN_INTERVAL_MS,
   FAILED_RETRY_MIN_INTERVAL_MS,
+  SIGNING_OUT_NOTICE_AFTER_MS,
   UNKNOWN_RETRY_DELAYS_MS,
   useAuth,
 } from "../AuthContext";
@@ -613,6 +615,19 @@ describe("updateUsername", () => {
     expect(status()).toHaveTextContent("authenticated");
   });
 
+  it.each([
+    ["taken", () => jsonResponse(409, { error: "Username is taken" }), true],
+    ["not allowed", () => jsonResponse(400, { error: "x" }), true],
+    ["fine, but the server failed", () => jsonResponse(500, { error: "x" }), false],
+    ["for another account", () => jsonResponse(409, { error: "x", code: "accountChanged" }), false],
+  ])("says whether the name is to blame when it is %s", async (_label, answer, refused) => {
+    const auth = await renderAuth();
+    route("/api/profile", answer);
+    let result: { refused?: boolean } | undefined;
+    await act(async () => { result = await auth().updateUsername("ash_k"); });
+    expect(result!.refused).toBe(refused);
+  });
+
   it("is not undone by a session check that read the old name", async () => {
     const auth = await renderAuth();
     let resolveMe!: (v: unknown) => void;
@@ -900,6 +915,135 @@ describe("other tabs", () => {
     });
     await flush();
     expect(status()).toHaveTextContent("anonymous");
+  });
+});
+
+describe("a request that is never answered", () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  // Like the browser's fetch: silent until somebody gives up on it.
+  const stalled = (_url: string, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("x", "AbortError")));
+    });
+  const wait = (ms: number) =>
+    act(async () => {
+      now += ms;
+      await jest.advanceTimersByTimeAsync(ms);
+    });
+  const fire = (target: EventTarget, name: string) =>
+    act(async () => {
+      target.dispatchEvent(new Event(name));
+      await jest.advanceTimersByTimeAsync(0);
+    });
+  const loading = () => screen.getByTestId("loading");
+
+  async function start(first: (...args: [string, RequestInit?]) => unknown) {
+    let auth!: Auth;
+    fetchMock.mockImplementation(first);
+    render(<AuthProvider><TestConsumer onRender={(a) => { auth = a; }} /></AuthProvider>);
+    await wait(0);
+    return () => auth;
+  }
+  const signedIn = async () => jsonResponse(200, ME_SIGNED_IN);
+
+  it("ends as a check that failed, which repeats by itself", async () => {
+    await start(stalled);
+    await wait(SESSION_CHECK_LIMIT_MS - 1);
+    expect(loading()).toHaveTextContent("true");
+    await wait(1);
+    expect(loading()).toHaveTextContent("false");
+    expect(status()).toHaveTextContent("unknown");
+    fetchMock.mockImplementation(signedIn);
+    await wait(UNKNOWN_RETRY_DELAYS_MS[0]);
+    expect(status()).toHaveTextContent("authenticated");
+  });
+
+  it("also ends when only the body of the answer is missing", async () => {
+    await start(async (url, init) => ({ ok: true, status: 200, json: () => stalled(url, init) }));
+    await wait(SESSION_CHECK_LIMIT_MS);
+    expect(loading()).toHaveTextContent("false");
+    expect(status()).toHaveTextContent("unknown");
+  });
+
+  it.each([
+    ["the connection is back", () => window, "online"],
+    ["the window gets the focus", () => window, "focus"],
+    ["the visitor returns from another app", () => document, "visibilitychange"],
+  ])("is replaced when %s", async (_label, target, name) => {
+    const auth = await start(stalled);
+    let answered: boolean | undefined;
+    void auth().refreshSession().then((value) => { answered = value; });
+    fetchMock.mockImplementation(signedIn);
+
+    // One that was sent a moment ago may well be answered.
+    await wait(FAILED_RETRY_MIN_INTERVAL_MS - 1);
+    await fire(target(), name);
+    expect(meCalls()).toBe(1);
+
+    await wait(1);
+    await fire(target(), name);
+    expect(meCalls()).toBe(2);
+    expect(status()).toHaveTextContent("authenticated");
+    expect(loading()).toHaveTextContent("false");
+    // Whoever waited for the first one gets the answer to the second.
+    expect(answered).toBe(true);
+    await wait(SESSION_CHECK_LIMIT_MS);
+    expect(meCalls()).toBe(2);
+  });
+
+  it("does not keep the sign-in form waiting", async () => {
+    const auth = await start(async () => jsonResponse(200, { user: null, profile: null }));
+    fetchMock.mockImplementation(stalled);
+    let error: { message: string; status?: number } | null | undefined;
+    void auth().signIn("ash@example.com", "pw", "t").then((result) => { error = result.error; });
+    await wait(ACCOUNT_REQUEST_LIMIT_MS - 1);
+    expect(error).toBeUndefined();
+    await wait(1);
+    expect(error).toMatchObject({ message: NETWORK_ERROR_MESSAGE, status: 0 });
+  });
+
+  it("may have changed the password", async () => {
+    const auth = await start(signedIn);
+    fetchMock.mockImplementation(stalled);
+    let error: { message: string } | null | undefined;
+    void auth().updatePassword("new", "old", "t").then((result) => { error = result.error; });
+    await wait(ACCOUNT_REQUEST_LIMIT_MS);
+    expect(error).toMatchObject({ message: PASSWORD_ANSWER_LOST });
+  });
+
+  it("does not keep a new username waiting", async () => {
+    const auth = await start(signedIn);
+    fetchMock.mockImplementation(stalled);
+    let result: { error: string | null } | undefined;
+    void auth().updateUsername("ash_k").then((value) => { result = value; });
+    await wait(ACCOUNT_REQUEST_LIMIT_MS);
+    expect(result).toEqual({ error: NETWORK_ERROR_MESSAGE });
+  });
+
+  it("shows that signing out takes a while, and then that it did not work", async () => {
+    const auth = await start(signedIn);
+    fetchMock.mockImplementation(stalled);
+    void auth().signOut();
+    await wait(SIGNING_OUT_NOTICE_AFTER_MS - 1);
+    expect(screen.queryByRole("status")).toBeNull();
+    await wait(1);
+    expect(screen.getByRole("status")).toHaveTextContent("Signing you out");
+    await wait(ACCOUNT_REQUEST_LIMIT_MS - SIGNING_OUT_NOTICE_AFTER_MS);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("We couldn't sign you out");
+    expect(status()).toHaveTextContent("authenticated");
+  });
+});
+
+describe("an address that was just confirmed", () => {
+  it("is announced on the page where the visitor lands", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, { ...ME_SIGNED_IN, emailConfirmed: true }));
+    await renderAuth();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Your email address is confirmed, and you are signed in."
+    );
   });
 });
 
