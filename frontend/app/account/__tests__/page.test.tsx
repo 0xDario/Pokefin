@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ACCOUNT_REQUEST_LIMIT_MS } from "../../lib/authLimits";
 import { USERNAME_FORMAT_MESSAGE } from "../../lib/validation";
 
 const mockPush = jest.fn();
@@ -108,6 +109,82 @@ it("shows the server's message", async () => {
   render(<AccountPage />);
   await submit("misty");
   expect(screen.getByRole("alert")).toHaveTextContent("Username is taken");
+});
+
+describe("the keyboard focus", () => {
+  const press = async (name: string) => {
+    const button = screen.getByRole("button", { name });
+    button.focus();
+    await act(async () => fireEvent.click(button));
+    return button;
+  };
+
+  it("returns to the button after the username is saved, and the message stays", async () => {
+    render(<AccountPage />);
+    fireEvent.change(field(), { target: { value: "ash_k" } });
+    let finish!: (value: { error: null }) => void;
+    mockAuth.updateUsername.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const button = await press("Update Username");
+    // jsdom leaves the focus on a disabled button; browsers do not.
+    button.blur();
+    await act(async () => finish({ error: null }));
+    expect(button).toHaveFocus();
+    expect(screen.getByText("Username updated.")).toBeInTheDocument();
+    fireEvent.change(field(), { target: { value: "ash_ke" } });
+    expect(screen.queryByText("Username updated.")).toBeNull();
+  });
+
+  it("goes to the message after the password is changed", async () => {
+    render(<AccountPage />);
+    for (const [label, value] of [
+      ["Current Password", "Old-password-12"],
+      ["New Password", "Correct-horse-battery-1"],
+      ["Confirm New Password", "Correct-horse-battery-1"],
+    ]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.focus(screen.getByLabelText("Current Password"));
+    await press("Update Password");
+    expect(screen.getByText(/^Password updated/)).toHaveFocus();
+  });
+});
+
+it.each([
+  ["is taken", { error: "Username is taken", refused: true }, true],
+  ["could not be sent", { error: "x", refused: false }, false],
+])("marks the username field when the name %s: %s", async (_label, answer, marked) => {
+  render(<AccountPage />);
+  mockAuth.updateUsername.mockResolvedValue(answer);
+  await submit("misty");
+  if (marked) {
+    expect(field()).toBeInvalid();
+    expect(field()).toHaveAccessibleDescription("Username is taken");
+  } else {
+    expect(field()).toBeValid();
+  }
+});
+
+it.each([
+  ["Current Password", "", "Correct-horse-battery-1", "Correct-horse-battery-1", undefined],
+  ["New Password", "old", "short", "short", undefined],
+  ["Confirm New Password", "old", "Correct-horse-battery-1", "Correct-horse-battery-2", undefined],
+  ["Current Password", "old", "Correct-horse-battery-1", "Correct-horse-battery-1", "currentPasswordIncorrect"],
+  ["New Password", "old", "Correct-horse-battery-1", "Correct-horse-battery-1", "samePassword"],
+])("marks %s when that is the one to put right (%#)", async (label, current, next, again, code) => {
+  render(<AccountPage />);
+  if (code) mockAuth.updatePassword.mockResolvedValue({ error: { message: "x", code } });
+  const labels = ["Current Password", "New Password", "Confirm New Password"];
+  [current, next, again].forEach((value, i) =>
+    fireEvent.change(screen.getByLabelText(labels[i]), { target: { value } })
+  );
+  fireEvent.focus(screen.getByLabelText("Current Password"));
+  await act(async () => {
+    fireEvent.submit(screen.getByRole("button", { name: "Update Password" }).closest("form")!);
+  });
+  for (const other of labels) {
+    expect(screen.getByLabelText(other).getAttribute("aria-invalid")).toBe(other === label ? "true" : null);
+  }
+  expect(screen.getByLabelText(label)).toHaveAccessibleDescription(screen.getByRole("alert").textContent!);
 });
 
 it("rejects a bad username without a request", async () => {
@@ -225,6 +302,7 @@ describe("export and deletion (WP15)", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/account/delete", {
       method: "DELETE",
       headers: { "x-pokefin-request": "1", "x-pokefin-account": "u1" },
+      signal: expect.any(AbortSignal),
     });
     // The context shows the notice; useSessionGate then leads to the home page.
     expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
@@ -243,6 +321,25 @@ describe("export and deletion (WP15)", () => {
     expect(screen.queryByText(/Failed to delete account/)).toBeNull();
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
     expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("gives up on an export that is never answered", async () => {
+    jest.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () => reject(new DOMException("x", "AbortError")));
+          })
+      );
+      await exportData();
+      expect(screen.getByRole("button", { name: "Preparing…" })).toBeDisabled();
+      await act(async () => { await jest.advanceTimersByTimeAsync(ACCOUNT_REQUEST_LIMIT_MS); });
+      expect(screen.getByRole("alert")).toHaveTextContent("We couldn't reach Pokéfin");
+      expect(screen.getByRole("button", { name: "Export my data" })).toBeEnabled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("does not show the browser's own network error", async () => {

@@ -46,11 +46,15 @@ test("signing up sends a link that confirms the account and signs in", async () 
   const page = await app.newPage();
   // Phone keyboards add a space after a word they complete.
   await signUp(page, "brock ", "brock@example.com");
-  await visible(page.getByRole("heading", { name: "Check your email" }));
+  const outcome = page.getByRole("heading", { name: "Check your email" });
+  await visible(outcome);
+  // The form went away with the focus on its button. A screen reader goes on here.
+  assert.ok(await outcome.evaluate((el) => el === document.activeElement));
   assert.equal(app.stack.sql("select username from public.profiles where email = 'brock@example.com'"), "brock");
   const mail = await app.stack.mailTo("brock@example.com");
   await page.goto(mail.links[0]);
   await visible(inHeader(page, /brock/));
+  await visible(page.getByText("Your email address is confirmed, and you are signed in."));
 });
 
 test("a confirmation link opened in another browser confirms the account and says so", async () => {

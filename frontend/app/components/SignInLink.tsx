@@ -9,6 +9,10 @@ type Props = Omit<ComponentProps<typeof Link>, "href" | "prefetch"> & {
   href: "/auth/login" | "/auth/signup";
 };
 
+// Every page has its own address for the sign-in pages, twice as many as there
+// are pages. None of them is worth a search engine's visit.
+const FOR_CRAWLERS = { rel: "nofollow" } as const;
+
 function LinkFromHere({ href, ...props }: Props) {
   const pathname = usePathname();
   const search = useSearchParams();
@@ -16,7 +20,7 @@ function LinkFromHere({ href, ...props }: Props) {
   const returnTo = pathname.startsWith("/auth/")
     ? search.get("next")
     : [pathname, search.toString()].filter(Boolean).join("?");
-  return <Link {...props} prefetch={false} href={withNext(href, returnTo)} />;
+  return <Link {...props} {...FOR_CRAWLERS} prefetch={false} href={withNext(href, returnTo)} />;
 }
 
 /**
@@ -28,7 +32,11 @@ function LinkFromHere({ href, ...props }: Props) {
 export default function SignInLink(props: Props) {
   const pathname = usePathname();
   return (
-    <Suspense fallback={<Link {...props} prefetch={false} href={withNext(props.href, pathname)} />}>
+    <Suspense
+      fallback={
+        <Link {...props} {...FOR_CRAWLERS} prefetch={false} href={withNext(props.href, pathname)} />
+      }
+    >
       <LinkFromHere {...props} />
     </Suspense>
   );
