@@ -152,10 +152,11 @@ export default function Header() {
       <div className="max-w-7xl mx-auto px-3 min-[300px]:px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
           {/* Logo */}
-          <div className="flex min-w-0 items-center gap-4 xl:gap-8">
-            {/* The name wraps below the edge, out of sight, when large text
-                leaves no room for it: the menu button must stay on the screen. */}
-            <Link href="/" className="flex h-12 min-w-7 flex-wrap gap-x-2 overflow-hidden group">
+          <div className="flex grow items-center gap-4 xl:gap-8">
+            {/* As wide as the mark, growing by what is left over: with large text
+                the name wraps below the edge, out of sight, and neither the menu
+                button leaves the screen nor do the links cover the currency. */}
+            <Link href="/" className="flex h-12 w-7 max-w-max grow flex-wrap gap-x-2 overflow-hidden group">
               <PokeballMark className="w-7 h-12 transition-transform group-hover:rotate-12" />
               <span className="flex h-12 items-center">
                 <span className="text-xl font-extrabold tracking-tight text-slate-900">

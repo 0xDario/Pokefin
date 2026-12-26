@@ -431,24 +431,63 @@ test("no page scrolls sideways on the narrowest phones", async () => {
   }
 });
 
+// Safari's "aA" menu, and the text scaling of Chrome for Android.
+async function pageWithLargeText(percent, viewport) {
+  const page = await app.newPage({ viewport, isMobile: true, hasTouch: true });
+  await page.addInitScript((size) =>
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = `html { -webkit-text-size-adjust: ${size}% !important }`;
+      document.head.append(style);
+    }), percent);
+  await page.goto("/prices");
+  return page;
+}
+
 test("with text at twice its size, the menu button stays on the screen of a phone", async () => {
   for (const width of [360, 390]) {
-    const page = await app.newPage({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
-    // Safari's "aA" menu, and the text scaling of Chrome for Android.
-    await page.addInitScript(() =>
-      document.addEventListener("DOMContentLoaded", () => {
-        const style = document.createElement("style");
-        style.textContent = "html { -webkit-text-size-adjust: 200% !important }";
-        document.head.append(style);
-      })
-    );
-    await page.goto("/prices");
+    const page = await pageWithLargeText(200, { width, height: 844 });
     const right = (locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().right));
     const menu = page.getByRole("button", { name: "Open main menu" });
     await visible(menu);
     assert.ok((await right(menu)) <= width, `${await right(menu)} of ${width}`);
     // The name of the site gives way. The link keeps it for a screen reader.
     await visible(page.getByRole("banner").getByRole("link", { name: "Pokéfin" }));
+  }
+});
+
+test("with large text on a tablet, the links in the header do not cover the currency and the account", async () => {
+  for (const [width, percent] of [[1024, 125], [1024, 150], [1024, 200], [1180, 175], [1180, 200], [1366, 200]]) {
+    const page = await pageWithLargeText(percent, { width, height: 820 });
+    const header = page.getByRole("banner");
+    const last = await header.getByRole("link", { name: "Box Calculator" }).boundingBox();
+    for (const control of [
+      header.getByRole("button", { name: "USD" }),
+      header.getByRole("button", { name: "CAD" }),
+      header.getByRole("link", { name: "Sign In" }),
+      header.getByRole("link", { name: "Sign Up" }),
+    ]) {
+      await visible(control);
+      const box = await control.boundingBox();
+      assert.ok(box.x >= last.x + last.width, `${width} px, ${percent}%: ${JSON.stringify({ box, last })}`);
+    }
+    // The name of the site gives way before the page gets wider than the screen.
+    if (percent === 125) assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await header.getByRole("button", { name: "USD" }).tap(); // Playwright refuses if something covers it
+    await visible(header.getByRole("button", { name: "USD", pressed: true }));
+    assert.equal(new URL(page.url()).pathname, "/prices");
+  }
+});
+
+test("at the normal text size the header shows the name of the site", async () => {
+  const page = await app.newPage();
+  await page.goto("/prices");
+  const link = page.getByRole("banner").getByRole("link", { name: "Pokéfin" });
+  for (const width of [320, 390, 1023, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const [outer, name] = [await link.boundingBox(), await link.getByText("Pokéfin").last().boundingBox()];
+    const inside = name.y + name.height <= outer.y + outer.height && name.x + name.width <= outer.x + outer.width + 1;
+    assert.ok(inside, `${width} px: ${JSON.stringify({ outer, name })}`);
   }
 });
 
