@@ -140,6 +140,20 @@ describe("rows that are in the portfolio already", () => {
     }
   });
 
+  it("leave a holding to the row that can be no other one", () => {
+    // Typed in by hand. In the newer file one lot has grown, and another has its right date.
+    const lot = (quantity: number, cost: number, purchase_date = "2025-06-08") =>
+      holding({ quantity, purchase_price_usd: cost, purchase_date, notes: null });
+    const grown = { quantity: "9", cost: "96", date: "2025-06-08" };
+    const redated = { quantity: "8", cost: "95", date: "2025-06-30" };
+    expect(inAnyOrder([grown, redated], [lot(8, 95), lot(10, 100)])).toEqual(["0 changed", "1 otherDate"]);
+    // One more lot in between: two rows have to move over for the third.
+    const alsoGrown = { quantity: "10", cost: "101", date: "2025-06-08" };
+    expect(inAnyOrder([grown, redated, alsoGrown], [lot(8, 95), lot(10, 100), lot(20, 300)])).toEqual(["0 changed", "1 otherDate", "2 changed"]);
+    // Without room, the closest pair stays.
+    expect(inAnyOrder([grown, redated], [lot(8, 95)])).toEqual(["0 changed"]);
+  });
+
   it("do not make a new purchase look like one of them once every holding has its row", () => {
     const rows = items({}, { quantity: "2", date: "2025-08-01" }, { quantity: "12", date: "2025-08-02" });
     const { found, held } = search(rows, [holding(), holding({ quantity: 11, purchase_date: "2025-08-02", notes: null })]);

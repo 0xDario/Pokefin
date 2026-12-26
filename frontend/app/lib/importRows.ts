@@ -217,23 +217,47 @@ const canBe = (row: FileRow, holding: HoldingWithProduct) =>
 /** 1,000 rows against 1,000 holdings of one product took two seconds, after every change in the dialog. */
 const MAX_PAIRS_PER_PRODUCT = 10_000;
 
-/** Which of the rows, all of one product, are which of the holdings. The closest pairs belong together. */
+/**
+ * Which of the rows, all of one product, are which of the holdings. The closest
+ * pairs belong together, and a row makes room for one that can be no other
+ * holding: a row without a holding is a new purchase, and would be added.
+ */
 function findChanged(
   rows: readonly RowOfProduct[],
   holdings: readonly HoldingWithProduct[]
 ): Map<RowOfProduct, HoldingWithProduct> {
   if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) return findChangedAmongMany(rows, holdings);
   const changed = new Map<RowOfProduct, HoldingWithProduct>();
-  const taken = new Set<HoldingWithProduct>();
-  const pairs = rows.flatMap((row) =>
-    holdings
-      .filter((holding) => canBe(row, holding))
-      .map((holding) => ({ row, holding, misfit: misfit(row, holding) }))
-  );
-  for (const { row, holding } of pairs.sort((a, b) => compareMisfits(a.misfit, b.misfit))) {
-    if (changed.has(row) || taken.has(holding)) continue;
-    taken.add(holding);
+  const rowOf = new Map<HoldingWithProduct, RowOfProduct>();
+  const pair = (row: RowOfProduct, holding: HoldingWithProduct) => {
     changed.set(row, holding);
+    rowOf.set(holding, row);
+  };
+  const pairs = rows
+    .flatMap((row) =>
+      holdings
+        .filter((holding) => canBe(row, holding))
+        .map((holding) => ({ row, holding, misfit: misfit(row, holding) }))
+    )
+    .sort((a, b) => compareMisfits(a.misfit, b.misfit));
+  for (const { row, holding } of pairs) {
+    if (!changed.has(row) && !rowOf.has(holding)) pair(row, holding);
+  }
+
+  const optionsOf = groupBy(pairs, ({ row }) => row);
+  /** Finds the row a holding, if need be by moving other rows to another holding that they can be. */
+  const makeRoom = (row: RowOfProduct, tried: Set<HoldingWithProduct>): boolean =>
+    optionsOf.get(row)!.some(({ holding }) => {
+      if (tried.has(holding)) return false;
+      tried.add(holding);
+      const other = rowOf.get(holding);
+      if (other !== undefined && !makeRoom(other, tried)) return false;
+      pair(row, holding);
+      return true;
+    });
+  for (const row of optionsOf.keys()) {
+    if (rowOf.size === holdings.length) break;
+    if (!changed.has(row)) makeRoom(row, new Set());
   }
   return changed;
 }
