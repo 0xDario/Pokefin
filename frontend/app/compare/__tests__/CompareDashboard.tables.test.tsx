@@ -159,6 +159,9 @@ describe("CompareDashboard tables", () => {
 
     const selected = screen.getByRole("tab", { name: "Shopify margin" });
     expect(selected).toHaveAttribute("aria-selected", "true");
+    // Alt with an arrow is Back or Forward: the browser gets the key.
+    expect(fireEvent.keyDown(selected, { key: "ArrowRight", altKey: true })).toBe(true);
+    expect(selected).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(selected, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "Market margin" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("table", { name: /Market margin/i })).toBeInTheDocument();

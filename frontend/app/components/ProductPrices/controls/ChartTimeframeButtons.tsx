@@ -17,6 +17,8 @@ export function TimeframeRadios({
   const radios = useRef<Partial<Record<ChartTimeframe, HTMLButtonElement | null>>>({});
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    // Alt and the left arrow is Back in the browser.
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const last = TIMEFRAMES.length - 1;
     const current = TIMEFRAMES.indexOf(selected);
     const next = {
