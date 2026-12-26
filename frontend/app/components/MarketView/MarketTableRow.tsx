@@ -71,16 +71,22 @@ function MarketTableRow({
         <td className="hidden w-14 min-w-14 bg-white px-3 py-4 text-slate-500 group-hover:bg-slate-50 md:sticky md:left-0 md:z-10 md:table-cell">
           {rank}
         </td>
-        {columns.map((column) => (
-          <td
-            key={column.id}
-            className={`py-3 group-hover:bg-slate-50 md:py-4 ${
-              column.id === "product" ? "pl-2 pr-1 md:z-10 md:px-3" : column.id === "set" ? "hidden px-3" : "hidden px-3 md:table-cell"
-            } ${column.align === "right" ? "text-right text-slate-600" : ""} ${column.className ?? ""}`}
-          >
-            {column.render(row, money)}
-          </td>
-        ))}
+        {columns.map((column) => {
+          // The product names its row: a screen reader says it with every figure.
+          const isProduct = column.id === "product";
+          const Cell = isProduct ? "th" : "td";
+          return (
+            <Cell
+              key={column.id}
+              scope={isProduct ? "row" : undefined}
+              className={`py-3 group-hover:bg-slate-50 md:py-4 ${
+                isProduct ? "pl-2 pr-1 text-left font-normal md:z-10 md:px-3" : column.id === "set" ? "hidden px-3" : "hidden px-3 md:table-cell"
+              } ${column.align === "right" ? "text-right text-slate-600" : ""} ${column.className ?? ""}`}
+            >
+              {column.render(row, money)}
+            </Cell>
+          );
+        })}
         {/* These two set the column widths of the phone's fixed table, so that
             the longest price and name still fit at 320 px. */}
         <td className="w-[6.25rem] px-1 py-3 text-right md:hidden">

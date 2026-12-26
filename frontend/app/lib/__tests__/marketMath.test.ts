@@ -10,6 +10,7 @@ import {
   cagrPercent,
   dateKeyUtcMs,
   daysSinceUtcMs,
+  isUpcomingRelease,
   getHistoryMetrics,
   getMaxDrawdownPercent,
   getRangePrices,
@@ -386,8 +387,18 @@ describe("dates", () => {
   it("counts whole UTC days since a start, never negative", () => {
     const today = Date.UTC(2026, 2, 30);
     expect(daysSinceUtcMs(Date.UTC(2026, 2, 27), today)).toBe(3);
-    expect(daysSinceUtcMs(Date.UTC(2026, 3, 2), today)).toBe(0);
+    expect(daysSinceUtcMs(today, today)).toBe(0);
     expect(daysSinceUtcMs(null, today)).toBeNull();
+  });
+
+  it("has no days since a release that is still to come", () => {
+    const today = Date.UTC(2026, 2, 30);
+    expect(daysSinceUtcMs(Date.UTC(2026, 3, 2), today)).toBeNull();
+    expect(isUpcomingRelease("2026-04-02", Date.UTC(2026, 3, 1))).toBe(true);
+    expect(isUpcomingRelease("2026-04-02T00:00:00", Date.UTC(2026, 3, 1))).toBe(true);
+    expect(isUpcomingRelease("2026-04-01", Date.UTC(2026, 3, 1))).toBe(false);
+    expect(isUpcomingRelease("", today)).toBe(false);
+    expect(isUpcomingRelease(null, today)).toBe(false);
   });
 });
 

@@ -85,6 +85,15 @@ test("Market Pulse says which figure is missing", async () => {
   await visible(page.getByText(/A sales trend needs two full 30-day periods/));
 });
 
+test("Market Pulse calls a product stable only when neither price nor sales moved", async () => {
+  const page = await app.newPage();
+  // Up 3.7% in a month, with two units sold every day. It used to say "Stable".
+  await page.goto("/product/2");
+  await visible(page.getByText("Price up, sales steady", { exact: true }));
+  await visible(page.getByText("The price rose 2% or more in a month while sales moved less than 20%.", { exact: true }));
+  assert.equal(await page.getByText("Stable", { exact: true }).count(), 0);
+});
+
 test("there is no 1D change until today has a price", async () => {
   const page = await app.newPage();
   await page.goto("/prices?chart=7D&view=flat");
@@ -380,6 +389,8 @@ for (const width of [390, 1280]) {
 test("Set Analytics says how much data is behind a set", async () => {
   const page = await app.newPage();
   await page.goto("/analytics");
+  // The set names its row, for a screen reader that moves down a column.
+  await visible(page.getByRole("rowheader", { name: /^Brand New Set/ }));
   const row = page.getByRole("row").filter({ hasText: "Brand New Set" });
   await visible(row.getByText("Thin data"));
   await visible(row.getByText("Only 1 product has a current price"));

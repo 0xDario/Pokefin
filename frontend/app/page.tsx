@@ -3,7 +3,7 @@ import { hasCurrentPrice } from "./lib/priceGuard";
 import CardRinkPromo from "./components/CardRinkPromo";
 import IntentLink from "./components/IntentLink";
 import ProductImage from "./components/ProductPrices/shared/ProductImage";
-import { ExchangeRateNote } from "./components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote, ReturnsCurrencyNote } from "./components/ProductPrices/controls/CurrencySelector";
 import Price from "./components/Price";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
 import {
@@ -16,6 +16,7 @@ import {
   formatRecordedTime,
   parseRecordedAt,
 } from "./lib/format";
+import { isUpcomingRelease } from "./lib/marketMath";
 import { getProductLabel, getProductDisplayName } from "./product/[id]/productMeta";
 import { getShownChange, getTopMovers } from "./components/dashboard/topMovers";
 import { Product } from "./components/ProductPrices/types";
@@ -107,7 +108,7 @@ export default async function Home() {
 
   const { gainers, losers } = getTopMovers(products);
 
-  // Recently Released — products from the 1–2 most recent sets
+  // Recently Released — products from the 1–2 most recent sets that are out
   const setMap = new Map<string, { releaseDate: string; products: Product[] }>();
   for (const p of products) {
     if (!p.sets) continue;
@@ -123,7 +124,7 @@ export default async function Home() {
     }
   }
   const recentSets = Array.from(setMap.values())
-    .filter((s) => s.releaseDate)
+    .filter((s) => s.releaseDate && !isUpcomingRelease(s.releaseDate))
     .sort((a, b) => b.releaseDate.localeCompare(a.releaseDate))
     .slice(0, 2);
   const recentProducts = recentSets.flatMap((s) => s.products);
@@ -244,7 +245,7 @@ export default async function Home() {
             </Link>
           </div>
           <p className="-mt-2 mb-3 text-xs text-slate-600">
-            Without booster packs, where a few cents is a large percentage.
+            Without booster packs, where a few cents is a large percentage. <ReturnsCurrencyNote />
           </p>
           <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
             {gainers.map((product) => (

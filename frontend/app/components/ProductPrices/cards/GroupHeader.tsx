@@ -1,6 +1,7 @@
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
 import { formatDateOnly } from "../../../lib/format";
+import { isUpcomingRelease } from "../../../lib/marketMath";
 
 interface GroupHeaderProps {
   setName: string;
@@ -36,8 +37,10 @@ export default function GroupHeader({
         {expansionType && <ExpansionTypeBadge type={expansionType} />}
       </div>
 
-      <span className="text-xs text-slate-500">
-        Released <span className="font-semibold text-slate-700">{formatDateOnly(releaseDate)}</span>
+      {/* The page can have been made on the day before the release. */}
+      <span suppressHydrationWarning className="text-xs text-slate-500">
+        {isUpcomingRelease(releaseDate) ? "Releases" : "Released"}{" "}
+        <span className="font-semibold text-slate-700">{formatDateOnly(releaseDate)}</span>
       </span>
     </div>
   );

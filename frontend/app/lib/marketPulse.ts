@@ -7,7 +7,12 @@ export type PulseSignal =
   | "demand_surge"
   | "thin_supply"
   | "distribution"
-  | "cooling";
+  | "cooling"
+  | "price_up"
+  | "price_down"
+  | "sales_up"
+  | "sales_down"
+  | "stable";
 
 export type PulseTone = "gain" | "loss" | "warn" | "neutral";
 
@@ -16,6 +21,9 @@ export interface PulseSignalMeta {
   description: string;
   tone: PulseTone;
 }
+
+const PRICE_THRESHOLD_PCT = 2;
+const VOLUME_THRESHOLD_PCT = 20;
 
 export const PULSE_SIGNAL_META: Record<PulseSignal, PulseSignalMeta> = {
   demand_surge: {
@@ -38,10 +46,32 @@ export const PULSE_SIGNAL_META: Record<PulseSignal, PulseSignalMeta> = {
     description: "Price and sales both falling.",
     tone: "neutral",
   },
+  price_up: {
+    label: "Price up, sales steady",
+    description: `The price rose ${PRICE_THRESHOLD_PCT}% or more in a month while sales moved less than ${VOLUME_THRESHOLD_PCT}%.`,
+    tone: "gain",
+  },
+  price_down: {
+    label: "Price down, sales steady",
+    description: `The price fell ${PRICE_THRESHOLD_PCT}% or more in a month while sales moved less than ${VOLUME_THRESHOLD_PCT}%.`,
+    tone: "loss",
+  },
+  sales_up: {
+    label: "Sales up, price steady",
+    description: `Sales rose ${VOLUME_THRESHOLD_PCT}% or more in a month while the price moved less than ${PRICE_THRESHOLD_PCT}%.`,
+    tone: "neutral",
+  },
+  sales_down: {
+    label: "Sales down, price steady",
+    description: `Sales fell ${VOLUME_THRESHOLD_PCT}% or more in a month while the price moved less than ${PRICE_THRESHOLD_PCT}%.`,
+    tone: "neutral",
+  },
+  stable: {
+    label: "Stable",
+    description: `In a month the price moved less than ${PRICE_THRESHOLD_PCT}% and sales less than ${VOLUME_THRESHOLD_PCT}%.`,
+    tone: "neutral",
+  },
 };
-
-const PRICE_THRESHOLD_PCT = 2;
-const VOLUME_THRESHOLD_PCT = 20;
 
 // Every day in this module is a UTC day: bucket_date and snapshot_date are
 // written as UTC dates, recorded_at is UTC, and the SQL functions these mirror
@@ -201,22 +231,30 @@ export function getVolumeTrendPercent(
   return ((current - prior) / prior) * 100;
 }
 
+/** Fewer days of sales than this give no rate worth showing. */
+const SUPPLY_MIN_DAYS = 7;
+
 /**
- * How many days the currently listed quantity would last at the trailing
- * 30-day sales rate. Null when inputs are null or nothing sold in 30 days.
+ * How many days the currently listed quantity would last at the rate of the
+ * trailing 30-day window. `daysOnSale` is how many of its days the total is
+ * made of (getDaysOnSale30d): 30, or fewer for a new product, whose rate would
+ * otherwise come out too low. Null when an input is null, when nothing sold,
+ * or with less than a week of sales.
  */
 export function getDaysOfSupply(
   totalQuantityAvailable: number | null,
-  unitsSold30d: number | null
+  unitsSold30d: number | null,
+  daysOnSale: number
 ): number | null {
   if (
     totalQuantityAvailable === null ||
     unitsSold30d === null ||
-    unitsSold30d === 0
+    unitsSold30d === 0 ||
+    daysOnSale < SUPPLY_MIN_DAYS
   ) {
     return null;
   }
-  return totalQuantityAvailable / (unitsSold30d / 30);
+  return totalQuantityAvailable / (unitsSold30d / daysOnSale);
 }
 
 // When TCGplayer returns buckets at all, it includes explicit zeros for the
@@ -392,6 +430,33 @@ export function getUnitsSoldWindow(
 }
 
 /**
+ * How many days of the 30-day window have a figure and count towards the sales
+ * rate. The days before a product was on sale do not, whether TCGplayer sends
+ * nothing or a 0 for them: counting starts at the set's release, or at the
+ * first sale when there were presales.
+ */
+export function getDaysOnSale30d(
+  sales: SalesHistoryEntry[],
+  releaseDate: string | null | undefined,
+  referenceDate: Date = new Date()
+): number {
+  const endKey = getVolumeWindowAnchorKey(sales, referenceDate);
+  const startKey = utcDayKeyFrom(new Date(endKey), -29);
+  const releaseKey = toRecordedDateKey(releaseDate);
+  const daily = sales.filter((row) => row.granularity === "day" && row.quantity_sold !== null);
+  const hadSaleBy = (dayKey: string) =>
+    daily.some((row) => row.quantity_sold! > 0 && row.bucket_date <= dayKey);
+
+  const days = new Set(daily.map((row) => row.bucket_date));
+  return [...days].filter(
+    (day) =>
+      day >= startKey &&
+      day <= endKey &&
+      (releaseKey === null || day >= releaseKey || hadSaleBy(day))
+  ).length;
+}
+
+/**
  * Units sold in the 30 days before the current 30-day window: the baseline of
  * the volume trend, or null when there is nothing fair to compare with. That
  * is while either window is incomplete, and while the earlier one starts
@@ -443,7 +508,8 @@ export function getPriorUnitsSold30d(
 
 /**
  * Classify the price/volume regime over the last 30 days. Both inputs are
- * percentages; null inputs (or a below-threshold combination) give null.
+ * percentages. Null only when one of them is missing (getPulseMissingReason
+ * then says which): "stable" means that neither passed its threshold.
  */
 export function getPulseSignal(
   priceReturn30dPct: number | null,
@@ -460,12 +526,16 @@ export function getPulseSignal(
   if (priceUp && volumeDown) return "thin_supply";
   if (priceDown && volumeUp) return "distribution";
   if (priceDown && volumeDown) return "cooling";
-  return null;
+  if (priceUp) return "price_up";
+  if (priceDown) return "price_down";
+  if (volumeUp) return "sales_up";
+  if (volumeDown) return "sales_down";
+  return "stable";
 }
 
 /**
  * Why Market Pulse has no signal: one sentence per missing input. Null when
- * both inputs exist (the caller then says "Stable" or names the signal).
+ * both inputs exist (getPulseSignal then names the signal).
  */
 export function getPulseMissingReason({
   hasPrice,
@@ -473,7 +543,7 @@ export function getPulseMissingReason({
   salesHistory,
   unitsSold30d,
   unitsSoldPrior30d,
-  daysSinceRelease,
+  releaseDate,
   referenceDate = new Date(),
 }: {
   hasPrice: boolean;
@@ -482,7 +552,7 @@ export function getPulseMissingReason({
   salesHistory: SalesHistoryEntry[] | null;
   unitsSold30d: number | null;
   unitsSoldPrior30d: number | null;
-  daysSinceRelease: number | null;
+  releaseDate: string | null | undefined;
   referenceDate?: Date;
 }): string | null {
   const reasons: string[] = [];
@@ -492,13 +562,22 @@ export function getPulseMissingReason({
   if (salesHistory === null) {
     reasons.push("The sales figures could not be loaded. Try again in a few minutes.");
   } else if (unitsSold30d === null) {
+    // A product's first figure is for the day it was fetched on, which every
+    // window leaves out because it is not over: that is no hole.
+    const lastFullDay = getVolumeWindowAnchorKey(salesHistory, referenceDate);
+    const hasFullDay = salesHistory.some(
+      (row) => row.granularity === "day" && row.bucket_date <= lastFullDay
+    );
     reasons.push(
-      hasSalesSince(salesHistory, referenceDate)
-        ? "Some days of the last 30 have no sales figures, so there is no 30-day total."
-        : "There are no recent sales figures."
+      !hasSalesSince(salesHistory, referenceDate)
+        ? "There are no recent sales figures."
+        : hasFullDay
+          ? "Some days of the last 30 have no sales figures, so there is no 30-day total."
+          : "The first full day of sales is not over yet, so there are no sales totals."
     );
   } else if (unitsSoldPrior30d === null) {
-    const isNew = daysSinceRelease !== null && daysSinceRelease <= TREND_DAYS;
+    const releaseKey = toRecordedDateKey(releaseDate);
+    const isNew = releaseKey !== null && releaseKey >= utcDayKeyFrom(referenceDate, -TREND_DAYS);
     reasons.push(
       `A sales trend needs two full 30-day periods of sales figures, and ${
         isNew ? "there is less than that so far" : "some of those days have none"

@@ -24,6 +24,13 @@ DELETE FROM public.product_price_history WHERE product_id = 7
   AND recorded_at::date BETWEEN (now() AT TIME ZONE 'utc')::date - 12 AND (now() AT TIME ZONE 'utc')::date - 7;
 UPDATE public.product_price_history SET usd_price = 180 WHERE product_id = 7
   AND recorded_at::date BETWEEN (now() AT TIME ZONE 'utc')::date - 6 AND (now() AT TIME ZONE 'utc')::date - 5;
+-- A set that is in the catalogue before it is out.
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (1, 'NXT', 'Next Year Set', (now() AT TIME ZONE 'utc')::date + 20, 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES
+  (3, 1, 200, 'https://example.com/9', NULL);
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 9, 200, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours' FROM generate_series(0, 40) d;
 `;
 
 let app;
@@ -89,10 +96,26 @@ test("Top Movers names the exact product, once, and View all sorts by the same c
   await visible(page.getByRole("button", { name: "7D Change ↓", pressed: true }));
   const changes = async () =>
     (await page.locator(".pf-card-flat").allInnerTexts()).map((text) => /7D: (\S+)%/.exec(text)?.[1]);
-  assert.deepEqual(await changes(), ["+50.00", "+6.00", "+4.00", "0.00", "0.00", "0.00", "0.00", "-5.00"]);
+  assert.deepEqual(await changes(), ["+50.00", "+6.00", "+4.00", "0.00", "0.00", "0.00", "0.00", "0.00", "-5.00"]);
   await page.getByRole("button", { name: "7D Change ↓" }).click();
   await visible(page.getByRole("button", { name: "7D Change ↑", pressed: true }));
   assert.equal((await changes())[0], "-5.00");
+});
+
+test("a set that is not out yet is not called released", async () => {
+  const page = await app.newPage();
+  await page.goto("/");
+  const recent = page.getByRole("heading", { name: "Recently Released" }).locator("..");
+  await visible(recent.getByText("Released May 30, 2025"));
+  await visible(recent.getByText("Released Mar 19, 2021"));
+  assert.equal(await recent.getByText("Next Year Set").count(), 0);
+
+  await page.goto("/prices");
+  const header = page.getByRole("heading", { name: "Next Year Set" }).locator("../../..");
+  assert.match(await header.innerText(), /Releases \w{3} \d+, \d{4}/);
+  await page.goto("/product/9");
+  const days = page.getByText("Days Since Release", { exact: true }).locator("..");
+  assert.match(await days.innerText(), /--$/);
 });
 
 test("the header fits on one line at every width, signed in or not", async () => {

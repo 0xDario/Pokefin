@@ -16,6 +16,7 @@ import {
   type SetDepth,
 } from "./setDepth";
 import { formatDateOnly } from "../lib/format";
+import { isUpcomingRelease } from "../lib/marketMath";
 import type { SetAnalyticsRow } from "../lib/marketData";
 
 const STAT_TOOLTIPS = {
@@ -31,9 +32,9 @@ const STAT_TOOLTIPS = {
   median365: "Median 365-day return across products.",
   consistency90: "Percent of products with positive 90-day return.",
   consistency365: "Percent of products with positive 365-day return.",
-  volatility90: "Standard deviation of daily percent changes over the last 90 days (daily, not annualised). Market View and product pages show an annualised 30-day figure, about 19 times larger for the same price swings.",
-  maxDrawdown365: "Worst peak-to-trough drop over the last 365 days.",
-  trend90: "Average price change per day over the last 90 days: the slope of a line fitted to the daily prices, as a percentage of the average price.",
+  volatility90: "Average across products of the standard deviation of daily percent changes over the last 90 days (daily, not annualised). Market View and product pages show an annualised 30-day figure, about 19 times larger for the same price swings.",
+  maxDrawdown365: "Average of the products' largest falls from a peak to a later low over the last 365 days.",
+  trend90: "Average price change per day over the last 90 days, averaged across products: the slope of a line fitted to a product's daily prices, as a percentage of its average price.",
   trend365: "Average price change per day over the last 365 days, worked out like Trend 90D.",
   pricePerDay: "Average current price divided by days since release, in the currency chosen above.",
   momentum: "Weighted average of the 90D (50%), 30D (30%) and 1Y (20%) returns. A return the set does not have yet is left out, and the others count for more.",
@@ -244,9 +245,9 @@ export default async function StatsPage() {
                     {topRanked.map((set) => (
                       <tr key={`top-${set.key}`} className="group border-t border-slate-100 hover:bg-slate-50">
                         <td className="px-3 py-3 text-slate-500 tabular-nums">{set.rank ?? "--"}</td>
-                        <td className={`${SET_COLUMN} z-10 bg-white px-3 py-3 group-hover:bg-slate-50`}>
+                        <th scope="row" className={`${SET_COLUMN} z-10 bg-white px-3 py-3 text-left font-normal group-hover:bg-slate-50`}>
                           <SetCell set={set} depth={setDepthOf(depths, set)} />
-                        </td>
+                        </th>
                         <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap">
                           {formatDateOnly(set.releaseDate)}
                         </td>
@@ -301,11 +302,11 @@ export default async function StatsPage() {
                   {stats.map((set) => (
                     <tr key={set.key} className="group border-t border-slate-100 hover:bg-slate-50">
                       <td className="px-3 py-3 text-slate-500 tabular-nums">{set.rank ?? "--"}</td>
-                      <td className={`${SET_COLUMN} z-10 bg-white px-3 py-3 group-hover:bg-slate-50`}>
+                      <th scope="row" className={`${SET_COLUMN} z-10 bg-white px-3 py-3 text-left font-normal group-hover:bg-slate-50`}>
                         <SetCell set={set} depth={setDepthOf(depths, set)} />
-                      </td>
+                      </th>
                       <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap">{formatDateOnly(set.releaseDate)}</td>
-                      <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{set.daysSinceRelease ?? "--"}</td>
+                      <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{isUpcomingRelease(set.releaseDate) ? "--" : set.daysSinceRelease ?? "--"}</td>
                       <td className="px-3 py-3 text-right text-slate-700 tabular-nums"><ProductsCell set={set} depth={setDepthOf(depths, set)} /></td>
                       <td className="px-3 py-3 text-right"><SignedPercent value={set.avg30} /></td>
                       <td className="px-3 py-3 text-right"><SignedPercent value={set.avg90} /></td>
