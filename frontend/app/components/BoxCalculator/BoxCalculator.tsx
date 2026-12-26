@@ -170,10 +170,10 @@ const PRIMARY_BUTTON =
 const BESIDE_SAVE = "order-last sm:order-first";
 /**
  * Nor may "Make shareable" wrap onto a line of its own: "Show saved recipes"
- * was there. Narrower buttons fit beside each other from 320 px on, and below
- * that its text wraps instead.
+ * was there. Narrower buttons fit beside each other from 320 px on, also while
+ * the first one says "Saving…", and below that the text wraps instead.
  */
-const SAVE_ROW = "flex items-center gap-2 max-[359px]:*:px-2";
+const SAVE_ROW = "flex items-center gap-2 max-[389px]:*:px-2";
 
 /**
  * Reports ?recipe=. Alone under a <Suspense>, because useSearchParams leaves
