@@ -69,20 +69,32 @@ test("a double click opens a dialog and leaves it open", async () => {
   await visible(page.getByRole("dialog"));
 });
 
-test("a second click on Save does not share the recipe", async () => {
-  const { page, user } = await signedIn({ viewport: { width: 1440, height: 900 } });
+test("a second click on Save does not share the recipe, at once or a second later", async () => {
+  for (const [wait, contextOptions] of [
+    [0, { viewport: { width: 1440, height: 900 } }],
+    [900, { viewport: { width: 1440, height: 900 } }],
+    [900, { viewport: { width: 700, height: 900 } }],
+    [900, PHONE],
+  ]) {
+    await savesTwice(wait, contextOptions);
+  }
+});
+
+async function savesTwice(wait, contextOptions) {
+  const { page, user } = await signedIn(contextOptions);
   await page.goto("/box-calculator");
   await page.getByLabel("Recipe name").fill("Mine alone");
   await page.locator("select").first().selectOption({ index: 1 });
   await page.getByRole("button", { name: "Add Packs" }).click();
   const place = await centreOf(page.getByRole("button", { name: "Save", exact: true }));
   await page.mouse.click(...place);
-  // The button for sharing slides into the place of Save.
   await visible(page.getByRole("button", { name: "Make shareable" }));
+  await page.waitForTimeout(wait);
   await page.mouse.click(...place);
   await page.waitForTimeout(500);
-  assert.equal(app.stack.sql(`select is_public from public.box_recipes where user_id = '${user.id}'`), "f");
-});
+  const where = `${contextOptions.viewport.width} px, ${wait} ms later`;
+  assert.equal(app.stack.sql(`select string_agg(is_public::text, ',') from public.box_recipes where user_id = '${user.id}'`), "false", where);
+}
 
 test("quick taps on neighbours all count", async () => {
   const page = await app.newPage(PHONE);
