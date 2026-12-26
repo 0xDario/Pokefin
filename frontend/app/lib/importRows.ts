@@ -139,10 +139,11 @@ export const isUnitUnclear = (item: Pick<ImportItem, "unitDoubt">, edit: RowEdit
  * "saved": this import saved the row. The server said so, or its answer was
  * lost and the holding is there now. "same": the holding is in the portfolio
  * already. "changed": the product is there with another quantity or cost, bought
- * on the same day or, when the file has no date, on any day. That happens when a
- * newer export of the same collection is imported.
+ * on the same day or, when the file has no date, on any day. "otherDate": it is
+ * there, bought on another day. Both happen when a newer export of the same
+ * collection is imported, or when the holding was corrected.
  */
-export type InPortfolio = "saved" | "same" | "changed";
+export type InPortfolio = "saved" | "same" | "changed" | "otherDate";
 
 export type Findings = {
   found: ReadonlyMap<number, InPortfolio>;
@@ -163,11 +164,18 @@ const hasCostOf = (holding: HoldingWithProduct, cost: number | null) =>
   cost !== null && Math.abs(paidPrice(holding).amount - cost) < 0.005;
 const distance = (a: number | null, b: number) => (a === null ? Number.POSITIVE_INFINITY : Math.abs(a - b));
 
+/** The date the file gives the row. Null: none, or one that cannot be read. */
+const dateInFile = ({ values }: FileRow) => (values.isToday ? null : values.date);
+
+const isSameDay = (row: FileRow, holding: HoldingWithProduct) => dateInFile(row) === holding.purchase_date;
+const hasValuesOf = ({ values }: FileRow, holding: HoldingWithProduct) =>
+  values.quantity === holding.quantity && hasCostOf(holding, values.cost);
+
 /**
  * How badly a row fits a holding that it does not match, the most important
  * reason first. Of the values a newer export leaves alone, the date says more
- * than the cost, and a date that the file does not have more than another date.
- * A row that cannot be saved must not hide one that fits as well: one more in a
+ * than the cost, and a date that the file does not have more than another date,
+ * unless that is all that differs. A row that cannot be saved must not hide one that fits as well: one more in a
  * lot changes its average cost too. Yet it can be the holding, with a cost that
  * was typed at the first import, so a new purchase does not go before it. The
  * rest only decides between equals, so that the order of the file never does.
@@ -178,7 +186,7 @@ function misfit(row: FileRow, holding: HoldingWithProduct): number[] {
   const date = dateInFile(row);
   return [
     date === holding.purchase_date ? 0 : 1,
-    hasCostOf(holding, cost) ? 0 : 1,
+    hasValuesOf(row, holding) ? 0 : hasCostOf(holding, cost) ? 1 : 2,
     date === null ? 0 : 1,
     isReady(values) ? 0 : 1,
     quantity === holding.quantity ? 0 : 1,
@@ -195,37 +203,66 @@ function compareMisfits(a: number[], b: number[]): number {
   return at < 0 ? 0 : a[at] < b[at] ? -1 : 1;
 }
 
-/** The date the file gives the row. Null: none, or one that cannot be read. */
-const dateInFile = ({ values }: FileRow) => (values.isToday ? null : values.date);
+/**
+ * Whether the row can be this holding, changed since. Another day is another
+ * purchase, unless only the date differs or an import has put the holding there.
+ * Anybody can edit the note, so without it the other reasons still count.
+ */
+const canBe = (row: FileRow, holding: HoldingWithProduct) =>
+  dateInFile(row) === null ||
+  isSameDay(row, holding) ||
+  hasValuesOf(row, holding) ||
+  (holding.notes?.startsWith(IMPORT_NOTE) ?? false);
 
 /** 1,000 rows against 1,000 holdings of one product took two seconds, after every change in the dialog. */
 const MAX_PAIRS_PER_PRODUCT = 10_000;
 
-type Pair = [row: RowOfProduct, holding: HoldingWithProduct];
-
-/** Which rows belong to which holdings. The closest pairs belong together. */
-function closestPairs(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]): Pair[] {
-  const taken = new Set<RowOfProduct | HoldingWithProduct>();
-  return rows
-    .flatMap((row) => holdings.map((holding) => ({ pair: [row, holding] as Pair, misfit: misfit(row, holding) })))
-    .sort((a, b) => compareMisfits(a.misfit, b.misfit))
-    .flatMap(({ pair }) => {
-      if (pair.some((one) => taken.has(one))) return [];
-      pair.forEach((one) => taken.add(one));
-      return [pair];
-    });
+/** Which of the rows, all of one product, are which of the holdings. The closest pairs belong together. */
+function findChanged(
+  rows: readonly RowOfProduct[],
+  holdings: readonly HoldingWithProduct[]
+): Map<RowOfProduct, HoldingWithProduct> {
+  if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) return findChangedBySize(rows, holdings);
+  const changed = new Map<RowOfProduct, HoldingWithProduct>();
+  const taken = new Set<HoldingWithProduct>();
+  const pairs = rows.flatMap((row) =>
+    holdings
+      .filter((holding) => canBe(row, holding))
+      .map((holding) => ({ row, holding, misfit: misfit(row, holding) }))
+  );
+  for (const { row, holding } of pairs.sort((a, b) => compareMisfits(a.misfit, b.misfit))) {
+    if (changed.has(row) || taken.has(holding)) continue;
+    taken.add(holding);
+    changed.set(row, holding);
+  }
+  return changed;
 }
 
-/** The same for very many: the largest belong together. The order of the file makes no difference here either. */
-function pairsBySize(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]): Pair[] {
-  const size = ({ values }: RowOfProduct) => [
-    isReady(values) ? 0 : 1, -(values.quantity ?? 0), -(values.cost ?? 0), values.isToday ? 0 : 1,
-  ];
-  const rowsBySize = [...rows].sort((a, b) => compareMisfits(size(a), size(b)));
-  const holdingsBySize = [...holdings].sort(
-    (a, b) => b.quantity - a.quantity || paidPrice(b).amount - paidPrice(a).amount
+/** The same for very many: the best reason first, and then the largest. The order of the file makes no difference here either. */
+function findChangedBySize(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]) {
+  const size = (row: RowOfProduct) => {
+    const { quantity, cost, isToday } = row.values;
+    return [isReady(row.values) ? 0 : 1, -(quantity ?? 0), -(cost ?? 0), isToday ? 0 : 1, Date.parse(dateInFile(row) ?? "") || 0];
+  };
+  const rowsBySize = rows
+    .map((row) => ({ row, size: size(row) }))
+    .sort((a, b) => compareMisfits(a.size, b.size));
+  const left = new Set(
+    [...holdings].sort((a, b) => b.quantity - a.quantity || paidPrice(b).amount - paidPrice(a).amount)
   );
-  return rowsBySize.slice(0, holdings.length).map((row, i) => [row, holdingsBySize[i]]);
+  const changed = new Map<RowOfProduct, HoldingWithProduct>();
+  for (const fits of [isSameDay, hasValuesOf, canBe]) {
+    for (const { row } of rowsBySize) {
+      if (changed.has(row)) continue;
+      for (const holding of left) {
+        if (!fits(row, holding)) continue;
+        changed.set(row, holding);
+        left.delete(holding);
+        break;
+      }
+    }
+  }
+  return changed;
 }
 
 function groupBy<K, T>(list: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
@@ -237,31 +274,6 @@ function groupBy<K, T>(list: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
     else groups.set(key, [item]);
   }
   return groups;
-}
-
-/**
- * Which of the rows, all of one product, are a changed holding, and the holdings
- * that are left. The date decides, and not the note of the holding, which anybody
- * can edit: from another day, the row is another purchase. A row without a date
- * may be any holding, so the others choose first.
- */
-function findChanged(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]) {
-  const changed = new Set<RowOfProduct>();
-  const left = new Set(holdings);
-  const holdingsOf = groupBy(holdings, (holding) => holding.purchase_date);
-  const rowsOf = [...groupBy(rows, dateInFile)].sort(([a], [b]) => Number(a === null) - Number(b === null));
-  const pairs = rowsOf.reduce(
-    (sum, [date, some]) => sum + some.length * (date === null ? holdings : (holdingsOf.get(date) ?? [])).length,
-    0
-  );
-  const pairUp = pairs > MAX_PAIRS_PER_PRODUCT ? pairsBySize : closestPairs;
-  for (const [date, some] of rowsOf) {
-    for (const [row, holding] of pairUp(some, date === null ? [...left] : (holdingsOf.get(date) ?? []))) {
-      changed.add(row);
-      left.delete(holding);
-    }
-  }
-  return { changed, left };
 }
 
 /**
@@ -282,9 +294,9 @@ export function findInPortfolio(
     return at >= 0;
   };
   /** Takes a holding with the values of the row. Without a date in the file, today's first and then any. */
-  const takeSame = ({ values }: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) => {
-    const isSame = (holding: HoldingWithProduct) =>
-      isAllowed(holding) && holding.quantity === values.quantity && hasCostOf(holding, values.cost);
+  const takeSame = (row: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) => {
+    const { values } = row;
+    const isSame = (holding: HoldingWithProduct) => isAllowed(holding) && hasValuesOf(row, holding);
     return (
       take(values.product.id, (holding) => isSame(holding) && holding.purchase_date === values.date) ||
       (values.isToday && take(values.product.id, isSame))
@@ -315,9 +327,12 @@ export function findInPortfolio(
   // What is left has changed, or is new.
   const held = new Map<number, number>();
   for (const [productId, productRows] of groupBy(open, (row) => row.values.product.id)) {
-    const { changed, left } = findChanged(productRows, unused.get(productId) ?? []);
-    for (const row of changed) found.set(row.id, "changed");
-    if (left.size === 0) continue;
+    const unusedOnes = unused.get(productId) ?? [];
+    const changed = findChanged(productRows, unusedOnes);
+    for (const [row, holding] of changed) {
+      found.set(row.id, dateInFile(row) === null || isSameDay(row, holding) ? "changed" : "otherDate");
+    }
+    if (changed.size === unusedOnes.length) continue;
     const quantity = holdings.reduce((sum, h) => (h.product_id === productId ? sum + h.quantity : sum), 0);
     for (const row of productRows) if (!changed.has(row)) held.set(row.id, quantity);
   }

@@ -37,12 +37,13 @@ function remarks({ item, edit, values, problems, inPortfolio, held, outcome, can
   }
   if (outcome?.status === "failed") list.push(`Not imported: ${outcome.reason}`);
   if (inPortfolio === "same") list.push("Already in your portfolio. Tick it to add it a second time.");
-  if (inPortfolio === "changed") {
+  if (inPortfolio === "changed" || inPortfolio === "otherDate") {
+    const what =
+      inPortfolio === "otherDate" ? " is in your portfolio already with another purchase date"
+      : `${values.isToday ? "" : ", bought on the same day,"} is in your portfolio already with another quantity or cost`;
     list.push(
       canTick
-        ? `This product${
-            values.isToday ? "" : ", bought on the same day,"
-          } is in your portfolio already with another quantity or cost. Tick this row to add it as well, or change the holding in your portfolio instead.`
+        ? `This product${what}. Tick this row to add it as well, or change the holding in your portfolio instead.`
         : "It seems to be in your portfolio already. In that case, leave this row as it is."
     );
   }

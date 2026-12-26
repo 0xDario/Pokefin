@@ -437,6 +437,20 @@ describe("a file that was imported before", () => {
     expect(screen.queryByText(/You already have/)).not.toBeInTheDocument();
   });
 
+  it.each(["my shelf", "Imported from Collectr"])("is not added twice when only its purchase date was corrected (%s)", async (notes) => {
+    open({ holdings: [typedByHand({ quantity: 1, notes })] });
+    await preview({ ...SPARKS, cost: "250", date: "2025-06-10" }, RIVALS);
+    expect(box("Surging Sparks Booster Box")).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "This product is in your portfolio already with another purchase date. Tick this row to add it as well, or change the holding in your portfolio instead."
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 row seems to be in your portfolio already, so it is not ticked.")).toBeInTheDocument();
+    expect(screen.queryByText(/You already have/)).not.toBeInTheDocument();
+    expect(button("Import 1 row")).toBeEnabled();
+  });
+
   it("adds a second purchase, and says how many there are", async () => {
     open({ holdings: [typedByHand()] });
     await preview({ ...SPARKS, date: "2025-08-01" });
