@@ -75,8 +75,9 @@ describe("rows that are in the portfolio already", () => {
   const RIVALS_BOX = item().product!.id;
   const holding = (change: Partial<HoldingWithProduct> = {}) =>
     ({ product_id: RIVALS_BOX, quantity: 10, purchase_price_usd: 352.068, purchase_date: "2025-06-08", notes: "Imported from Collectr", ...change }) as HoldingWithProduct;
-  const find = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) =>
-    [...findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set(before), isAnswered: true } : null })), holdings)];
+  const search = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) =>
+    findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set(before), isAnswered: true } : null })), holdings);
+  const find = (...args: Parameters<typeof search>) => [...search(...args).found];
 
   it("are found by product, quantity, cost and date", () => {
     expect(find([item()], [holding()])).toEqual([[0, "same"]]);
@@ -101,9 +102,26 @@ describe("rows that are in the portfolio already", () => {
 
   it("may come from an older export of the same collection", () => {
     expect(find([item({ quantity: "12" })], [holding()])).toEqual([[0, "changed"]]);
-    expect(find([item({ quantity: "12" })], [holding({ notes: null })])).toEqual([]);
     // The old row is still in the file, so the other one is a new purchase.
     expect(find(items({ quantity: "2" }, {}), [holding()])).toEqual([[1, "same"]]);
+  });
+
+  it("are recognised by their day, whatever the note says", () => {
+    for (const notes of [null, "", "sealed case", "Imported from Collectr", "Imported from Collectr. 151 dealer"]) {
+      const mine = holding({ notes });
+      expect(find([item({ quantity: "12", cost: "360" })], [mine])).toEqual([[0, "changed"]]);
+      // Without a date in the file, any day will do.
+      expect(find([item({ quantity: "12", date: "" })], [mine])).toEqual([[0, "changed"]]);
+      // Another day is another purchase, but the visitor should know of the first one.
+      const second = search([item({ quantity: "2", date: "2025-08-01" })], [mine, holding({ quantity: 3, purchase_date: "2025-01-01", notes })]);
+      expect([[...second.found], [...second.held]]).toEqual([[], [[0, 13]]]);
+    }
+  });
+
+  it("do not make a new purchase look like one of them once every holding has its row", () => {
+    const rows = items({}, { quantity: "2", date: "2025-08-01" }, { quantity: "12", date: "2025-08-02" });
+    const { found, held } = search(rows, [holding(), holding({ quantity: 11, purchase_date: "2025-08-02", notes: null })]);
+    expect([[...found], [...held]]).toEqual([[[0, "same"], [2, "changed"]], []]);
   });
 
   it("are not confused with what this import has just saved", () => {
@@ -121,6 +139,22 @@ describe("rows that are in the portfolio already", () => {
     expect(performance.now() - startedAt).toBeLessThan(1_000);
     expect(found.size).toBe(900);
     expect([rows[0], ...rows.slice(-2)].map(({ id }) => found.get(id))).toEqual([undefined, undefined, undefined]);
+  });
+
+  it.each([["2025-06-08", "of one day"], ["", "without dates"]])("are found quickly among very many %s%s", (date) => {
+    const sizes = Array.from({ length: 900 }, (_, i) => i + 2);
+    const mine = sizes.map((quantity) => holding({ quantity, purchase_price_usd: 1, notes: null }));
+    const lots = sizes.map((quantity) => ({ quantity: String(quantity), cost: "2", date }));
+    const small = { quantity: "1", cost: "2", date };
+    const states = [[small, ...lots], [...lots, small], [...lots.slice(300), small, ...lots.slice(0, 300)]].map((fields) => {
+      const rows = items(...fields);
+      const startedAt = performance.now();
+      const found = new Map(find(rows, mine));
+      expect(performance.now() - startedAt).toBeLessThan(1_000);
+      return rows.filter(({ id }) => !found.has(id)).map(({ quantity }) => quantity);
+    });
+    // One row more than there are holdings: the same one is new in every order.
+    expect(states).toEqual([[1], [1], [1]]);
   });
 
   /** "quantity x cost date" of each row that was recognised, in every order of the file. */
@@ -155,7 +189,8 @@ describe("rows that are in the portfolio already", () => {
     expect(inAnyOrder([{ cost: "310", quantity: "1", date: "2025-08-01" }, changed], [vault])).toEqual(["1 changed"]);
     // The date says more than the cost, and the cost more than the quantity.
     expect(inAnyOrder([{ cost: "300", quantity: "2", date: "2025-08-01" }, { cost: "280", quantity: "3" }], [vault])).toEqual(["1 changed"]);
-    expect(inAnyOrder([{ cost: "310", quantity: "2", date: "2025-08-01" }, { ...changed, date: "2025-08-02" }], [vault])).toEqual(["1 changed"]);
+    // With other days, both are purchases of their own.
+    expect(inAnyOrder([{ cost: "310", quantity: "2", date: "2025-08-01" }, { ...changed, date: "2025-08-02" }], [vault])).toEqual([]);
     // Equally close: still the same one in every order.
     expect(inAnyOrder([{ cost: "300", quantity: "1" }, { cost: "300", quantity: "3" }], [vault])).toEqual(["1 changed"]);
     // Two rows changed and one is new.

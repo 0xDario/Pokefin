@@ -253,8 +253,9 @@ export default function PortfolioChartImpl({
       {partialDays > 0 && (
         <p className="mt-2 text-xs text-slate-500">
           On {partialDays} {partialDays === 1 ? "day" : "days"}, only part of the
-          portfolio had a price. A jump there comes from the missing prices, not from
-          the market. Tap or hover over a day to see how much was priced.
+          portfolio had a price. A jump there can come from the missing prices or from
+          something you bought that day, not only from the market. Tap or hover over
+          a day to see how much was priced.
         </p>
       )}
     </>

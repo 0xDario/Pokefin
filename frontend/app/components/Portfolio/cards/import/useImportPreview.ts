@@ -37,6 +37,8 @@ export type PreviewRow = {
   values: RowValues;
   problems: string[];
   inPortfolio: InPortfolio | null;
+  /** How many the portfolio holds, all from another day. Null when the row says something else about it. */
+  held: number | null;
   outcome: RowOutcome | null;
   /** This import saved it. */
   isSaved: boolean;
@@ -128,7 +130,7 @@ export function useImportPreview(
         values: rowValues(item, edits.get(item.id), choices),
         outcome: outcomes.get(item.id) ?? null,
       }));
-    const found = findInPortfolio(
+    const { found, held } = findInPortfolio(
       used.map(({ item, values, outcome }) => ({
         id: item.id,
         values,
@@ -150,6 +152,7 @@ export function useImportPreview(
         values,
         problems: rowProblems(item, values, edit, currency),
         inPortfolio,
+        held: held.get(item.id) ?? null,
         outcome,
         isSaved,
         canTick,

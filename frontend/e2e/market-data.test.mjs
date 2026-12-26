@@ -315,6 +315,34 @@ for (const width of [390, 1180]) {
   });
 }
 
+for (const width of [390, 1180]) {
+  test(`Back from a product finds the opened charts, and the row where it was tapped (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 720 } });
+    await page.goto("/market", { waitUntil: "networkidle" });
+    const buttons = page.getByRole("button", { name: /price chart/ });
+    for (const i of [0, 1, 2]) await buttons.nth(i).click();
+    await visible(page.locator(".recharts-surface").nth(2));
+    await buttons.nth(1).click();
+    const link = page.locator('tbody a[href^="/product/"]').nth(3);
+    await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 200));
+    const place = async () => ({
+      y: (await link.boundingBox()).y,
+      href: await link.getAttribute("href"),
+      open: await buttons.evaluateAll((all) => all.map((button) => button.ariaExpanded)),
+    });
+    const before = await place();
+    assert.deepEqual(before.open.slice(0, 4), ["true", "false", "true", "false"]);
+    await link.click();
+    await page.waitForURL("**/product/*");
+    await visible(page.getByRole("heading", { name: "Return Metrics" }));
+    await page.goBack();
+    await page.waitForURL("**/market");
+    await visible(page.locator(".recharts-surface").nth(1));
+    await page.waitForTimeout(300);
+    assert.deepEqual(await place(), before);
+  });
+}
+
 test("Back from a product, and a reload, keep Market View's search and sorting", async () => {
   const page = await app.newPage();
   const problems = [];

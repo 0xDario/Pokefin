@@ -14,6 +14,7 @@ jest.mock("../../../lib/clientMarketData", () => ({
 import { fetchProductHistoryClient } from "../../../lib/clientMarketData";
 import type { Product } from "../../ProductPrices/types";
 import MarketView from "../MarketView";
+import { resetOpenChartsForTests } from "../openCharts";
 
 // jsdom has neither; StickyHeaderTable and an opened row use them.
 beforeAll(() => {
@@ -39,6 +40,7 @@ function product(returns: Product["returns"]): Product {
 // No price recorded between 95 and 5 days ago.
 beforeEach(() => {
   jest.clearAllMocks();
+  resetOpenChartsForTests();
   (fetchProductHistoryClient as jest.Mock).mockResolvedValue([
     { usd_price: 100, recorded_at: daysAgo(95) },
     { usd_price: 105, recorded_at: daysAgo(5) },

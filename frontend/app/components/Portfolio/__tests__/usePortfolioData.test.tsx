@@ -24,6 +24,7 @@ import * as api from "../../../lib/portfolioApi";
 import { logCaughtError } from "../../../lib/logger";
 import { currencyWrapper } from "../../../lib/testing/currency";
 import { clearImportRun } from "../../../lib/importRun";
+import { forgetPortfolio } from "../../../lib/portfolioMemory";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import { SESSION_NOTICES } from "../../../lib/sessionNotice";
 import { RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
@@ -61,6 +62,7 @@ const payload = (...holdings: HoldingWithProduct[]) => ({ portfolio: PORTFOLIO, 
 beforeEach(() => {
   jest.clearAllMocks();
   clearImportRun("user-1");
+  forgetPortfolio();
   for (const mock of [addMock, updateMock, deleteMock]) mock.mockReset();
   fetchPortfolioMock.mockResolvedValue(payload(holding(1)));
 });
@@ -446,6 +448,74 @@ it("computes the summary in the currency on screen, with the rates of the answer
   await waitFor(() => expect(result.current.loading).toBe(false));
   // One bought at US$10 on a day with 1.25, worth US$20 now at 1.5.
   expect(result.current.summary).toMatchObject({ currency: "CAD", total_cost_basis: 12.5, total_current_value: 30 });
+});
+
+describe("coming back to the page", () => {
+  const BY_GAIN = { by: "gain_loss_percent", direction: "asc" } as const;
+  afterEach(() => { mockAuth.user = { id: "user-1" }; });
+
+  /** A visit with a range and an order of its own. */
+  async function visit() {
+    historyMock.mockResolvedValue([point("old")]);
+    const { result, unmount } = await ready();
+    await act(async () => result.current.setTimeframe("3M"));
+    act(() => result.current.setSort(BY_GAIN));
+    unmount();
+  }
+
+  it("shows the last visit at once, in its range and order, while the portfolio loads again", async () => {
+    await visit();
+    const load = deferred<unknown>();
+    fetchPortfolioMock.mockReturnValueOnce(load.promise);
+    const requests = manualHistory();
+    const seen: unknown[] = [];
+    const { result } = renderHook(() => {
+      const state = usePortfolioData();
+      seen.push([state.loading, state.historyLoading, state.holdings.length, state.history.length, state.timeframe, state.sort]);
+      return state;
+    });
+    expect(seen[0]).toEqual([false, false, 1, 1, "3M", BY_GAIN]);
+    expect(requests).toEqual([]);
+
+    await act(async () => load.resolve(payload(holding(1), holding(2))));
+    expect(result.current.holdings).toHaveLength(2);
+    expect(requests.map(({ days }) => days)).toEqual([90]);
+    expect(result.current).toMatchObject({ historyLoading: false, history: [point("old")] });
+    await act(async () => requests[0].resolve([point("new")]));
+    expect(result.current.history).toEqual([point("new")]);
+    expect(seen.some((state) => (state as boolean[])[0] || (state as boolean[])[1])).toBe(false);
+  });
+
+  it("keeps what was changed there", async () => {
+    historyMock.mockResolvedValue([]);
+    const first = await ready();
+    await save(first.result, holding(2));
+    await remove(first.result, 1);
+    first.unmount();
+    fetchPortfolioMock.mockReturnValueOnce(new Promise(() => {}));
+    expect(renderHook(() => usePortfolioData()).result.current.holdings.map(({ id }) => id)).toEqual([2]);
+  });
+
+  it("says that the page may be out of date when the load fails", async () => {
+    await visit();
+    fetchPortfolioMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
+    const { result } = renderHook(() => usePortfolioData());
+    await waitFor(() => expect(result.current.outdated).toBe(true));
+    expect(result.current).toMatchObject({ error: null, loading: false, holdings: [{ id: 1 }] });
+  });
+
+  it("never shows it to another account, nor after signing out", async () => {
+    await visit();
+    fetchPortfolioMock.mockReturnValue(new Promise(() => {}));
+    const start = { loading: true, holdings: [], history: [], timeframe: "1M", sort: { by: "purchase_date", direction: "desc" } };
+    mockAuth.user = { id: "user-2" };
+    const other = renderHook(() => usePortfolioData());
+    expect(other.result.current).toMatchObject(start);
+    other.unmount();
+    mockAuth.user = { id: "user-1" };
+    forgetPortfolio();
+    expect(renderHook(() => usePortfolioData()).result.current).toMatchObject(start);
+  });
 });
 
 describe("coming back to the tab", () => {
