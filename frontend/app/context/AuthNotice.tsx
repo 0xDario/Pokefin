@@ -8,7 +8,7 @@ export interface AuthNoticeContent {
 
 /**
  * One line about the session that has to survive a change of page, such as a
- * sign-out that failed. It stays until the visitor closes it.
+ * sign-out that failed. It stays until the visitor closes it or it stops being true.
  */
 export default function AuthNotice({ tone, text, onDismiss }: AuthNoticeContent & { onDismiss: () => void }) {
   return (

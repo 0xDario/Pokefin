@@ -446,6 +446,27 @@ describe("signOut", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("does not say that it failed once a check has found the visitor signed out", async () => {
+    const auth = await renderAuth();
+    let loseAnswer!: (error: Error) => void;
+    fetchMock.mockImplementation((url: string) =>
+      url === "/api/auth/sign-out"
+        ? new Promise((_resolve, reject) => { loseAnswer = reject; })
+        : Promise.resolve(jsonResponse(200, { user: null, profile: null }))
+    );
+    let signingOut!: ReturnType<Auth["signOut"]>;
+    act(() => { signingOut = auth().signOut(); });
+    await act(async () => { await auth().refreshSession(); });
+    expect(status()).toHaveTextContent("anonymous");
+    let result: { error: string | null } | undefined;
+    await act(async () => {
+      loseAnswer(new TypeError("Failed to fetch"));
+      result = await signingOut;
+    });
+    expect(result).toEqual({ error: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("drops a refresh that started while signing out", async () => {
     const auth = await renderAuth();
     let resolveOut!: (v: unknown) => void;
@@ -1044,6 +1065,60 @@ describe("an address that was just confirmed", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Your email address is confirmed, and you are signed in."
     );
+  });
+});
+
+describe("a notice that says the visitor is signed in", () => {
+  const OTHER = { user: { id: "u2", email: "misty@example.com" }, profile: null };
+  const showConfirmed = async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, { ...ME_SIGNED_IN, emailConfirmed: true }));
+    const auth = await renderAuth();
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    return { auth, notice: () => screen.queryByText(/confirmed, and you are signed in/) };
+  };
+  const showSignOutFailed = async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    route("/api/auth/sign-out", () => Promise.reject(new TypeError("Failed to fetch")));
+    await act(async () => { await auth().signOut(); });
+    return { auth, notice: () => screen.queryByText(/you are still signed in/) };
+  };
+  const cases = [
+    ["confirmed address", showConfirmed],
+    ["failed sign-out", showSignOutFailed],
+  ] as const;
+
+  it.each(cases)("stays while that is true, and goes when the session has ended (%s)", async (_label, show) => {
+    const { auth, notice } = await show();
+    await act(async () => { await auth().refreshSession(); });
+    expect(notice()).toBeInTheDocument();
+    fetchMock.mockImplementation(async () => jsonResponse(503, { error: "Session check unavailable" }));
+    await act(async () => { await auth().refreshSession(); });
+    expect(notice()).toBeInTheDocument();
+    fetchMock.mockImplementation(async () => jsonResponse(200, { user: null, profile: null }));
+    await act(async () => { await auth().refreshSession(); });
+    expect(status()).toHaveTextContent("anonymous");
+    expect(notice()).toBeNull();
+  });
+
+  it.each(cases)("goes when another account is signed in (%s)", async (_label, show) => {
+    const { auth, notice } = await show();
+    fetchMock.mockImplementation(async () => jsonResponse(200, OTHER));
+    await act(async () => { await auth().refreshSession(); });
+    expect(screen.getByTestId("user")).toHaveTextContent("misty@example.com");
+    expect(notice()).toBeNull();
+  });
+
+  it.each([
+    ["with its profile", {}],
+    ["without its profile", { profileError: true }],
+  ])("is shown for the account that has just replaced another one (%s)", async (_label, extra) => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    fetchMock.mockImplementation(async () => jsonResponse(200, { ...OTHER, ...extra, emailConfirmed: true }));
+    await act(async () => { await auth().refreshSession(); });
+    expect(screen.getByTestId("user")).toHaveTextContent("misty@example.com");
+    expect(screen.getByRole("status")).toHaveTextContent("confirmed, and you are signed in");
   });
 });
 

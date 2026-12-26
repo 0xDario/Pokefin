@@ -104,7 +104,7 @@ export default function ResetPasswordForm({
   if (outcome === "saved") {
     return (
       <ResultCard icon="ok" title="Password updated">
-        <p>You are signed in. Use your new password the next time.</p>
+        <p>{user && "You are signed in. "}Use your new password the next time you sign in.</p>
         <Link href="/portfolio" className={actionClass}>
           Go to your portfolio
         </Link>

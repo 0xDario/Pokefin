@@ -102,6 +102,8 @@ const AFTER_LOST_PASSWORD_ANSWER: Record<string, string> = {
     "This is already your password. Your earlier change was probably saved before the connection was lost, so you can sign in with it.",
 };
 const EMAIL_CONFIRMED = "Your email address is confirmed, and you are signed in.";
+/** True only for the account that was on screen when they were said. */
+const SAYS_SIGNED_IN = [EMAIL_CONFIRMED, SIGN_OUT_FAILED];
 const SIGNING_OUT = "Signing you out…";
 /** Signing out usually takes less, and then needs no words. */
 export const SIGNING_OUT_NOTICE_AFTER_MS = 1_000;
@@ -269,6 +271,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (next.status !== prev.status || next.user?.id !== prev.user?.id) {
       const signedOut = prev.user !== null && next.user === null && next.sessionNotice === null;
       channel.current?.postMessage(signedOut ? SIGNED_OUT : (next.user?.id ?? null));
+      setNotice((said) => (said && SAYS_SIGNED_IN.includes(said.text) ? null : said));
     }
   }, []);
 
@@ -357,9 +360,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (isOutdated(body.user?.id ?? null)) return start(notice);
-      if (body.emailConfirmed) setNotice({ tone: "status", text: EMAIL_CONFIRMED });
+      // After apply, which takes away what was said about another account.
+      const sayIfConfirmed = () => {
+        if (body.emailConfirmed) setNotice({ tone: "status", text: EMAIL_CONFIRMED });
+      };
       if (body.user && body.profileError) {
         apply({ user: body.user, profileUnavailable: true });
+        sayIfConfirmed();
         heard.current = undefined;
         if (shown.current.profile === undefined) failed();
         else answered();
@@ -372,6 +379,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       answered();
       if (body.accountGone) showAccountDeleted();
       else apply({ user: body.user ?? null, profile: body.profile ?? null });
+      sayIfConfirmed();
     })();
     inFlight.current = request;
     void request.finally(() => {
@@ -552,7 +560,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       /* The session cookie is still there, so the visitor is still signed in. */
     }
     clearTimeout(slow);
-    if (!signedOut) {
+    // Without an answer it may have worked all the same, and a check have found that out.
+    if (!signedOut && shown.current.status !== "anonymous") {
       setNotice({ tone: "alert", text: SIGN_OUT_FAILED });
       return { error: SIGN_OUT_FAILED };
     }
