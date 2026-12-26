@@ -76,20 +76,11 @@ describe("a failed load degrades exactly like a failed query", () => {
 
   it("never-throw readers return their fallback", async () => {
     const { fetchLatestExchangeRateClient } = await import("../exchangeRate");
-    const {
-      fetchVolumeMetrics,
-      fetchSalesHistory,
-      fetchNewestPricedAtClient,
-    } = await import("../clientMarketData");
     const { fetchSharedRecipe } = await import(
       "../../components/BoxCalculator/sharedRecipe"
     );
 
     await expect(fetchLatestExchangeRateClient()).resolves.toBeNull();
-    await expect(fetchVolumeMetrics()).resolves.toEqual({});
-    await expect(fetchSalesHistory(1, 30)).resolves.toEqual([]);
-    const newest = await fetchNewestPricedAtClient([1]);
-    expect(newest.size).toBe(0);
     await expect(
       fetchSharedRecipe("0123456789abcdef0123456789abcdef")
     ).resolves.toEqual({ status: "failed" });
@@ -104,9 +95,11 @@ describe("a failed load degrades exactly like a failed query", () => {
     await expect(searchProducts("ev")).rejects.toThrow(/ChunkLoadError/);
   });
 
-  it("fetchMarketProductsClient rejects, as it does on a query error", async () => {
-    const { fetchMarketProductsClient } = await import("../clientMarketData");
-    await expect(fetchMarketProductsClient()).rejects.toThrow(/ChunkLoadError/);
+  it("the market data readers reject, as they do on a query error", async () => {
+    const market = await import("../clientMarketData");
+    await expect(market.fetchMarketProductsClient()).rejects.toThrow(/ChunkLoadError/);
+    await expect(market.fetchVolumeMetrics()).rejects.toThrow(/ChunkLoadError/);
+    await expect(market.fetchNewestPricedAtClient([1])).rejects.toThrow(/ChunkLoadError/);
   });
 
   it("a queued price-history request is rejected, not left pending", async () => {

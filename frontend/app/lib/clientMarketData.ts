@@ -5,7 +5,6 @@ import {
   PriceHistoryEntry,
   Product,
   ProductVolumeMetrics,
-  SalesHistoryEntry,
 } from "../components/ProductPrices/types";
 import {
   getDaysForTimeframe,
@@ -18,8 +17,8 @@ import {
 } from "./marketData";
 import { PRICE_STALENESS_TOLERANCE_DAYS, utcMidnightMs } from "./marketPulse";
 import { resolvePrice } from "./priceGuard";
-import { logCaughtError, logSupabaseError } from "./logger";
-import { getSupabase, getSupabaseOrNull } from "./supabaseLoader";
+import { logCaughtError } from "./logger";
+import { getSupabase } from "./supabaseLoader";
 
 /**
  * How long a fetched market-products array may be reused.
@@ -62,12 +61,6 @@ let volumeMetricsCache: Record<number, ProductVolumeMetrics> | null = null;
 let volumeMetricsCachedAt = 0;
 let volumeMetricsPromise: Promise<Record<number, ProductVolumeMetrics>> | null = null;
 
-const salesHistoryCache = new Map<
-  number,
-  { daysLoaded: number; sales: SalesHistoryEntry[]; fetchedAt: number }
->();
-const salesHistoryPromiseCache = new Map<string, Promise<SalesHistoryEntry[]>>();
-
 function isMissingRpc(error: { code?: string; message?: string } | null) {
   if (!error) return false;
   return (
@@ -99,7 +92,8 @@ const FRESHNESS_MAX_PAGES = 30;
  * compares both, and these compatibility paths have to make the same check or
  * they are a weaker guard wearing the same name.
  *
- * Pass productIds to scope it; omit for the whole active catalog.
+ * Pass productIds to scope it; omit for the whole active catalog. Rejects when
+ * it cannot read all of it: no answer does not mean that there is no price.
  */
 export type NewestPricedAt = { recordedAt: string; usdPrice: number | null };
 
@@ -109,10 +103,7 @@ export async function fetchNewestPricedAtClient(
   const newestByProduct = new Map<number, NewestPricedAt>();
   if (productIds && productIds.length === 0) return newestByProduct;
 
-  const supabase = await getSupabaseOrNull("client_price_freshness_failed");
-  // Same fail-closed answer as a query error below.
-  if (!supabase) return new Map();
-
+  const supabase = await getSupabase();
   const windowStart = new Date(
     utcMidnightMs() - PRICE_STALENESS_TOLERANCE_DAYS * 24 * 60 * 60 * 1000
   )
@@ -132,12 +123,7 @@ export async function fetchNewestPricedAtClient(
       .order("id", { ascending: true })
       .range(from, from + FRESHNESS_PAGE_SIZE - 1);
 
-    if (error) {
-      // Fail closed: a partial read would mark real products stale, so throw
-      // away what we have rather than publish a verdict built on half the data.
-      logSupabaseError("client_price_freshness_failed", error);
-      return new Map();
-    }
+    if (error) throw error;
     if (!data || data.length === 0) return newestByProduct;
 
     for (const row of data as Array<{
@@ -157,11 +143,7 @@ export async function fetchNewestPricedAtClient(
     if (data.length < FRESHNESS_PAGE_SIZE) return newestByProduct;
   }
 
-  logCaughtError(
-    "client_price_freshness_page_cap_reached",
-    new Error("Freshness window exceeded the page cap; verdicts may be wrong.")
-  );
-  return newestByProduct;
+  throw new Error("Freshness window exceeded the page cap; verdicts would be wrong.");
 }
 
 /**
@@ -449,10 +431,9 @@ export function fetchProductHistoryClient(
 }
 
 /**
- * Fetch per-product sales-volume metrics via the
- * get_market_product_volume_metrics RPC. The result is cached for the
- * session (mirrors the market-products cache); errors — including the
- * RPC not existing yet — degrade to an empty record.
+ * Per-product sales-volume metrics from the get_market_product_volume_metrics
+ * RPC, reused like the market products. Rejects when they cannot be read, and
+ * keeps nothing then: the next call asks again.
  */
 export async function fetchVolumeMetrics(): Promise<Record<number, ProductVolumeMetrics>> {
   if (
@@ -462,22 +443,13 @@ export async function fetchVolumeMetrics(): Promise<Record<number, ProductVolume
     return volumeMetricsCache;
   }
 
-  if (volumeMetricsPromise) {
-    return volumeMetricsPromise;
-  }
-
-  volumeMetricsPromise = (async () => {
+  volumeMetricsPromise ??= (async () => {
     try {
       const supabase = await getSupabase();
       const { data, error } = await supabase.rpc(
         "get_market_product_volume_metrics"
       );
-      if (error) {
-        logSupabaseError("volume_metrics_load_failed", error);
-        volumeMetricsCache = {};
-        volumeMetricsCachedAt = Date.now();
-        return volumeMetricsCache;
-      }
+      if (error) throw error;
 
       const byProduct: Record<number, ProductVolumeMetrics> = {};
       for (const row of (data || []) as ProductVolumeMetrics[]) {
@@ -486,93 +458,10 @@ export async function fetchVolumeMetrics(): Promise<Record<number, ProductVolume
       volumeMetricsCache = byProduct;
       volumeMetricsCachedAt = Date.now();
       return byProduct;
-    } catch (error) {
-      logCaughtError("volume_metrics_load_failed", error);
-      volumeMetricsCache = {};
-      volumeMetricsCachedAt = Date.now();
-      return volumeMetricsCache;
     } finally {
       volumeMetricsPromise = null;
     }
   })();
 
   return volumeMetricsPromise;
-}
-
-/**
- * Fetch sales history (both 'day' and 'week' granularities) for one product,
- * covering at least the requested number of days back from today. Cached per
- * product with the same daysLoaded short-circuit as price history; errors
- * degrade to an empty array.
- */
-export async function fetchSalesHistory(
-  productId: number,
-  days: number
-): Promise<SalesHistoryEntry[]> {
-  const cached = salesHistoryCache.get(productId);
-  if (
-    cached &&
-    cached.daysLoaded >= days &&
-    Date.now() - cached.fetchedAt < CLIENT_CACHE_TTL_MS
-  ) {
-    return cached.sales;
-  }
-
-  const cacheKey = `${productId}:${days}`;
-  const inFlight = salesHistoryPromiseCache.get(cacheKey);
-  if (inFlight) {
-    return inFlight;
-  }
-
-  const fetchPromise = (async () => {
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
-    const yyyy = start.getFullYear();
-    const mm = String(start.getMonth() + 1).padStart(2, "0");
-    const dd = String(start.getDate()).padStart(2, "0");
-    const startDate = `${yyyy}-${mm}-${dd}`;
-
-    let sales: SalesHistoryEntry[] = [];
-    try {
-      const supabase = await getSupabase();
-      const { data, error } = await supabase
-        .from("product_sales_history")
-        .select(
-          "bucket_date, granularity, quantity_sold, transaction_count, low_sale_price, high_sale_price, market_price"
-        )
-        .eq("product_id", productId)
-        .gte("bucket_date", startDate)
-        .order("bucket_date", { ascending: true });
-
-      if (error) {
-        logSupabaseError("sales_history_load_failed", error);
-      } else {
-        sales = (data || []) as SalesHistoryEntry[];
-      }
-    } catch (error) {
-      logCaughtError("sales_history_load_failed", error);
-    }
-
-    const currentCache = salesHistoryCache.get(productId);
-    if (
-      !currentCache ||
-      currentCache.daysLoaded < days ||
-      Date.now() - currentCache.fetchedAt >= CLIENT_CACHE_TTL_MS
-    ) {
-      salesHistoryCache.set(productId, {
-        daysLoaded: days,
-        sales,
-        fetchedAt: Date.now(),
-      });
-    }
-    return sales;
-  })();
-
-  salesHistoryPromiseCache.set(cacheKey, fetchPromise);
-
-  try {
-    return await fetchPromise;
-  } finally {
-    salesHistoryPromiseCache.delete(cacheKey);
-  }
 }
