@@ -416,6 +416,11 @@ export function createTitleMatcher(
      * era, in "Scarlet & Violet / Paldea Evolved" and as an option it is the set.
      */
     const isSet = ({ generation, span }: (typeof whole)[number]): boolean => {
+      // "Destined Rivals Booster Box | Scarlet & Violet 10": with that set's own
+      // number behind it, the name is the era.
+      if (others.some((other) => other.generation === generation && isEraNumber(words[span.end] ?? "", other.set.era))) {
+        return false;
+      }
       const ofEra = others.filter((other) => other.generation === generation).map((other) => other.span);
       // The names in the same part of the title count first, the title's or the option's.
       const samePart = ofEra.filter(({ start }) => start >= optionStart === span.start >= optionStart);
@@ -916,15 +921,20 @@ export function createTitleMatcher(
 
     // The 10 of "Scarlet & Violet 10 Destined Rivals Booster Box". Not that of
     // "Scarlet & Violet 10 Booster Boxes" or "Scarlet & Violet - 10 Booster Boxes".
-    const isOwnNumber = (product: MarketProduct, word: string, i: number) =>
-      isEraNumber(word, vocabularies.get(product.id)!.era) &&
-      i !== optionStart && !says.counts.some(({ at }) => at === i) &&
-      seriesNames.some(
-        ({ generation, name }) =>
-          generation === product.sets?.generations?.name && i >= name.length &&
-          name.every((part, j) => words[i - name.length + j] === part)
-      ) &&
-      new RegExp(`${words[i - 1]}\\s+#?${word.replace(".", "\\.")}(?![\\d.]*\\d)`, "i").test(title);
+    const isOwnNumber = (product: MarketProduct, word: string, i: number) => {
+      const isNumber =
+        isEraNumber(word, vocabularies.get(product.id)!.era) && i !== optionStart &&
+        seriesNames.some(
+          ({ generation, name }) =>
+            generation === product.sets?.generations?.name && i >= name.length &&
+            name.every((part, j) => words[i - name.length + j] === part)
+        );
+      if (!isNumber) return false;
+      const number = `${words[i - 1]}\\s+#?${word.replace(".", "\\.")}`;
+      // A bracket ends the name: "Destined Rivals (Scarlet & Violet 10) Booster Box".
+      const end = says.counts.some(({ at }) => at === i) ? "\\s*[)\\]]" : "(?![\\d.]*\\d)";
+      return new RegExp(number + end, "i").test(title);
+    };
 
     const checked = candidates.map((product) => {
       const { variant, known, era: number } = vocabularies.get(product.id)!;

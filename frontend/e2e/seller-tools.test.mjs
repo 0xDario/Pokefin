@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
+import { inflateSync } from "node:zlib";
 import { PASSWORD, startApp, visible } from "./app.mjs";
 
 const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
@@ -240,6 +241,65 @@ test("every column of each table fits on a printed page", async () => {
     assert.ok(right <= 739 && cut <= 0, `${tab}: ${JSON.stringify({ right, cut })}`);
   }
   assert.equal(await page.getByText(/^Swipe the table/).isVisible(), false);
+});
+
+/** What is painted on each page of a PDF that Chromium made, without spaces and arrows. */
+function pdfPages(pdf) {
+  const objects = new Map();
+  for (const [, id, dictionary, data] of pdf.toString("latin1").matchAll(/(\d+) 0 obj\n([\s\S]*?)(?:stream\n([\s\S]*?)\nendstream\s*)?endobj/g)) {
+    const packed = data !== undefined && /\/Filter \/FlateDecode/.test(dictionary);
+    objects.set(id, { dictionary, data: packed ? inflateSync(Buffer.from(data, "latin1")).toString("latin1") : data });
+  }
+  const target = ({ dictionary }, name) => objects.get(new RegExp(`/${name} (\\d+) 0 R`).exec(dictionary)?.[1]);
+  /** The letter of each glyph of a font, by the glyph's code in hexadecimal. */
+  const lettersOf = (font) => {
+    const letters = new Map();
+    for (const [, from, to, first] of target(font, "ToUnicode").data.matchAll(/<(\w+)> (?:<(\w+)> )?<(\w{4,})>/g)) {
+      if (to === undefined) letters.set(from, Buffer.from(first, "hex").swap16().toString("utf16le"));
+      else for (let i = 0; i <= parseInt(to, 16) - parseInt(from, 16); i += 1) {
+        letters.set((parseInt(from, 16) + i).toString(16).toUpperCase().padStart(from.length, "0"), String.fromCharCode(parseInt(first, 16) + i));
+      }
+    }
+    return letters;
+  };
+  return [...objects.values()].filter(({ dictionary }) => /\/Type \/Page\b/.test(dictionary)).map((page) => {
+    let letters;
+    let text = "";
+    for (const [, font, glyphs] of target(page, "Contents").data.matchAll(/\/F(\d+) \S+ Tf|<(\w+)> Tj/g)) {
+      if (font) letters = lettersOf(objects.get(font));
+      else for (const glyph of glyphs.match(new RegExp(`.{${[...letters.keys()][0].length}}`, "g"))) text += letters.get(glyph) ?? "?";
+    }
+    return text.replace(/[\s\u25B2\u25BC\u2195]/g, "");
+  });
+}
+
+test("each printed page names its columns and cuts no row in half", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  const rows = (title, sku) =>
+    Array.from({ length: 40 }, (_, i) => `${title},${sku}-${i}.,${1100 + i},${900 + i}`);
+  const lines = [...rows("Destined Rivals Booster Box", "YES"), ...rows("A card we do not track", "NOT")];
+  await upload(page, "long.csv", Buffer.from(["Title,Variant SKU,Variant Price,Cost per item", ...lines].join("\n")));
+  await visible(page.getByText("We read 80 product rows: 40 compared, 40 not matched to a product."));
+  await page.getByRole("button", { name: "Show USD column" }).click();
+  // The SKU is on a row's first line and the button on its last.
+  for (const [tab, headings, start, end] of [
+    [/^Price comparison/, "SKU TITLE SHOPIFY COST MARKET USD MARKET DIFF DIFF % STATUS", /YES-\d+\./, /Change/],
+    [/^Shopify margin/, "SKU TITLE SHOPIFY COST PROFIT MARGIN", /YES-\d+\./, /Change/],
+    [/^Market margin/, "SKU TITLE RELEASE DATE MARKET USD MARKET COST PROFIT PROFIT / DAY MARGIN", /YES-\d+\./, /Change/],
+    [/^Not compared/, "ROW TITLE SKU SHOPIFY STATUS", /NOT-\d+\./, /Chooseproduct/],
+  ]) {
+    await page.getByRole("tab", { name: tab }).click();
+    await visible(page.getByRole("tab", { name: tab, selected: true }));
+    const margin = "0.4in";
+    const pdf = await page.pdf({ format: "Letter", margin: { top: margin, right: margin, bottom: margin, left: margin } });
+    const printed = pdfPages(pdf).filter((text) => start.test(text) || end.test(text));
+    assert.ok(printed.length > 1, `${tab}: ${printed.length} pages`);
+    for (const text of printed) {
+      assert.ok(text.includes(headings.replaceAll(" ", "")), `${tab}: ${text.slice(0, 300)}`);
+      assert.equal(text.split(start).length, text.split(end).length, `${tab}: ${text}`);
+    }
+  }
 });
 
 test("a file from Excel for Mac is read, and a reload asks once there are choices to lose", async () => {

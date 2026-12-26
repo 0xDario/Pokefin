@@ -81,14 +81,15 @@ export function SortButton<K extends string>({
 
   const alignment = align === "right" ? "justify-end text-right" : "justify-start";
 
+  // Chromium repeats a table's head on each printed page, but not the buttons in it.
   return (
     <button
       type="button"
       onClick={handleClick}
-      className={`flex w-full items-center gap-1 text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 ${alignment}`}
+      className={`flex w-full items-center gap-1 text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 print:contents ${alignment}`}
     >
       <span>{label}</span>
-      <span aria-hidden="true" className="text-[10px]">
+      <span aria-hidden="true" className={`text-[10px] ${isActive ? "print:ml-1" : "print:hidden"}`}>
         {indicator}
       </span>
     </button>
@@ -105,7 +106,7 @@ function SortableTableRowImpl<Row, K extends string>({
   columns,
 }: SortableTableRowProps<Row, K>) {
   return (
-    <tr className="rounded-xl bg-slate-50/80 shadow-sm ring-1 ring-slate-200/60 transition hover:bg-white">
+    <tr className="rounded-xl bg-slate-50/80 shadow-sm ring-1 ring-slate-200/60 transition hover:bg-white print:break-inside-avoid">
       {columns.map((column) =>
         column.rowHeader ? (
           <th

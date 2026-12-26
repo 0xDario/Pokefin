@@ -91,6 +91,12 @@ it.each([
   ["Sword & Shield #7 Evolving Skies Booster Box", 18],
   ["XY 12 Evolutions Booster Box", 23],
   ["Destined Rivals Booster Box - Scarlet & Violet 10", 3],
+  ["Destined Rivals Booster Box | Scarlet & Violet 10", 3],
+  ["Destined Rivals Booster Box | Scarlet & Violet 10 | Sealed", 3],
+  ["Scarlet & Violet 10 | Destined Rivals Booster Box", 3],
+  ["Destined Rivals Booster Box (Scarlet & Violet 10)", 3],
+  ["Destined Rivals (Scarlet & Violet 10) Booster Box", 3],
+  ["Prismatic Evolutions [Scarlet & Violet 8.5] ETB", 7],
   // LOT is the code of Lost Thunder.
   ["Lost Thunder (LOT) Booster Box", 38],
   ["Lost Thunder LOT Elite Trainer Box", 39],
@@ -132,6 +138,8 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Destined Rivals / Obsidian Flames Booster Box", null, /more than one set/],
   ["Destined Rivals Booster Box (Scarlet & Violet)", null, /more than one set/],
   ["Scarlet & Violet Booster Box - Destined Rivals Booster Box", null, /more than one set/],
+  ["Destined Rivals Booster Box | Scarlet & Violet 9", null, /more than one set/],
+  ["Destined Rivals Booster Box (Scarlet & Violet 9)", null, /more than one set/],
   ["Black Bolt & White Flare Booster Bundle", null, /names more than one product/],
   // Letters we cannot read are another language.
   ["Pokemon 151 Booster Pack 日本語版", null, /another language/],
@@ -287,6 +295,11 @@ it.each([
   "Scarlet & Violet - 10 Destined Rivals Booster Boxes",
   "Scarlet & Violet, 10 Destined Rivals Booster Boxes",
   "Destined Rivals Booster Box - Scarlet & Violet (10)",
+  "Destined Rivals Booster Box | Scarlet & Violet (10)",
+  "Destined Rivals Booster Box | Scarlet & Violet 10 boxes",
+  "Destined Rivals Booster Box (Scarlet & Violet 10 boxes)",
+  "Destined Rivals (Scarlet & Violet 9) Booster Box",
+  "Destined Rivals (Scarlet & Violet, 10) Booster Box",
   "Mega Evolution - 2 Phantasmal Flames Booster Bundles",
   "Mega Evolution 2 x Phantasmal Flames Booster Bundle",
 ])("wants a look at %p itself before it is accepted", (title) => {
