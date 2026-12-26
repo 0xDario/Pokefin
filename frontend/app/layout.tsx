@@ -6,6 +6,7 @@ import { CurrencyProvider } from "./context/CurrencyContext";
 import UploadPrivacy from "./compare/UploadPrivacy";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
+import SecondClickGuard from "./components/SecondClickGuard";
 import { getCachedExchangeRate } from "./lib/serverMarketData";
 import { OG_LOCALE, PUBLIC_ORIGIN, SITE_NAME } from "./lib/site";
 import { Analytics } from "@vercel/analytics/next";
@@ -79,6 +80,7 @@ export default async function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
+        <SecondClickGuard />
         <AuthProvider>
           <UploadPrivacy />
           <CurrencyProvider initialRate={exchangeRate}>
