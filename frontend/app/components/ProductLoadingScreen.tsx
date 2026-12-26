@@ -17,10 +17,10 @@ import ProductSkeleton from "./ProductSkeleton";
  */
 export default function ProductLoadingScreen() {
   const { pending } = useLinkStatus();
-  return pending ? <Screen /> : null;
+  return pending ? <ProductOutlineScreen /> : null;
 }
 
-function Screen() {
+export function ProductOutlineScreen() {
   // The page underneath must not move unseen: Back would return the visitor
   // to a place they never were. globals.css has the styles.
   useEffect(() => {
