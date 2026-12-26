@@ -505,23 +505,53 @@ class TestComparePrices:
 
     def test_export_rows_line_up_with_the_header(self, tmp_path):
         shop = {"A": {"sku": "A", "title": "a", "shopify_price": 20.0, "shopify_cost": 5.0},
+                "O": {"sku": "O", "title": "o", "shopify_price": 20.0, "shopify_cost": 5.0},
                 "Z": {"sku": "Z", "title": "z", "shopify_price": 20.0, "shopify_cost": None}}
-        market = {"A": {"sku": "A", "market_price": 10.0, "price_date": "2026-12-24"}}
-        results = compare_prices.compare_prices(shop, market, 1.4, 5.0)
+        market = {"A": {"sku": "A", "market_price": 10.0, "price_date": "2026-12-24"},
+                  "O": {"sku": "O", "market_price": None, "price_date": "2026-05-08", "set_name": "Base",
+                        "product_type": "Booster Box"}}
+        results = compare_prices.compare_prices(shop, market, 1.4, 5.0, "2026-12-23")
         out = tmp_path / "alerts.csv"
         compare_prices.export_alerts(results, str(out), 5.0)
-        header, matched, unmatched = list(csv.reader(open(out)))
-        assert len(header) == len(matched) == len(unmatched)
-        assert dict(zip(header, matched))["Price Date"] == "2026-12-24"
-        assert dict(zip(header, unmatched))["Status"] == "NO MATCH"
+        header, matched, unpriced, unmatched = list(csv.reader(open(out)))
+        assert len(header) == len(matched) == len(unpriced) == len(unmatched)
+        matched, unpriced, unmatched = (dict(zip(header, row)) for row in (matched, unpriced, unmatched))
+        assert (matched["Price Date"], matched["Exchange Rate"], matched["Exchange Rate Date"]) == (
+            "2026-12-24", "1.4000", "2026-12-23")
+        assert unpriced == {
+            **dict.fromkeys(header, ""), "SKU": "O", "Title": "o", "Shopify Price": "20.00", "Shopify Cost": "5.00",
+            "Shopify Profit": "15.00", "Status": "NO MARKET PRICE", "Set": "Base", "Product Type": "Booster Box",
+            "Price Date": "2026-05-08"}
+        assert unmatched["Status"] == "NO MATCH"
 
     def test_the_report_prints(self, capsys):
         shop = {s: {"sku": s, "title": s, "shopify_price": 20.0, "shopify_cost": 5.0} for s in "ABC"}
         market = {"A": {"sku": "A", "market_price": 10.0}, "B": {"sku": "B", "market_price": 90.0},
                   "C": {"sku": "C", "market_price": None, "price_date": "2026-05-08"}}
-        results = compare_prices.compare_prices(shop, market, 1.4, 5.0)
+        results = compare_prices.compare_prices(shop, market, 1.4, 5.0, "2026-12-23")
         compare_prices.print_report(results, 5.0, show_usd=True)
-        assert "last priced 2026-05-08" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "last priced 2026-05-08" in out
+        assert "1 USD = 1.4000 CAD (Bank of Canada rate of 2026-12-23)" in out
+
+    def _rate(self, *reads):
+        """fetch_exchange_rate with one answer (rows, or an exception) for each read."""
+        with patch.object(compare_prices, "supabase") as sb, patch.object(compare_prices.time, "sleep"):
+            sb.table.return_value.select.return_value.order.return_value.limit.return_value.execute.side_effect = [
+                r if isinstance(r, Exception) else MagicMock(data=r) for r in reads]
+            return compare_prices.fetch_exchange_rate()
+
+    ROWS = [{"usd_to_cad": 1.401, "recorded_at": "2026-12-23T00:00:00"}]
+
+    def test_the_rate_is_read_again_after_a_failure(self):
+        assert self._rate(TimeoutError(), TimeoutError(), self.ROWS) == (1.401, "2026-12-23")
+
+    @pytest.mark.parametrize("reads", [[TimeoutError()] * 3, [[]]])
+    def test_without_a_rate_nothing_is_compared(self, reads):
+        """A made-up rate marks listings below market as OK."""
+        with pytest.raises(SystemExit) as info:
+            self._rate(*reads)
+        assert "no prices were compared" in info.value.code  # a text exits with status 1
 
     def test_token_comes_from_the_environment(self):
         with patch.dict(os.environ, {"SHOPIFY_ADMIN_API_TOKEN": "shpat_env",

@@ -27,6 +27,7 @@ import argparse
 import csv
 import logging
 import os
+import time
 import requests
 from supabase import create_client
 from secrets_loader import (
@@ -167,28 +168,43 @@ def _raise_shopify_http_error(response: requests.Response, domain: str, api_vers
         )
 
 
+RATE_READ_ATTEMPTS = 3
+RATE_RETRY_DELAY_SECONDS = 2
+
+
 def fetch_exchange_rate() -> tuple[float, str]:
-    """Fetch the latest USD/CAD exchange rate from Pokéfin."""
+    """
+    The latest USD/CAD exchange rate from Pokéfin and its date (YYYY-MM-DD).
+
+    Without a rate there is nothing to compare: the script stops instead of
+    using a made-up one, which would call listings below market "OK".
+    """
     logger.info("Fetching latest USD/CAD exchange rate...")
 
-    try:
-        response = supabase.table("exchange_rates").select(
-            "usd_to_cad, recorded_at"
-        ).order("recorded_at", desc=True).limit(1).execute()
+    for attempt in range(1, RATE_READ_ATTEMPTS + 1):
+        try:
+            rows = supabase.table("exchange_rates").select(
+                "usd_to_cad, recorded_at"
+            ).order("recorded_at", desc=True, nullsfirst=False).limit(1).execute().data
+            break
+        except Exception as e:
+            logger.warning(f"Could not read the exchange rate (attempt {attempt} of {RATE_READ_ATTEMPTS}): {e}")
+            if attempt < RATE_READ_ATTEMPTS:
+                time.sleep(RATE_RETRY_DELAY_SECONDS)
+    else:
+        raise SystemExit(
+            "The USD/CAD exchange rate could not be read, so no prices were compared. "
+            "Try again in a few minutes."
+        )
 
-        if response.data:
-            rate = response.data[0]['usd_to_cad']
-            recorded_at = response.data[0]['recorded_at']
-            logger.info(f"Exchange rate: 1 USD = {rate:.4f} CAD (as of {recorded_at})")
-            return rate, recorded_at
-        else:
-            logger.warning("No exchange rate found, using default 1.35")
-            return 1.35, "unknown"
-
-    except Exception as e:
-        logger.error(f"Failed to fetch exchange rate: {e}")
-        logger.warning("Using default exchange rate: 1.35")
-        return 1.35, "unknown"
+    if not rows:
+        raise SystemExit(
+            "Pokéfin has no USD/CAD exchange rate yet, so no prices were compared. "
+            "Run the scraper once (python main.py --run-now); it stores the rate."
+        )
+    rate, rate_date = rows[0]["usd_to_cad"], str(rows[0]["recorded_at"])[:10]
+    logger.info(f"Exchange rate: 1 USD = {rate:.4f} CAD (from {rate_date})")
+    return rate, rate_date
 
 
 def load_shopify_products(filepath: str) -> dict:
@@ -274,7 +290,8 @@ def fetch_pokefin_prices() -> dict:
         raise
 
 
-def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate: float, threshold_pct: float = 0) -> dict:
+def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate: float, threshold_pct: float = 0,
+                   rate_date: str = "") -> dict:
     """Compare prices between Shopify (CAD) and Pokéfin (USD converted to CAD)."""
     results = {
         'matched': [],
@@ -284,6 +301,7 @@ def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate
         'shopify_only': [],
         'pokefin_only': [],
         'exchange_rate': exchange_rate,
+        'rate_date': rate_date,
     }
 
     # Find matches and compare
@@ -385,12 +403,12 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
     no_price = results['no_market_price']
     shopify_only = results['shopify_only']
     pokefin_only = results['pokefin_only']
-    exchange_rate = results.get('exchange_rate', 1.0)
+    exchange_rate = results['exchange_rate']
 
     print("\n" + "=" * 100)
     print("PRICE COMPARISON REPORT - Shopify (CAD) vs Market (USD → CAD)")
     print("=" * 100)
-    print(f"Exchange Rate:            1 USD = {exchange_rate:.4f} CAD")
+    print(f"Exchange Rate:            1 USD = {exchange_rate:.4f} CAD (Bank of Canada rate of {results['rate_date']})")
     print("Market prices:            the website's current price; one older than 14 days")
     print("                          counts as no market price (same rule as the website)")
     print(f"Total matched by SKU:     {len(matched)}")
@@ -598,15 +616,16 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
 
 
 def export_alerts(results: dict, filepath: str, threshold_pct: float):
-    """Export price alerts to CSV."""
-    exchange_rate = results.get('exchange_rate', 1.0)
+    """Export every listing the report counts to CSV."""
+    exchange_rate = results['exchange_rate']
 
     with open(filepath, 'w', newline='', encoding='utf-8') as f:
         writer = csv.writer(f)
         writer.writerow([
             'SKU', 'Title', 'Shopify Price', 'Shopify Cost', 'Shopify Profit',
             'Market Price (USD)', 'Market Price', 'Market Profit',
-            'Difference', 'Difference (%)', 'Status', 'Set', 'Product Type', 'Exchange Rate', 'Price Date'
+            'Difference', 'Difference (%)', 'Status', 'Set', 'Product Type', 'Exchange Rate', 'Price Date',
+            'Exchange Rate Date'
         ])
 
         for item in sorted(results['matched'], key=lambda x: x['difference_pct']):
@@ -634,10 +653,14 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
                 item.get('product_type', ''),
                 f"{exchange_rate:.4f}",
                 item.get('price_date') or '',
+                results['rate_date'],
             ])
 
-        # Add unmatched
-        for item in results['shopify_only']:
+        # Listings that cannot be compared
+        for status, item in [
+            *(('NO MARKET PRICE', item) for item in results['no_market_price']),
+            *(('NO MATCH', item) for item in results['shopify_only']),
+        ]:
             writer.writerow([
                 item['sku'],
                 item['title'],
@@ -645,8 +668,12 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
                 f"{item.get('shopify_cost'):.2f}" if item.get('shopify_cost') is not None else '',
                 f"{_calculate_profit(item['shopify_price'], item.get('shopify_cost')):.2f}" if item.get('shopify_cost') is not None else '',
                 *[''] * 5,  # market price, market profit and difference columns
-                'NO MATCH',
-                *[''] * 4,
+                status,
+                item.get('set_name', ''),
+                item.get('product_type', ''),
+                '',  # no exchange rate was used
+                item.get('price_date') or '',
+                '',
             ])
 
     logger.info(f"Exported price comparison to: {filepath}")
@@ -727,7 +754,7 @@ def main():
     logger.info(f"Fetched {len(pokefin_products)} Pokéfin products with SKUs")
 
     # Compare prices (converting USD to CAD)
-    results = compare_prices(shopify_products, pokefin_products, exchange_rate, args.threshold)
+    results = compare_prices(shopify_products, pokefin_products, exchange_rate, args.threshold, rate_date)
 
     # Print report
     print_report(results, args.threshold, args.show_usd)

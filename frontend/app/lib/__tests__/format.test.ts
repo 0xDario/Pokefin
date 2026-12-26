@@ -3,6 +3,7 @@ import {
   DISPLAY_TIME_ZONE,
   formatDateOnly,
   formatInteger,
+  formatLocalTimestamp,
   formatMoney,
   formatMonthDay,
   formatRecordedDate,
@@ -127,6 +128,24 @@ describe("formatRecordedDate and formatRecordedTime", () => {
     expect(formatRecordedDate(new Date(Number.NaN))).toBe("Unknown");
     expect(formatRecordedTime(undefined)).toBe("");
     expect(formatRecordedTime("nope", "--")).toBe("--");
+  });
+});
+
+describe("formatLocalTimestamp", () => {
+  // The only string here that follows the runtime's zone, which is why it is
+  // for the browser alone. 00:12 UTC on December 27:
+  const expected: Record<string, string> = {
+    "America/Toronto": "Dec 26, 2026, 7:12 PM EST",
+    "Asia/Tokyo": "Dec 27, 2026, 9:12 AM GMT+9",
+    UTC: "Dec 27, 2026, 12:12 AM UTC",
+  };
+
+  it("names an instant by the visitor's own clock", () => {
+    // British Columbia keeps daylight time all year from 2026, which not every ICU knows.
+    const text = formatLocalTimestamp("2026-12-27T00:12:00");
+    if (process.env.TZ === "America/Vancouver") expect(text).toMatch(/^Dec 26, 2026, [45]:12 PM P[SD]T$/);
+    else expect(text).toBe(expected[process.env.TZ!]);
+    expect(formatLocalTimestamp("not a date")).toBe("Unknown");
   });
 });
 

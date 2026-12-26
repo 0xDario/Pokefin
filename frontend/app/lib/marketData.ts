@@ -6,9 +6,10 @@ import {
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
 import { parseRecordedAt } from "./format";
-import { DAY_MS, dateKeyUtcMs, returnAnchorToleranceDays } from "./marketMath";
+import { DAY_MS, dateKeyUtcMs, recordedDayKey, returnAnchorToleranceDays } from "./marketMath";
 import { utcMidnightMs } from "./marketPulse";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
+import { localDateKey } from "./validation";
 
 export type MarketSummaryRow = {
   id: number;
@@ -101,6 +102,14 @@ export type VolumeSeriesPoint = {
   date: string;
   volume: number;
   isWeekly: boolean;
+  /**
+   * The figure was read before its day or week was over, and nothing newer has
+   * come in since. "running" when the visitor's today and the visitor's day of
+   * the reading are both in it. "past" when it is over for the visitor.
+   * "checked" when the reading has the name of another day: what was read at
+   * 04:00 UTC is headed 11 pm of the evening before in Toronto.
+   */
+  unfinished?: "running" | "checked" | "past";
 };
 
 // Timeframes covering at most this many days render one volume bar per day
@@ -131,15 +140,38 @@ function mondayOfWeek(ms: number): number {
  * be read (null), is unknown: a 0 there would say "0 sold" where Market Pulse
  * says that the figure is missing. When nothing in the window has a figure the
  * series is empty and the caller renders the no-volume layout.
+ *
+ * A day or a week is finished once a newer row exists. The clock cannot tell:
+ * on a Monday before the product's visit, last week's Sunday is still what was
+ * sold when it was read. An old 0 from before the day of the visit is left
+ * alone: for a product without sales the scraper writes no row for that day, so
+ * its newest one is a whole day.
+ *
+ * `readAt` is when the figures were read: recorded_at of the newest price,
+ * which comes from the same visit.
  */
 export function buildVolumeSeries(
   sales: SalesHistoryEntry[],
   timeframe: ChartTimeframe,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  readAt?: string
 ): VolumeSeriesPoint[] {
   const days = getDaysForTimeframe(timeframe);
   const todayMs = utcMidnightMs(referenceDate);
   const startMs = todayMs - days * DAY_MS;
+
+  const newestRow = sales.reduce((newest, { bucket_date }) => (bucket_date > newest ? bucket_date : newest), "");
+  const today = localDateKey(referenceDate);
+  const readDay = recordedDayKey(readAt) ?? "";
+  const readDayName = readDay && localDateKey(parseRecordedAt(readAt));
+  const unfinished = (firstDay: string, lastDay: string, volume: number): Pick<VolumeSeriesPoint, "unfinished"> => {
+    if (newestRow > lastDay) return {};
+    const covers = (day: string) => firstDay <= day && day <= lastDay;
+    const isOver = today > lastDay;
+    if (!covers(readDayName) && (covers(readDay) || !isOver)) return { unfinished: "checked" };
+    if (!isOver) return { unfinished: "running" };
+    return volume > 0 || covers(readDay) ? { unfinished: "past" } : {};
+  };
 
   if (days <= DAILY_VOLUME_MAX_DAYS) {
     const startKey = toDateKey(startMs);
@@ -154,7 +186,7 @@ export function buildVolumeSeries(
 
     return [...volumeByDay]
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([date, volume]) => ({ date, volume, isWeekly: false }));
+      .map(([date, volume]) => ({ date, volume, isWeekly: false, ...unfinished(date, date, volume) }));
   }
 
   const firstMonday = mondayOfWeek(startMs);
@@ -205,6 +237,7 @@ export function buildVolumeSeries(
       date: toDateKey(Math.max(week, startMs)),
       volume,
       isWeekly: true,
+      ...unfinished(toDateKey(week), toDateKey(week + 6 * DAY_MS), volume),
     });
   }
   return result;
