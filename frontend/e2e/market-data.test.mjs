@@ -67,6 +67,52 @@ test("the chart repeats the page's returns, and names another period", async () 
   assert.equal(await page.getByText("CAGR", { exact: true }).count(), 0);
 });
 
+test("in the evening in Toronto the price chart ends at the last price, not at tomorrow", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  // Its last price is from 04:00 UTC: 11 pm in winter, midnight in summer.
+  const recorded = new Date(`${today}T04:00:00Z`);
+  const name = recorded.toLocaleDateString("en-US", { timeZone: "America/Toronto", month: "short", day: "numeric" });
+  for (const options of [{}, { viewport: { width: 390, height: 800 } }]) {
+    const page = await app.newPage({ ...options, timezoneId: "America/Toronto" });
+    // Half past one at night in UTC, and still the evening before in Toronto.
+    await page.clock.setFixedTime(new Date(Date.parse(today) + 25.5 * 3_600_000));
+    await page.goto("/product/3");
+    await page.getByRole("radio", { name: "7D" }).click();
+    const dots = page.locator(".recharts-line-dots circle");
+    await dots.nth(6).waitFor();
+    assert.equal(await dots.count(), 7);
+    assert.equal(await page.locator(".recharts-xAxis-tick-labels text").last().textContent(), name);
+
+    await page.locator(".recharts-wrapper").scrollIntoViewIfNeeded();
+    const last = await dots.last().boundingBox();
+    const tooltip = page.locator(".recharts-tooltip-wrapper");
+    await page.mouse.move(last.x + 3, last.y + 40, { steps: 3 });
+    await visible(tooltip.getByText(new RegExp(`^${name}, \\d{4}, (11:00 PM EST|12:00 AM EDT)$`)));
+    await visible(tooltip.getByText("C$82.80"));
+  }
+});
+
+test("a key names what the price chart draws, and changing the range does not move the plot", async () => {
+  for (const viewport of [{ width: 320, height: 800 }, { width: 1280, height: 800 }]) {
+    const page = await app.newPage({ viewport });
+    await page.goto("/product/2");
+    await visible(page.getByText("Units sold", { exact: true }));
+    const plot = page.locator(".recharts-wrapper").first();
+    const tops = new Set();
+    for (const [range, average] of [["7D", "3-day"], ["1M", "5-day"], ["3M", "20-day"], ["6M", "6-week"], ["1Y", "14-week"]]) {
+      await page.getByRole("radio", { name: range }).click();
+      await visible(page.getByText(`${average} average`, { exact: true }));
+      tops.add(await plot.evaluate((el) => Math.round(el.getBoundingClientRect().top + window.scrollY)));
+    }
+    assert.equal(tops.size, 1, [...tops].join(" "));
+
+    // The week that is running is drawn lighter than the full ones.
+    const bars = page.locator(".recharts-bar-rectangle path");
+    const opacity = await bars.evaluateAll((all) => all.map((bar) => bar.getAttribute("fill-opacity")));
+    assert.deepEqual([new Set(opacity.slice(0, -1)).size, opacity.at(-1) < opacity[0]], [1, true], opacity.join(" "));
+  }
+});
+
 test("a price that was recorded today but not confirmed is not called old", async () => {
   const page = await app.newPage();
   await page.goto("/product/1");

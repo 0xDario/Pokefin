@@ -36,6 +36,7 @@ describe("buildVolumeSeries (daily timeframes)", () => {
       date: "2026-07-06",
       volume: 3,
       isWeekly: false,
+      unfinished: "running",
     });
   });
 
@@ -54,7 +55,7 @@ describe("buildVolumeSeries (daily timeframes)", () => {
     // daily mode.
     expect(series).toEqual([
       { date: "2026-07-02", volume: 0, isWeekly: false },
-      { date: "2026-07-03", volume: 4, isWeekly: false },
+      { date: "2026-07-03", volume: 4, isWeekly: false, unfinished: "past" },
     ]);
   });
 
@@ -67,7 +68,7 @@ describe("buildVolumeSeries (daily timeframes)", () => {
 
     // A single covered day yields a single point on exactly that date.
     expect(series).toEqual([
-      { date: "2026-07-04", volume: 2, isWeekly: false },
+      { date: "2026-07-04", volume: 2, isWeekly: false, unfinished: "past" },
     ]);
   });
 
@@ -88,6 +89,7 @@ describe("buildVolumeSeries (daily timeframes)", () => {
       date: "2026-06-22",
       volume: 4,
       isWeekly: false,
+      unfinished: "past",
     });
     expect(series.some((p) => p.date > "2026-06-22")).toBe(false);
   });
@@ -176,6 +178,7 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
       date: "2026-06-15",
       volume: 12,
       isWeekly: true,
+      unfinished: "past",
     });
     expect(series.some((p) => p.date > "2026-06-15")).toBe(false);
   });
@@ -236,5 +239,52 @@ describe("buildVolumeSeries (weekly timeframes)", () => {
 it("follows the UTC day, like the prices it is drawn with", () => {
   // 9 pm in Toronto on July 5 is July 6 in UTC.
   const series = buildVolumeSeries([makeSale("2026-07-06", 3)], "7D", new Date("2026-07-06T01:00:00Z"));
-  expect(series).toEqual([{ date: "2026-07-06", volume: 3, isWeekly: false }]);
+  expect(series).toEqual([{ date: "2026-07-06", volume: 3, isWeekly: false, unfinished: "running" }]);
+  // What was read on UTC July 5 is still from the visitor's today.
+  expect(buildVolumeSeries([makeSale("2026-07-05", 3)], "7D", new Date("2026-07-06T01:00:00Z"))).toMatchObject([
+    { date: "2026-07-05", unfinished: "running" },
+  ]);
+});
+
+describe("a day or a week that was not over when its figure was read", () => {
+  const daysFrom = (first: string, count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      makeSale(new Date(Date.parse(first) + i * 86_400_000).toISOString().slice(0, 10), 10));
+  const marks = (sales: SalesHistoryEntry[], range: "7D" | "3M", now: string) =>
+    buildVolumeSeries(sales, range, new Date(now)).map(({ date, unfinished }) => [date, unfinished]).slice(-2);
+
+  it("is the running week, also on its first and its last day", () => {
+    // Monday June 29 and Sunday July 5.
+    expect(marks(daysFrom("2026-06-22", 8), "3M", "2026-06-29T20:00:00Z")).toEqual([
+      ["2026-06-22", undefined], ["2026-06-29", "running"],
+    ]);
+    expect(marks(daysFrom("2026-06-22", 14), "3M", "2026-07-05T20:00:00Z")).toEqual([
+      ["2026-06-22", undefined], ["2026-06-29", "running"],
+    ]);
+  });
+
+  it("is last week until a newer figure comes in", () => {
+    // Monday, before the product's visit: Sunday's figure is from Sunday.
+    const monday = "2026-07-06T14:00:00Z";
+    expect(marks(daysFrom("2026-06-22", 14), "3M", monday).at(-1)).toEqual(["2026-06-29", "past"]);
+    expect(marks([...daysFrom("2026-06-22", 14), makeSale("2026-07-06", 0)], "3M", monday)).toEqual([
+      ["2026-06-29", undefined], ["2026-07-06", "running"],
+    ]);
+    // A row whose quantity could not be read shows the visit as well.
+    expect(marks([...daysFrom("2026-06-22", 14), makeSale("2026-07-06", null)], "3M", monday).at(-1)).toEqual([
+      "2026-06-29", undefined,
+    ]);
+  });
+
+  it("is only the newest day", () => {
+    const sales = daysFrom("2026-07-03", 3);
+    expect(marks(sales, "7D", "2026-07-05T20:00:00Z")).toEqual([["2026-07-04", undefined], ["2026-07-05", "running"]]);
+    expect(marks(sales, "7D", "2026-07-06T14:00:00Z").at(-1)).toEqual(["2026-07-05", "past"]);
+  });
+
+  it("is not a 0 from before today: the scraper writes none for the day of its visit", () => {
+    expect(marks([makeSale("2026-07-04", 0), makeSale("2026-07-05", 0)], "7D", "2026-07-06T14:00:00Z")).toEqual([
+      ["2026-07-04", undefined], ["2026-07-05", undefined],
+    ]);
+  });
 });
