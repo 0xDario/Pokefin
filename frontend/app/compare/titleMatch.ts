@@ -42,6 +42,8 @@ export type TitleMatch = {
 /** `text` is what to show the visitor. */
 type LooseWord = { word: string; text: string; count: string | null; joined: boolean };
 type UnitCount = {
+  /** Which word of the title it is. */
+  at: number;
   count: string;
   text: string;
   /** "6 boxes" or "x 6". False for "(6)", which can also be the packs in the box. */
@@ -299,6 +301,10 @@ function countOf(word: string): string | null {
   return /^\d{1,3}$/.test(count) && Number(count) > 1 ? String(Number(count)) : null;
 }
 
+/** Is `word` the whole number of a set such as "SV8.5"? "8.5" is, "5" is not. */
+const isEraNumber = (word: string, era: string) =>
+  era !== "" && normalizeEraNumber(era.replace(/[\d.]+$/, "") + word) === era;
+
 /** The product-specific half of "is this word explained?", built once. */
 type Vocabulary = { variant: string[]; known: Set<string>; era: string };
 
@@ -361,6 +367,11 @@ export function createTitleMatcher(
   const phrases = [...typePhrases.values()].sort((a, b) => b.words.length - a.words.length);
   const wholePhrases = new Set([...phrases.map((phrase) => phrase.words), ...CENTER_PHRASES].map((words) => words.join(" ")));
   const generations = [...new Set([...sets.values()].map((set) => set.generation))];
+  // A series goes by its own name or by that of its first set: "Mega Evolution".
+  const seriesNames = [...sets.values()].flatMap(({ generation, first, words }) => [
+    { generation, name: phraseOf(generation) },
+    ...(first ? [{ generation, name: words }] : []),
+  ]);
   const typeLabel = (name: string) =>
     products.find((p) => p.product_types?.name === name)?.product_types?.label ?? name;
 
@@ -405,6 +416,11 @@ export function createTitleMatcher(
      * era, in "Scarlet & Violet / Paldea Evolved" and as an option it is the set.
      */
     const isSet = ({ generation, span }: (typeof whole)[number]): boolean => {
+      // "Destined Rivals Booster Box | Scarlet & Violet 10": with that set's own
+      // number behind it, the name is the era.
+      if (others.some((other) => other.generation === generation && isEraNumber(words[span.end] ?? "", other.set.era))) {
+        return false;
+      }
       const ofEra = others.filter((other) => other.generation === generation).map((other) => other.span);
       // The names in the same part of the title count first, the title's or the option's.
       const samePart = ofEra.filter(({ start }) => start >= optionStart === span.start >= optionStart);
@@ -671,6 +687,7 @@ export function createTitleMatcher(
       if (!ofUnits && !alone) return;
       const from = before === "of" ? Math.max(0, i - 2) : before !== undefined && isFree(i - 1) ? i - 1 : i;
       counts.push({
+        at: i,
         count,
         text: textOf(from, after === undefined ? i + 1 : last + 1),
         ofUnits,
@@ -902,6 +919,32 @@ export function createTitleMatcher(
       inOption.length === 1 && inOption[0] === product && i < optionStart &&
       candidates.some((other) => variantOf(other).includes(word));
 
+    // The 10 of "Scarlet & Violet 10 Destined Rivals Booster Box". Not that of
+    // "Scarlet & Violet 10 Booster Boxes" or "Scarlet & Violet - 10 Booster Boxes".
+    const isOwnNumber = (product: MarketProduct, word: string, i: number) => {
+      const isNumber =
+        isEraNumber(word, vocabularies.get(product.id)!.era) && i !== optionStart &&
+        seriesNames.some(
+          ({ generation, name }) =>
+            generation === product.sets?.generations?.name && i >= name.length &&
+            name.every((part, j) => words[i - name.length + j] === part)
+        );
+      if (!isNumber) return false;
+      // Look at this very number: a title can say "(Scarlet & Violet 10)" and
+      // then "Scarlet & Violet 10 boxes".
+      const before = words.filter((other, j) => j < i && other === word && words[j - 1] === words[i - 1]).length;
+      const places = title.matchAll(
+        new RegExp(
+          `(?:^|[^\\p{L}\\p{N}])${words[i - 1]}([^\\p{L}\\p{N}]*)${word.replace(".", "\\.")}(?![\\d.]*\\d)(\\s*(?:[)\\]\u2014]|[\\p{Pd}:\u2022\u00B7]\\s))?`,
+          "giu"
+        )
+      );
+      const [, between = "", end] = [...places][before] ?? [];
+      // A closing bracket or a dash ends the name: "(Scarlet & Violet 10) Booster Box",
+      // "Scarlet & Violet 10 - Booster Box". Not that of "Scarlet & Violet 10-Pack".
+      return /^\s+#?$/.test(between) && (end !== undefined || !says.counts.some(({ at }) => at === i));
+    };
+
     const checked = candidates.map((product) => {
       const { variant, known, era: number } = vocabularies.get(product.id)!;
       return {
@@ -913,7 +956,8 @@ export function createTitleMatcher(
           (word, i) =>
             !used[i] && !NOISE.has(word) && !SEVERAL.has(word) && !isYear(word) &&
             (!known.has(word) || (LOOSE_TYPES.has(word) && joints.some(({ at }) => at === i))) &&
-            !variant.includes(word) && normalizeEraNumber(word) !== number && !isRejected(product, word, i) &&
+            !variant.includes(word) && normalizeEraNumber(word) !== number && !isOwnNumber(product, word, i) &&
+            !isRejected(product, word, i) &&
             // "Case (6 boxes)": the case is the reason to give.
             !(several && /\d/.test(word))
         ),
@@ -996,11 +1040,11 @@ function oddUnits(product: MarketProduct, { typeName, loose, counts }: TitleMatc
     return typeName !== null || !label.includes(word);
   });
   if (oddWord) return oddWord.text;
-  const setNumber = /\d+$/.exec(product.sets?.era_number ?? "")?.[0];
+  const era = product.sets?.era_number?.toUpperCase() ?? "";
   const oddCount = counts.find(
     ({ count, ofUnits, afterEra }) =>
       // "3 blisters" are not the 3 of a "3-Pack Blister".
-      !(ofUnits ? variant.includes(count) : isPart(count)) && !(afterEra && count === setNumber) && (ofUnits || !packs.includes(count))
+      !(ofUnits ? variant.includes(count) : isPart(count)) && !(afterEra && isEraNumber(count, era)) && (ofUnits || !packs.includes(count))
   );
   return oddCount?.text ?? null;
 }

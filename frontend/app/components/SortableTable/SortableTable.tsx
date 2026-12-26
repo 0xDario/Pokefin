@@ -18,6 +18,8 @@ export interface SortableColumn<Row, K extends string> {
   sortKey?: K;
   /** Default "left". */
   align?: "left" | "right";
+  /** The column that names the row, so a screen reader says it with every other cell. */
+  rowHeader?: boolean;
   /**
    * Width class for the <col> (the table is table-fixed). Omit on exactly
    * one column, usually the title, so it takes the remaining width.
@@ -79,14 +81,15 @@ export function SortButton<K extends string>({
 
   const alignment = align === "right" ? "justify-end text-right" : "justify-start";
 
+  // Chromium repeats a table's head on each printed page, but not the buttons in it.
   return (
     <button
       type="button"
       onClick={handleClick}
-      className={`flex w-full items-center gap-1 text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 ${alignment}`}
+      className={`flex w-full items-center gap-1 text-xs font-semibold uppercase tracking-wide text-slate-600 hover:text-slate-900 print:contents ${alignment}`}
     >
       <span>{label}</span>
-      <span aria-hidden="true" className="text-[10px]">
+      <span aria-hidden="true" className={`text-[10px] ${isActive ? "print:ml-1" : "print:hidden"}`}>
         {indicator}
       </span>
     </button>
@@ -103,12 +106,23 @@ function SortableTableRowImpl<Row, K extends string>({
   columns,
 }: SortableTableRowProps<Row, K>) {
   return (
-    <tr className="rounded-xl bg-slate-50/80 shadow-sm ring-1 ring-slate-200/60 transition hover:bg-white">
-      {columns.map((column) => (
-        <td key={column.id} className={column.cellClassName} title={column.cellTitle?.(row)}>
-          {column.cell(row)}
-        </td>
-      ))}
+    <tr className="rounded-xl bg-slate-50/80 shadow-sm ring-1 ring-slate-200/60 transition hover:bg-white print:break-inside-avoid">
+      {columns.map((column) =>
+        column.rowHeader ? (
+          <th
+            key={column.id}
+            scope="row"
+            className={`text-left font-normal ${column.cellClassName}`}
+            title={column.cellTitle?.(row)}
+          >
+            {column.cell(row)}
+          </th>
+        ) : (
+          <td key={column.id} className={column.cellClassName} title={column.cellTitle?.(row)}>
+            {column.cell(row)}
+          </td>
+        )
+      )}
     </tr>
   );
 }
@@ -147,9 +161,9 @@ function SortableTableImpl<Row, K extends string>({
   }, [rows, sort, sortValue, compareStrings]);
 
   return (
-    <div className="@container overflow-x-auto">
+    <div className="@container overflow-x-auto print:overflow-visible">
       <table
-        className={`w-full table-fixed border-separate border-spacing-y-2 text-sm ${minWidthClassName}`}
+        className={`w-full table-fixed border-separate border-spacing-y-2 text-sm ${minWidthClassName} ${PRINT_TABLE}`}
       >
         <caption className="sr-only">{caption}</caption>
         <colgroup>
@@ -213,6 +227,10 @@ function SortableTableImpl<Row, K extends string>({
     </div>
   );
 }
+
+// Paper cannot scroll: every column has to fit, so each is as wide as its content.
+const PRINT_TABLE =
+  "print:min-w-0 print:table-auto print:text-xs print:[&_:is(td,th)]:px-1.5 print:[&_col]:w-auto print:[&_td.text-right]:whitespace-nowrap";
 
 /**
  * A sortable, table-fixed data table driven by column definitions.

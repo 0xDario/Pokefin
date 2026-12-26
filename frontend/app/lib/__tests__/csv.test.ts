@@ -26,6 +26,18 @@ describe("parseCsv (RFC 4180)", () => {
     ]);
   });
 
+  it("ends a record at a lone CR too, and at CRCRLF once", () => {
+    // Excel's "CSV (Macintosh)" writes CR only.
+    expect(parseCsv('a,b\r1,"x\ny"\r')).toEqual([
+      ["a", "b"],
+      ["1", "x\ny"],
+    ]);
+    expect(parseCsv("a,b\r\r\n1,2\r\r\n")).toEqual([
+      ["a", "b"],
+      ["1", "2"],
+    ]);
+  });
+
   it("keeps a comma inside quotes in one field", () => {
     expect(parseCsv('a,"b,c",d')).toEqual([["a", "b,c", "d"]]);
   });

@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import FormAlert from "../components/ui/FormAlert";
 import { logCaughtError } from "../lib/logger";
 import { MAX_FILE_BYTES, decodeCsvBytes, parseShopifyCsv } from "./shopifyCsv";
-import { clearUpload, updateSellerSession, type SellerSession } from "./sellerSession";
+import { PAGE_ROWS, clearUpload, updateSellerSession, type SellerSession } from "./sellerSession";
 
 /** Chooses or receives the Shopify export and reads it. A file that cannot be read changes nothing. */
 export default function UploadBox({ upload }: { upload: SellerSession["upload"] }) {
   const [error, setError] = useState<{ fileName: string; message: string } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const read = async (file: File) => {
     const fail = (message: string) => setError({ fileName: file.name, message });
@@ -31,8 +32,24 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
       return;
     }
     setError(null);
-    updateSellerSession({ upload: { fileName: file.name, rows, pictureRows }, acceptedTogether: null, search: "" });
+    updateSellerSession({
+      upload: { fileName: file.name, rows, pictureRows },
+      acceptedTogether: null,
+      search: "",
+      shownRows: PAGE_ROWS,
+    });
   };
+
+  const readChosen = () => {
+    const input = inputRef.current;
+    const file = input?.files?.[0];
+    if (!input || !file) return;
+    void read(file);
+    // So a corrected file under the same name counts as a change.
+    input.value = "";
+  };
+  // A file can be chosen before the page's scripts are here to notice.
+  useEffect(readChosen, []);
 
   return (
     <div className="space-y-2">
@@ -56,15 +73,11 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
         <span className="font-semibold text-slate-900">Upload Shopify CSV</span>
         <span className="break-all text-xs">{upload?.fileName ?? "Choose products_export.csv"}</span>
         <input
+          ref={inputRef}
           type="file"
           accept=".csv,text/csv"
           className="sr-only"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void read(file);
-            // So a corrected file under the same name counts as a change.
-            event.target.value = "";
-          }}
+          onChange={readChosen}
         />
       </label>
       {error && (
@@ -75,7 +88,7 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
       )}
       <p className="text-xs text-slate-600">
         In Shopify, open Products and choose Export. The file is read in your browser and is not sent
-        to us. It stays until you close this tab or sign out.
+        to us. It stays until you reload or close this page, or sign out.
         {upload && (
           <>
             {" "}
@@ -84,6 +97,8 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
               onClick={() => {
                 setError(null);
                 clearUpload();
+                // This button goes away with the file.
+                inputRef.current?.focus();
               }}
               className="font-semibold text-[var(--pf-pokeblue)] underline underline-offset-2 hover:no-underline"
             >

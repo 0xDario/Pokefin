@@ -3,7 +3,8 @@
  * import on /portfolio). RFC 4180:
  *
  * - fields separated by commas (or by `delimiter`: spreadsheets set to French
- *   write semicolons), records by LF or CRLF;
+ *   write semicolons), records by LF, CRLF or, from Excel's "CSV (Macintosh)",
+ *   a lone CR;
  * - a field that STARTS with a double quote is quoted: commas, line breaks
  *   and "" (an escaped quote) inside it are data;
  * - a quote in the middle of an unquoted field is a literal character, so a
@@ -57,14 +58,15 @@ export function parseCsv(text: string, delimiter = ","): string[][] {
       continue;
     }
 
-    if (char === "\n") {
+    // Part of a CRLF, or of the CRCRLF that some programs make of one.
+    if (char === "\r" && /^\r?\n/.test(text.slice(i + 1, i + 3))) continue;
+
+    if (char === "\n" || char === "\r") {
       endField();
       rows.push(row);
       row = [];
       continue;
     }
-
-    if (char === "\r") continue;
 
     field += char;
     atFieldStart = false;
