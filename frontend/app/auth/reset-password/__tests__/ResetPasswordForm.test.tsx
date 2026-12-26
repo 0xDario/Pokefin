@@ -6,6 +6,7 @@ jest.mock("next/navigation", () => ({ useRouter: () => mockRouter }));
 let mockAuth: object;
 jest.mock("../../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
 
+import { PASSWORD_HINT } from "../../../lib/validation";
 import ResetPasswordForm from "../ResetPasswordForm";
 
 const signedInAs = (id: string | null) => ({
@@ -22,6 +23,7 @@ it("shows the form, and for which account, after a reset link", () => {
   render(<ResetPasswordForm recoveryUserId="u1" linkFailure={null} />);
   expect(title()).toBe("Set new password");
   expect(screen.getByText("u1@example.com")).toBeInTheDocument();
+  expect(screen.getByLabelText("New Password")).toHaveAccessibleDescription(PASSWORD_HINT);
 });
 
 it.each([null, "u2"])("sends an ordinary session to the account page (link for %s)", (linkFor) => {

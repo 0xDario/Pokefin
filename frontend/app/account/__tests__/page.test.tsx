@@ -1,9 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ACCOUNT_REQUEST_LIMIT_MS } from "../../lib/authLimits";
-import { USERNAME_FORMAT_MESSAGE } from "../../lib/validation";
+import { PASSWORD_HINT, USERNAME_FORMAT_MESSAGE, USERNAME_HINT } from "../../lib/validation";
 
-const mockPush = jest.fn();
-const mockRouter = { push: mockPush };
+const mockRouter = { replace: jest.fn() };
 jest.mock("next/navigation", () => ({ useRouter: () => mockRouter }));
 
 // Passes at once: issues a token as soon as the widget is on the page.
@@ -86,6 +85,13 @@ it("says that the username could not be loaded, instead of showing an empty fiel
   expect(field()).toHaveValue("ash");
 });
 
+it("reads the rules out with the fields they are for", () => {
+  render(<AccountPage />);
+  expect(field()).toHaveAccessibleDescription(USERNAME_HINT);
+  expect(screen.getByLabelText("New Password")).toHaveAccessibleDescription(PASSWORD_HINT);
+  expect(screen.getByLabelText("Current Password")).toHaveAccessibleDescription("");
+});
+
 it("saves the trimmed username", async () => {
   render(<AccountPage />);
   await submit("  ash_k ");
@@ -158,7 +164,7 @@ it.each([
   await submit("misty");
   if (marked) {
     expect(field()).toBeInvalid();
-    expect(field()).toHaveAccessibleDescription("Username is taken");
+    expect(field()).toHaveAccessibleDescription(`Username is taken ${USERNAME_HINT}`);
   } else {
     expect(field()).toBeValid();
   }
@@ -184,7 +190,10 @@ it.each([
   for (const other of labels) {
     expect(screen.getByLabelText(other).getAttribute("aria-invalid")).toBe(other === label ? "true" : null);
   }
-  expect(screen.getByLabelText(label)).toHaveAccessibleDescription(screen.getByRole("alert").textContent!);
+  const message = screen.getByRole("alert").textContent!;
+  expect(screen.getByLabelText(label)).toHaveAccessibleDescription(
+    label === "New Password" ? `${message} ${PASSWORD_HINT}` : message
+  );
 });
 
 it("rejects a bad username without a request", async () => {
@@ -200,13 +209,13 @@ it("offers a retry, not a redirect, when the session check failed", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled());
   expect(mockAuth.refreshSession).toHaveBeenCalledTimes(1);
-  expect(mockPush).not.toHaveBeenCalled();
+  expect(mockRouter.replace).not.toHaveBeenCalled();
 });
 
 it("redirects when the server says there is no session", () => {
   mockAuth = { ...mockAuth, sessionStatus: "anonymous", user: null, profile: null };
   render(<AccountPage />);
-  expect(mockPush).toHaveBeenCalledWith("/auth/login?next=%2Faccount");
+  expect(mockRouter.replace).toHaveBeenCalledWith("/auth/login?next=%2Faccount");
 });
 
 it("does not present the display name as the login identifier", () => {
@@ -320,7 +329,7 @@ describe("export and deletion (WP15)", () => {
     expect(within(dialog).getByRole("button", { name: "Delete account" })).toBeEnabled();
     expect(screen.queryByText(/Failed to delete account/)).toBeNull();
     expect(mockAuth.accountDeleted).not.toHaveBeenCalled();
-    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockRouter.replace).not.toHaveBeenCalled();
   });
 
   it("gives up on an export that is never answered", async () => {
