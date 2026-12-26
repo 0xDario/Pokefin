@@ -186,6 +186,31 @@ function compareMisfits(a: number[], b: number[]): number {
   return at < 0 ? 0 : a[at] < b[at] ? -1 : 1;
 }
 
+/** 1,000 rows against 1,000 holdings of one product took two seconds, after every change in the dialog. */
+const MAX_PAIRS_PER_PRODUCT = 10_000;
+
+/** Which of the rows take one of the holdings, all of one product. The closest pairs belong together. */
+function rowsThatChanged(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]): RowOfProduct[] {
+  if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) {
+    // The oldest rows were in the file the longest. What is new has the latest dates.
+    const byAge = (a: RowOfProduct, b: RowOfProduct) =>
+      Number(isReady(b.values)) - Number(isReady(a.values)) ||
+      (a.values.date ?? "").localeCompare(b.values.date ?? "") ||
+      (b.values.quantity ?? 0) - (a.values.quantity ?? 0) ||
+      (b.values.cost ?? 0) - (a.values.cost ?? 0);
+    return [...rows].sort(byAge).slice(0, holdings.length);
+  }
+  const pairs = rows.flatMap((row) => holdings.map((holding) => ({ row, holding, misfit: misfit(row, holding) })));
+  const taken = new Set<HoldingWithProduct>();
+  const changed = new Set<RowOfProduct>();
+  for (const { row, holding } of pairs.sort((a, b) => compareMisfits(a.misfit, b.misfit))) {
+    if (changed.has(row) || taken.has(holding)) continue;
+    taken.add(holding);
+    changed.add(row);
+  }
+  return [...changed];
+}
+
 /**
  * The rows that seem to be in the portfolio already. Every holding answers for
  * one row, so a file with two equal rows needs two equal holdings. The currency
@@ -239,17 +264,16 @@ export function findInPortfolio(
     return !found.has(row.id);
   });
 
-  // What is left has changed, or is new. The closest pairs belong together.
-  const pairs = open.flatMap((row) =>
-    (unused.get(row.values.product.id) ?? [])
-      .filter((holding) => holding.notes?.startsWith(IMPORT_NOTE))
-      .map((holding) => ({ id: row.id, holding, misfit: misfit(row, holding) }))
-  );
-  const taken = new Set<HoldingWithProduct>();
-  for (const { id, holding } of pairs.sort((a, b) => compareMisfits(a.misfit, b.misfit))) {
-    if (found.has(id) || taken.has(holding)) continue;
-    taken.add(holding);
-    found.set(id, "changed");
+  // What is left has changed, or is new.
+  const rowsLeft = new Map<number, RowOfProduct[]>();
+  for (const row of open) {
+    const list = rowsLeft.get(row.values.product.id);
+    if (list) list.push(row);
+    else rowsLeft.set(row.values.product.id, [row]);
+  }
+  for (const [productId, productRows] of rowsLeft) {
+    const imported = (unused.get(productId) ?? []).filter((holding) => holding.notes?.startsWith(IMPORT_NOTE));
+    for (const { id } of rowsThatChanged(productRows, imported)) found.set(id, "changed");
   }
   return found;
 }

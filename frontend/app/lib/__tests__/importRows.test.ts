@@ -110,6 +110,19 @@ describe("rows that are in the portfolio already", () => {
     expect(find(items({}, {}), [holding()], [1])).toEqual([[1, "saved"]]);
   });
 
+  it("are found quickly in a very large file of one product, and what is new stays new", () => {
+    const day = (n: number) => new Date(Date.UTC(2023, 0, 1 + n)).toISOString().slice(0, 10);
+    const lots = Array.from({ length: 900 }, (_, i) => ({ cost: String(100 + i), quantity: "3", date: day(i) }));
+    const holdings = lots.map(({ cost, date }) => holding({ purchase_price_usd: Number(cost), quantity: 1, purchase_date: date }));
+    // Another quantity in every lot, one lot without a cost in front, and two purchases after the last one.
+    const rows = items({ cost: "0", date: day(0) }, ...lots, { cost: "50", date: day(950) }, { cost: "60", date: day(951) });
+    const startedAt = performance.now();
+    const found = new Map(find(rows, holdings));
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect(found.size).toBe(900);
+    expect([rows[0], ...rows.slice(-2)].map(({ id }) => found.get(id))).toEqual([undefined, undefined, undefined]);
+  });
+
   /** "quantity x cost date" of each row that was recognised, in every order of the file. */
   const inAnyOrder = (rows: Fields[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) => {
     const orders = rows.length === 1 ? [[0]] : rows.length === 2 ? [[0, 1], [1, 0]]
