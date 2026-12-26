@@ -107,7 +107,7 @@ export default function PackEditor({
 
   return (
     <div className="bg-white rounded-xl shadow-sm p-4 sm:p-5">
-      <h2 ref={headingRef} tabIndex={-1} className="text-base font-semibold text-slate-900 mb-4 outline-hidden">
+      <h2 ref={headingRef} tabIndex={-1} className="text-base font-semibold text-slate-900 mb-4 focus:outline-hidden">
         Booster Packs
       </h2>
 
@@ -142,7 +142,7 @@ export default function PackEditor({
             setSetId(e.target.value);
             setProblem(null);
           }}
-          className="min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-hidden"
+          className="min-w-0 flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] focus:outline-hidden"
         >
           <option value="">{loading ? "Loading the sets…" : "Select a set…"}</option>
           {sets.map((s) => {
@@ -171,7 +171,7 @@ export default function PackEditor({
               setProblem(null);
             }}
             onBlur={() => setQuantity(String(parseQuantity(quantity)))}
-            className="w-20 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-hidden"
+            className="w-20 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] focus:outline-hidden"
           />
           <button
             type="submit"

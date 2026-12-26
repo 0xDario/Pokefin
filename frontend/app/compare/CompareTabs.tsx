@@ -55,6 +55,8 @@ export default function CompareTabs({
   onChange: (next: CompareTabId) => void;
 }) {
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    // Alt and the left arrow is Back in the browser.
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const count = COMPARE_TABS.length;
     let next = -1;
     if (event.key === "ArrowRight") next = (index + 1) % count;

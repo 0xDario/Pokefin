@@ -308,11 +308,12 @@ export default function Header() {
       </div>
 
       {/* Mobile Menu. Scrolls by itself: the header is sticky, so scrolling the
-          page would never bring its last items onto a low screen. */}
+          page would never bring its last items onto a low screen. The padding
+          keeps what is focused below the one of the page in globals.css. */}
       {mobileMenuOpen && (
         <div
           id="mobile-nav"
-          className="lg:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain"
+          className="lg:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain scroll-pt-4"
           ref={mobileMenuRef}
         >
           <div className="pt-2 pb-3 space-y-1 px-4">
