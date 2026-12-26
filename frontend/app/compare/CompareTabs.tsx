@@ -89,7 +89,7 @@ export default function CompareTabs({
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(tab.id)}
             onKeyDown={(event) => handleKeyDown(event, index)}
-            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] ${
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] ${
               selected
                 ? "bg-white text-slate-900 shadow-sm"
                 : "text-slate-600 hover:text-slate-900"

@@ -100,6 +100,7 @@ export default function ControlBar({
       {/* Mobile trigger bar */}
       <button
         ref={triggerRef}
+        data-filters-toggle
         type="button"
         onClick={() => setDrawerOpen((open) => !open)}
         aria-expanded={drawerOpen}

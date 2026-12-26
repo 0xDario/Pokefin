@@ -15,6 +15,7 @@ import {
 import { formatDateOnly, formatMoney, formatMonthDay } from "../../lib/format";
 import { utcDateKey } from "../../lib/validation";
 import { describeRate, rateForDay, valueOnDay, type DayRate, type MoneyView } from "../../lib/purchaseCurrency";
+import { describeValues } from "./describeValues";
 import { moneyAxis } from "./moneyAxis";
 import type {
   PortfolioHistoryPoint,
@@ -258,18 +259,4 @@ export default function PortfolioChartImpl({
       )}
     </>
   );
-}
-
-/** What the line shows, for a visitor who cannot see it. */
-export function describeValues(days: PortfolioHistoryPoint[], shown: Array<number | null>, currency: "USD" | "CAD"): string {
-  const priced = days.flatMap(({ date }, i) => {
-    const value = shown[i];
-    return value === null ? [] : [{ date, value }];
-  });
-  const text = ({ date, value }: { date: string; value: number }) =>
-    `${formatMoney(value, currency)} on ${formatDateOnly(date)}`;
-  const first = priced[0];
-  if (priced.length === 1) return `${text(first)}.`;
-  const sorted = [...priced].sort((a, b) => a.value - b.value);
-  return `From ${text(first)} to ${text(priced[priced.length - 1])}. Lowest ${text(sorted[0])}, highest ${text(sorted[sorted.length - 1])}. The left and right arrow keys go from day to day.`;
 }

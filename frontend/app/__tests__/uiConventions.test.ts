@@ -51,6 +51,12 @@ describe("design tokens (F091)", () => {
   });
 });
 
+describe("Windows contrast themes", () => {
+  it("never removes a focus outline for them: outline-hidden, not outline-none", () => {
+    expect(violations(/\boutline-none\b/g)).toEqual([]);
+  });
+});
+
 describe("user-facing copy (F103)", () => {
   it("never uses native alert() or confirm()", () => {
     expect(violations(/\b(?:window\.)?(?:alert|confirm)\(/g)).toEqual([]);

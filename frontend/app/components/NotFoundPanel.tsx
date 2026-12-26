@@ -21,13 +21,13 @@ export default function NotFoundPanel({ title, message }: NotFoundPanelProps) {
           <input
             type="search"
             name="q"
-            placeholder="Search sealed products…"
+            placeholder="Product or set"
             aria-label="Search sealed products"
-            className="min-w-0 flex-1 min-h-[42px] px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
+            className="min-w-0 flex-1 min-h-[42px] px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
           />
           <button
             type="submit"
-            className="shrink-0 rounded-lg bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-5 text-sm font-semibold transition-colors shadow-sm"
+            className="shrink-0 rounded-lg bg-[var(--pf-pokeball)] hover:bg-[var(--pf-pokeball-strong)] text-white px-4 sm:px-5 text-sm font-semibold transition-colors shadow-sm"
           >
             Search
           </button>

@@ -17,3 +17,21 @@ it("is out of reach while it is faded out, and usable once the page is scrolled"
   fireEvent.scroll(window);
   expect(button).not.toHaveAttribute("inert");
 });
+
+it.each([
+  [false, "smooth"],
+  [true, "auto"],
+])("takes the keyboard to the top as well (reduced motion: %s)", (reduced, behavior) => {
+  window.matchMedia = jest.fn().mockReturnValue({ matches: reduced });
+  window.scrollTo = jest.fn();
+  setScrollY(400);
+  render(
+    <main>
+      <h1>Price Catalog</h1>
+      <ScrollToTop />
+    </main>
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Scroll to top" }));
+  expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior });
+  expect(screen.getByRole("heading")).toHaveFocus();
+});

@@ -195,7 +195,7 @@ export default function ImportHoldingsModal({
         footer={footer}
       >
         {/* "relative" keeps the visually hidden texts of the rows inside the scroll area. */}
-        <div ref={bodyRef} tabIndex={-1} className="relative p-4 focus:outline-none">
+        <div ref={bodyRef} tabIndex={-1} className="relative p-4 focus:outline-hidden">
           {view === "upload" && (
             <ImportUpload
               loading={loading}

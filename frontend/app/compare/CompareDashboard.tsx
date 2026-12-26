@@ -347,7 +347,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
 
         <section
           ref={tablesRef}
-          className="flex scroll-mt-20 flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6 print:px-0"
+          className="flex flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6 print:px-0"
         >
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <CompareTabs
@@ -361,7 +361,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
               aria-label="Search by SKU or title"
               value={search}
               onChange={(event) => updateSellerSession({ search: event.target.value })}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] lg:w-64"
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] lg:w-64"
             />
           </div>
 

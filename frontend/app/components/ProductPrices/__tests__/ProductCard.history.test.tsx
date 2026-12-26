@@ -87,7 +87,7 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
 
   it("keeps its space before there is any history", () => {
     render(<ProductCard {...props} product={makeProduct()} />);
-    const button = screen.getByRole("button", { name: "Show full chart" });
+    const button = screen.getByRole("button", { name: /^Show full chart: Test Set 1 Booster Box$/ });
     expect(button).toBeDisabled();
     expect(button).toHaveClass("invisible");
   });
@@ -96,8 +96,8 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
     const store = createHistoryLoadingStore();
     store.start(1);
     render(<ProductCard {...props} product={makeProduct()} historyLoadingStore={store} />);
-    const button = screen.getByRole("button", { name: "Loading chart…" });
-    expect(button).toBeDisabled();
+    const button = screen.getByRole("button", { name: /^Loading chart…: Test Set 1 Booster Box$/ });
+    expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).not.toHaveClass("invisible");
   });
 
@@ -106,14 +106,14 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
       <ProductCard {...props} product={makeProduct()} history={HISTORY} />
     );
     expect(container.querySelector("polyline")).not.toBeNull();
-    const button = screen.getByRole("button", { name: "Show full chart" });
+    const button = screen.getByRole("button", { name: /^Show full chart: Test Set 1 Booster Box$/ });
     expect(button).toBeEnabled();
     expect(button).not.toHaveClass("invisible");
     expect(screen.queryByTestId("full-chart")).toBeNull();
 
     fireEvent.click(button);
     expect(screen.getByTestId("full-chart")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Hide chart" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hide chart: Test Set 1 Booster Box$/ }));
     expect(screen.queryByTestId("full-chart")).toBeNull();
   });
 
@@ -138,11 +138,17 @@ describe.each(["flat", "grouped"] as const)("%s card: when the history cannot be
     );
     expect(skeleton(container)).toBeNull();
     expect(screen.getByText("Chart did not load")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load chart again" }));
+    const button = screen.getByRole("button", { name: /^Load chart again: Test Set 1 Booster Box$/ });
+    button.focus();
+    fireEvent.click(button);
     expect(onLoadChart.mock.calls).toEqual([[1, "3M"], [7, "3M"]]);
 
     act(() => store.start(1));
-    expect(screen.getByRole("button", { name: "Loading chart…" })).toBeInTheDocument();
+    // The same button, so that the keyboard stays on it. It does nothing now.
+    expect(screen.getByRole("button", { name: /^Loading chart…/ })).toBe(button);
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(onLoadChart).toHaveBeenCalledTimes(2);
     expect(skeleton(container)).not.toBeNull();
   });
 
@@ -152,7 +158,7 @@ describe.each(["flat", "grouped"] as const)("%s card: when the history cannot be
       <ProductCard {...baseProps} viewMode={viewMode} chartTimeframe={range} product={makeProduct()} history={HISTORY} historyDays={90} historyLoadingStore={store} />
     );
     const { container, rerender } = render(card("3M"));
-    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart: Test Set 1 Booster Box$/ }));
     rerender(card("1Y"));
     act(() => {
       store.start(1);
@@ -162,7 +168,7 @@ describe.each(["flat", "grouped"] as const)("%s card: when the history cannot be
     expect(screen.queryByTestId("full-chart")).toBeNull();
     expect(container.querySelector("polyline")).toBeNull();
     expect(screen.getByText("Chart did not load")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Load chart again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Load chart again: Test Set 1 Booster Box$/ })).toBeInTheDocument();
 
     // Back to the range that is here.
     rerender(card("3M"));
@@ -219,7 +225,7 @@ describe.each(["flat", "grouped"] as const)("%s card: another range is picked", 
     act(() => store.start(1));
     expect(screen.queryByText(EMPTY)).toBeNull();
     expect(skeleton(container)).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Loading chart…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Loading chart…/ })).toHaveAttribute("aria-disabled", "true");
 
     act(() => {
       store.fail(1);
@@ -262,24 +268,24 @@ describe.each(["flat", "grouped"] as const)("%s card: another range is picked", 
     const { card } = setup({ usd_price: null, price_recorded_at: "2026-05-08T04:00:00" });
     const old = pricesFrom([300, 50], [240, 60]);
     const { container, rerender } = render(card("1Y", old, 365));
-    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart: Test Set 1 Booster Box$/ }));
     rerender(card("7D", old, 365));
     expect(container.querySelector("polyline")).toBeNull();
     expect(screen.getByText(EMPTY)).toBeInTheDocument();
     expect(screen.getByTestId("full-chart")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Hide chart" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hide chart: Test Set 1 Booster Box$/ }));
     expect(screen.queryByTestId("full-chart")).toBeNull();
-    expect(screen.getByRole("button", { name: "Show full chart" })).toHaveClass("invisible");
+    expect(screen.getByRole("button", { name: /^Show full chart: Test Set 1 Booster Box$/ })).toHaveClass("invisible");
   });
 
   it("does not show the shorter chart as the longer one, neither at first nor on a retry", () => {
     const { store, card } = setup();
     const { rerender } = render(card("3M", HISTORY, 90));
-    fireEvent.click(screen.getByRole("button", { name: "Show full chart" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart: Test Set 1 Booster Box$/ }));
     expect(screen.getByTestId("full-chart").closest(".invisible")).toBeNull();
 
     const expectPending = () => {
-      expect(screen.getByRole("button", { name: "Loading chart…" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /^Loading chart…/ })).toHaveAttribute("aria-disabled", "true");
       // Still there, unseen, so that the card keeps its height.
       expect(screen.getByTestId("full-chart").closest(".invisible")).not.toBeNull();
       expect(screen.getByTestId("full-chart")).toHaveTextContent("3M");
@@ -294,13 +300,13 @@ describe.each(["flat", "grouped"] as const)("%s card: another range is picked", 
       store.fail(1);
       store.finish(1);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Load chart again" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Load chart again: Test Set 1 Booster Box$/ }));
     act(() => store.start(1));
     expectPending();
 
     act(() => store.finish(1));
     rerender(card("1Y", HISTORY, 365));
-    expect(screen.getByRole("button", { name: "Hide chart" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Hide chart: Test Set 1 Booster Box$/ })).toBeEnabled();
     expect(screen.getByTestId("full-chart").closest(".invisible")).toBeNull();
     expect(screen.getByTestId("full-chart")).toHaveTextContent("1Y");
   });
@@ -310,7 +316,7 @@ describe.each(["flat", "grouped"] as const)("%s card: another range is picked", 
     render(card("7D", [], 7));
     act(() => store.start(1));
     expect(screen.getByText(EMPTY)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Loading chart…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Loading chart…: Test Set 1 Booster Box$/ })).toBeNull();
   });
 });
 

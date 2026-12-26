@@ -45,7 +45,7 @@ async function open(url) {
     page,
     pageDownloads,
     hydrationErrors: () => problems.filter((e) => /hydrat|#4(18|23|25)\b/i.test(e)),
-    search: page.getByPlaceholder(/^Search by name/),
+    search: page.getByLabel("Search products"),
     generation: page.getByRole("combobox").first(),
     prices: page.getByRole("banner").getByRole("link", { name: "Prices" }),
     found: (n) => visible(page.getByText(`Found ${n} products`, { exact: true })),
@@ -345,7 +345,7 @@ test("on a phone, the closed filters cannot be reached with the keyboard", async
   const page = await app.newPage({ viewport: { width: 390, height: 844 } });
   await page.goto("/prices", { waitUntil: "networkidle" });
   const trigger = page.getByRole("button", { name: "Filters" });
-  const search = page.getByPlaceholder(/^Search by name/);
+  const search = page.getByLabel("Search products");
   const inFilters = () => page.evaluate(() => {
     const id = document.querySelector("button[aria-controls]").getAttribute("aria-controls");
     return document.getElementById(id).contains(document.activeElement);
@@ -393,7 +393,7 @@ test("the filters do not move under the finger while the panel opens", async () 
   });
   assert.equal(tops.length, 1, `Done was at ${tops}`);
   await page.getByRole("button", { name: "Done" }).click();
-  await page.getByPlaceholder(/^Search by name/).waitFor({ state: "hidden" });
+  await page.getByLabel("Search products").waitFor({ state: "hidden" });
 });
 
 /** Holds every script file until release() is called, so the page is only its HTML. */
@@ -457,7 +457,7 @@ test("what a visitor enters before the JavaScript has loaded is kept", async () 
   const page = await app.newPage();
   const release = await holdScripts(page);
   await page.goto("/prices?q=nothing&chart=1Y", { waitUntil: "commit" });
-  const search = page.getByPlaceholder(/^Search by name/);
+  const search = page.getByLabel("Search products");
   await search.pressSequentially("evolving");
   await page.getByRole("combobox").first().selectOption("Sword & Shield");
   await page.locator("main button", { hasText: "Price" }).click();
@@ -495,9 +495,9 @@ test("a tap that comes while the page is still loading its own script is kept", 
   await filters.click();
   assert.equal(await filters.getAttribute("aria-expanded"), "false");
   release();
-  await visible(page.getByPlaceholder(/^Search by name/));
+  await visible(page.getByLabel("Search products"));
   await page.getByRole("button", { name: "Done" }).click();
-  await page.getByPlaceholder(/^Search by name/).waitFor({ state: "hidden" });
+  await page.getByLabel("Search products").waitFor({ state: "hidden" });
 });
 
 test("a filtered link never shows the unfiltered catalog", async () => {
@@ -506,7 +506,7 @@ test("a filtered link never shows the unfiltered catalog", async () => {
   page.on("request", (r) => r.url().includes("/rest/v1/product_price_history") && history.push(decodeURIComponent(r.url())));
   const release = await holdScripts(page);
   await page.goto("/prices?q=evolving", { waitUntil: "commit" });
-  await visible(page.getByPlaceholder(/^Search by name/));
+  await visible(page.getByLabel("Search products"));
   await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
   await page.getByText("Found 6 products").waitFor({ state: "hidden" });
   release();

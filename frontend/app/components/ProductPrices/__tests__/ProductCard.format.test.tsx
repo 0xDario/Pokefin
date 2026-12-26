@@ -50,6 +50,27 @@ describe("ProductCard formatting", () => {
     expect(screen.getByText("US$1,649.99")).toBeInTheDocument();
   });
 
+  it.each(["flat", "grouped"] as const)("%s: the edge has the colour of the picked range", (viewMode) => {
+    const product = makeProduct({
+      returns: { "1D": null, "7D": 0, "1M": 4, "3M": null, "6M": 2, "1Y": -36.56 },
+    });
+    const { container, rerender } = render(
+      <ProductCard {...baseProps} product={product} viewMode={viewMode} chartTimeframe="1Y" />
+    );
+    expect(container.firstChild).toHaveClass("border-l-[var(--pf-loss)]");
+    rerender(<ProductCard {...baseProps} product={product} viewMode={viewMode} chartTimeframe="1M" />);
+    expect(container.firstChild).toHaveClass("border-l-[var(--pf-gain)]");
+    for (const range of ["3M", "7D"] as const) {
+      rerender(<ProductCard {...baseProps} product={product} viewMode={viewMode} chartTimeframe={range} />);
+      expect(container.firstChild).toHaveClass("border-l-transparent");
+    }
+  });
+
+  it("names the product in the link to TCGplayer", () => {
+    render(<ProductCard {...baseProps} product={makeProduct({ variant: "Reverse" })} viewMode="grouped" />);
+    expect(screen.getByRole("link", { name: "View on TCGplayer: Test Set Booster Box (Reverse)" })).toBeInTheDocument();
+  });
+
   it("grouped with set as primary: release date in the meta line", () => {
     render(
       <ProductCard {...baseProps} product={makeProduct()} viewMode="grouped" showSetAsPrimary />

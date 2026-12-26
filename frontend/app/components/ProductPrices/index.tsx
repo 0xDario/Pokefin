@@ -19,6 +19,7 @@ import ProductCard from "./cards/ProductCard";
 import GroupHeader from "./cards/GroupHeader";
 import ProductTypeGroupHeader from "./cards/ProductTypeGroupHeader";
 import NoResults from "../NoResults";
+import ResultCount from "../ResultCount";
 import LocationSearchSignal from "../LocationSearchSignal";
 import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
 import ScrollToTop from "./shared/ScrollToTop";
@@ -435,9 +436,7 @@ export default function ProductPrices({
             {/* Results Count */}
             {products.length > 0 && (
               <div className="text-sm text-slate-600">
-                {`Found ${filteredAndSortedProducts.length} ${
-                  filteredAndSortedProducts.length === 1 ? "product" : "products"
-                }`}
+                <ResultCount count={filteredAndSortedProducts.length} />
               </div>
             )}
 

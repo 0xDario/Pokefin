@@ -32,6 +32,28 @@ function Screen() {
     };
   }, []);
 
+  // Nor can the keyboard reach what is covered. From the moment the screen
+  // shows (see .pf-loading-screen): most products are there sooner.
+  useEffect(() => {
+    let restore = () => {};
+    const timer = setTimeout(() => {
+      const focused = document.activeElement;
+      const covered = [...document.querySelectorAll<HTMLElement>("main, footer")].filter((el) => !el.inert);
+      for (const el of covered) el.inert = true;
+      restore = () => {
+        for (const el of covered) el.inert = false;
+        // The product did not come: back to its link, unless the visitor moved on.
+        if (document.activeElement === document.body && focused instanceof HTMLElement) {
+          focused.focus({ preventScroll: true });
+        }
+      };
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      restore();
+    };
+  }, []);
+
   return createPortal(
     <div
       data-product-loading

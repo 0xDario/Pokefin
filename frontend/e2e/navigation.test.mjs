@@ -153,11 +153,11 @@ test("a search without results offers a way back to every product", async () => 
   await visible(page.getByText("No products match “zzzz”"));
   await page.getByRole("button", { name: "Clear filters" }).click();
   await visible(page.getByText("Found 4 products", { exact: true }));
-  assert.equal(await page.getByPlaceholder(/^Search by name/).inputValue(), "");
+  assert.equal(await page.getByLabel("Search products").inputValue(), "");
   await page.waitForURL("**/prices?chart=1Y");
 
   await page.goto("/market");
-  await page.getByPlaceholder(/^Search by name/).fill("zzzz");
+  await page.getByLabel("Search products").fill("zzzz");
   await visible(page.getByText("No products match “zzzz”"));
   assert.equal(await page.getByRole("table").count(), 0);
   await page.getByRole("button", { name: "Clear filters" }).click();

@@ -962,7 +962,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
             maxLength={RECIPE_NAME_MAX_LEN}
             value={form.name}
             onChange={(e) => edit((current) => ({ ...current, name: e.target.value }))}
-            className="min-w-0 flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-slate-300 focus:border-[var(--pf-pokeblue)] outline-none py-1 text-slate-900 transition-colors"
+            className="min-w-0 flex-1 text-lg font-semibold bg-transparent border-b-2 border-transparent hover:border-slate-300 focus:border-[var(--pf-pokeblue)] outline-hidden py-1 text-slate-900 transition-colors"
             aria-label="Recipe name"
             placeholder="Recipe name…"
           />

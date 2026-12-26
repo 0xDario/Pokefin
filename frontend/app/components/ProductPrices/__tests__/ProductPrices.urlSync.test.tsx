@@ -92,7 +92,7 @@ function Page() {
 }
 
 const cardNames = () => screen.queryAllByTestId("card").map((el) => el.textContent);
-const searchBox = () => screen.getByPlaceholderText(/^Search by name/);
+const searchBox = () => screen.getByPlaceholderText(/^Name, set/);
 const generationSelect = () =>
   screen.getByRole("option", { name: "All Generations" }).closest("select") as HTMLSelectElement;
 
@@ -215,6 +215,30 @@ describe("hydration", () => {
     expect(screen.getByRole("button", { name: "Price ↓" })).toHaveAttribute("aria-pressed", "true");
     expect(window.location.search).toBe("?gen=Gen+Two&sort=price&view=type_grouped&chart=1Y");
     cleanup();
+  });
+});
+
+describe("the number of products", () => {
+  it("is read out once the visitor stops typing, but not when the page opens", async () => {
+    jest.useFakeTimers();
+    const cleanup = await hydrate("/prices");
+    const announced = screen.getByRole("status");
+    const wait = (ms: number) => act(async () => jest.advanceTimersByTime(ms));
+    await wait(2000);
+    expect(announced).toBeEmptyDOMElement();
+    for (const text of ["b", "be", "bet", "beta"]) {
+      fireEvent.change(searchBox(), { target: { value: text } });
+      await wait(150);
+      expect(announced).toBeEmptyDOMElement();
+    }
+    await wait(800);
+    expect(announced).toHaveTextContent("1 product found");
+    // The message about an empty result speaks for itself.
+    fireEvent.change(searchBox(), { target: { value: "zzz" } });
+    await wait(1000);
+    expect(announced).toBeEmptyDOMElement();
+    cleanup();
+    jest.useRealTimers();
   });
 });
 

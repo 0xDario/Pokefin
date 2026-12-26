@@ -37,7 +37,7 @@ test("the catalog loads the library once, after it is usable, and draws its pric
     const response = await route.fetch();
     if (isDatabaseLibrary(await response.text())) {
       // The page already works: React has taken over the search box.
-      libraries.push(await page.getByPlaceholder(/^Search by name/).evaluate((e) => Object.keys(e).some((k) => k.startsWith("__react"))));
+      libraries.push(await page.getByLabel("Search products").evaluate((e) => Object.keys(e).some((k) => k.startsWith("__react"))));
     }
     await route.fulfill({ response });
   });

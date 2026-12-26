@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useMemo, memo } from "react";
+import React, { useId, useMemo, useState, memo } from "react";
+import { createPortal } from "react-dom";
 import { useCurrency } from "../context/CurrencyContext";
 import { convertUsd, type Currency } from "../lib/currency";
 import { formatDateOnly, formatMoney, formatMonthDay, formatSignedPercent } from "../lib/format";
@@ -29,6 +30,7 @@ import {
 } from "recharts";
 import { buildVolumeSeries } from "../lib/marketData";
 import type { ProductReturnMetrics, SalesHistoryEntry } from "./ProductPrices/types";
+import { describeValues } from "./charts/describeValues";
 import type { ChartTooltipProps } from "./charts/tooltipProps";
 
 type PriceHistoryEntry = {
@@ -96,33 +98,42 @@ export function PriceTooltip({
   label,
   currency,
   hasVolume,
-}: ChartTooltipProps & { currency: Currency; hasVolume: boolean }) {
+  announceIn,
+}: ChartTooltipProps & {
+  currency: Currency;
+  hasVolume: boolean;
+  /** A live region that is always on the page. The tooltip itself comes and goes, so it would not be read out. */
+  announceIn?: HTMLElement | null;
+}) {
   if (!active || !payload || !payload.length) return null;
 
   // With volume bars enabled the payload gains a "volume" entry, so find
   // the price entry explicitly instead of relying on payload order.
   const priceEntry = payload.find((entry) => entry.dataKey === "price");
-  if (!priceEntry || typeof priceEntry.value !== "number") return null;
+  if (!priceEntry) return null;
+
+  const day = typeof label === "string" ? formatDateOnly(label, label) : label;
+  const announce = (text: string) => announceIn && createPortal(`${day}: ${text}`, announceIn);
+  if (typeof priceEntry.value !== "number") return announce("no price");
 
   const point = (priceEntry.payload ?? {}) as { volume?: unknown; volumeIsWeekly?: boolean };
-  const showVolume = hasVolume && typeof point.volume === "number";
+  const price = formatMoney(priceEntry.value, currency);
+  const sales =
+    hasVolume && typeof point.volume === "number"
+      ? `${point.volume} sold${point.volumeIsWeekly ? " (week)" : ""}`
+      : null;
 
   return (
     <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-blue-500">
-      <p className="text-xs font-semibold text-slate-300 mb-1">
-        {typeof label === "string" ? formatDateOnly(label, label) : label}
-      </p>
+      {announce(sales ? `${price}, ${sales}` : price)}
+      <p className="text-xs font-semibold text-slate-300 mb-1">{day}</p>
       <p className="text-lg font-bold">
-        <span className="text-blue-400">{formatMoney(priceEntry.value, currency)}</span>
+        <span className="text-blue-400">{price}</span>
         {currency === "CAD" && (
           <span className="text-xs text-slate-400 ml-1">at today&apos;s rate</span>
         )}
       </p>
-      {showVolume && (
-        <p className="text-xs text-slate-300 mt-1 tabular-nums">
-          {point.volume as number} sold{point.volumeIsWeekly ? " (week)" : ""}
-        </p>
-      )}
+      {sales && <p className="text-xs text-slate-300 mt-1 tabular-nums">{sales}</p>}
     </div>
   );
 }
@@ -220,6 +231,8 @@ const PriceChart = memo(function PriceChart({
   priceWithheld?: boolean;
 }) {
   const { currency, exchangeRate } = useCurrency();
+  const summaryId = useId();
+  const [liveRegion, setLiveRegion] = useState<HTMLElement | null>(null);
 
   const days = RETURN_WINDOW_DAYS[range];
 
@@ -530,9 +543,24 @@ const PriceChart = memo(function PriceChart({
             </span>
           )}
         </div>
+        <p id={summaryId} className="sr-only">
+          {describeValues(
+            slicedData.map(({ day }) => ({ date: day })),
+            slicedData.map(({ price }) => convertUsd(price, currency, exchangeRate)),
+            currency
+          )}{" "}
+          The dashed line is the average of the latest prices.
+          {hasVolume && " The bars show how many were sold."}
+        </p>
+        <p ref={setLiveRegion} role="status" className="sr-only" />
         <div className={heightClassName} style={heightClassName ? undefined : { height }}>
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={displayData} margin={{ top: showRelease ? 25 : 10, right: 10, left: 0, bottom: 0 }}>
+            <ComposedChart
+              data={displayData}
+              margin={{ top: showRelease ? 25 : 10, right: 10, left: 0, bottom: 0 }}
+              aria-label={`Price, last ${days} days`}
+              aria-describedby={summaryId}
+            >
               <defs>
                 <linearGradient id="priceArea" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.15} />
@@ -583,7 +611,9 @@ const PriceChart = memo(function PriceChart({
 
               {/* Enhanced Tooltip with crosshair */}
               <Tooltip
-                content={<PriceTooltip currency={currency} hasVolume={hasVolume} />}
+                // A day without a price is read out as one.
+                filterNull={false}
+                content={<PriceTooltip currency={currency} hasVolume={hasVolume} announceIn={liveRegion} />}
                 cursor={{
                   stroke: "#3b82f6",
                   strokeWidth: 1,

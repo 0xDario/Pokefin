@@ -205,7 +205,7 @@ export default function ProductSearchSelect({
             type="button"
             onClick={handleClear}
             aria-label={`Clear selected product: ${getProductDisplayName(selectedProduct)}`}
-            className="-m-1.5 rounded-md p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]"
+            className="-m-1.5 rounded-md p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-700 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--pf-pokeblue)]"
           >
             <svg aria-hidden="true" className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

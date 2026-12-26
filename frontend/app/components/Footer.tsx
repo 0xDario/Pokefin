@@ -41,7 +41,7 @@ export default function Footer() {
   const signedIn = sessionStatus === "authenticated" && user !== null;
   if (pathname?.startsWith("/auth/")) return null;
 
-  const year = new Date().getFullYear();
+  const year = new Date().getUTCFullYear();
 
   return (
     <footer className="mt-8 border-t border-slate-200 bg-white">
@@ -117,7 +117,11 @@ export default function Footer() {
         </div>
 
         <div className="mt-8 pt-5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <p className="text-xs text-slate-500">© {year} Pokéfin</p>
+          {/* The page can be from before New Year. The browser then keeps the
+              year it was sent, instead of drawing the page again. */}
+          <p suppressHydrationWarning className="text-xs text-slate-500">
+            © {year} Pokéfin
+          </p>
           <div className="flex items-center gap-4 text-xs text-slate-500">
             <Link
               prefetch={false}

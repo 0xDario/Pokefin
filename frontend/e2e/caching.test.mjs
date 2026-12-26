@@ -73,7 +73,7 @@ test("new prices appear everywhere once the scraper reports, and not before", as
 /** Open a product the way visitors do: search the catalog, point at the card, click it. */
 async function clickThrough(page, name, href) {
   await page.goto("/prices");
-  await page.getByPlaceholder(/^Search by name/).fill(name);
+  await page.getByLabel("Search products").fill(name);
   const link = page.locator(`a[href="${href}"]`).first();
   await link.hover();
   await page.waitForTimeout(600); // the prefetch: the click below then asks for nothing

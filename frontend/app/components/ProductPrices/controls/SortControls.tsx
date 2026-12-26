@@ -62,7 +62,7 @@ export default function SortControls({
                 type="button"
                 onClick={() => handleSortClick(key)}
                 aria-pressed={active}
-                className={`flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
+                className={`flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
                   active
                     ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -98,7 +98,7 @@ export default function SortControls({
                 type="button"
                 onClick={() => onViewModeChange(key)}
                 aria-pressed={active}
-                className={`flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
+                className={`flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:ring-offset-1 ${
                   active
                     ? "bg-[var(--pf-pokeblue)] text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"

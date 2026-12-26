@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import AgeFilter from "../controls/AgeFilter";
 import ChartTimeframeButtons from "../controls/ChartTimeframeButtons";
 import CurrencySelector from "../controls/CurrencySelector";
@@ -42,6 +42,22 @@ it("names the chart ranges once, without a label that points at nothing", () => 
   const { container } = render(<ChartTimeframeButtons selected="1M" onChange={noop} />);
   expect(screen.getByRole("radiogroup", { name: "Chart timeframe" })).toBeInTheDocument();
   expect(container.querySelector("label")).toBeNull();
+});
+
+it("moves the choice of the chart range with the arrow keys, as one Tab stop", () => {
+  const onChange = jest.fn();
+  const { rerender } = render(<ChartTimeframeButtons selected="3M" onChange={onChange} />);
+  const radio = (name: string) => screen.getByRole("radio", { name });
+  expect(screen.getAllByRole("radio").filter((el) => el.tabIndex === 0)).toEqual([radio("3M")]);
+  // False: the page does not scroll away.
+  expect(fireEvent.keyDown(radio("3M"), { key: "ArrowRight" })).toBe(false);
+  expect(onChange).toHaveBeenLastCalledWith("6M");
+  expect(radio("6M")).toHaveFocus();
+  rerender(<ChartTimeframeButtons selected="6M" onChange={onChange} />);
+  expect(screen.getAllByRole("radio").filter((el) => el.tabIndex === 0)).toEqual([radio("6M")]);
+  fireEvent.keyDown(radio("6M"), { key: "End" });
+  expect(onChange).toHaveBeenLastCalledWith("1Y");
+  expect(fireEvent.keyDown(radio("1Y"), { key: "Tab" })).toBe(true);
 });
 
 it("names the sort and view buttons as groups", () => {

@@ -26,7 +26,7 @@ export default function ResendConfirmation({ email, label }: { email: string; la
   };
 
   return (
-    <div ref={box} tabIndex={-1} className="text-sm focus:outline-none">
+    <div ref={box} tabIndex={-1} className="text-sm focus:outline-hidden">
       {error && (
         <p role="alert" className="mb-1 text-rose-700">
           {error}

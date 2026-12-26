@@ -36,7 +36,7 @@ const VOLUME = { 1: { units_sold_30d: 4, units_sold_prior_30d: 3 } };
 const view = (products: Product[]) => (
   <MarketView initialProducts={products} initialVolumeMetrics={VOLUME} />
 );
-const searchBox = () => screen.getByPlaceholderText(/^Search by name/);
+const searchBox = () => screen.getByPlaceholderText(/^Name, set/);
 
 it("replaces the empty table with a way back to every product", async () => {
   render(view([product(1, "Alpha Set"), product(2, "Beta Set")]));
