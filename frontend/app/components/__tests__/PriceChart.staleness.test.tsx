@@ -1,11 +1,9 @@
 /**
  * Tests for how PriceChart handles a window with no usable price.
  *
- * The forward-fill used to run to the right edge, so the series always ended
- * in data and a trailing gap — which is exactly what staleness looks like on a
- * chart — could not be detected. Now that the fill expires at the staleness
- * tolerance, two shapes need covering: a window that ends in a gap, and a
- * window that contains nothing at all.
+ * The line ends at the newest recorded price. Whether that is still a current
+ * price is decided by its age, not by the empty days after it: a product that
+ * has not been visited today is not out of date.
  */
 
 // Recharts renders through ResponsiveContainer, which measures a DOM box that
@@ -66,8 +64,7 @@ describe("PriceChart with no usable price in the window", () => {
 
   it("warns rather than blanking when the window holds a stale reading", () => {
     // 1Y window, last reading 95 days ago: the reading is inside the range, so
-    // the chart draws — but the fill expires 14 days after it, leaving a
-    // trailing gap the badge must name.
+    // the chart draws, and the badge must say that it is old.
     render(
       <PriceChart
         data={[
@@ -85,10 +82,8 @@ describe("PriceChart with no usable price in the window", () => {
   });
 
   it("withholds the return when the endpoint has expired, but keeps drawdown", () => {
-    // The nulls at the tail get filtered out of the price series, which
-    // silently promotes the last stale reading into the endpoint role. A return
-    // measures TO an endpoint and so has none; max drawdown describes the
-    // series that exists and survives.
+    // A return measures TO a current price and so has none; max drawdown
+    // describes the series that exists and survives.
     render(
       <PriceChart
         data={[
@@ -129,16 +124,31 @@ describe("PriceChart with no usable price in the window", () => {
     expect(screen.queryByText("No recent prices")).not.toBeInTheDocument();
   });
 
+  it("reports an empty period for a current price from before it, as the card does", () => {
+    render(
+      <PriceChart
+        data={[
+          { usd_price: 100, recorded_at: isoDaysAgo(12) },
+          { usd_price: 110, recorded_at: isoDaysAgo(10) },
+        ]}
+        range="7D"
+      />
+    );
+    expect(screen.getByText("No prices recorded in this period")).toBeInTheDocument();
+  });
+
   it("draws normally for a currently priced product", () => {
     render(
       <PriceChart
         data={[
-          { usd_price: 100, recorded_at: isoDaysAgo(5) },
-          { usd_price: 110, recorded_at: isoDaysAgo(1) },
+          { usd_price: 100, recorded_at: isoDaysAgo(30) },
+          { usd_price: 110, recorded_at: isoDaysAgo(13) },
         ]}
         range="1M"
       />
     );
+
+    expect(screen.getByText("1M return: +10.00%")).toBeInTheDocument();
 
     expect(
       screen.queryByText("No prices recorded in this period")

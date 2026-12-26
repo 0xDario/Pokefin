@@ -30,19 +30,25 @@ const Picture = ({ product }: { product: ProductSearchResult }) => (
 );
 
 /** What the visitor should know before ticking the row. */
-function remarks({ item, edit, values, problems, inPortfolio, outcome, canTick }: PreviewRow): string[] {
+function remarks({ item, edit, values, problems, inPortfolio, held, outcome, canTick }: PreviewRow): string[] {
   const list = [...problems];
   if (values.product && item.unitDoubt && isUnitUnclear(item, edit)) {
     list.push(`${item.unitDoubt} Tick the row if it is right as it is.`);
   }
   if (outcome?.status === "failed") list.push(`Not imported: ${outcome.reason}`);
   if (inPortfolio === "same") list.push("Already in your portfolio. Tick it to add it a second time.");
-  if (inPortfolio === "changed") {
+  if (inPortfolio === "changed" || inPortfolio === "otherDate") {
+    const what =
+      inPortfolio === "otherDate" ? " is in your portfolio already with another purchase date"
+      : `${values.isToday ? "" : ", bought on the same day,"} is in your portfolio already with another quantity or cost`;
     list.push(
       canTick
-        ? "You imported this before with another quantity, cost or date. Tick it to add this row as well, or change the holding in your portfolio instead."
+        ? `This product${what}. Tick this row to add it as well, or change the holding in your portfolio instead.`
         : "It seems to be in your portfolio already. In that case, leave this row as it is."
     );
+  }
+  if (held !== null) {
+    list.push(`You already have ${formatInteger(held)} of these in your portfolio. Add this row only if it is another purchase.`);
   }
   if (values.isCostFilled) {
     list.push(`The file has no cost for it, so it gets ${values.cost === 0 ? "0" : "today's market price"}.`);

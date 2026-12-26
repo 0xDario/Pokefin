@@ -174,6 +174,7 @@ export type PortfolioTimeframe = "7D" | "1M" | "3M" | "6M" | "1Y" | "ALL";
 // Sort options for holdings
 export type HoldingSortBy = "name" | "value" | "gain_loss" | "gain_loss_percent" | "purchase_date";
 export type HoldingSortDirection = "asc" | "desc";
+export type HoldingSort = { by: HoldingSortBy; direction: HoldingSortDirection };
 
 // Product search result for adding holdings
 export interface ProductSearchResult {

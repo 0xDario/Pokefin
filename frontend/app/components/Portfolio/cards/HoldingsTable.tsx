@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useMemo } from "react";
 import { calculateHoldingPerformance, holdingName } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingCard from "./HoldingCard";
-import type { HoldingWithProduct, HoldingSortBy, HoldingSortDirection } from "../types";
+import type { HoldingWithProduct, HoldingSort, HoldingSortBy, HoldingSortDirection } from "../types";
 
 interface SortButtonProps {
   field: HoldingSortBy;
@@ -48,6 +48,8 @@ const SORT_FIELDS: ReadonlyArray<{ field: HoldingSortBy; label: string }> = [
 interface HoldingsTableProps {
   holdings: HoldingWithProduct[];
   view: MoneyView;
+  sort: HoldingSort;
+  onSortChange: (sort: HoldingSort) => void;
   onEdit: (holding: HoldingWithProduct) => void;
   onDelete: (holding: HoldingWithProduct) => void;
 }
@@ -55,12 +57,11 @@ interface HoldingsTableProps {
 export default function HoldingsTable({
   holdings,
   view,
+  sort: { by: sortBy, direction: sortDirection },
+  onSortChange,
   onEdit,
   onDelete,
 }: HoldingsTableProps) {
-  const [sortBy, setSortBy] = useState<HoldingSortBy>("purchase_date");
-  const [sortDirection, setSortDirection] = useState<HoldingSortDirection>("desc");
-
   const sortedHoldings = useMemo(() => {
     return [...holdings].sort((a, b) => {
       const perfA = calculateHoldingPerformance(a, view);
@@ -104,12 +105,7 @@ export default function HoldingsTable({
   }, [holdings, view, sortBy, sortDirection]);
 
   const handleSort = (newSortBy: HoldingSortBy) => {
-    if (sortBy === newSortBy) {
-      setSortDirection(sortDirection === "asc" ? "desc" : "asc");
-    } else {
-      setSortBy(newSortBy);
-      setSortDirection("desc");
-    }
+    onSortChange({ by: newSortBy, direction: sortBy === newSortBy && sortDirection === "desc" ? "asc" : "desc" });
   };
 
   if (holdings.length === 0) {

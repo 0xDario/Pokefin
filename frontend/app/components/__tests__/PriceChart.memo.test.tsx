@@ -4,7 +4,7 @@
  * are percentages), and a CSS height class must replace the
  * JS height so phones do not render twice.
  */
-type AxisProps = { ticks: number[]; tickFormatter: (tick: number) => string; width: number };
+type AxisProps = { domain: [number, number]; ticks: number[]; tickFormatter: (tick: number) => string; width: number };
 
 jest.mock("recharts", () => {
   const Empty = () => null;
@@ -18,8 +18,8 @@ jest.mock("recharts", () => {
     Bar: Empty,
     Line: Empty,
     XAxis: Empty,
-    YAxis: ({ ticks, tickFormatter, width }: AxisProps) => (
-      <ol data-testid="price-axis" data-width={width}>
+    YAxis: ({ domain, ticks, tickFormatter, width }: AxisProps) => (
+      <ol data-testid="price-axis" data-width={width} data-domain={domain.join()} data-ticks={ticks.join()}>
         {ticks.map((tick) => (
           <li key={tick}>{tickFormatter(tick)}</li>
         ))}
@@ -128,16 +128,34 @@ describe("PriceChart price axis", () => {
     ["a narrow range on a dearer product", [33.1, 34.2, 33.6]],
     ["a narrow range above a thousand", [1234.5, 1236.1, 1235]],
     ["a wide range", [449.95, 520, 610]],
-  ])("labels no two ticks alike for %s", (_name, prices) => {
-    for (const currency of ["USD", "CAD"] as const) {
+    ["steps between one and five dollars", [4.2, 6.7, 5.1]],
+    ["a sealed case", [28_400, 31_950, 30_100]],
+  ])("puts true labels on round, even steps for %s", (_name, prices) => {
+    for (const [currency, rate] of [["USD", 1], ["CAD", 1.38]] as const) {
       const { unmount } = renderPrices(prices, currency);
-      expect(labels()).toHaveLength(5);
-      expect(new Set(labels()).size).toBe(5);
+      const ticks = axis().dataset.ticks!.split(",").map(Number);
+      expect(ticks.length).toBeGreaterThanOrEqual(4);
+      expect(ticks.length).toBeLessThanOrEqual(8);
+      // Each label says exactly where its line is.
+      expect(labels().map((label) => Number(label!.replace(/[^\d.]/g, "")))).toEqual(ticks);
+      const steps = ticks.slice(1).map((tick, i) => Math.round((tick - ticks[i]) * 100));
+      expect(new Set(steps).size).toBe(1);
+      expect(String(steps[0])).toMatch(/^(1|2|25|5)0*$/);
+      expect(ticks[0] * 100 % steps[0]).toBeCloseTo(0);
+      // And no price is outside.
+      const [low, high] = axis().dataset.domain!.split(",").map(Number);
+      expect(low).toBeLessThanOrEqual(Math.min(...prices) * rate);
+      expect(high).toBeGreaterThanOrEqual(Math.max(...prices) * rate);
       unmount();
     }
   });
 
-  it("shows cents only when whole dollars would repeat", () => {
+  it("gives a pack between C$5.79 and C$9.30 lines a dollar apart", () => {
+    renderPrices([5.79, 9.3, 9.16]);
+    expect(labels()).toEqual(["US$6", "US$7", "US$8", "US$9"]);
+  });
+
+  it("shows cents only when the steps need them", () => {
     const { unmount } = renderPrices([449.95, 520, 610]);
     expect(labels().every((label) => /^US\$\d+$/.test(label!))).toBe(true);
     expect(axis()).toHaveAttribute("data-width", "56");

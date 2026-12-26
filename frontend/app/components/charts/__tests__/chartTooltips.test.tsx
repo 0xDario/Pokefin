@@ -1,13 +1,13 @@
 // The tooltips never render Recharts parts; stub the module so importing the
 // chart files does not pull Recharts into jsdom.
-jest.mock("recharts", () => ({}));
+jest.mock("recharts", () => ({ Rectangle: ({ fillOpacity }: { fillOpacity: number }) => <i>{fillOpacity}</i> }));
 
 import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AllocationTooltip, toAllocation } from "../AllocationChartImpl";
 import { describeValues } from "../describeValues";
 import { PortfolioTooltip, chartValue } from "../PortfolioChartImpl";
-import { PriceDot, PriceTooltip } from "../../PriceChart";
+import { PriceDot, PriceTooltip, SalesBar } from "../../PriceChart";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
 import { utcDateKey } from "../../../lib/validation";
@@ -171,16 +171,73 @@ describe("PriceTooltip", () => {
   });
 });
 
+describe("PriceTooltip on a day that is not like the others", () => {
+  const show = (price: number | null, point: object) => {
+    const region = document.body.appendChild(document.createElement("p"));
+    render(
+      <PriceTooltip active label="2026-12-27" payload={[{ dataKey: "price", value: price, payload: point }]}
+        currency="CAD" hasVolume announceIn={region} />
+    );
+    const announced = region.textContent;
+    region.remove();
+    return announced;
+  };
+
+  it("says which day a carried price is from", () => {
+    expect(show(8.17, { name: "2026-12-26", carriedFrom: "2026-12-25" })).toBe("Dec 26, 2026: C$8.17, last price, from Dec 25");
+    expect(screen.getByText("last price, from Dec 25")).toBeInTheDocument();
+  });
+
+  it("names the newest price by the visitor's own clock, not by its UTC day", () => {
+    // Jest runs in Toronto.
+    expect(show(92.19, { name: "2026-12-26", recordedAt: "2026-12-27T00:12:00" })).toBe(
+      "Dec 26, 2026, 7:12 PM EST: C$92.19"
+    );
+    expect(screen.queryByText(/Dec 27/)).toBeNull();
+  });
+
+  it.each([
+    [{ volume: 4, volumeUnfinished: "running" }, "4 sold so far today"],
+    [{ volume: 1234, volumeIsWeekly: true, volumeUnfinished: "running" }, "1,234 sold so far this week"],
+    [{ volume: 0, volumeUnfinished: "checked" }, "0 sold so far when last checked"],
+    [{ volume: 26, volumeIsWeekly: true, volumeUnfinished: "checked" }, "26 sold so far when last checked"],
+    [{ volume: 4, volumeUnfinished: "past" }, "4 sold in part of that day"],
+    [{ volume: 26, volumeIsWeekly: true, volumeUnfinished: "past" }, "26 sold in part of that week"],
+  ])("says that a figure is not complete (%#)", (point, text) => {
+    expect(show(10, point)).toBe(`Dec 27, 2026: C$10.00, ${text}`);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it("still says what was sold on a day without a price", () => {
+    expect(show(null, { volume: 3 })).toBe("Dec 27, 2026: no price, 3 sold");
+    expect(screen.getByText("No price")).toBeInTheDocument();
+    expect(screen.getByText("3 sold")).toBeInTheDocument();
+  });
+});
+
+it("draws the bar of an unfinished day or week lighter", () => {
+  const opacity = (volumeUnfinished?: string) => {
+    const bar = { payload: { volumeUnfinished } } as unknown as React.ComponentProps<typeof SalesBar>;
+    const { container, unmount } = render(<SalesBar {...bar} />);
+    const value = Number(container.textContent);
+    unmount();
+    return value;
+  };
+  expect(opacity("running")).toBeLessThan(opacity());
+  expect(opacity("past")).toBe(opacity("running"));
+  expect(opacity("checked")).toBe(opacity("running"));
+});
+
 describe("PriceDot", () => {
-  const dots = (price: number | null) =>
+  const dots = (hasDot: boolean) =>
     render(
       <svg>
-        <PriceDot cx={1} cy={2} payload={{ price }} />
+        <PriceDot cx={1} cy={2} payload={{ hasDot }} />
       </svg>
     ).container.querySelectorAll("circle");
 
-  it("draws a dot only where there is a price", () => {
-    expect(dots(null)).toHaveLength(0);
-    expect(dots(10)).toHaveLength(1);
+  it("draws a dot only where the chart asks for one", () => {
+    expect(dots(false)).toHaveLength(0);
+    expect(dots(true)).toHaveLength(1);
   });
 });
