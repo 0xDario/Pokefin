@@ -88,15 +88,21 @@ it("drops a key that the server would refuse", () => {
 });
 
 it("forgets a recipe once it is saved, and keeps what was changed after that", () => {
-  const sent = { ...form, baseline: JSON.stringify(["Find", [[7, 4]], 0, [45, "CAD"]]) };
-  const saved = { id: 5, shareCode: null, baseline: sent.baseline };
+  const recipe = {
+    id: 5, name: "Find", retailPrice: 45, promoValue: 0, currency: "CAD" as const,
+    packs: [{ id: "b", setId: 7, quantity: 4 }], updatedAt: "2026-09-01T00:00:00Z",
+  };
+  const saved = { recipe, sent: JSON.stringify(["Find", [[7, 4]], 0, [45, "CAD"]]) };
   writeDraft(draft("same"));
   writeDraft(draft("changed", { form: { ...form, name: "Find 2" } }));
   settleSave({ draftId: "same", saved });
   settleSave({ draftId: "changed", saved });
   settleSave({ draftId: "never kept", saved });
   expect(idsFor(null)).toEqual(["changed"]);
-  expect(readDraft("changed")?.form).toMatchObject({ id: 5, name: "Find 2" });
+  // Together with the version it goes on top of.
+  expect(readDraft("changed")?.form).toMatchObject({
+    id: 5, name: "Find 2", updatedAt: recipe.updatedAt, baseline: saved.sent,
+  });
 });
 
 describe("with web locks", () => {

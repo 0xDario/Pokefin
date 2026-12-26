@@ -442,12 +442,213 @@ test("a recipe deleted in another tab can be saved as a new one", async () => {
   assert.equal(recipesOf(user.id), "Twice|70|5|CAD|false");
 });
 
+/** The visitor's other device, with their only recipe open. */
+async function otherDevice(user, name) {
+  const page = await signedIn(user);
+  await button(page, "Show saved recipes (1)").click();
+  await page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+  await nameIs(page, name);
+  return page;
+}
+const stored = (user) =>
+  app.stack.sql(`select name || '|' || retail_price || '|' || promo_value || '|' || packs::text from public.box_recipes where user_id = '${user.id}' order by id`);
+
+test("two devices that change one recipe keep both changes, and are asked when they changed the same", async () => {
+  const { page: phone, user } = await saveRecipe("R1");
+  const computer = await otherDevice(user, "R1");
+  await computer.getByRole("button", { name: "Increase Destined Rivals quantity" }).click();
+  await computer.getByLabel(/^Retail/).fill("99.99");
+  await button(computer, "Update").click();
+  await visible(button(computer, "Saved!"));
+
+  // The phone still shows the first version, and changes something else.
+  await nameField(phone).fill("R1 Costco");
+  await button(phone, "Update").click();
+  await visible(button(phone, "Saved!"));
+  assert.equal(stored(user), 'R1 Costco|99.99|5|[{"set_id": 1, "quantity": 2}]');
+  await retailIs(phone, "99.99");
+  assert.equal(await phone.getByText(/another device|Unsaved changes/).count(), 0);
+
+  // Now both change the price, and the computer still has the old name.
+  await phone.getByLabel(/^Retail/).fill("80");
+  await button(phone, "Update").click();
+  await visible(button(phone, "Saved!"));
+  await computer.getByLabel(/^Retail/).fill("70");
+  await button(computer, "Update").click();
+  const question = computer.getByRole("alert").filter({ hasText: "changed in another tab or on another device" });
+  await visible(question.getByText(/The newer version has different prices/));
+  assert.equal(stored(user), 'R1 Costco|80|5|[{"set_id": 1, "quantity": 2}]');
+  await question.getByRole("button", { name: "Open the newer version" }).press("Enter");
+  await retailIs(computer, "80");
+  await nameIs(computer, "R1 Costco");
+  await focusIsOn(computer, "New");
+  // Neither is lost, and the choice can be made again.
+  await button(computer, "Bring them back").click();
+  await retailIs(computer, "70");
+  await question.getByRole("button", { name: "Save mine anyway" }).press("Enter");
+  await visible(button(computer, "Saved!"));
+  assert.equal(stored(user), 'R1 Costco|70|5|[{"set_id": 1, "quantity": 2}]');
+  await nameIs(computer, "R1 Costco");
+  assert.equal(await question.count(), 0);
+});
+
+test("what another device saved is not lost when the visitor types on during a save", async () => {
+  const { page: phone, user } = await saveRecipe("Slow");
+  const computer = await otherDevice(user, "Slow");
+  await computer.getByRole("button", { name: "Increase Destined Rivals quantity" }).click();
+  await button(computer, "Update").click();
+  await visible(button(computer, "Saved!"));
+
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  await phone.route("**/api/box-recipes/*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await nameField(phone).fill("Slow phone");
+  await button(phone, "Update").click();
+  await visible(button(phone, "Saving…"));
+  // From 1 to 3 packs. The other device made it 2, and this page has not shown that yet.
+  const more = phone.getByRole("button", { name: "Increase Destined Rivals quantity" });
+  await more.click();
+  await more.click();
+  answer();
+  const question = phone.getByRole("alert").filter({ hasText: "changed in another tab or on another device" });
+  await visible(question.getByText(/The newer version has different packs/));
+  assert.equal(stored(user), 'Slow phone|75|5|[{"set_id": 1, "quantity": 2}]');
+  await question.getByRole("button", { name: "Save mine anyway" }).click();
+  await visible(button(phone, "Saved!"));
+  assert.equal(stored(user), 'Slow phone|75|5|[{"set_id": 1, "quantity": 3}]');
+  assert.equal(await question.count(), 0);
+});
+
+test("a change kept in the browser is put on top of what another device saved since", async () => {
+  const { page: phone, user } = await saveRecipe("Kept");
+  await phone.getByLabel(/^Retail/).fill("55");
+  await visible(phone.getByText(/Unsaved changes/));
+  await phone.goto("/");
+  const computer = await otherDevice(user, "Kept");
+  await computer.getByRole("button", { name: "Increase Destined Rivals quantity" }).click();
+  await button(computer, "Update").click();
+  await visible(button(computer, "Saved!"));
+
+  await phone.goto("/box-calculator");
+  await retailIs(phone, "55");
+  await visible(phone.getByText(/We kept the recipe you were working on/));
+  await visible(phone.getByText("2", { exact: true }).first());
+  await phone.goto("/");
+  await computer.getByLabel(/^Retail/).fill("60");
+  await button(computer, "Update").click();
+  await visible(button(computer, "Saved!"));
+
+  // The same thing on both: it is asked before anything is pressed.
+  await phone.goto("/box-calculator");
+  await retailIs(phone, "55");
+  await button(phone, "Save mine anyway").click();
+  await visible(button(phone, "Saved!"));
+  assert.equal(stored(user), 'Kept|55|5|[{"set_id": 1, "quantity": 2}]');
+
+  // From a page loaded before this release: no version, and it still works.
+  const id = app.stack.sql(`select id from public.box_recipes where user_id = '${user.id}'`);
+  const patch = (body) =>
+    phone.evaluate(async ([url, sent]) => {
+      const headers = { "Content-Type": "application/json", "x-pokefin-request": "1" };
+      const res = await fetch(url, { method: "PATCH", headers, body: JSON.stringify(sent) });
+      return { status: res.status, body: await res.json() };
+    }, [`/api/box-recipes/${id}`, body]);
+  assert.equal((await patch({ name: "Old page" })).status, 200);
+  const refused = await patch({ name: "Too late", updatedAt: "2026-01-01T00:00:00+00:00" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "recipeChanged");
+  assert.equal(refused.body.recipe.name, "Old page");
+});
+
+test("your own share link opens your saved recipe, not a copy", async () => {
+  const { page, user } = await saveRecipe("My UPC");
+  await button(page, "Make shareable").click();
+  await visible(button(page, "Copy share link"));
+  const link = `/box-calculator?recipe=${app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`)}`;
+  await page.goto(link);
+  await nameIs(page, "My UPC");
+  await visible(button(page, "Copy share link"));
+  await page.getByRole("button", { name: "Increase Destined Rivals quantity" }).click();
+  // Still so after a reload in the middle of the work.
+  await page.reload();
+  await visible(page.getByText(/We kept the recipe you were working on/));
+  await visible(button(page, "Copy share link"));
+  assert.equal(await page.getByText(/The shared recipe/).count(), 0);
+  await button(page, "Update").click();
+  await visible(button(page, "Saved!"));
+  // The address is still a link to it.
+  assert.equal(new URL(page.url()).search, new URL(link, page.url()).search);
+  assert.equal(stored(user), 'My UPC|75|5|[{"set_id": 1, "quantity": 2}]');
+  const friend = await app.newPage();
+  await friend.goto(link);
+  await nameIs(friend, "My UPC");
+  await visible(friend.getByText("2", { exact: true }).first());
+
+  // The link is dead once sharing stops, so the address goes back to the plain page.
+  await button(page, "Stop sharing").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Stop sharing" }).click();
+  await visible(button(page, "Make shareable"));
+  await page.waitForURL("**/box-calculator");
+  await nameIs(page, "My UPC");
+});
+
+test("your own share link makes no copy while your saved recipes are missing", async () => {
+  const { page, user } = await saveRecipe("My UPC");
+  await button(page, "Make shareable").click();
+  await visible(button(page, "Copy share link"));
+  const link = `/box-calculator?recipe=${app.stack.sql(`select share_code from public.box_recipes where user_id = '${user.id}'`)}`;
+  let letListThrough;
+  const held = new Promise((resolve) => (letListThrough = resolve));
+  let list = "failed";
+  await page.route("**/api/box-recipes", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    if (list === "failed") return route.fulfill({ status: 500, json: { error: "x" } });
+    await held;
+    return route.continue();
+  });
+  const more = page.getByRole("button", { name: "Increase Destined Rivals quantity" });
+  for (const [text, quantity] of [["Could not load your saved recipes", 2], ["Loading saved recipes", 3]]) {
+    await page.goto(link);
+    await nameIs(page, "My UPC");
+    await visible(page.getByText(text));
+    await more.click();
+    await button(page, "Save").click();
+    await visible(button(page, "Saved!"));
+    await visible(button(page, "Copy share link"));
+    assert.equal(stored(user), `My UPC|75|5|[{"set_id": 1, "quantity": ${quantity}}]`);
+    assert.equal(new URL(page.url()).search, new URL(link, page.url()).search);
+    list = "slow";
+  }
+  letListThrough();
+  await visible(button(page, "Show saved recipes (1)"));
+});
+
+test("a press on the currency switch before the scripts arrive counts", async () => {
+  const page = await app.newPage();
+  let letScriptsThrough;
+  const held = new Promise((resolve) => (letScriptsThrough = resolve));
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto("/box-calculator", { waitUntil: "commit" });
+  await page.getByRole("group", { name: "Currency" }).getByRole("button", { name: /USD/ }).click();
+  letScriptsThrough();
+  await visible(page.getByText("Retail / Sticker Price (USD)"));
+});
+
 test("when the session has ended, the recipe waits for the visitor to sign in again", async () => {
   const { page, user } = await saveRecipe("Expired");
   await page.context().clearCookies();
   await page.getByLabel(/^Retail/).fill("70");
-  await button(page, "Update").click();
+  await button(page, "Update").press("Enter");
   await visible(page.getByText(/You are no longer signed in, so this was not done/));
+  // The buttons went away with the session.
+  await visible(page.getByRole("link", { name: "Sign in to save" }));
+  await focusIsOn(page, "New");
   assert.equal(recipesOf(user.id), "Expired|75|5|CAD|false");
   await page.getByRole("link", { name: "Sign in to save" }).click();
   await page.getByLabel("Email").fill(user.email);

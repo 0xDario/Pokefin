@@ -76,7 +76,23 @@ export interface RecipeWriteBody {
    * instead of adding a copy (migration 0050).
    */
   idempotencyKey?: string;
+  /**
+   * POST only: the code of the share link that this recipe started from. When
+   * the caller owns that recipe, no copy is made: the answer is 409 with
+   * RECIPE_CHANGED_CODE and that recipe.
+   */
+  sharedCode?: string;
+  /**
+   * The updated_at of the version that this changes; null when the page does
+   * not know it. A recipe that has changed since stays as it is, and the answer
+   * is 409 with RECIPE_CHANGED_CODE and that recipe. Absent, from a page loaded
+   * before versions were sent: the change is made whatever the version.
+   */
+  updatedAt?: string | null;
 }
+
+/** `code` of a 409: somebody else changed the recipe. The body has it as `recipe`. */
+export const RECIPE_CHANGED_CODE = "recipeChanged";
 
 /**
  * Column values a route may write. share_code, user_id, id and the
@@ -230,6 +246,12 @@ export function parseIdempotencyKey(body: unknown): string | null | undefined {
   return isIdempotencyKey(key) ? key : undefined;
 }
 
+/** The share code of a POST body. null when absent, or when no recipe can have it. */
+export function parseSharedCode(body: unknown): string | null {
+  const code = isPlainObject(body) ? body.sharedCode : undefined;
+  return typeof code === "string" && SHARE_CODE_RE.test(code) ? code : null;
+}
+
 /** Where a page of the list ends: the last recipe on it. */
 export interface RecipeCursor {
   updatedAt: string;
@@ -244,6 +266,13 @@ export function recipeCursorQuery(last: { updated_at: string; id: number }): str
 // Exactly what PostgREST prints for a timestamptz. It goes into a filter
 // string, so nothing else may pass.
 const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** The version a change was made to (see RecipeWriteBody). "invalid" when malformed. */
+export function parseSeenVersion(body: unknown): string | null | undefined | "invalid" {
+  const seen = isPlainObject(body) ? body.updatedAt : undefined;
+  if (seen === undefined || seen === null) return seen;
+  return typeof seen === "string" && TIMESTAMP_RE.test(seen) ? seen : "invalid";
+}
 
 /** The cursor of a list request: null for the first page, undefined when malformed. */
 export function parseRecipeCursor(params: URLSearchParams): RecipeCursor | null | undefined {

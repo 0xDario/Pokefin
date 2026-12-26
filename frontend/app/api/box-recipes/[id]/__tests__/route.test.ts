@@ -89,6 +89,50 @@ describe("PATCH /api/box-recipes/[id]", () => {
   });
 });
 
+describe("PATCH of one version", () => {
+  const SEEN = "2026-09-01T00:00:00.123456+00:00";
+  const answers = (...results: unknown[]) => {
+    const builders = results.map(builder);
+    for (const b of builders) mockFrom.mockReturnValueOnce(b);
+    return builders;
+  };
+
+  it("changes the version that the page has seen", async () => {
+    const [b] = answers({ data: ROW, error: null });
+    const res = await PATCH(req("PATCH", { name: "Renamed", updatedAt: SEEN }), ctx("3"));
+    expect(res.status).toBe(200);
+    expect(b.eq).toHaveBeenCalledWith("updated_at", SEEN);
+    expect(b.update.mock.calls[0][0].updated_at).not.toBe(SEEN);
+  });
+
+  it("answers with the recipe as it is now when it was changed since", async () => {
+    const [, read] = answers({ data: null, error: null }, { data: ROW, error: null });
+    const res = await PATCH(req("PATCH", { name: "Renamed", updatedAt: SEEN }), ctx("3"));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "recipeChanged", recipe: ROW });
+    expect(read.eq).toHaveBeenCalledWith("user_id", "u1");
+  });
+
+  it("writes nothing for a page that does not know the version", async () => {
+    const [read] = answers({ data: ROW, error: null });
+    const res = await PATCH(req("PATCH", { name: "Renamed", updatedAt: null }), ctx("3"));
+    expect(res.status).toBe(409);
+    expect(read.update).not.toHaveBeenCalled();
+  });
+
+  it("tells a deleted recipe and an outage from a change", async () => {
+    answers({ data: null, error: null }, { data: null, error: null });
+    expect((await PATCH(req("PATCH", { name: "x", updatedAt: SEEN }), ctx("3"))).status).toBe(404);
+    answers({ data: null, error: null }, { data: null, error: { code: "XX000" } });
+    expect((await PATCH(req("PATCH", { name: "x", updatedAt: SEEN }), ctx("3"))).status).toBe(500);
+  });
+
+  it.each(["yesterday", 5, "2026-09-01"])("refuses the version %p", async (updatedAt) => {
+    expect((await PATCH(req("PATCH", { name: "x", updatedAt }), ctx("3"))).status).toBe(400);
+    expect(mockFrom).not.toHaveBeenCalled();
+  });
+});
+
 describe("DELETE /api/box-recipes/[id]", () => {
   it("deletes the caller's row", async () => {
     const b = builder({ data: [{ id: 3 }], error: null });
