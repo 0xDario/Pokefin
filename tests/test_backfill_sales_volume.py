@@ -7,12 +7,15 @@ Run with: python -m pytest tests/test_backfill_sales_volume.py -v
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 # Mock external dependencies before importing the script
 sys.modules['secretsFile'] = MagicMock()
 sys.modules['secretsFile'].SUPABASE_URL = 'https://test.supabase.co'
 sys.modules['secretsFile'].SUPABASE_KEY = 'test-key'
 
 with patch('supabase.create_client', return_value=MagicMock()):
+    import backfill_historical_prices as bhp
     import backfill_sales_volume as bsv
 
 
@@ -47,14 +50,55 @@ class TestExtractSalesHistoryApi:
         assert [r["granularity"] for r in rows] == ["week"]
 
     def test_empty_results_on_both_ranges_is_complete_with_no_rows(self):
-        rows, ok = _run({"annual": {"result": []}, "month": {}})
+        rows, ok = _run({"annual": {"result": []}, "month": {"result": None}})
         assert ok is True
         assert rows == []
+
+    def test_a_day_without_a_count_does_not_replace_a_stored_one(self):
+        rows, ok = _run({"annual": {"result": []},
+                         "month": _payload([_bucket("2026-11-16", None), _bucket("2026-11-17")])})
+        assert ok is True
+        assert [r["bucket_date"] for r in rows] == ["2026-11-17"]
 
     def test_failed_request_still_marks_incomplete(self):
         rows, ok = _run({"annual": _payload([_bucket("2026-11-16")]), "month": None})
         assert ok is False
         assert len(rows) == 1
+
+
+def _answered(body):
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=200, json=lambda: body)
+    return session
+
+
+@pytest.mark.parametrize("script, value_key", [(bsv, "quantitySold"), (bhp, "marketPrice")])
+class TestAnswerWithoutTheUsualShape:
+    """HTTP 200 is not enough: "nothing sold" must be said, not concluded from a body nobody can read."""
+
+    @pytest.mark.parametrize("body", [
+        {"error": "gone"},
+        ["result"],
+        {"result": {"buckets": []}},
+        {"result": ["gone"]},
+        {"result": [{"variant": "Normal", "language": "English"}]},
+        {"result": [{"buckets": {"2026-11-16": 1}}]},
+        {"result": [{"buckets": [{"startDate": "2026-11-16", "marketPrice": "1", "quantitySold": "1"}]}]},
+        {"result": [{"buckets": [{"bucketStartDate": "16/11/2026", "marketPrice": "1", "quantitySold": "1"}]}]},
+        {"result": [{"buckets": [{"bucketStartDate": "2026-11-16", "market": "1", "sold": "1"}]}]},
+    ])
+    def test_it_is_a_failed_request(self, script, value_key, body):
+        assert script.fetch_price_history_json(_answered(body), "1", "month") is None
+        fetch = script.extract_sales_history_api if script is bsv else script.extract_historical_prices_api
+        args = {"product_id": "1", "session": _answered(body)}
+        assert fetch(**args, **({"db_product_id": 7} if script is bsv else {})) == ([], False)
+
+    @pytest.mark.parametrize("result", [
+        None, [], [{"buckets": []}], [{"buckets": None}],
+        [{"buckets": [{"bucketStartDate": "2026-11-16", "marketPrice": None, "quantitySold": None}]}],
+    ])
+    def test_nothing_sold_is_an_answer(self, script, value_key, result):
+        assert script.fetch_price_history_json(_answered({"result": result}), "1", "month") == {"result": result}
 
 
 class TestRateLimiter:

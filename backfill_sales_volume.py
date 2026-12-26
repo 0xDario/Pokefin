@@ -49,7 +49,7 @@ from urllib.parse import urlparse, parse_qs
 import requests
 from supabase import create_client
 from secrets_loader import load_supabase_credentials
-from tcgplayer_api import select_api_result
+from tcgplayer_api import is_usual_answer, select_api_result
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 
@@ -307,6 +307,7 @@ def _api_headers(referer=None):
 
 
 def fetch_price_history_json(session, product_id, range_key, referer=None, timeout=15):
+    """The answer, or None when the request failed or was not answered in the usual shape."""
     url = f"https://infinite-api.tcgplayer.com/price/history/{product_id}/detailed?range={range_key}"
     headers = _api_headers(referer)
     try:
@@ -320,10 +321,14 @@ def fetch_price_history_json(session, product_id, range_key, referer=None, timeo
         return None
 
     try:
-        return response.json()
+        data = response.json()
     except ValueError as e:
         logger.debug(f"API JSON decode failed for range={range_key}: {e}")
         return None
+    if not is_usual_answer(data, "quantitySold"):
+        logger.warning(f"   Unexpected answer from TCGPlayer for range={range_key}")
+        return None
+    return data
 
 
 def _to_date(date_str):
@@ -436,7 +441,7 @@ def extract_sales_history_api(product_id, db_product_id, referer=None,
         )
 
         if data is None:
-            # Transport error, non-200 or bad JSON: a real failure, retry.
+            # Transport error, non-200, bad JSON or an unknown shape: retry.
             logger.debug(f"API data missing for {range_config['label']}")
             all_ranges_ok = False
             continue
@@ -466,6 +471,8 @@ def extract_sales_history_api(product_id, db_product_id, referer=None,
         # Intra-batch dedupe guard: PostgREST upsert fails if one batch
         # contains the same (product_id, bucket_date, granularity) twice.
         for row in rows:
+            if row["quantity_sold"] is None:
+                continue  # it would replace the count stored for that day
             key = (row["product_id"], row["bucket_date"], row["granularity"])
             if key not in deduped:
                 deduped[key] = row
