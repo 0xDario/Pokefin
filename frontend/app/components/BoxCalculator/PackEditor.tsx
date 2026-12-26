@@ -39,6 +39,8 @@ export default function PackEditor({
   // Text, so that the field can be emptied and typed again.
   const [quantity, setQuantity] = useState("1");
   const [problem, setProblem] = useState<string | null>(null);
+  // A double click on "Add Packs" sends the form, emptied by the first click, a second time.
+  const addedAt = useRef(Number.NEGATIVE_INFINITY);
   useEarlyInput(setRef, setSetId);
   useEarlyInput(quantityRef, setQuantity);
 
@@ -49,7 +51,7 @@ export default function PackEditor({
   const add = (setId: string, quantity: string, alreadyAdded?: Map<number, number>) => {
     const set = sets.find((s) => String(s.id) === setId);
     if (!set) {
-      setProblem("Select a set first.");
+      if (performance.now() - addedAt.current > 500) setProblem("Select a set first.");
       return;
     }
     const wanted = parseQuantity(quantity);
@@ -64,6 +66,7 @@ export default function PackEditor({
       return;
     }
     alreadyAdded?.set(set.id, wanted);
+    addedAt.current = performance.now();
     onChange((current) =>
       current.some((pack) => pack.setId === set.id)
         ? current.map((pack) =>
