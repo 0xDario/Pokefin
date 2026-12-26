@@ -195,7 +195,9 @@ it("covers a dialog that opened under the pointer, and the page behind one that 
 describe("across pages", () => {
   const onClick = jest.fn();
   /** This page has just been loaded by a click at (100, 100) on another one. */
-  function arrive() {
+  function arrive({ type = "navigate", referrer = "https://www.pokefin.ca/" } = {}) {
+    performance.getEntriesByType = () => [{ type }] as unknown as PerformanceEntryList;
+    Object.defineProperty(document, "referrer", { value: referrer, configurable: true });
     sessionStorage.setItem("lastClick", JSON.stringify({ at: performance.timeOrigin + clock, x: 100, y: 100 }));
     delete (window as { guardsAcrossPages?: boolean }).guardsAcrossPages;
     render(
@@ -224,6 +226,15 @@ describe("across pages", () => {
   ])("lets a click through that comes %s", (_name, second) => {
     arrive();
     pressVolume(second);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["was reloaded", { type: "reload" }],
+    ["was opened by its address", { referrer: "" }],
+  ])("lets a click through on a page that %s", (_name, how) => {
+    arrive(how);
+    pressVolume({ after: 100 });
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 

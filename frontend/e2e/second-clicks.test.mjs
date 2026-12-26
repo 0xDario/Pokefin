@@ -114,31 +114,36 @@ test("New keeps its place when the buttons for sharing appear", async () => {
 });
 
 test("a double tap on Search does not press what is there on the page of results", async () => {
-  // Widths at which a sort button is where Search was. The second time the tap
-  // comes before the scripts of the first page.
-  for (const [from, width, scripts, there] of [
-    ["/", 402, true, "Volume"],
-    ["/", 402, false, "Volume"],
-    ["/product/99999", 360, true, "Price"],
-  ]) {
-    const page = await app.newPage({ ...PHONE, viewport: { width, height: 844 } });
+  // The second time the taps come before the scripts of the first page.
+  for (const [from, scripts] of [["/", true], ["/", false], ["/product/99999", true]]) {
+    const page = await app.newPage(PHONE);
     // However slow this machine is, the second tap comes in time.
     await page.addInitScript(() => {
       const click = JSON.parse(sessionStorage.getItem("lastClick"));
       if (click) sessionStorage.setItem("lastClick", JSON.stringify({ ...click, at: performance.timeOrigin + performance.now() + 5000 }));
     });
+    const volume = page.getByRole("button", { name: "Volume", exact: true });
+    await page.goto("/prices?q=booster", { waitUntil: "networkidle" });
+    const [x, y] = await centreOf(volume);
+
     let blocked = !scripts;
     await page.route("**/_next/static/chunks/*.js", (route) => (blocked ? route.abort() : route.continue()));
     await page.goto(from, { waitUntil: "networkidle" });
     await page.getByLabel("Search sealed products").fill("booster");
-    const place = await centreOf(page.getByRole("button", { name: "Search", exact: true }));
+    // At some widths Search is where a sort button is on the next page. Here always.
+    const search = page.getByRole("button", { name: "Search", exact: true });
+    await search.evaluate((button, [left, top]) => {
+      button.style.cssText = `position: fixed; left: ${left - 30}px; top: ${top - 15}px; width: 60px; height: 30px; z-index: 99; padding: 0`;
+    }, [x, y]);
     blocked = false;
-    await page.touchscreen.tap(...place);
+    await page.touchscreen.tap(x, y);
     await page.waitForURL("/prices?q=booster", { waitUntil: "commit" });
-    await visible(page.getByRole("button", { name: there, exact: true }));
-    assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest("button")?.textContent, place), there);
-    await page.touchscreen.tap(...place);
+    await visible(volume);
+    assert.equal(await page.evaluate(([left, top]) => document.elementFromPoint(left, top).closest("button")?.textContent, [x, y]), "Volume");
+    await page.touchscreen.tap(x, y);
     await page.waitForLoadState("networkidle");
+    // A press that was remembered for later would show by now.
+    await page.waitForTimeout(300);
     assert.equal(new URL(page.url()).search, "?q=booster", `from ${from}, scripts ${scripts}`);
   }
 });

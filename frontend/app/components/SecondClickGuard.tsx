@@ -90,9 +90,11 @@ export function guardSecondClick(event: MouseEvent): void {
  * The same for a first click that loaded a new document, such as Search on the
  * home page: nothing on this page was there when the visitor aimed. Inline,
  * because the second click often comes before React does, and the buttons that
- * remember early clicks would press themselves later.
+ * remember early clicks would press themselves later. Only for a page opened
+ * from another one: after a reload or a typed address the click before it has
+ * nothing to do with this page.
  */
-const GUARD_ACROSS_PAGES = `(function(){if(window.guardsAcrossPages)return;window.guardsAcrossPages=true;var key="lastClick",first=null;try{first=JSON.parse(sessionStorage.getItem(key))}catch(e){}addEventListener("click",function(e){if(!e.detail)return;var at=performance.timeOrigin+e.timeStamp;if(first&&at-first.at<=${QUICK_MS}&&Math.hypot(e.clientX-first.x,e.clientY-first.y)<=(e.pointerType==="mouse"?${SAME_SPOT_PX.mouse}:${SAME_SPOT_PX.touch})){e.preventDefault();e.stopImmediatePropagation();return}try{sessionStorage.setItem(key,JSON.stringify({at:at,x:e.clientX,y:e.clientY}))}catch(e){}},true)})()`;
+const GUARD_ACROSS_PAGES = `(function(){if(window.guardsAcrossPages)return;window.guardsAcrossPages=true;var key="lastClick",first=null;try{if(document.referrer&&performance.getEntriesByType("navigation")[0].type==="navigate")first=JSON.parse(sessionStorage.getItem(key))}catch(e){}addEventListener("click",function(e){if(!e.detail)return;var at=performance.timeOrigin+e.timeStamp;if(first&&at-first.at<=${QUICK_MS}&&Math.hypot(e.clientX-first.x,e.clientY-first.y)<=(e.pointerType==="mouse"?${SAME_SPOT_PX.mouse}:${SAME_SPOT_PX.touch})){e.preventDefault();e.stopImmediatePropagation();return}try{sessionStorage.setItem(key,JSON.stringify({at:at,x:e.clientX,y:e.clientY}))}catch(e){}},true)})()`;
 
 /** Put it first in the body. */
 export default function SecondClickGuard() {
