@@ -24,6 +24,8 @@ export function useSessionGate(returnTo: string): void {
   useEffect(() => {
     if (sessionStatus === "authenticated") wasSignedIn.current = true;
     if (sessionStatus !== "anonymous") return;
-    router.push(wasSignedIn.current && signedOutHere ? "/" : loginPathWithNext(returnTo));
+    // replace, not push: Back must not return to a page that sends the visitor
+    // on again.
+    router.replace(wasSignedIn.current && signedOutHere ? "/" : loginPathWithNext(returnTo));
   }, [sessionStatus, signedOutHere, returnTo, router]);
 }

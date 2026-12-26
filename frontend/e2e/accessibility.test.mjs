@@ -431,6 +431,27 @@ test("no page scrolls sideways on the narrowest phones", async () => {
   }
 });
 
+test("with text at twice its size, the menu button stays on the screen of a phone", async () => {
+  for (const width of [360, 390]) {
+    const page = await app.newPage({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
+    // Safari's "aA" menu, and the text scaling of Chrome for Android.
+    await page.addInitScript(() =>
+      document.addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.textContent = "html { -webkit-text-size-adjust: 200% !important }";
+        document.head.append(style);
+      })
+    );
+    await page.goto("/prices");
+    const right = (locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().right));
+    const menu = page.getByRole("button", { name: "Open main menu" });
+    await visible(menu);
+    assert.ok((await right(menu)) <= width, `${await right(menu)} of ${width}`);
+    // The name of the site gives way. The link keeps it for a screen reader.
+    await visible(page.getByRole("banner").getByRole("link", { name: "Pokéfin" }));
+  }
+});
+
 test("the currency symbol does not touch the amount in the Box Calculator", async () => {
   const page = await app.newPage();
   await page.goto("/box-calculator");

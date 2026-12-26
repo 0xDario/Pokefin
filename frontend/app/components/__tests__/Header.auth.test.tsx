@@ -3,15 +3,17 @@
  * users while the first session check is pending.
  */
 import type { AnchorHTMLAttributes, MouseEvent as ReactMouseEvent, ReactNode } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import Header from "../Header";
 
+const mockPush = jest.fn();
+const mockReplace = jest.fn();
 jest.mock("next/navigation", () => ({
   usePathname: () => "/",
   useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
-    push: jest.fn(),
-    replace: jest.fn(),
+    push: mockPush,
+    replace: mockReplace,
     prefetch: jest.fn(),
     refresh: jest.fn(),
     back: jest.fn(),
@@ -94,4 +96,35 @@ it.each([false, true])("shows the username when signed in (loading: %s)", (loadi
   render(<Header />);
   expect(avatar()).not.toBeNull();
   expect(screen.queryByText("Sign In")).toBeNull();
+});
+
+describe("signing out", () => {
+  const signOutOn = async (path: string, error: string | null = null) => {
+    mockPush.mockReset();
+    mockReplace.mockReset();
+    window.history.replaceState(null, "", path);
+    mockAuth = { ...SIGNED_IN, signOut: jest.fn().mockResolvedValue({ error }) };
+    render(<Header />);
+    fireEvent.click(avatar()!);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign Out" })); });
+  };
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("goes home, and Back returns to a page that is there for everybody", async () => {
+    await signOutOn("/market?q=box");
+    expect(mockPush.mock.calls).toEqual([["/"]]);
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it.each(["/portfolio", "/account"])("leaves no step in the history that leads back to %s", async (path) => {
+    await signOutOn(path);
+    expect(mockReplace.mock.calls).toEqual([["/"]]);
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("stays on the page when it failed", async () => {
+    await signOutOn("/portfolio", "We couldn't sign you out.");
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
 });

@@ -211,10 +211,18 @@ test("signing out ends the session on the server", async () => {
   assert.equal(new URL(page.url()).pathname, "/auth/login");
 });
 
-for (const [path, heading] of [["/portfolio", "My Portfolio"], ["/account", "Account Settings"]]) {
-  test(`signing out on ${path} leads to the home page, and Back from there to the login form`, async () => {
+// The page that needs a session gives up its place in the browser's history.
+// Before, Back went to it and was sent on to the login form, every time.
+for (const [path, heading, menuItem] of [
+  ["/portfolio", "My Portfolio", "My Portfolio"],
+  ["/account", "Account Settings", "Account Settings"],
+]) {
+  test(`signing out on ${path} leads to the home page, and Back from there to the page before it`, async () => {
     const { page, user } = await signedInPage();
-    await page.goto(path);
+    await page.goto("/privacy");
+    await page.getByRole("button", { name: user.username, exact: false }).click();
+    await page.getByRole("banner").getByRole("link", { name: menuItem }).click();
+    await page.waitForURL(path);
     await visible(page.getByRole("heading", { name: heading }).first());
     const visited = [];
     page.on("framenavigated", (frame) => visited.push(new URL(frame.url()).pathname));
@@ -227,8 +235,29 @@ for (const [path, heading] of [["/portfolio", "My Portfolio"], ["/account", "Acc
     assert.ok(!visited.includes("/auth/login"), visited.join(" "));
 
     await page.goBack();
+    await page.waitForURL("/privacy");
+    await visible(page.getByRole("heading", { level: 1 }).first());
+    assert.ok(!visited.includes("/auth/login"), visited.join(" "));
+  });
+
+  test(`signing out in another tab turns ${path} into the login form, and Back leads to the page before it`, async () => {
+    const { page, user } = await signedInPage();
+    await page.goto("/privacy");
+    await page.getByRole("button", { name: user.username, exact: false }).click();
+    await page.getByRole("banner").getByRole("link", { name: menuItem }).click();
+    await page.waitForURL(path);
+    await visible(page.getByRole("heading", { name: heading }).first());
+
+    const other = await page.context().newPage();
+    await other.goto("/");
+    await other.getByRole("button", { name: user.username, exact: false }).click();
+    await other.getByRole("button", { name: "Sign Out" }).click();
     await page.waitForURL(`**/auth/login?next=${encodeURIComponent(path)}`);
     await visible(page.getByRole("heading", { name: "Welcome back" }));
+    await page.goBack();
+    await page.waitForURL("/privacy");
+    await page.goForward();
+    await page.waitForURL("**/auth/login?next=**");
   });
 }
 

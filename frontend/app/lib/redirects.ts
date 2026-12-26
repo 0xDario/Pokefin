@@ -50,6 +50,9 @@ export function safeReturnToPath(raw: string | null | undefined): string {
   return blocked ? "/" : safe;
 }
 
+/** Pages for signed-in visitors only: proxy.ts guards them, and useSessionGate leaves them. */
+export const needsSession = (path: string): boolean => /^\/(?:account|portfolio)(?:\/|$)/.test(path);
+
 /**
  * A sign-in page's address, carrying the page to return to in `next` (the same
  * parameter proxy.ts sets). A target that would be rejected after sign-in is
