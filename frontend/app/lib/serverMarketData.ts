@@ -163,10 +163,10 @@ async function readForPage<T>(readCache: () => Promise<T>): Promise<T> {
 const tablesFirst = new Set<string>();
 
 /**
- * Reads the tables when the database function fails. Not when it failed slowly:
- * nothing is asked then for a while (PAUSE_MS), and the older copy is shown at
- * once. The next time the tables go first, or a function that is always too
- * slow would leave the site with old figures for good.
+ * Reads the tables when the database function fails. Not when that started a
+ * pause: nothing is asked then for a while (PAUSE_MS), and the older copy is
+ * shown at once. The next time the tables go first, or a function that is
+ * always too slow would leave the site with old figures for good.
  */
 async function withFallback<T>(
   key: string,

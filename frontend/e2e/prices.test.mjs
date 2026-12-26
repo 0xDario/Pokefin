@@ -540,6 +540,28 @@ for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
     assert.equal(await notice.count(), 0);
   });
 
+  test(`${path} offers a reload when one of its scripts gets no answer at all`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    let stalled = false;
+    await page.route("**/_next/static/chunks/*.js", async (route) => {
+      if (stalled || !(await (await fetch(route.request().url())).text()).includes("data-url-pending")) return route.fallback();
+      stalled = true; // and nothing more: the page's "load" never comes
+    });
+    await page.clock.install();
+    await page.goto(path, { waitUntil: "commit" });
+    await page.locator("[data-url-pending]").waitFor();
+    const notice = page.getByText("The results could not be loaded.");
+    await page.clock.fastForward(10_000);
+    assert.equal(await notice.isVisible(), false); // a slow connection still brings it
+    await page.clock.fastForward(10_000);
+    await visible(notice);
+    assert.ok(stalled);
+    assert.equal(await page.evaluate(() => document.readyState), "interactive");
+    await page.getByRole("link", { name: "Reload the page" }).click();
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    await urlStays(page, path);
+  });
+
   test(`${path} shows its results when the scripts come after that offer`, async () => {
     const page = await app.newPage();
     const release = await holdScripts(page);

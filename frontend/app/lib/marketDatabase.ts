@@ -49,9 +49,12 @@ export const READ_TIMEOUT_MS = 8_000;
 
 /**
  * How long nothing is asked after a read that failed slowly: no answer in time,
- * no free connection (PGRST003), a cancelled statement. Reads then fail at once
- * and the caches hand out their last good copy. Without this, a page waited for
- * each of its reads in turn, and other pages waited for their slots.
+ * or no free connection (PGRST003). Reads then fail at once and the caches hand
+ * out their last good copy. Without this, a page waited for each of its reads
+ * in turn, and other pages waited for their slots.
+ *
+ * A cancelled statement alone stops only that query: the others may be quick,
+ * and a product page that has no older copy needs them. See isAllSlow.
  *
  * Longer than the 13 s that the database can still be busy with a request given
  * up here, so MAX_OPEN_READS holds for the database as well.
@@ -64,12 +67,18 @@ export const TRIAL_TIMEOUT_MS = 4_000;
 /** A database that is down says so sooner than this, and may be asked again. */
 const SLOW_FAILURE_MS = 2_000;
 
+/** Postgres: "canceling statement due to statement timeout". */
+const CANCELLED = "57014";
+
 let openReads = 0;
 const waiting: Array<() => void> = [];
 /** 0 while the database is well. */
 let pausedUntil = 0;
 /** Settles with the read that ends a pause. Never rejects. */
 let trial: Promise<unknown> | null = null;
+/** The queries that were cancelled when they were last asked, and when that was. */
+const cancelledAt = new Map<string, number>();
+let lastAnswerAt = 0;
 
 async function takeSlot(): Promise<void> {
   if (openReads < MAX_OPEN_READS) {
@@ -86,6 +95,19 @@ function freeSlot(): void {
   else openReads -= 1;
 }
 
+/** One of several database functions, or one product's rows. */
+const queryOf = (input: RequestInfo | URL, init?: RequestInit) =>
+  typeof init?.body === "string" ? `${input} ${init.body}` : String(input);
+
+/**
+ * Whether the whole database is slow, now that `query` was cancelled: so was
+ * another one, and no query was answered in between.
+ */
+function isAllSlow(query: string, askedAt: number): boolean {
+  if (lastAnswerAt >= askedAt) return false;
+  return [...cancelledAt].some(([other, at]) => other !== query && at > lastAnswerAt);
+}
+
 /** Sends one read, and starts a pause when it fails slowly. */
 async function ask(
   input: RequestInfo | URL,
@@ -93,27 +115,42 @@ async function ask(
   timeoutMs: number
 ): Promise<Response> {
   const startedAt = Date.now();
-  const notePause = () => {
-    if (!IS_BUILD && !init?.signal?.aborted && Date.now() - startedAt >= SLOW_FAILURE_MS) {
-      pausedUntil = Date.now() + PAUSE_MS;
+  const query = queryOf(input, init);
+  const noteFailure = (code?: unknown) => {
+    if (IS_BUILD || init?.signal?.aborted || Date.now() - startedAt < SLOW_FAILURE_MS) return;
+    if (code === CANCELLED) {
+      const allSlow = isAllSlow(query, startedAt);
+      cancelledAt.set(query, Date.now());
+      if (!allSlow) return;
     }
+    pausedUntil = Date.now() + PAUSE_MS;
   };
   const signal = init?.signal ?? AbortSignal.timeout(timeoutMs);
   try {
     const response = await sendRead(() => fetch(input, { ...init, signal }));
-    if (response.status >= 500) notePause();
+    if (response.status >= 500) {
+      const problem = await response.clone().json().catch(() => null);
+      noteFailure(problem?.code);
+    } else {
+      lastAnswerAt = Date.now();
+      cancelledAt.delete(query);
+    }
     return response;
   } catch (error) {
-    notePause();
+    noteFailure();
     throw error;
   }
 }
 
-/** True while nothing is asked, because the last read failed slowly. */
+/** True while nothing at all is asked. */
 export const isDatabasePaused = () => Date.now() < pausedUntil;
 
+const isQueryPaused = (query: string) =>
+  Date.now() < (cancelledAt.get(query) ?? -Infinity) + PAUSE_MS;
+
 /**
- * fetch() that waits for a free slot, and fails at once during a pause.
+ * fetch() that waits for a free slot, and fails at once during a pause, also
+ * during one of this query alone.
  * PostgREST has released its connection once the response starts.
  */
 export async function limitedFetch(
@@ -126,7 +163,7 @@ export async function limitedFetch(
     // Whoever comes during the trial shares its result: a page sends several
     // reads at once, and must not lose all but one of them.
     if (trial) await trial;
-    if (isDatabasePaused()) {
+    if (isDatabasePaused() || isQueryPaused(queryOf(input, init))) {
       throw new Error("not asked: the database did not answer a moment ago");
     }
     if (pausedUntil === 0) return await ask(input, init, READ_TIMEOUT_MS);

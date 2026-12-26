@@ -80,6 +80,8 @@ describe("when the database does not answer", () => {
   const POOL_FULL: Answer = { after: 5_000, status: 504, code: "PGRST003" };
   const CANCELLED: Answer = { after: 3_000, status: 500, code: "57014" };
   let answer: Answer;
+  /** For the queries that fare differently. */
+  let answers: Record<string, Answer>;
   let fetchMock: jest.Mock;
 
   beforeEach(() => {
@@ -90,10 +92,11 @@ describe("when the database does not answer", () => {
       setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
       return controller.signal;
     });
+    answers = {};
     fetchMock = jest.fn(
-      (_url: string, init: RequestInit) =>
+      (url: string, init: RequestInit) =>
         new Promise<Response>((resolve, reject) => {
-          const { after, status, code } = answer;
+          const { after, status, code } = answers[url] ?? answer;
           init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
           if (after !== Infinity) setTimeout(() => resolve(Response.json({ code }, { status })), after);
         })
@@ -118,37 +121,92 @@ describe("when the database does not answer", () => {
     return loaded;
   }
 
-  /** Reads side by side: how each ended, and after how long. */
-  async function read({ limitedFetch }: typeof import("../marketDatabase"), count = 1) {
+  /** Different queries side by side: how each ended, and after how long. */
+  async function read({ limitedFetch }: typeof import("../marketDatabase"), count = 1, names?: string[]) {
     const from = Date.now();
+    const queries = names ?? Array.from({ length: count }, (_, i) => `page ${i}`);
     const ends = Promise.all(
-      Array.from({ length: count }, () =>
-        limitedFetch("x").then(
+      queries.map((query) =>
+        limitedFetch(query).then(
           ({ status }) => ({ end: status as number | string, ms: Date.now() - from }),
           (error: Error) => ({ end: error.name, ms: Date.now() - from })
         )
       )
     );
-    await jest.advanceTimersByTimeAsync(60_000 * count);
+    await jest.advanceTimersByTimeAsync(60_000 * queries.length);
     jest.setSystemTime(from + Math.max(...(await ends).map(({ ms }) => ms)));
     return ends;
   }
 
   it.each([
-    ["never answers", HANGS, 8_000],
-    ["has no free connection", POOL_FULL, 5_000],
-    ["cancels a slow statement", CANCELLED, 3_000],
-  ])("nobody waits after a read when it %s", async (_name, failure, firstWait) => {
+    ["never answers", HANGS, 8_000, 0],
+    ["has no free connection", POOL_FULL, 5_000, 0],
+    // The first one cancelled says nothing about the others yet, so one more is asked.
+    ["cancels every statement", CANCELLED, 3_000, 1],
+  ])("nobody waits after a read when it %s", async (_name, failure, firstWait, askedMore) => {
     const database = freshDatabase();
     answer = failure;
     // Twelve pages at the same moment. The first four hold every slot.
     const together = await read(database, 12);
-    expect(together.map(({ ms }) => ms)).toEqual(Array(12).fill(firstWait));
-    expect(fetchMock).toHaveBeenCalledTimes(MAX_OPEN_READS);
+    expect(together.map(({ ms }) => ms).sort((a, b) => a - b)).toEqual([
+      ...Array(12 - askedMore).fill(firstWait),
+      ...Array(askedMore).fill(2 * firstWait),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_OPEN_READS + askedMore);
     expect(database.isDatabasePaused()).toBe(true);
 
     expect(await read(database, 12)).toEqual(Array(12).fill({ end: "Error", ms: 0 }));
-    expect(fetchMock).toHaveBeenCalledTimes(MAX_OPEN_READS);
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_OPEN_READS + askedMore);
+  });
+
+  it("goes on with everything else when one query is cancelled", async () => {
+    const database = freshDatabase();
+    answer = WELL;
+    answers = { volume: CANCELLED };
+    expect(await read(database, 1, ["volume"])).toEqual([{ end: 500, ms: 3_000 }]);
+    expect(database.isDatabasePaused()).toBe(false);
+    fetchMock.mockClear();
+    // The slow one is not asked again: nobody waits 3 s for it a second time.
+    expect(await read(database, 3, ["volume", "history 31", "sales 31"])).toEqual([
+      { end: "Error", ms: 0 },
+      { end: 200, ms: 80 },
+      { end: 200, ms: 80 },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    jest.setSystemTime(Date.now() + database.PAUSE_MS);
+    answers = {};
+    expect((await read(database, 1, ["volume"]))[0].end).toBe(200);
+  });
+
+  it("goes on when several heavy queries are cancelled while light ones are answered", async () => {
+    const database = freshDatabase();
+    answer = WELL;
+    answers = { summaries: CANCELLED, volume: CANCELLED };
+    await read(database, 3, ["summaries", "volume", "exchange rate"]);
+    expect(database.isDatabasePaused()).toBe(false);
+    expect((await read(database, 1, ["history 31"]))[0].end).toBe(200);
+  });
+
+  it("stops asking when a second query is cancelled and none was answered since the first", async () => {
+    const database = freshDatabase();
+    answer = CANCELLED;
+    await read(database, 1, ["summaries"]);
+    expect(database.isDatabasePaused()).toBe(false);
+    await read(database, 1, ["history 31"]);
+    expect(database.isDatabasePaused()).toBe(true);
+    expect(await read(database, 1, ["sales 31"])).toEqual([{ end: "Error", ms: 0 }]);
+
+    // One more cancelled query is enough to stay away, until one is answered.
+    jest.setSystemTime(Date.now() + database.PAUSE_MS);
+    expect((await read(database, 6)).map(({ ms }) => ms)).toEqual(Array(6).fill(3_000));
+    expect(database.isDatabasePaused()).toBe(true);
+    jest.setSystemTime(Date.now() + database.PAUSE_MS);
+    answer = WELL;
+    await read(database, 1, ["history 32"]);
+    answer = CANCELLED;
+    await read(database, 1, ["summaries"]);
+    expect(database.isDatabasePaused()).toBe(false);
   });
 
   it("asks once after the pause, and goes on as before when that is answered", async () => {

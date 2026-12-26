@@ -44,17 +44,36 @@ it("hides the unfiltered results before they are painted when the URL has filter
   const script = scripts.find(([, code]) => code.includes("data-url-pending"))?.[1] ?? "";
   expect(html.indexOf(script)).toBeLessThan(html.indexOf("Found"));
 
+  const attributes = new Map<string, string>();
+  const element = {
+    setAttribute: (name: string, value: string) => attributes.set(name, value),
+    hasAttribute: (name: string) => attributes.has(name),
+  };
+  const setTimeout = jest.fn();
   const hides = (search: string) => {
-    const setAttribute = jest.fn();
-    new Function("document", "location", "addEventListener", script)(
-      { currentScript: { parentElement: { setAttribute } } },
+    attributes.clear();
+    new Function("document", "location", "addEventListener", "setTimeout", script)(
+      { currentScript: { parentElement: element } },
       { search },
-      jest.fn()
+      jest.fn(),
+      setTimeout
     );
-    return setAttribute.mock.calls.length > 0;
+    return attributes.has("data-url-pending");
   };
   expect(hides("?q=evolving")).toBe(true);
   expect(hides("?utm_source=news&sort=price")).toBe(true);
   expect(hides("")).toBe(false);
   expect(hides("?utm_source=news")).toBe(false);
+
+  // "load" never comes when a script gets no answer at all. The reload is offered all the same.
+  setTimeout.mockClear();
+  hides("?q=evolving");
+  expect(setTimeout).toHaveBeenCalledTimes(1);
+  const [offerReload, delay] = setTimeout.mock.calls[0];
+  expect(delay).toBe(20_000);
+  offerReload();
+  expect(attributes.get("data-url-pending")).toBe("late");
+  attributes.clear(); // React came
+  offerReload();
+  expect(attributes.size).toBe(0);
 });

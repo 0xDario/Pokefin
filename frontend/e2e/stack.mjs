@@ -175,6 +175,12 @@ function startGateway(routes, anonKey, listenPort) {
     const fault = (prefix === "/auth/v1" ? faults.auth : faults.rest)?.(req.method, req.url);
     if (fault === "drop") return req.socket.destroy();
     if (fault === "hang") return;
+    if (fault === "cancel") {
+      // As the 3 s limit of the anon role ends a slow query.
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      const message = "canceling statement due to statement timeout";
+      return res.writeHead(500, { ...cors, "content-type": "application/json" }).end(JSON.stringify({ code: "57014", message }));
+    }
     if (fault) {
       requests.push({ method: req.method, path: req.url.split("?")[0], status: fault, fromBrowser: false });
       return res.writeHead(fault, { ...cors, "content-type": "application/json" }).end("{}");

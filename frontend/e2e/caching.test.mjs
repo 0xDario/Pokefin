@@ -203,6 +203,21 @@ test("scrolling the catalog loads no product page; pointing at one loads just th
   assert.deepEqual(fetched.filter((path) => path === href), []);
 });
 
+test("one slow query leaves the product pages complete that nobody opened before", async () => {
+  await fetch(`${BASE_URL}/product/1`);
+  app.stack.breakRest((method, url) => (url.includes("rpc/get_market_product_volume_metrics") ? "cancel" : null));
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  assert.equal((await fetch(`${BASE_URL}/market`)).status, 200);
+  for (const id of [30, 31, 32]) {
+    const from = Date.now();
+    const html = await text(`/product/${id}`);
+    assert.doesNotMatch(html, /could not be loaded/, `/product/${id}`);
+    assert.match(html, /Return Metrics/);
+    assert.ok(Date.now() - from < 2_500, `/product/${id} took ${Date.now() - from} ms`);
+  }
+  app.stack.breakRest();
+});
+
 // Last: from here on this server knows that its database does not answer.
 test("when the database hangs after a scrape, one visitor waits a little and the others get the last prices at once", async () => {
   const pages = ["/", "/prices", "/market", "/analytics", "/compare", "/box-calculator", ...Array.from({ length: 12 }, (_, i) => `/product/${i + 10}`)];
