@@ -40,6 +40,7 @@ import CompareTabs, {
 } from "./CompareTabs";
 import ProductPicker from "./ProductPicker";
 import {
+  PAGE_ROWS,
   acceptTogether,
   setPicks,
   setSort,
@@ -52,8 +53,6 @@ import UploadBox from "./UploadBox";
 import UploadSummary from "./UploadSummary";
 import { useFocusAfterRowLeaves } from "./useFocusAfterRowLeaves";
 
-/** Rows drawn at once. A shop can have thousands, and drawing them all freezes the tab. */
-const PAGE_ROWS = 200;
 const SMALL_BUTTON =
   "rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-slate-400";
 const NO_PRODUCTS: MarketProduct[] = [];
@@ -114,13 +113,21 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   // The store's prices are CAD, so without a rate that is what they stay in.
   const displayCurrency = exchangeRate === null ? "CAD" : currency;
   const market = useMarketProducts(initialMarketProducts);
-  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, sorts } = useSellerSession();
+  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, shownRows, sorts } = useSellerSession();
   const [choosing, setChoosing] = useState<number | null>(null);
-  const [shownRows, setShownRows] = useState(PAGE_ROWS);
   const tablesRef = useRef<HTMLElement>(null);
   const acceptAllRef = useRef<HTMLButtonElement>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
   const rememberRow = useFocusAfterRowLeaves(tablesRef, picks);
+
+  // A reload or a closed tab forgets the file and every choice made for it.
+  const hasChoices = Object.keys(picks).length > 0;
+  useEffect(() => {
+    if (!hasChoices) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [hasChoices]);
 
   const matchRows = useMemo(
     () => (market.products ? createRowMatcher(market.products) : null),
@@ -225,14 +232,24 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   };
 
   const showNotCompared = () => {
-    updateSellerSession({ tab: "not-compared", search: "" });
+    updateSellerSession({ tab: "not-compared", search: "", shownRows: PAGE_ROWS });
     // scrollIntoView is missing in jsdom, hence the optional call.
     tablesRef.current?.scrollIntoView?.({ block: "start" });
   };
 
+  const showMore = () => {
+    flushSync(() => updateSellerSession({ shownRows: shownRows + PAGE_ROWS }));
+    if (shownRows + PAGE_ROWS < filteredRows.length) return;
+    // The button went away with the last rows. Go on with the first of those.
+    const firstNew = tablesRef.current?.querySelectorAll<HTMLElement>("tbody tr")[shownRows];
+    if (!firstNew) return;
+    firstNew.tabIndex = -1;
+    firstNew.focus();
+  };
+
   return (
     <main className="min-h-screen bg-[var(--pf-bg)]">
-      <div className="mx-auto max-w-[96rem] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[96rem] space-y-6 px-4 py-6 sm:px-6 lg:px-8 print:px-0">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
             Pokéfin Tools
@@ -330,15 +347,12 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
 
         <section
           ref={tablesRef}
-          className="flex scroll-mt-20 flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6"
+          className="flex scroll-mt-20 flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6 print:px-0"
         >
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <CompareTabs
               active={tab}
-              onChange={(next) => {
-                updateSellerSession({ tab: next });
-                setShownRows(PAGE_ROWS);
-              }}
+              onChange={(next) => updateSellerSession({ tab: next, shownRows: PAGE_ROWS })}
               notComparedCount={upload && market.products ? notCompared : null}
             />
             <input
@@ -397,7 +411,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
             )}
             {/* The columns end at the edge of a phone as if there were no more. */}
             {visibleRows.length > 0 && (
-              <p className="mt-3 text-xs font-medium text-slate-600 md:hidden">
+              <p className="mt-3 text-xs font-medium text-slate-600 md:hidden print:hidden">
                 Swipe the table sideways to see every column.
               </p>
             )}
@@ -452,7 +466,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                   </span>
                   <button
                     type="button"
-                    onClick={() => setShownRows((count) => count + PAGE_ROWS)}
+                    onClick={showMore}
                     className={SMALL_BUTTON}
                   >
                     Show {PAGE_ROWS} more

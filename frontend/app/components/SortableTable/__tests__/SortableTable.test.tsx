@@ -6,7 +6,7 @@ type Row = { id: string; name: string; value: number | null };
 type Key = "name" | "value";
 
 const COLUMNS: SortableColumn<Row, Key>[] = [
-  { id: "name", label: "Name", sortKey: "name", cellClassName: "name-cell", cell: (row) => row.name },
+  { id: "name", label: "Name", sortKey: "name", rowHeader: true, cellClassName: "name-cell", cell: (row) => row.name },
   {
     id: "value",
     label: "Value",
@@ -48,13 +48,20 @@ function Harness({ initial, rows = ROWS }: { initial: SortState<Key>; rows?: Row
 }
 
 function columnText(className: string) {
-  return Array.from(document.querySelectorAll(`td.${className}`)).map((td) => td.textContent);
+  return Array.from(document.querySelectorAll(`tbody .${className}`)).map((td) => td.textContent);
 }
 
 describe("SortableTable", () => {
   it("sorts by the initial state with missing values last", () => {
     render(<Harness initial={{ key: "value", direction: "asc" }} />);
     expect(columnText("value-cell")).toEqual(["1", "2", "3", "none"]);
+  });
+
+  it("names each row by its row header", () => {
+    render(<Harness initial={{ key: "name", direction: "asc" }} />);
+    const headers = screen.getAllByRole("rowheader");
+    expect(headers.map((header) => header.textContent)).toEqual(columnText("name-cell"));
+    expect(headers[0]).toHaveAttribute("scope", "row");
   });
 
   it("keeps missing values last when descending", () => {

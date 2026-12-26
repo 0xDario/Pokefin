@@ -18,6 +18,8 @@ export interface SortableColumn<Row, K extends string> {
   sortKey?: K;
   /** Default "left". */
   align?: "left" | "right";
+  /** The column that names the row, so a screen reader says it with every other cell. */
+  rowHeader?: boolean;
   /**
    * Width class for the <col> (the table is table-fixed). Omit on exactly
    * one column, usually the title, so it takes the remaining width.
@@ -104,11 +106,22 @@ function SortableTableRowImpl<Row, K extends string>({
 }: SortableTableRowProps<Row, K>) {
   return (
     <tr className="rounded-xl bg-slate-50/80 shadow-sm ring-1 ring-slate-200/60 transition hover:bg-white">
-      {columns.map((column) => (
-        <td key={column.id} className={column.cellClassName} title={column.cellTitle?.(row)}>
-          {column.cell(row)}
-        </td>
-      ))}
+      {columns.map((column) =>
+        column.rowHeader ? (
+          <th
+            key={column.id}
+            scope="row"
+            className={`text-left font-normal ${column.cellClassName}`}
+            title={column.cellTitle?.(row)}
+          >
+            {column.cell(row)}
+          </th>
+        ) : (
+          <td key={column.id} className={column.cellClassName} title={column.cellTitle?.(row)}>
+            {column.cell(row)}
+          </td>
+        )
+      )}
     </tr>
   );
 }
@@ -147,9 +160,9 @@ function SortableTableImpl<Row, K extends string>({
   }, [rows, sort, sortValue, compareStrings]);
 
   return (
-    <div className="@container overflow-x-auto">
+    <div className="@container overflow-x-auto print:overflow-visible">
       <table
-        className={`w-full table-fixed border-separate border-spacing-y-2 text-sm ${minWidthClassName}`}
+        className={`w-full table-fixed border-separate border-spacing-y-2 text-sm ${minWidthClassName} ${PRINT_TABLE}`}
       >
         <caption className="sr-only">{caption}</caption>
         <colgroup>
@@ -213,6 +226,10 @@ function SortableTableImpl<Row, K extends string>({
     </div>
   );
 }
+
+// Paper cannot scroll: every column has to fit, so each is as wide as its content.
+const PRINT_TABLE =
+  "print:min-w-0 print:table-auto print:text-xs print:[&_:is(td,th)]:px-1.5 print:[&_col]:w-auto print:[&_td.text-right]:whitespace-nowrap";
 
 /**
  * A sortable, table-fixed data table driven by column definitions.

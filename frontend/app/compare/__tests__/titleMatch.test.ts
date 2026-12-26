@@ -81,6 +81,16 @@ it.each([
   ["Pokémon™ Destined Rivals® Booster Box 🔥🇨🇦", 3],
   ["Destined Rivals Booster Box", 3],
   ["Destined Rivals Booster Box (2025-05-30)", 3],
+  // The set's number behind the name of the series.
+  ["Pokemon TCG: Scarlet & Violet 10 Destined Rivals Booster Bundle", 2],
+  ["Scarlet & Violet 10: Destined Rivals Booster Box", 3],
+  ["Scarlet and Violet 8.5 Prismatic Evolutions ETB", 7],
+  ["Scarlet & Violet 3.5 151 Booster Bundle", 14],
+  ["Mega Evolution 2 Phantasmal Flames Booster Bundle", 44],
+  ["Mega Evolutions 02 Phantasmal Flames Booster Bundle", 44],
+  ["Sword & Shield #7 Evolving Skies Booster Box", 18],
+  ["XY 12 Evolutions Booster Box", 23],
+  ["Destined Rivals Booster Box - Scarlet & Violet 10", 3],
   // LOT is the code of Lost Thunder.
   ["Lost Thunder (LOT) Booster Box", 38],
   ["Lost Thunder LOT Elite Trainer Box", 39],
@@ -266,6 +276,19 @@ it.each([
   "Destined Rivals Booster Box (Two Boxes)",
   "Destined Rivals Booster Box (Single Pack)",
   "Destined Rivals Booster Box (Carton)",
+  // Another set's number, and numbers that can count boxes.
+  "Scarlet & Violet 9 Destined Rivals Booster Box",
+  "Scarlet & Violet 5 Prismatic Evolutions ETB",
+  "Scarlet & Violet 8 Prismatic Evolutions ETB",
+  "Scarlet & Violet 10.5 Destined Rivals Booster Box",
+  "Scarlet & Violet Destined Rivals 10 Booster Box",
+  "Destined Rivals - Scarlet & Violet 10 Booster Boxes",
+  "Destined Rivals Booster Box - Scarlet & Violet 10 sealed boxes",
+  "Scarlet & Violet - 10 Destined Rivals Booster Boxes",
+  "Scarlet & Violet, 10 Destined Rivals Booster Boxes",
+  "Destined Rivals Booster Box - Scarlet & Violet (10)",
+  "Mega Evolution - 2 Phantasmal Flames Booster Bundles",
+  "Mega Evolution 2 x Phantasmal Flames Booster Bundle",
 ])("wants a look at %p itself before it is accepted", (title) => {
   expect(match(title)).toMatchObject({ kind: "doubtful", careful: true });
 });

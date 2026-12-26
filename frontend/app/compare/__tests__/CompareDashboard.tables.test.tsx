@@ -123,6 +123,17 @@ describe("CompareDashboard tables", () => {
     for (const [market, cost, profit] of amounts()) expect(profit).toBe(market - cost);
   });
 
+  it("gives a price equal to the one shown the status OK at threshold 0", async () => {
+    // The market is 100 x 1.43765 = 143.765, shown as C$143.77.
+    await upload(`${HEADER}\na,A,SKU-A,143.77,\nb,B,SKU-B,71.89,`, currencyWrapper("CAD", 1.43765));
+    fireEvent.change(screen.getByLabelText("Threshold %"), { target: { value: "0" } });
+    expect(screen.getByText("SKU-A").closest("tr")).toHaveTextContent("C$143.77—C$143.77C$0.000.0%OK");
+    // The market is C$71.88: a cent counts.
+    expect(screen.getByText("SKU-B").closest("tr")).toHaveTextContent("+C$0.010.0%Above");
+    expect(tile("Within Threshold")).toHaveTextContent("1");
+    expect(tile("Above Threshold")).toHaveTextContent("1");
+  });
+
   it("compares nothing without an exchange rate, and says so", async () => {
     await upload(CSV, currencyWrapper("CAD", null));
     const table = await screen.findByRole("table");
@@ -190,6 +201,29 @@ describe("CompareDashboard tables", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show 200 more" }));
     expect(screen.getAllByRole("row")).toHaveLength(1 + 450);
     expect(screen.queryByText(/^Showing/)).toBeNull();
+    // The button is gone, so the keyboard goes on with the first new row.
+    expect(screen.getAllByRole("row")[1 + 400]).toHaveFocus();
+  });
+
+  it("keeps the rows that were opened for a look at another page, but not for another tab or file", async () => {
+    const LONG = [HEADER, ...Array.from({ length: 210 }, (_, i) => `h${i},Box ${i},SKU-A,${1000 - i},5`)].join("\n");
+    // Not by role: that takes seconds with this many rows.
+    const shown = () => document.querySelectorAll("tbody tr").length;
+    const { unmount } = await upload(LONG);
+    const more = () => fireEvent.click(screen.getByText("Show 200 more"));
+    more();
+    unmount();
+    render(<Site />, { wrapper: currencyWrapper("CAD", 1.5) });
+    expect(shown()).toBe(210);
+    fireEvent.click(screen.getByText("Shopify margin"));
+    expect(shown()).toBe(200);
+    more();
+    await choose(LONG);
+    expect(shown()).toBe(200);
+    more();
+    fireEvent.click(screen.getByText("Remove the file"));
+    await choose(LONG);
+    expect(shown()).toBe(200);
   });
 });
 
@@ -344,6 +378,18 @@ describe("the keyboard focus", () => {
 });
 
 describe("the uploaded file", () => {
+  it("is asked about before the page is left once there are choices to lose", async () => {
+    const leave = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    await upload(CSV);
+    expect(leave()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Change the product for Beta Bundle" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    expect(leave()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Remove the file" }));
+    expect(leave()).toBe(false);
+    expect(screen.getByLabelText(/^Upload Shopify CSV/)).toHaveFocus();
+  });
+
   it("is gone once the account that used it is signed out, or another one is signed in", async () => {
     for (const next of [null, { id: "someone-else" }]) {
       mockAuth = { user: { id: "seller" }, sessionStatus: "authenticated" };

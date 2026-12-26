@@ -72,6 +72,41 @@ describe("parseShopifyCsv", () => {
     expect(pictureRows).toBe(1);
   });
 
+  it("finds a variant's title by its handle in a file that was sorted", () => {
+    const lines = [
+      "dri,Destined Rivals,Booster Box,A,500",
+      "dri,,Booster Bundle,B,80",
+      "jtg,Journey Together,Booster Box,C,300",
+      "jtg,,ETB,D,70",
+      ",,Tin,E,20",
+      "jtg,Journey Together again,Sleeve,F,5",
+    ];
+    const read = (body: string[]) =>
+      Object.fromEntries(
+        parseShopifyCsv(["Handle,Title,Option1 Value,Variant SKU,Variant Price", ...body].join("\n")).rows.map(
+          (row) => [row.sku, { title: row.title, key: row.key }]
+        )
+      );
+    const exported = read(lines);
+    expect(Object.values(exported).map(({ title }) => title)).toEqual([
+      "Destined Rivals (Booster Box)",
+      "Destined Rivals (Booster Bundle)",
+      "Journey Together (Booster Box)",
+      "Journey Together (ETB)",
+      "E (Tin)",
+      "Journey Together again (Sleeve)",
+    ]);
+    // The same keys, so the seller's choices stay with their rows.
+    expect(read([lines[1], lines[3], lines[2], lines[4], lines[0], lines[5]])).toEqual(exported);
+  });
+
+  it("reads lines that end with a lone CR, whatever column is last", () => {
+    for (const [header, row] of [["Title,Variant SKU,Variant Price", "Box,S1,5"], ["Title;Variant Price;Variant SKU", "Box;5;S1"]]) {
+      const { rows, error } = parseShopifyCsv(`${header}\r${row}\r`);
+      expect([error, rows]).toMatchObject([undefined, [{ line: 2, title: "Box", sku: "S1", shopifyPrice: 5 }]]);
+    }
+  });
+
   it("reads headers with a byte order mark, padding, other case and Shopify's newer names", () => {
     // \uFEFF is the byte order mark; keep it as an escape in the source.
     expect(parseShopifyCsv("\uFEFF Handle , Variant SKU , Variant Price \nh, S1 , 5 ").rows[0]).toMatchObject({
@@ -125,6 +160,10 @@ describe("decodeCsvBytes", () => {
   it("reads UTF-8, Windows-1252 and UTF-16", () => {
     expect(decodeCsvBytes(new TextEncoder().encode("Pokémon"))).toBe("Pokémon");
     expect(decodeCsvBytes(Uint8Array.from(Buffer.from("Pokémon", "latin1")))).toBe("Pokémon");
+    // "Pokémon" in Mac Roman, which comes with lone CRs. Windows ends lines with CRLF.
+    const bytes = (text: string, e: number) => Uint8Array.from(Buffer.from(text, "latin1")).map((b) => (b === 1 ? e : b));
+    expect(decodeCsvBytes(bytes("Title\rPok\x01mon\r", 0x8e))).toBe("Title\rPokémon\r");
+    expect(decodeCsvBytes(bytes("Title\r\nPok\x01mon\r\n", 0xe9))).toBe("Title\r\nPokémon\r\n");
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Pokémon", "utf16le")]);
     expect(decodeCsvBytes(Uint8Array.from(utf16))).toBe("Pokémon");
   });

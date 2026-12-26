@@ -222,3 +222,86 @@ test("on a phone the prices are a sideways swipe away, and the page says so", as
   // The table moves, not the page.
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
 });
+
+test("every column of each table fits on a printed page", async () => {
+  // The width of a Letter page in portrait between narrow margins.
+  const page = await app.newPage({ viewport: { width: 739, height: 980 } });
+  await page.goto("/compare");
+  await upload(page, "boutique.csv", SHOP);
+  await visible(page.getByText(/We read 5 product rows/));
+  await page.getByRole("button", { name: "Show USD column" }).click();
+  await page.emulateMedia({ media: "print" });
+  for (const tab of [/^Price comparison/, /^Shopify margin/, /^Market margin/, /^Not compared/]) {
+    await page.getByRole("tab", { name: tab }).click();
+    const { right, cut } = await page.getByRole("table").evaluate((table) => ({
+      right: table.getBoundingClientRect().right,
+      cut: table.parentElement.scrollWidth - table.parentElement.clientWidth,
+    }));
+    assert.ok(right <= 739 && cut <= 0, `${tab}: ${JSON.stringify({ right, cut })}`);
+  }
+  assert.equal(await page.getByText(/^Swipe the table/).isVisible(), false);
+});
+
+test("a file from Excel for Mac is read, and a reload asks once there are choices to lose", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  // Mac Roman writes the é of Pokémon as 8E, and every line ends with a CR.
+  const mac = Buffer.from("Title,Variant SKU,Variant Price\rPok#mon Destined Rivals Booster Box,MY-1,700\rDestined Rivals Premium Collection,MY-3,80\r");
+  mac[mac.indexOf("#")] = 0x8e;
+  await upload(page, "mac.csv", mac);
+  await visible(page.getByText("We read 2 product rows: 1 compared, 1 need your check."));
+  await visible(page.getByText("Pokémon Destined Rivals Booster Box"));
+
+  const questions = [];
+  page.on("dialog", (dialog) => {
+    questions.push(dialog.type());
+    return dialog.accept();
+  });
+  await page.getByRole("tab", { name: "Not compared (1)" }).click();
+  await page.getByRole("button", { name: "Choose product for Destined Rivals Premium Collection" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /Cynthia/ }).click();
+  await visible(page.getByRole("tab", { name: "Not compared (0)" }));
+  await page.reload();
+  assert.deepEqual(questions, ["beforeunload"]);
+  await visible(page.getByText("Choose products_export.csv"));
+  // Nothing is left to lose.
+  await page.reload();
+  assert.equal(questions.length, 1);
+});
+
+test("Back from a product finds the row that led there, behind Show 200 more", async () => {
+  const page = await app.newPage();
+  await page.goto("/compare");
+  const lines = Array.from({ length: 450 }, (_, i) => `Destined Rivals Booster Box,S-${i},${1000 + i}`);
+  await upload(page, "long.csv", Buffer.from(["Title,Variant SKU,Variant Price", ...lines].join("\n")));
+  await page.getByRole("button", { name: "Show 200 more" }).focus();
+  await page.keyboard.press("Enter");
+  await visible(page.getByText("Showing 400 of 450 rows"));
+  await page.keyboard.press("Enter");
+  // The button is gone. The keyboard goes on with the first new row.
+  const row = page.getByRole("row").filter({ hasText: "S-400" });
+  assert.ok(await row.evaluate((element) => element === document.activeElement));
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.waitForURL("**/product/*");
+  await page.goBack();
+  await visible(row);
+  await page.waitForFunction((element) => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return top >= 0 && bottom <= innerHeight;
+  }, await row.elementHandle());
+});
+
+test("a file chosen before the page's scripts arrive is read", async () => {
+  const page = await app.newPage();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/_next/static/**/*.js", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto("/compare", { waitUntil: "commit" });
+  await upload(page, "boutique.csv", SHOP);
+  release();
+  await visible(page.getByText(/We read 5 product rows/));
+});
