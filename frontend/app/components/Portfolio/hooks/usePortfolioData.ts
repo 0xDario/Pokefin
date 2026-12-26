@@ -152,11 +152,16 @@ const NEWEST_FIRST: HoldingSort = { by: "purchase_date", direction: "desc" };
 /** The answers to two changes can arrive in the wrong order. */
 const withNewer = (list: HoldingWithProduct[], saved: HoldingWithProduct) =>
   list.map((h) => (h.id === saved.id && !(Date.parse(h.updated_at) > Date.parse(saved.updated_at)) ? saved : h));
-/** A repeated request answers with the holding that it added before. */
+/** Holdings that this tab asked to delete. Database ids are never used again. */
+const deletedHere = new Set<number>();
+/**
+ * A repeated request answers with the holding that it added before. The answer
+ * can also come after the visitor saw the holding on a later load and deleted it.
+ */
 const withAdded =
   (added: HoldingWithProduct): HoldingsChange =>
   (list) =>
-    list.some(({ id }) => id === added.id) ? withNewer(list, added) : [added, ...list];
+    list.some(({ id }) => id === added.id) ? withNewer(list, added) : deletedHere.has(added.id) ? list : [added, ...list];
 /** Not added when it is missing: then it was deleted before this answer arrived. */
 const withEdited =
   (edited: HoldingWithProduct): HoldingsChange =>
@@ -455,6 +460,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   );
   const deleteHolding = useCallback(
     async (holdingId: number, left?: () => LeftChange | null) => {
+      deletedHere.add(holdingId);
       const failure = await write((account) => sendDeletion(holdingId, account), () => without(holdingId), { left });
       return failure && failure.message;
     },

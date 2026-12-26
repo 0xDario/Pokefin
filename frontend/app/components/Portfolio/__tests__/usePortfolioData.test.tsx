@@ -663,6 +663,18 @@ describe("a save that outlives its page", () => {
     expect(ids(result)).toEqual([[2, 1], [1, 1]]);
   });
 
+  it("does not bring back a holding that was seen and deleted before the answer to its add", async () => {
+    const save = await leaveDuring((page) => page.addHolding(NEW), addMock);
+    fetchPortfolioMock.mockResolvedValue(payload(holding(31), holding(1)));
+    const { result, unmount } = await ready();
+    await remove(result, 31);
+    await save.answer(holding(31));
+    expect(ids(result)).toEqual([[1, 1]]);
+    unmount();
+    fetchPortfolioMock.mockReturnValueOnce(new Promise(() => {}));
+    expect(ids(renderHook(() => usePortfolioData()).result)).toEqual([[1, 1]]);
+  });
+
   it("is in the portfolio when the visitor comes back after the answer", async () => {
     const save = await leaveDuring((page) => page.addHolding(NEW), addMock);
     await save.answer(holding(2));
