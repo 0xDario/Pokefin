@@ -347,8 +347,9 @@ To test without waiting for Friday:
    `product_listings_history`) feed trend analysis, charts, and the
    `get_market_product_volume_metrics()` RPC behind Market Pulse.
 6. **Bank of Canada Valet API** (series `FXUSDCAD`) provides the daily USD→CAD
-   rate; the scraper stores one row per Bank of Canada date and logs
-   `exchange_rate_stale` when the newest is more than 4 business days old.
+   rate; the scraper stores one row per Bank of Canada date, also for days it
+   missed, and logs `exchange_rate_stale` when the newest is more than 4 business
+   days old.
 7. **Next.js frontend** renders it, with server-side caching on the list pages
    and per-product data fetched from PostgREST.
 
