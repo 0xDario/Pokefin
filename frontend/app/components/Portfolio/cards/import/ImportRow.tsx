@@ -30,7 +30,7 @@ const Picture = ({ product }: { product: ProductSearchResult }) => (
 );
 
 /** What the visitor should know before ticking the row. */
-function remarks({ item, edit, values, problems, inPortfolio, outcome }: PreviewRow): string[] {
+function remarks({ item, edit, values, problems, inPortfolio, outcome, canTick }: PreviewRow): string[] {
   const list = [...problems];
   if (values.product && item.unitDoubt && isUnitUnclear(item, edit)) {
     list.push(`${item.unitDoubt} Tick the row if it is right as it is.`);
@@ -39,7 +39,9 @@ function remarks({ item, edit, values, problems, inPortfolio, outcome }: Preview
   if (inPortfolio === "same") list.push("Already in your portfolio. Tick it to add it a second time.");
   if (inPortfolio === "changed") {
     list.push(
-      "You imported this before with another quantity, cost or date. Tick it to add this row as well, or change the holding in your portfolio instead."
+      canTick
+        ? "You imported this before with another quantity, cost or date. Tick it to add this row as well, or change the holding in your portfolio instead."
+        : "It seems to be in your portfolio already. In that case, leave this row as it is."
     );
   }
   if (values.isCostFilled) {

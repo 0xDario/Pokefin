@@ -249,12 +249,12 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const portfolioId = portfolio?.id ?? null;
   const hasHoldings = holdings.length > 0;
 
-  const cachedPoints =
-    historyCache !== null &&
-    historyCache.portfolioId === portfolioId &&
-    historyCache.holdings === holdings
+  /** For this range, but maybe computed from the holdings as they were before. */
+  const knownPoints =
+    historyCache !== null && historyCache.portfolioId === portfolioId
       ? historyCache.byTimeframe[timeframe]
       : undefined;
+  const cachedPoints = historyCache?.holdings === holdings ? knownPoints : undefined;
   const cacheHit = cachedPoints !== undefined;
 
   useEffect(() => {
@@ -302,12 +302,13 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     lastForPortfolio.timeframe === timeframe &&
     lastForPortfolio.holdings === holdings &&
     lastForPortfolio.attempt === historyAttempt;
+  // What the chart showed for this range. The last answer can be for another one:
+  // going back to a range already viewed asks for nothing.
+  const lastForRange = lastForPortfolio?.timeframe === timeframe ? lastForPortfolio : null;
+  const previousPoints =
+    lastForRange === null ? knownPoints : lastForRange.error === null ? lastForRange.points : undefined;
   // After a return to the tab the chart changes when the new values are there, without dimming.
-  const isQuietUpdate =
-    current?.status === "ready" &&
-    current.isQuiet &&
-    lastForPortfolio?.timeframe === timeframe &&
-    lastForPortfolio.error === null;
+  const isQuietUpdate = current?.status === "ready" && current.isQuiet && previousPoints !== undefined;
   const historyLoading = hasHoldings && !cacheHit && !lastIsCurrent && !isQuietUpdate;
 
   const dailyRates = data?.daily_rates ?? NO_DAILY_RATES;
@@ -426,9 +427,11 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     holdings,
     view,
     summary,
-    // While a new range loads, keep showing the last settled chart (dimmed by
-    // PortfolioChart) instead of blanking it.
-    history: hasHoldings ? (cachedPoints ?? lastForPortfolio?.points ?? NO_HISTORY) : NO_HISTORY,
+    // While a range loads, keep showing its previous chart, or else the last
+    // settled one (dimmed by PortfolioChart), instead of blanking it.
+    history: hasHoldings
+      ? (cachedPoints ?? previousPoints ?? lastForPortfolio?.points ?? NO_HISTORY)
+      : NO_HISTORY,
     loading: userId !== null && current === null,
     historyLoading,
     historyError: hasHoldings && !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,

@@ -174,6 +174,18 @@ it("serves a range already viewed from cache until the holdings change", async (
   expect(requests[2].days).toBe(30);
 });
 
+it("keeps the chosen range on screen while a changed holding loads it again", async () => {
+  const requests = manualHistory();
+  const { result } = await ready();
+  await act(async () => requests[0].resolve([point("month")]));
+  act(() => result.current.setTimeframe("1Y"));
+  await act(async () => requests[1].resolve([point("year")]));
+  act(() => result.current.setTimeframe("1M"));
+  addMock.mockResolvedValue(holding(2));
+  await act(async () => void (await result.current.addHolding(NEW)));
+  expect(result.current).toMatchObject({ historyLoading: true, history: [point("month")] });
+});
+
 it("does not cache an empty result", async () => {
   const requests = manualHistory();
   const { result } = await ready();
@@ -469,6 +481,37 @@ describe("coming back to the tab", () => {
     // What the visitor asks for shows that it loads.
     act(() => result.current.setTimeframe("7D"));
     expect(result.current.historyLoading).toBe(true);
+  });
+
+  it("keeps the chart of the chosen range, not of the one that was loaded last", async () => {
+    const requests = manualHistory();
+    const { result } = await ready();
+    await act(async () => requests[0].resolve([point("month")]));
+    act(() => result.current.setTimeframe("1Y"));
+    await act(async () => requests[1].resolve([point("year")]));
+    act(() => result.current.setTimeframe("1M"));
+    fetchPortfolioMock.mockResolvedValueOnce(payload(holding(1)));
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(requests.map(({ days }) => days)).toEqual([30, 365, 30]);
+    expect(result.current).toMatchObject({ historyLoading: false, history: [point("month")] });
+    await act(async () => requests[2].resolve([point("new month")]));
+    expect(result.current.history).toEqual([point("new month")]);
+    // The year was loaded for the old holdings, so it is asked for again.
+    act(() => result.current.setTimeframe("1Y"));
+    expect(result.current).toMatchObject({ historyLoading: true, history: [point("new month")] });
+    expect(requests).toHaveLength(4);
+  });
+
+  it("shows that the chart loads when the visitor tries again after a failure", async () => {
+    historyMock.mockResolvedValueOnce([point("month")]);
+    const { result } = await ready();
+    historyMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
+    fetchPortfolioMock.mockResolvedValueOnce(payload(holding(1)));
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(result.current).toMatchObject({ historyError: "failed", history: [] });
+    manualHistory();
+    act(() => result.current.retryHistory());
+    expect(result.current).toMatchObject({ historyLoading: true, historyError: null });
   });
 
   it("says when that fails, and does not try on every focus", async () => {

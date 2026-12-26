@@ -406,6 +406,19 @@ describe("a file that was imported before", () => {
     expect(button("Import 1 row")).toBeEnabled();
   });
 
+  it("adds only the new purchase when the cost of the old row was typed", async () => {
+    const typed = holdingFor({
+      product_id: productId("SSP", "booster_box"), quantity: 1, purchase_currency: "CAD", purchase_price_native: 250,
+      purchase_date: "2025-06-08", notes: "Imported from Collectr",
+    } as NewHoldingInput);
+    const { onImport } = open({ holdings: [typed] });
+    await preview({ ...SPARKS, cost: "0" }, { ...SPARKS, cost: "310", date: "2025-08-01" });
+    expect(screen.getByText("It seems to be in your portfolio already. In that case, leave this row as it is.")).toBeInTheDocument();
+    expect(screen.queryByText(/You imported this before/)).not.toBeInTheDocument();
+    await press("Import 1 row");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 310, purchase_date: "2025-08-01" }]);
+  });
+
   it("says so when the holdings could not be checked", async () => {
     open({ outdated: true });
     await preview(SPARKS);

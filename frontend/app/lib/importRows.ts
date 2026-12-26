@@ -156,19 +156,22 @@ const distance = (a: number | null, b: number) => (a === null ? Number.POSITIVE_
 
 /**
  * How badly a row fits a holding that it does not match, the most important
- * reason first: a row that cannot be saved must not hide one that can, and of
- * the values a newer export leaves alone, the date says more than the cost, and
- * the cost more than the quantity. The rest only decides between rows that fit
- * equally well, so that the order of the file never does.
+ * reason first. Of the values a newer export leaves alone, the date says more
+ * than the cost, and a date that the file does not have more than another date.
+ * A row that cannot be saved must not hide one that fits as well: one more in a
+ * lot changes its average cost too. Yet it can be the holding, with a cost that
+ * was typed at the first import, so a new purchase does not go before it. The
+ * rest only decides between equals, so that the order of the file never does.
  */
 function misfit({ values }: FileRow, holding: HoldingWithProduct): number[] {
   const { quantity, cost } = values;
   // Today's date stands in for the one that the file does not have.
   const date = values.isToday ? null : values.date;
   return [
-    isReady(values) ? 0 : 1,
     date === holding.purchase_date ? 0 : 1,
     hasCostOf(holding, cost) ? 0 : 1,
+    date === null ? 0 : 1,
+    isReady(values) ? 0 : 1,
     quantity === holding.quantity ? 0 : 1,
     distance(date === null ? null : Date.parse(date), Date.parse(holding.purchase_date)),
     distance(cost, paidPrice(holding).amount),

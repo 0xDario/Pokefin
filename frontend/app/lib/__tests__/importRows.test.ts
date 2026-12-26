@@ -151,6 +151,23 @@ describe("rows that are in the portfolio already", () => {
     expect(inAnyOrder([news, changed, { cost: "200", quantity: "6", date: "2024-01-01" }], [vault, second])).toEqual(["1 changed", "2 changed"]);
   });
 
+  it("without a cost in the file do not pass their holding on to a new purchase", () => {
+    // Collectr writes 0 for a cost that was never typed. It was typed at the first import.
+    const typed = holding({ quantity: 1, purchase_price_usd: 250 });
+    const old = { cost: "0", quantity: "1" };
+    const bought = { cost: "310", quantity: "1", date: "2025-08-01" };
+    expect(inAnyOrder([old, bought], [typed])).toEqual(["0 changed"]);
+    expect(inAnyOrder([old, { ...bought, quantity: "2" }], [typed])).toEqual(["0 changed"]);
+    const second = holding({ quantity: 2, purchase_price_usd: 300 });
+    expect(inAnyOrder([old, { cost: "300", quantity: "2" }, bought], [typed, second])).toEqual(["0 changed", "1 same"]);
+    // Without a date in the file either, the holding has the day of the first import.
+    const undated = holding({ quantity: 1, purchase_price_usd: 250, purchase_date: "2025-12-01" });
+    expect(inAnyOrder([{ ...old, date: "" }, bought], [undated])).toEqual(["0 changed"]);
+    // One more was added to a lot, which changes its average cost. The other row was never imported.
+    const vault = holding({ quantity: 1, purchase_price_usd: 300 });
+    expect(inAnyOrder([old, { cost: "310", quantity: "2" }], [vault])).toEqual(["1 changed"]);
+  });
+
   it("keep their holding while the one this import saved is not loaded yet", () => {
     const rows = [{ cost: "10", quantity: "1", date: "" }, { cost: "10", quantity: "1" }];
     expect(inAnyOrder(rows, [holding({ id: 1, quantity: 1, purchase_price_usd: 10 })], [0], [1])).toEqual(["0 saved", "1 same"]);
