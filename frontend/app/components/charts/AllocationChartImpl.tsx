@@ -54,7 +54,8 @@ export function AllocationTooltip({
   if (!active || !payload || payload.length === 0) return null;
   const data = payload[0].payload as AllocationItem;
   return (
-    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl">
+    // The border shows in a contrast theme only: there the fill is the page's colour.
+    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border border-slate-900">
       <p className="font-semibold mb-1">{data.name}</p>
       <p className="text-sm">{formatMoney(data.value, currency)}</p>
       <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>

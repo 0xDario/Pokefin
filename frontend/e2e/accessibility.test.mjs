@@ -640,7 +640,7 @@ test("a Windows contrast theme shows the focus and the chosen button", async () 
   assert.equal((await look(page.locator("label").filter({ has: upload }))).outline, true);
 });
 
-test("a Windows contrast theme draws an edge around menus, dialogs and filled buttons only", async () => {
+test("a Windows contrast theme draws an edge around what lies over the page and filled buttons only", async () => {
   const edge = (locator) =>
     locator.evaluate((el) => {
       const { borderTopWidth, borderTopStyle } = getComputedStyle(el);
@@ -661,6 +661,26 @@ test("a Windows contrast theme draws an edge around menus, dialogs and filled bu
     assert.equal(await edge(dialog), drawn);
     assert.equal(await edge(dialog.getByRole("button", { name: "Add Holding" })), drawn);
     assert.equal(await edge(dialog.getByRole("button", { name: "Close" })), 0);
+    await page.keyboard.press("Escape");
+
+    // The notice at the bottom and the box over the ring have one in every theme.
+    const ring = page.locator(".recharts-pie");
+    await ring.scrollIntoViewIfNeeded();
+    const share = page.locator(".recharts-tooltip-wrapper").filter({ hasText: "100.0%" }).locator("> div");
+    // The ring draws itself first.
+    for (let i = 0; i < 50 && !(await share.isVisible()); i += 1) {
+      const { x, y, width } = await ring.boundingBox();
+      await page.mouse.move(x + width / 2 + (i % 2) * 4, y + 10);
+      await page.waitForTimeout(100);
+    }
+    await visible(share);
+    assert.equal(await edge(share), 1);
+    await page.route("**/api/auth/sign-out", (route) => route.fulfill({ status: 503, json: {} }));
+    await page.getByRole("banner").getByRole("button", { expanded: false }).first().click();
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    const notice = page.getByRole("alert").filter({ hasText: /^We couldn't sign you out/ });
+    await visible(notice);
+    assert.equal(await edge(notice), 1);
 
     const visitor = await app.newPage({ forcedColors });
     await visitor.goto("/auth/signup");

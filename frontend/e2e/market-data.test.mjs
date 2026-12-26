@@ -32,6 +32,13 @@ INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, 
   SELECT 5, ${TODAY} - d, 'day', d FROM generate_series(0, 40) d;
 INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
   SELECT p, ${TODAY} - d, 'day', 2 FROM generate_series(2, 3) p, generate_series(0, 70) d;
+-- 6: never priced. 7: its newest price is too old to be a current one.
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (1, 'OLD', 'Quiet Set', '2024-01-26', 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES
+  (3, 1, NULL, 'https://example.com/6', NULL), (3, 2, 70, 'https://example.com/7', NULL);
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 7, 70 + d % 9, ${TODAY} - d + interval '4 hours' FROM generate_series(60, 420) d;
 `;
 
 let app;
@@ -429,7 +436,7 @@ test("Back from a product, and a reload, keep Market View's search and sorting",
   assert.deepEqual(problems.filter((text) => /hydrat|#4(18|23|25)\b/i.test(text)), []);
 
   await page.getByRole("banner").getByRole("link", { name: "Market View" }).first().click();
-  await visible(page.getByText("Found 5 products"));
+  await visible(page.getByText("Found 7 products"));
   assert.equal(await search.inputValue(), "");
 });
 
@@ -451,31 +458,39 @@ test("frozen columns sit edge to edge, and the chart stays in view", async () =>
 });
 
 for (const width of [390, 1280]) {
-  test(`the rows below an opened chart move once (${width} px)`, async () => {
-    const page = await app.newPage({ viewport: { width, height: 900 } });
-    // The history first, and then the script that draws it.
-    let sendHistory, sendScript;
-    const historyHeld = new Promise((resolve) => (sendHistory = resolve));
-    const scriptHeld = new Promise((resolve) => (sendScript = resolve));
-    await page.goto("/market", { waitUntil: "networkidle" });
-    await page.route("**/rest/v1/product_price_history*", (route) => historyHeld.then(() => route.continue()));
-    await page.route("**/*.js*", async (route) => {
-      const response = await route.fetch();
-      if ((await response.text()).includes("recharts-surface")) await scriptHeld;
-      await route.fulfill({ response });
+  for (const [id, what] of [[5, "a young product"], [2, "a year of prices"], [7, "no current price"], [6, "no price ever"]]) {
+    test(`the rows below an opened chart move once (${what}, ${width} px)`, async () => {
+      const page = await app.newPage({ viewport: { width, height: 900 } });
+      // The history first, and then the script that draws it.
+      let sendHistory, sendScript;
+      const historyHeld = new Promise((resolve) => (sendHistory = resolve));
+      const scriptHeld = new Promise((resolve) => (sendScript = resolve));
+      await page.goto("/market", { waitUntil: "networkidle" });
+      await page.route("**/rest/v1/product_price_history*", (route) => historyHeld.then(() => route.continue()));
+      await page.route("**/*.js*", async (route) => {
+        const response = await route.fetch();
+        if ((await response.text()).includes("recharts-surface")) await scriptHeld;
+        await route.fulfill({ response });
+      });
+      const row = page.getByRole("row").filter({ has: page.locator(`a[href="/product/${id}"]`) });
+      await row.getByRole("button", { name: /^Show price chart/ }).click();
+      const area = page.locator("[data-height-key]");
+      const height = async () => (await area.boundingBox()).height;
+      await visible(area.getByText("Loading price history…"));
+      const first = await height();
+      sendHistory();
+      if (id === 6) {
+        await visible(area.getByText("There is no price history for this product yet."));
+        assert.equal(await height(), first);
+        return;
+      }
+      await visible(area.locator(".animate-pulse"));
+      assert.equal(await height(), first);
+      sendScript();
+      await visible(area.locator(".recharts-surface").first());
+      assert.ok(Math.abs((await height()) - first) <= 2, `${first} -> ${await height()}`);
     });
-    await page.getByRole("button", { name: /^Show price chart/ }).first().click();
-    const area = page.locator("[data-height-key]");
-    const height = async () => (await area.boundingBox()).height;
-    await visible(area.getByText("Loading price history…"));
-    const first = await height();
-    sendHistory();
-    await visible(area.locator(".animate-pulse"));
-    assert.equal(await height(), first);
-    sendScript();
-    await visible(area.locator(".recharts-surface").first());
-    assert.ok(Math.abs((await height()) - first) <= 2, `${first} -> ${await height()}`);
-  });
+  }
 }
 
 for (const width of [280, 390]) {
