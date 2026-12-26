@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CURRENCIES } from "../../../../lib/currency";
 import { formatInteger } from "../../../../lib/format";
 import type { ProcessedImport } from "../../../../lib/import";
@@ -196,6 +196,11 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
   children?: ReactNode;
 }) {
   const [shown, setShown] = useState(PAGE);
+  const listRef = useRef<HTMLUListElement>(null);
+  // "Show more" goes away with the last page, so its focus goes to the first new row.
+  useEffect(() => {
+    if (shown > PAGE) listRef.current?.children[shown - PAGE]?.querySelector<HTMLElement>("input:enabled, button")?.focus();
+  }, [shown]);
   if (rows.length === 0) return null;
   // Not the rows that are in the portfolio already: those need a tick of their own.
   const tickable = rows.filter(({ canTick, inPortfolio }) => canTick && inPortfolio === null);
@@ -224,7 +229,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
         )}
       </div>
       {children && <p className="text-sm text-slate-600">{children}</p>}
-      <ul className="space-y-2">
+      <ul ref={listRef} className="space-y-2">
         {rows.slice(0, shown).map((row) => (
           <ImportRow
             key={row.item.id}

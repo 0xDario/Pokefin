@@ -7,6 +7,7 @@ import type { Currency } from "../../../../lib/currency";
 import { formatDateOnly, formatInteger, formatMoney } from "../../../../lib/format";
 import { isNoteCut, isUnitUnclear, type RowEdit } from "../../../../lib/importRows";
 import ProductSearchSelect from "../../shared/ProductSearchSelect";
+import ProductThumb from "../../shared/ProductThumb";
 import type { ProductSearchResult } from "../../types";
 import { dateLimits, priceText } from "../holdingForm";
 import { scrollInstead } from "../HoldingFields";
@@ -24,16 +25,12 @@ export const productName = (product: ProductSearchResult) => marketProductName({
 export const nameInFile = ({ set, productName: name }: { set: string; productName: string }) =>
   !set || name.toLowerCase().includes(set.toLowerCase()) ? name || "No name" : `${set} - ${name}`;
 
-function Picture({ product }: { product: ProductSearchResult }) {
-  return product.image_url ? (
-    <img src={product.image_url} alt="" loading="lazy" className="h-10 w-10 shrink-0 rounded object-cover" />
-  ) : (
-    <span aria-hidden="true" className="h-10 w-10 shrink-0 rounded bg-slate-200" />
-  );
-}
+const Picture = ({ product }: { product: ProductSearchResult }) => (
+  <ProductThumb imageUrl={product.image_url} className="h-10 w-10" />
+);
 
 /** What the visitor should know before ticking the row. */
-function remarks({ item, edit, values, problems, inPortfolio, outcome }: PreviewRow): string[] {
+function remarks({ item, edit, values, problems, inPortfolio, outcome, canTick }: PreviewRow): string[] {
   const list = [...problems];
   if (values.product && item.unitDoubt && isUnitUnclear(item, edit)) {
     list.push(`${item.unitDoubt} Tick the row if it is right as it is.`);
@@ -42,7 +39,9 @@ function remarks({ item, edit, values, problems, inPortfolio, outcome }: Preview
   if (inPortfolio === "same") list.push("Already in your portfolio. Tick it to add it a second time.");
   if (inPortfolio === "changed") {
     list.push(
-      "You imported this before with another quantity, cost or date. Tick it to add this row as well, or change the holding in your portfolio instead."
+      canTick
+        ? "You imported this before with another quantity, cost or date. Tick it to add this row as well, or change the holding in your portfolio instead."
+        : "It seems to be in your portfolio already. In that case, leave this row as it is."
     );
   }
   if (values.isCostFilled) {
@@ -74,6 +73,9 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
   const fileName = nameInFile(item);
   const quantity = values.quantity === null ? null : formatInteger(values.quantity);
   const cost = values.cost === null ? null : formatMoney(values.cost, currency);
+
+  /** The detail above the fields says what is wrong. */
+  const invalid = (value: unknown) => value === null && { "aria-invalid": true, "aria-describedby": `${id}-detail` };
 
   const choose = (chosen: ProductSearchResult) => {
     onEdit({ product: chosen });
@@ -192,6 +194,7 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
                 value={edit?.quantity ?? values.quantity ?? ""}
                 onChange={(event) => onEdit({ quantity: event.target.value })}
                 onWheel={scrollInstead}
+                {...invalid(values.quantity)}
                 className={FIELD}
               />
             </div>
@@ -207,6 +210,7 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
                 autoComplete="off"
                 value={edit?.cost ?? (values.cost === null ? "" : priceText(values.cost))}
                 onChange={(event) => onEdit({ cost: event.target.value })}
+                {...invalid(values.cost)}
                 className={FIELD}
               />
             </div>
@@ -220,6 +224,7 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
                 {...dateLimits()}
                 value={edit?.date ?? values.date ?? ""}
                 onChange={(event) => onEdit({ date: event.target.value })}
+                {...invalid(values.date)}
                 className={FIELD}
               />
             </div>

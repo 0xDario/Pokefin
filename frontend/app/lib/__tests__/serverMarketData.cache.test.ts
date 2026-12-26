@@ -62,6 +62,7 @@ import {
   getCachedProductDetail,
   getCachedSetAnalytics,
   getCachedVolumeMetrics,
+  getCurrentMarketProductSummaries,
 } from "../serverMarketData";
 import { SCRAPE_REVALIDATED_TAGS } from "../cacheTags";
 
@@ -176,18 +177,19 @@ describe("how long entries live", () => {
 
   it("is a day when the scraper hook is configured", () => {
     const caches = cachesWith("s".repeat(32));
-    expect(caches.map(({ options }) => options.revalidate)).toEqual(Array(7).fill(86400));
+    expect(caches.map(({ options }) => options.revalidate)).toEqual(Array(8).fill(86400));
   });
 
   it.each([undefined, "too-short"])("is an hour when the secret is %s", (secret) => {
-    expect(cachesWith(secret).map(({ options }) => options.revalidate)).toEqual(Array(7).fill(3600));
+    expect(cachesWith(secret).map(({ options }) => options.revalidate)).toEqual(Array(8).fill(3600));
   });
 
   it("ends early for every cache when the scraper reports a run", () => {
     const caches = cachesWith(undefined);
     for (const { options } of caches) {
       expect(options.tags).toHaveLength(1);
-      expect(SCRAPE_REVALIDATED_TAGS).toEqual(expect.arrayContaining(options.tags!));
+      // The hook marks these stale, and drops the copies for route handlers.
+      expect([...SCRAPE_REVALIDATED_TAGS, "current-data"]).toEqual(expect.arrayContaining(options.tags!));
     }
     const keys = caches.flatMap(({ keyParts }) => keyParts);
     // Entries under the earlier names have another shape and must not be read.
@@ -214,6 +216,19 @@ describe("the tag that lets the scraper hook drop a page", () => {
     const tagged = nextCache.__registry.filter(({ options }) => options.tags?.includes("market-pages"));
     expect(new Set(tagged.map(({ keyParts }) => keyParts.join()))).toEqual(new Set([PAGE]));
   });
+});
+
+it("gives route handlers a catalog of their own, with the one of the pages behind it", async () => {
+  await getCachedMarketProductSummaries();
+  const names = async () => (await getCurrentMarketProductSummaries()).map(({ id }) => id);
+  rpcMock.mockImplementation(async () => ({ data: [summaryRow(3)], error: null }));
+  expect(await names()).toEqual([3]);
+  // The scraper hook drops it, and now the database does not answer.
+  nextCache.__store.delete([...nextCache.__store.keys()].find((key) => key.startsWith("current-"))!);
+  rpcMock.mockImplementation(failingRpc("get_market_product_summaries"));
+  fromMock.mockImplementation(() => query(TIMEOUT));
+  expect(await names()).toEqual([1, 2]);
+  expect(nextCache.__nested).toEqual([]);
 });
 
 describe("product detail", () => {

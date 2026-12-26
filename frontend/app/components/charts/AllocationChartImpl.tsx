@@ -75,14 +75,16 @@ export default function AllocationChartImpl({
   // One pass over the holdings produces both the slices and the count of what
   // had to be left out: two memos calling calculateHoldingPerformance over the
   // same list did the arithmetic twice and let the two answers drift.
-  const { allocationData, unpricedCount } = useMemo(() => {
+  const { allocationData, unpricedCount, unavailableCount } = useMemo(() => {
     const groupMap = new Map<string, number>();
     let unpriced = 0;
+    let unavailable = 0;
 
     for (const holding of holdings) {
       const value = calculateHoldingPerformance(holding, view).current_value;
       if (value === null) {
         unpriced += 1;
+        if (holding.products?.price_unavailable) unavailable += 1;
         continue;
       }
 
@@ -99,7 +101,11 @@ export default function AllocationChartImpl({
       groupMap.set(groupName, existing + value);
     }
 
-    return { allocationData: toAllocation(groupMap, groupBy === "set" ? "set" : "type"), unpricedCount: unpriced };
+    return {
+      allocationData: toAllocation(groupMap, groupBy === "set" ? "set" : "type"),
+      unpricedCount: unpriced,
+      unavailableCount: unavailable,
+    };
   }, [holdings, groupBy, view]);
 
   // Only an allocation with nothing in it is worth suppressing. An unpriced
@@ -114,7 +120,9 @@ export default function AllocationChartImpl({
         <div className="flex-1 flex items-center justify-center text-slate-500">
           {holdings.length === 0
             ? "No holdings to display"
-            : "No current prices available"}
+            : unavailableCount > 0
+              ? "Current prices could not be loaded"
+              : "No current prices available"}
         </div>
       </div>
     );
@@ -127,11 +135,13 @@ export default function AllocationChartImpl({
       </h2>
 
       <div className="flex-1 flex flex-col items-center justify-center gap-4">
-        {/* Pie Chart */}
-        <div className="w-full h-32">
+        {/* The legend below says the same in words, so the pie is neither read
+            out nor a stop for the Tab key. */}
+        <div aria-hidden="true" className="w-full h-32">
           <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
+            <PieChart accessibilityLayer={false}>
               <Pie
+                rootTabIndex={-1}
                 data={allocationData}
                 dataKey="value"
                 nameKey="name"
@@ -171,8 +181,8 @@ export default function AllocationChartImpl({
 
         {unpricedCount > 0 && (
           <p className="w-full text-xs text-slate-500">
-            {unpricedCount} holding{unpricedCount !== 1 ? "s" : ""} left out: no
-            current price
+            {unpricedCount} holding{unpricedCount !== 1 ? "s" : ""} left out:{" "}
+            {unavailableCount > 0 ? "price not loaded" : "no current price"}
           </p>
         )}
       </div>

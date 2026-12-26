@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { usePortfolioData } from "./hooks";
 import { clearImportRun, type ImportRun } from "../../lib/importRun";
 import { holdingName } from "../../lib/portfolio";
@@ -28,6 +28,7 @@ export default function PortfolioDashboard() {
     retryHistory,
     error,
     outdated,
+    refreshing,
     timeframe,
     setTimeframe,
     refresh,
@@ -156,20 +157,19 @@ export default function PortfolioDashboard() {
         </button>
       </div>
 
-      {outdated && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-        >
-          <p>We couldn&apos;t refresh your holdings, so this page may be out of date.</p>
-          <button
-            type="button"
-            onClick={refresh}
-            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50"
-          >
-            Try Again
-          </button>
-        </div>
+      {(outdated || summary.unavailable_prices_count > 0) && (
+        <LoadNotice
+          text={
+            outdated
+              ? "We couldn't refresh your holdings, so this page may be out of date."
+              : summary.unavailable_prices_count === summary.holdings_count
+                ? "Current prices could not be loaded, so values and gains are missing."
+                : "Some current prices could not be loaded, so some values are missing."
+          }
+          refreshing={refreshing}
+          onRetry={refresh}
+          focusNext={importButtonRef}
+        />
       )}
 
       {leftImport && <LeftImportNotice run={leftImport} onClose={closeImport} />}
@@ -260,6 +260,40 @@ export default function PortfolioDashboard() {
           </p>
         </ConfirmDialog>
       )}
+    </div>
+  );
+}
+
+/** What a load left missing, and another try. Gives the focus of its button to `focusNext` when it goes. */
+function LoadNotice({ text, refreshing, onRetry, focusNext }: {
+  text: string;
+  refreshing: boolean;
+  onRetry: () => void;
+  focusNext: RefObject<HTMLElement | null>;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const notice = ref.current;
+    const next = focusNext.current;
+    return () => {
+      if (notice?.contains(document.activeElement)) next?.focus({ preventScroll: true });
+    };
+  }, [focusNext]);
+  return (
+    <div
+      ref={ref}
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+    >
+      <p role="alert">{text}</p>
+      {/* Not disabled while it loads: that would drop the keyboard focus. */}
+      <button
+        type="button"
+        onClick={() => !refreshing && onRetry()}
+        aria-disabled={refreshing}
+        className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50 aria-disabled:opacity-60"
+      >
+        {refreshing ? "Loading…" : "Try Again"}
+      </button>
     </div>
   );
 }

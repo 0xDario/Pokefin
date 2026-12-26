@@ -112,7 +112,7 @@ export function useImportPreview(
         if (missingCost === "zero") return 0;
         const usd = product?.usd_price ?? null;
         // First what choosing a product would not change.
-        if (usd === null && !hasPrices) return "prices";
+        if (usd === null && (product?.price_unavailable ?? !hasPrices)) return "prices";
         if (isRateMissing) return "rate";
         if (product === null) return "product";
         const price = convertUsd(usd, currency, exchangeRate);
@@ -174,7 +174,16 @@ export function useImportPreview(
     decide((current) => ({ ticks: new Map([...current.ticks, ...ids.map((id) => [id, isTicked] as const)]) }));
 
   /** A corrected row is ticked again as soon as nothing is missing. */
-  const editRow = ({ id, unitDoubt }: ImportItem, change: RowEdit) =>
+  const editRow = ({ id, unitDoubt, product }: ImportItem, change: RowEdit) => {
+    const chosen = edits.get(id)?.product ?? product;
+    if (chosen && change.product?.id === chosen.id) {
+      // Only its price arrived.
+      setDecisions((current) => ({
+        ...current,
+        edits: new Map(current.edits).set(id, { ...current.edits.get(id), product: change.product }),
+      }));
+      return;
+    }
     decide((current) => ({
       edits: new Map(current.edits).set(id, { ...current.edits.get(id), ...change }),
       // Such a row does not tick itself, so correcting it must not untick it.
@@ -185,6 +194,7 @@ export function useImportPreview(
       // The reason it failed may be gone. A row that is saved cannot be edited.
       outcomes: without(current.outcomes, [id]),
     }));
+  };
 
   const togglePortfolio = (name: string) =>
     decide((current) => ({

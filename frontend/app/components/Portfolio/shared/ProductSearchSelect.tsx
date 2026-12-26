@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { useProductSearch } from "../hooks";
+import { useLatePrices } from "../hooks/useLatePrices";
 import { useCurrency } from "../../../context/CurrencyContext";
 import Price from "../../Price";
 import type { ProductSearchResult } from "../types";
+import ProductThumb from "./ProductThumb";
 
 interface ProductSearchSelectProps {
+  /** Called again with the chosen product when its price arrives late. */
   onSelect: (product: ProductSearchResult | null) => void;
   selectedProduct: ProductSearchResult | null;
   placeholder?: string;
@@ -16,7 +19,13 @@ interface ProductSearchSelectProps {
   labelId?: string;
   /** Lets the parent dialog put initial focus on the input. */
   inputRef?: RefObject<HTMLInputElement | null>;
+  /** id of the error about this field, when there is one. */
+  errorId?: string;
 }
+
+const NONE: ProductSearchResult[] = [];
+const missingPrice = ({ price_unavailable }: ProductSearchResult) =>
+  price_unavailable ? "Price not loaded" : "No price available";
 
 type PendingFocus = "input" | "clear" | null;
 
@@ -41,9 +50,12 @@ export default function ProductSearchSelect({
   inputId,
   labelId,
   inputRef,
+  errorId,
 }: ProductSearchSelectProps) {
   const { formatPrice } = useCurrency();
   const { searchQuery, setSearchQuery, results, total, loading, error, retry } = useProductSearch();
+  const selected = useMemo(() => (selectedProduct ? [selectedProduct] : NONE), [selectedProduct]);
+  useLatePrices(selected, ([priced]) => onSelect(priced));
   const [isOpen, setIsOpen] = useState(false);
   // The highlight remembers which query it belongs to, so new results for a
   // new query start unhighlighted without a setState-in-effect reset.
@@ -172,7 +184,7 @@ export default function ProductSearchSelect({
           className="flex items-center gap-3 p-3 border border-slate-300 rounded-lg bg-slate-50"
         >
           {selectedProduct.image_url && (
-            <img src={selectedProduct.image_url} alt="" className="w-12 h-12 object-cover rounded" />
+            <ProductThumb imageUrl={selectedProduct.image_url} className="h-12 w-12" />
           )}
           <div className="flex-1 min-w-0">
             <p className="font-medium text-slate-900">
@@ -180,7 +192,7 @@ export default function ProductSearchSelect({
             </p>
             <p className="text-sm text-slate-600">
               {selectedProduct.usd_price === null ? (
-                "No price available"
+                missingPrice(selectedProduct)
               ) : (
                 <>
                   Current: <Price usd={selectedProduct.usd_price} showUsd />
@@ -211,6 +223,8 @@ export default function ProductSearchSelect({
             aria-expanded={listboxOpen}
             aria-controls={listboxId}
             aria-activedescendant={activeOptionId}
+            aria-invalid={errorId ? true : undefined}
+            aria-describedby={errorId}
             autoComplete="off"
             value={searchQuery}
             onChange={(e) => {
@@ -220,7 +234,7 @@ export default function ProductSearchSelect({
             onClick={() => setIsOpen(true)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
-            className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 placeholder:text-slate-500"
+            className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900 placeholder:text-slate-500"
           />
 
           {isOpen && (
@@ -267,16 +281,12 @@ export default function ProductSearchSelect({
                             highlighted ? "bg-slate-100" : "hover:bg-slate-100"
                           }`}
                         >
-                          {product.image_url ? (
-                            <img src={product.image_url} alt="" className="w-10 h-10 object-cover rounded flex-shrink-0" />
-                          ) : (
-                            <div className="w-10 h-10 bg-slate-200 rounded flex-shrink-0"></div>
-                          )}
+                          <ProductThumb imageUrl={product.image_url} className="h-10 w-10" />
                           <div className="flex-1 min-w-0">
                             {/* Never cut off: the variant, at the end, is what tells two products apart. */}
                             <p className="font-medium text-slate-900">{getProductDisplayName(product)}</p>
                             <p className="text-sm text-slate-600">
-                              {formatPrice(product.usd_price, { missing: "No price available" })}
+                              {formatPrice(product.usd_price, { missing: missingPrice(product) })}
                             </p>
                           </div>
                         </li>

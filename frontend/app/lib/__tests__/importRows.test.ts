@@ -75,8 +75,8 @@ describe("rows that are in the portfolio already", () => {
   const RIVALS_BOX = item().product!.id;
   const holding = (change: Partial<HoldingWithProduct> = {}) =>
     ({ product_id: RIVALS_BOX, quantity: 10, purchase_price_usd: 352.068, purchase_date: "2025-06-08", notes: "Imported from Collectr", ...change }) as HoldingWithProduct;
-  const find = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = []) =>
-    [...findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set<number>(), isAnswered: true } : null })), holdings)];
+  const find = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) =>
+    [...findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set(before), isAnswered: true } : null })), holdings)];
 
   it("are found by product, quantity, cost and date", () => {
     expect(find([item()], [holding()])).toEqual([[0, "same"]]);
@@ -108,6 +108,82 @@ describe("rows that are in the portfolio already", () => {
 
   it("are not confused with what this import has just saved", () => {
     expect(find(items({}, {}), [holding()], [1])).toEqual([[1, "saved"]]);
+  });
+
+  it("are found quickly in a very large file of one product, and what is new stays new", () => {
+    const day = (n: number) => new Date(Date.UTC(2023, 0, 1 + n)).toISOString().slice(0, 10);
+    const lots = Array.from({ length: 900 }, (_, i) => ({ cost: String(100 + i), quantity: "3", date: day(i) }));
+    const holdings = lots.map(({ cost, date }) => holding({ purchase_price_usd: Number(cost), quantity: 1, purchase_date: date }));
+    // Another quantity in every lot, one lot without a cost in front, and two purchases after the last one.
+    const rows = items({ cost: "0", date: day(0) }, ...lots, { cost: "50", date: day(950) }, { cost: "60", date: day(951) });
+    const startedAt = performance.now();
+    const found = new Map(find(rows, holdings));
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect(found.size).toBe(900);
+    expect([rows[0], ...rows.slice(-2)].map(({ id }) => found.get(id))).toEqual([undefined, undefined, undefined]);
+  });
+
+  /** "quantity x cost date" of each row that was recognised, in every order of the file. */
+  const inAnyOrder = (rows: Fields[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) => {
+    const orders = rows.length === 1 ? [[0]] : rows.length === 2 ? [[0, 1], [1, 0]]
+      : [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    const answers = orders.map((order) => {
+      const file = items(...order.map((i) => rows[i]));
+      const sent = file.filter((_, at) => imported.includes(order[at])).map(({ id }) => id);
+      return find(file, holdings, sent, before)
+        .map(([id, state]) => `${order[file.findIndex((row) => row.id === id)]} ${state}`)
+        .sort();
+    });
+    for (const answer of answers) expect(answer).toEqual(answers[0]);
+    return answers[0];
+  };
+
+  it("never lose their holding to a row that cannot be imported", () => {
+    const vault = holding({ quantity: 2, purchase_price_usd: 300 });
+    expect(inAnyOrder([{ cost: "0", quantity: "1" }, { cost: "300", quantity: "3" }], [vault])).toEqual(["1 changed"]);
+    // The file has not changed at all. The row without a date must leave the dated holding alone.
+    const unchanged = [{ cost: "free", quantity: "1" }, { cost: "10", quantity: "1", date: "" }, { cost: "10", quantity: "1" }];
+    const today = holding({ quantity: 1, purchase_price_usd: 10, purchase_date: "2025-12-25" });
+    const dated = holding({ quantity: 1, purchase_price_usd: 10 });
+    expect(inAnyOrder(unchanged, [dated, today])).toEqual(["1 same", "2 same"]);
+    expect(inAnyOrder(unchanged, [today, dated])).toEqual(["1 same", "2 same"]);
+  });
+
+  it("are told from a new purchase by what stayed the same", () => {
+    const vault = holding({ quantity: 2, purchase_price_usd: 300 });
+    const changed = { cost: "300", quantity: "3" };
+    expect(inAnyOrder([{ cost: "310", quantity: "1", date: "2025-08-01" }, changed], [vault])).toEqual(["1 changed"]);
+    // The date says more than the cost, and the cost more than the quantity.
+    expect(inAnyOrder([{ cost: "300", quantity: "2", date: "2025-08-01" }, { cost: "280", quantity: "3" }], [vault])).toEqual(["1 changed"]);
+    expect(inAnyOrder([{ cost: "310", quantity: "2", date: "2025-08-01" }, { ...changed, date: "2025-08-02" }], [vault])).toEqual(["1 changed"]);
+    // Equally close: still the same one in every order.
+    expect(inAnyOrder([{ cost: "300", quantity: "1" }, { cost: "300", quantity: "3" }], [vault])).toEqual(["1 changed"]);
+    // Two rows changed and one is new.
+    const second = holding({ quantity: 4, purchase_price_usd: 200, purchase_date: "2024-01-01" });
+    const news = { cost: "250", quantity: "5", date: "2025-09-01" };
+    expect(inAnyOrder([news, changed, { cost: "200", quantity: "6", date: "2024-01-01" }], [vault, second])).toEqual(["1 changed", "2 changed"]);
+  });
+
+  it("without a cost in the file do not pass their holding on to a new purchase", () => {
+    // Collectr writes 0 for a cost that was never typed. It was typed at the first import.
+    const typed = holding({ quantity: 1, purchase_price_usd: 250 });
+    const old = { cost: "0", quantity: "1" };
+    const bought = { cost: "310", quantity: "1", date: "2025-08-01" };
+    expect(inAnyOrder([old, bought], [typed])).toEqual(["0 changed"]);
+    expect(inAnyOrder([old, { ...bought, quantity: "2" }], [typed])).toEqual(["0 changed"]);
+    const second = holding({ quantity: 2, purchase_price_usd: 300 });
+    expect(inAnyOrder([old, { cost: "300", quantity: "2" }, bought], [typed, second])).toEqual(["0 changed", "1 same"]);
+    // Without a date in the file either, the holding has the day of the first import.
+    const undated = holding({ quantity: 1, purchase_price_usd: 250, purchase_date: "2025-12-01" });
+    expect(inAnyOrder([{ ...old, date: "" }, bought], [undated])).toEqual(["0 changed"]);
+    // One more was added to a lot, which changes its average cost. The other row was never imported.
+    const vault = holding({ quantity: 1, purchase_price_usd: 300 });
+    expect(inAnyOrder([old, { cost: "310", quantity: "2" }], [vault])).toEqual(["1 changed"]);
+  });
+
+  it("keep their holding while the one this import saved is not loaded yet", () => {
+    const rows = [{ cost: "10", quantity: "1", date: "" }, { cost: "10", quantity: "1" }];
+    expect(inAnyOrder(rows, [holding({ id: 1, quantity: 1, purchase_price_usd: 10 })], [0], [1])).toEqual(["0 saved", "1 same"]);
   });
 });
 

@@ -59,6 +59,8 @@ it("marks the data stale but keeps it, and drops the pages", async () => {
     ["exchange-rate", "max"],
     // Stale would not do: Next serves a stale page to every prefetch.
     ["market-pages", { expire: 0 }],
+    // Nor for a route handler, which would hand out the stale entry.
+    ["current-data", { expire: 0 }],
   ]);
   const body = await res.json();
   expect(body.revalidated).toEqual([...SCRAPE_REVALIDATED_TAGS]);

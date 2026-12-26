@@ -37,3 +37,19 @@ describe("when the chart request failed", () => {
     expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   });
 });
+
+it("keeps the focus on the ranges when the chart changes under them", () => {
+  const props = { view: USD_VIEW, summary: SUMMARY, data: [], timeframe: "1Y" as const, onTimeframeChange: jest.fn() };
+  const { rerender } = render(<PortfolioChart {...props} error="failed" />);
+  const range = screen.getByRole("button", { name: "1Y" });
+  range.focus();
+  rerender(<PortfolioChart {...props} loading />);
+  expect(range).toHaveFocus();
+  // The pressed button goes away, so its focus goes to the range it asks for.
+  rerender(<PortfolioChart {...props} error="failed" onRetry={() => rerender(<PortfolioChart {...props} loading />)} />);
+  const retry = screen.getByRole("button", { name: "Try Again" });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(retry).not.toBeInTheDocument();
+  expect(range).toHaveFocus();
+});
