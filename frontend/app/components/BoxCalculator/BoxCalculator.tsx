@@ -14,6 +14,7 @@ import { useSearchParams } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
 import { useCurrency } from "../../context/CurrencyContext";
 import { convertUsd, type Currency } from "../../lib/currency";
+import { formatInteger } from "../../lib/format";
 import { logCaughtError } from "../../lib/logger";
 import { loginPathWithNext, signupPathWithNext } from "../../lib/redirects";
 import { RECIPE_NAME_MAX_LEN } from "../../lib/validation";
@@ -91,8 +92,8 @@ const OTHER_PART: Readonly<Record<RecipePart, string>> = {
 const otherParts = (parts: RecipePart[]): string =>
   parts.map((part) => OTHER_PART[part]).join(", ").replace(/, ([^,]*)$/, " and $1");
 
-/** The verdict changes with every key. It is read out once the typing stops. */
-const VERDICT_PAUSE_MS = 1000;
+/** The verdict and the packs change with every key press. They are read out once it stops. */
+const SAY_PAUSE_MS = 1000;
 
 /** What became of the shared recipe in the address (?recipe=<code>). */
 type SharedRecipe =
@@ -230,8 +231,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const [dialogError, setDialogError] = useState<string | null>(null);
   /** What a save found in the account instead of the version that the form had. */
   const [found, setFound] = useState<BoxRecipe | null>(null);
-  /** For screen readers: the verdict, or what a button has just done. */
+  /** For screen readers: the packs, the verdict, or what a button has just done. */
   const [said, setSaid] = useState("");
+  // The set whose packs were counted since something was last read out.
+  const countedSet = useRef<number | undefined>(undefined);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const savedRecipesRef = useRef<HTMLDivElement>(null);
@@ -300,6 +303,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     setProblem(null);
     setShared(null);
     setToDiscard(null);
+    countedSet.current = undefined;
     setSaveStatus((status) => (status === "saving" ? status : "idle"));
     setCopyState("idle");
   }, []);
@@ -423,6 +427,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     if (isOthers) {
       const code = address.current ?? null;
       show(newDraft(EMPTY_FORM, code));
+      // A question that was left open named a recipe of theirs.
+      setRecipeToDelete(null);
+      setConfirmStopSharing(false);
+      setDialogError(null);
       setShared(code === null ? null : { status: "loading" });
       setLookup({ code });
     } else if (ownerId === null && userId !== null) {
@@ -892,11 +900,6 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         : calculateNav(packs, promoValue, retailPrice, getPackPrice, convertPrice),
     [packs, promoValue, retailPrice, refused, getPackPrice, convertPrice]
   );
-  const verdict = navResult ? verdictText(navResult) : "";
-  useEffect(() => {
-    const timer = setTimeout(() => setSaid(verdict), VERDICT_PAUSE_MS);
-    return () => clearTimeout(timer);
-  }, [verdict]);
 
   // calculateNav refuses to value a recipe containing an unpriced pack. Say so,
   // otherwise the results panel just silently fails to appear.
@@ -905,10 +908,44 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     ? packs.filter((pack) => getPackPrice(pack.setId) === null)
     : [];
 
+  const noPrice =
+    unpricedPacks.length > 0 &&
+    `there is no current price for ${unpricedPacks.map((pack) => pack.setName).join(", ")}.`;
+
   const unconverted = [
     ...(retailPrice === null ? [`the retail price of ${typedMoney(form.retail)}`] : []),
     ...(promoValue === null ? [`the promo value of ${typedMoney(form.promo)}`] : []),
   ].join(" and ");
+  const noRate =
+    unconverted &&
+    `We could not get the exchange rate, so we cannot convert ${unconverted}. Enter it in ${currency}, or try again later.`;
+  const noRetailPrice =
+    packs.length > 0 &&
+    retailPrice === 0 &&
+    !refused &&
+    !noPrice &&
+    "Enter the retail price to see whether this box is a good deal.";
+
+  // Read out: the packs that were counted, and the verdict when it is another
+  // one. When it went away, why. An amount that was refused says so itself.
+  const verdict = navResult ? verdictText(navResult) : "";
+  const whyNoVerdict = (noPrice && `NAV unavailable: ${noPrice}`) || noRate || noRetailPrice || "";
+  const verdictSaid = useRef("");
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const counted = packs.find((pack) => pack.setId === countedSet.current);
+      countedSet.current = undefined;
+      const parts = counted
+        ? [`${counted.setName}: ${formatInteger(counted.quantity)} ${counted.quantity === 1 ? "pack" : "packs"}.`]
+        : [];
+      if (verdict !== verdictSaid.current) {
+        parts.push(verdict || whyNoVerdict);
+        verdictSaid.current = verdict;
+      }
+      if (parts.length > 0) setSaid(parts.join(" ").trim());
+    }, SAY_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [packs, verdict, whyNoVerdict]);
 
   // "Your recipe stays in this browser", also a shared one that was not changed.
   // For every link to signing in or up: this page, the header and the footer have some.
@@ -1228,7 +1265,14 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         prices={prices}
         convertPrice={convertPrice}
         currency={currency}
-        onChange={(change) => edit((current) => ({ ...current, packs: change(current.packs) }))}
+        onChange={(change, countedSetId) => {
+          if (countedSetId !== undefined) {
+            countedSet.current = countedSetId;
+            // The same words again are only heard when they were gone before.
+            setSaid("");
+          }
+          edit((current) => ({ ...current, packs: change(current.packs) }));
+        }}
       />
 
       {/* Promo Value + Retail Price */}
@@ -1253,30 +1297,22 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         />
       </div>
 
-      {unpricedPacks.length > 0 && (
+      {noPrice && (
         <div className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
-          <span className="font-medium text-slate-900">NAV unavailable:</span> there is no current
-          price for {unpricedPacks.map((pack) => pack.setName).join(", ")}. Valuing{" "}
+          <span className="font-medium text-slate-900">NAV unavailable:</span> {noPrice} Valuing{" "}
           {unpricedPacks.length === 1 ? "it" : "them"} at zero would understate the box. Remove{" "}
           {unpricedPacks.length === 1 ? "it" : "them"} and add what{" "}
           {unpricedPacks.length === 1 ? "it is" : "they are"} worth to Promo / Extras instead.
         </div>
       )}
-      {unconverted && (
-        <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
-          We could not get the exchange rate, so we cannot convert {unconverted}. Enter it in{" "}
-          {currency}, or try again later.
-        </p>
-      )}
+      {noRate && <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">{noRate}</p>}
       {packs.length > 0 && refused && (
         <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
           Correct the {refused} to see the result.
         </p>
       )}
-      {packs.length > 0 && retailPrice === 0 && !refused && unpricedPacks.length === 0 && (
-        <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
-          Enter the retail price to see whether this box is a good deal.
-        </p>
+      {noRetailPrice && (
+        <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">{noRetailPrice}</p>
       )}
 
       {navResult && <NavResults navResult={navResult} currency={currency} />}
