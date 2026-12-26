@@ -33,6 +33,7 @@ import type { Product } from "../../ProductPrices/types";
 import { resetLocationSearchForTests } from "../../../lib/locationSearch";
 import { ScriptNotLoadedError } from "../../../lib/scriptNotLoaded";
 import MarketView from "../MarketView";
+import { resetOpenChartsForTests } from "../openCharts";
 
 const fetchHistory = fetchProductHistoryClient as jest.Mock;
 const HISTORY = [
@@ -48,6 +49,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   jest.clearAllMocks();
+  resetOpenChartsForTests();
   isWide = true;
   window.history.replaceState(null, "", "/market");
   resetLocationSearchForTests();
@@ -99,6 +101,31 @@ it("renders only the row that is opened, loaded or closed", async () => {
   expect(screen.getAllByTestId("chart")).toHaveLength(1);
   expect(ninth).toHaveAttribute("aria-expanded", "true");
   expect(rendered()).toEqual([7]);
+});
+
+it("opens the same charts again on Back, at the height they had", async () => {
+  const width = jest.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1000);
+  const height = jest.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ height: 381.5 } as DOMRect);
+  const first = view();
+  await act(async () => fireEvent.click(chartButton(1)));
+  await act(async () => fireEvent.click(chartButton(3)));
+  await act(async () => fireEvent.click(chartButton(1)));
+  first.unmount();
+  height.mockRestore();
+
+  fetchHistory.mockClear();
+  let answer!: (history: unknown) => void;
+  fetchHistory.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  view();
+  expect([1, 2, 3].map((id) => chartButton(id).getAttribute("aria-expanded"))).toEqual(["false", "false", "true"]);
+  const area = screen.getByText("Loading price history…").closest<HTMLElement>("[data-height-key]")!;
+  expect(area.style.minHeight).toBe("381.5px");
+  expect(fetchHistory.mock.calls).toEqual([[3, "1Y"]]);
+  await act(async () => answer(HISTORY));
+  expect(screen.getByTestId("chart")).toBeInTheDocument();
+  // What it shows now has a height of its own.
+  expect(area.style.minHeight).toBe("");
+  width.mockRestore();
 });
 
 it("says that a history failed to load, and loads it on another try", async () => {

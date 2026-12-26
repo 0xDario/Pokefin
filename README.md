@@ -155,13 +155,22 @@ python main.py
 "skipping this run" and exits 0.
 
 **Exit code.** `run_scraper.sh` exits 1 when someone should look at
-`scraper.log`: TCGplayer refused 10 products in a row, which stops the run (the
-products it did not reach stay due); TCGplayer refused, or the database did not
-store, half or more of the products visited; half or more of the listings
-snapshots were refused or not stored, or half or more of the sales rows were not
-stored (the site would show `--` for them after a few days); Chrome was needed
-and could not start; or the newest exchange rate is more than 4 business days old
-(`exchange_rate_stale` in the log). Products without a recent price are normal and do not count.
+`scraper.log`. The line `update_prices finished with problems` gives the reason:
+
+- TCGplayer refused 10 products in a row, which stops the run (the products it
+  did not reach stay due).
+- TCGplayer refused, or the database did not store, half or more of the products
+  visited, of the listings snapshots or of the sales rows. The site would show
+  `--` for them after a few days.
+- TCGplayer answered, but half or more of the products that had a recent price
+  came back without a price, without sales figures or without listings. Its
+  answers have probably changed, and the scraper needs an update. Fewer than 10
+  such products say nothing about a run, and products without a recent price are
+  normal and do not count. But when a quarter or more of all products stop
+  getting a price, they count for as long as that lasts.
+- Chrome was needed and could not start.
+- The newest exchange rate is more than 4 business days old
+  (`exchange_rate_stale` in the log).
 
 **Chrome** is only started when TCGplayer's image server does not have a
 product's picture. Run the scraper as an unprivileged user: Chrome keeps its
@@ -205,7 +214,18 @@ python backfill_thumbnails.py                      # generate image thumbnails
 Each one ends with "complete" and exit code 0 only when every product is done.
 Otherwise it names the products that failed, prints the command that continues
 the run, and exits 1. The price and sales backfills stop after 5 failed products
-in a row: TCGplayer is then blocking or down.
+in a row: TCGplayer is then blocking or down, or its answers have changed.
+
+### Comparing Shopify prices
+
+```bash
+python compare_prices.py --shopify products_export.csv --export comparison.csv
+```
+
+The report and the CSV give the exchange rate and its date. Without a rate from
+the database the script stops with exit code 1 and compares nothing. The CSV has
+one row for every listing in the report: `NO MARKET PRICE` marks a product
+without a current price, `NO MATCH` a SKU that Pokéfin does not know.
 
 ### 📰 The Pokéfin Weekly
 
@@ -245,8 +265,10 @@ timeout, returned as **504**, which the client library's own retry does not
 cover because it only retries 503 and 520 on GET. 500, 502 and 504 all arrive
 here unretried.
 
-Two things it needs:
+Three things it needs:
 
+- **Current prices.** When a quarter or more of the active products have no price
+  from the last 3 days, the generator says so, writes nothing and exits 1.
 - **Chrome or Chromium on PATH.** The PDF is produced by `--headless
   --print-to-pdf`; without a browser the generator exits non-zero rather than
   leaving last week's file in place. A Chrome that does not finish within 180

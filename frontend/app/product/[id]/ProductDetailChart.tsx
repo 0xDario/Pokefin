@@ -63,7 +63,8 @@ export default function ProductDetailChart({
       </div>
 
       {history !== null && history.length > 1 ? (
-        <LazyChart heightClassName="h-[320px]">
+        // The plot and the two lines above it, so that nothing below moves when the chart comes.
+        <LazyChart heightClassName="h-[379px]">
           {({ PriceChart }) => (
             <PriceChart
               data={history}

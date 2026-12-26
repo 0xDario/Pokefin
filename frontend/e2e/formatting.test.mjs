@@ -219,7 +219,10 @@ test("the market table shows and sorts CAGR, drawdown and volatility before any 
   const ticks = page.locator(".recharts-yAxis-tick-labels text");
   await visible(ticks.first());
   const labels = await ticks.allTextContents(); // SVG has no innerText
-  assert.equal(labels.length, 5);
-  assert.equal(new Set(labels).size, 5, labels.join(" "));
+  assert.ok(labels.length >= 4 && labels.length <= 8, labels.join(" "));
+  // The lines are as far apart as their labels say.
+  const cents = labels.map((label) => Math.round(Number(label.replace(/[^\d.]/g, "")) * 100));
+  const steps = new Set(cents.slice(1).map((amount, i) => amount - cents[i]));
+  assert.ok(steps.size === 1 && !steps.has(0), labels.join(" "));
   assert.deepEqual(await figures(rows.first()), onProductPage);
 });

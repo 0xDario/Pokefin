@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { hasCurrentPrice } from "../../lib/priceGuard";
 import {
   useHasHistoryFailed,
@@ -16,6 +16,9 @@ import { productTypeName } from "./MarketProductCell";
 /** The range of the chart in an opened row. */
 export const MARKET_CHART_RANGE = "1Y";
 
+/** For cardHeights.ts. */
+export const chartHeightKey = (productId: number) => `market-chart:${productId}`;
+
 interface MarketTableRowProps extends MarketMoney {
   row: MarketRow;
   /** 1-based position in the current sort order. */
@@ -28,7 +31,9 @@ interface MarketTableRowProps extends MarketMoney {
   historyLoadingStore: HistoryLoadingStore;
   /** Both must be referentially stable or every row re-renders. */
   onToggle: (productId: number, open: boolean) => void;
-  onRetry: (productId: number) => void;
+  onLoadHistory: (productId: number) => void;
+  /** Of the opened chart, when the visitor was here before. */
+  knownChartHeight?: number;
 }
 
 /**
@@ -47,7 +52,8 @@ function MarketTableRow({
   isExpanded,
   historyLoadingStore,
   onToggle,
-  onRetry,
+  onLoadHistory,
+  knownChartHeight,
   currency,
   formatPrice,
 }: MarketTableRowProps) {
@@ -99,8 +105,12 @@ function MarketTableRow({
         </td>
       </tr>
       {isExpanded && (
-        <ChartRow columnCount={columns.length}>
-          <MarketRowChart row={row} historyLoadingStore={historyLoadingStore} onRetry={onRetry} />
+        <ChartRow
+          columnCount={columns.length}
+          heightKey={chartHeightKey(product.id)}
+          minHeight={row.history === undefined ? knownChartHeight : undefined}
+        >
+          <MarketRowChart row={row} historyLoadingStore={historyLoadingStore} onLoadHistory={onLoadHistory} />
         </ChartRow>
       )}
     </>
@@ -120,7 +130,13 @@ const subscribeToWidth = (listener: () => void) => {
  * phone's table is a fixed layout, where every further column would take its
  * share of the product names' width.
  */
-function ChartRow({ columnCount, children }: { columnCount: number; children: ReactNode }) {
+function ChartRow({ columnCount, heightKey, minHeight, children }: {
+  columnCount: number;
+  heightKey: string;
+  /** While the chart is not there yet. */
+  minHeight?: number;
+  children: ReactNode;
+}) {
   const isWide = useSyncExternalStore(
     subscribeToWidth,
     () => window.matchMedia(WIDE_TABLE).matches,
@@ -132,7 +148,13 @@ function ChartRow({ columnCount, children }: { columnCount: number; children: Re
       <td colSpan={isWide ? columnCount + 2 : 3} className="p-0">
         {/* As wide as the visible part of the table (its @container), and
             kept there while the columns scroll sideways. */}
-        <div className="sticky left-0 w-[100cqw] px-3 py-4 md:px-6 md:py-5">{children}</div>
+        <div
+          data-height-key={heightKey}
+          style={{ minHeight }}
+          className="sticky left-0 w-[100cqw] px-3 py-4 md:px-6 md:py-5"
+        >
+          {children}
+        </div>
       </td>
     </tr>
   );
@@ -147,11 +169,13 @@ function Notice({ children }: { children: ReactNode }) {
 function MarketRowChart({
   row: { product, history, maxDrawdown },
   historyLoadingStore,
-  onRetry,
-}: Pick<MarketTableRowProps, "row" | "historyLoadingStore" | "onRetry">) {
+  onLoadHistory,
+}: Pick<MarketTableRowProps, "row" | "historyLoadingStore" | "onLoadHistory">) {
   const loading = useIsHistoryLoading(historyLoadingStore, product.id);
   const failed = useHasHistoryFailed(historyLoadingStore, product.id);
   const reloadNeeded = useIsReloadNeeded(historyLoadingStore, product.id);
+  // Also for a chart that is still open from the last visit to the page.
+  useEffect(() => onLoadHistory(product.id), [onLoadHistory, product.id]);
 
   if (history === undefined && failed) {
     return (
@@ -161,7 +185,7 @@ function MarketRowChart({
         </span>{" "}
         <button
           type="button"
-          onClick={() => (reloadNeeded ? window.location.reload() : onRetry(product.id))}
+          onClick={() => (reloadNeeded ? window.location.reload() : onLoadHistory(product.id))}
           className="font-semibold text-[var(--pf-pokeblue)] underline"
         >
           {reloadNeeded ? "Reload the page" : "Try again"}

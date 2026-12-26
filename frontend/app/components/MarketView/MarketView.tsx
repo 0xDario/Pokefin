@@ -17,6 +17,7 @@ import ControlBar from "../ProductPrices/controls/ControlBar";
 import { ReturnsCurrencyNote } from "../ProductPrices/controls/CurrencySelector";
 import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useCurrency } from "../../context/CurrencyContext";
+import { getCardHeights, rememberCardHeights } from "../ProductPrices/utils/cardHeights";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
 import SalesFiguresNotice from "../ProductPrices/shared/SalesFiguresNotice";
 import { utcMidnightMs } from "../../lib/marketPulse";
@@ -48,7 +49,8 @@ import {
   SORTABLE_COLUMNS,
   columnById,
 } from "./columns";
-import MarketTableRow, { MARKET_CHART_RANGE } from "./MarketTableRow";
+import MarketTableRow, { MARKET_CHART_RANGE, chartHeightKey } from "./MarketTableRow";
+import { getOpenCharts, setChartOpen } from "./openCharts";
 import {
   AGE_FILTER_OPTIONS,
   MARKET_NO_FILTERS,
@@ -164,7 +166,16 @@ export default function MarketView({
   const isSearchPending = filterTerm !== searchTerm;
   // Any number of charts can be open. Closing one because another is opened
   // would move the row that was just pressed, often out of sight.
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(new Set());
+  const [expandedIds, setExpandedIds] = useState(getOpenCharts);
+  // Back from a product: they take the height they had at once, so the scroll
+  // position the browser restores shows the same rows (as on /prices).
+  const [chartHeights] = useState(getCardHeights);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    return () => {
+      if (root) rememberCardHeights(root);
+    };
+  }, []);
 
   const columns = showAllColumns ? MARKET_COLUMNS : KEY_COLUMNS;
   const sortColumn = columnById(sortId);
@@ -236,16 +247,8 @@ export default function MarketView({
   );
 
   const toggleExpanded = useCallback(
-    (productId: number, open: boolean) => {
-      setExpandedIds((current) => {
-        const next = new Set(current);
-        if (open) next.add(productId);
-        else next.delete(productId);
-        return next;
-      });
-      if (open) loadHistory(productId);
-    },
-    [loadHistory]
+    (productId: number, open: boolean) => setExpandedIds(setChartOpen(productId, open)),
+    []
   );
 
   const sortBy = (id: string) => updateUrlState({ sort: id, dir: columnById(id).sort!.first });
@@ -270,7 +273,8 @@ export default function MarketView({
             isExpanded={expandedIds.has(row.product.id)}
             historyLoadingStore={historyLoadingStore}
             onToggle={toggleExpanded}
-            onRetry={loadHistory}
+            onLoadHistory={loadHistory}
+            knownChartHeight={chartHeights.get(chartHeightKey(row.product.id))}
             currency={currency}
             formatPrice={formatPrice}
           />
@@ -287,6 +291,7 @@ export default function MarketView({
       formatPrice,
       toggleExpanded,
       loadHistory,
+      chartHeights,
     ]
   );
 

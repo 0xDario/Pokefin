@@ -13,6 +13,7 @@
  *   day as well as the time (formatRecordedDate, not formatDateOnly), with its
  *   abbreviation next to a time, assembled from formatToParts so ICU punctuation changes
  *   between Node and browser versions cannot leak into the text.
+ *   formatLocalTimestamp is the exception, for what only the browser draws.
  * - Money is always labelled (US$ for USD, C$ for CAD, never a bare $) and en-US digit
  *   grouping.
  *
@@ -118,8 +119,7 @@ export function recordedAtDateKey(raw: string | null | undefined): string | null
 
 // Numeric parts only (plus the zone abbreviation). hourCycle h23 so AM/PM is
 // computed here rather than taken from ICU's dayPeriod text.
-const TIMESTAMP_PARTS = new Intl.DateTimeFormat("en-US", {
-  timeZone: DISPLAY_TIME_ZONE,
+const TIMESTAMP_OPTIONS = {
   year: "numeric",
   month: "numeric",
   day: "numeric",
@@ -127,7 +127,12 @@ const TIMESTAMP_PARTS = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
   hourCycle: "h23",
   timeZoneName: "short",
+} as const;
+const TIMESTAMP_PARTS = new Intl.DateTimeFormat("en-US", {
+  ...TIMESTAMP_OPTIONS,
+  timeZone: DISPLAY_TIME_ZONE,
 });
+const LOCAL_TIMESTAMP_PARTS = new Intl.DateTimeFormat("en-US", TIMESTAMP_OPTIONS);
 
 export interface FormatTimestampOptions {
   /** Default true. False drops the year: "Sep 25, 12:12 AM EDT". */
@@ -136,16 +141,17 @@ export interface FormatTimestampOptions {
   fallback?: string;
 }
 
-/** An instant's wall-clock pieces in DISPLAY_TIME_ZONE, or null if unparseable. */
+/** An instant's wall-clock pieces, in DISPLAY_TIME_ZONE by default, or null if unparseable. */
 function displayParts(
-  value: string | Date | null | undefined
+  value: string | Date | null | undefined,
+  format: Intl.DateTimeFormat = TIMESTAMP_PARTS
 ): { monthDay: string; year: string; time: string } | null {
   if (value === null || value === undefined || value === "") return null;
   const date = typeof value === "string" ? parseRecordedAt(value) : value;
   if (Number.isNaN(date.getTime())) return null;
 
   const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
-  for (const part of TIMESTAMP_PARTS.formatToParts(date)) {
+  for (const part of format.formatToParts(date)) {
     parts[part.type] = part.value;
   }
   // % 24 guards engines that report midnight as "24" despite h23.
@@ -171,6 +177,15 @@ export function formatTimestamp(
   if (!parts) return fallback;
   const date = withYear ? `${parts.monthDay}, ${parts.year}` : parts.monthDay;
   return `${date}, ${parts.time}`;
+}
+
+/**
+ * formatTimestamp in the visitor's own time zone. Only for what is never drawn
+ * on the server, such as a chart: the server would print another time.
+ */
+export function formatLocalTimestamp(value: string): string {
+  const parts = displayParts(value, LOCAL_TIMESTAMP_PARTS);
+  return parts ? `${parts.monthDay}, ${parts.year}, ${parts.time}` : "Unknown";
 }
 
 /**

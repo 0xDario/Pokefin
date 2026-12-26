@@ -425,9 +425,51 @@ describe("a file that was imported before", () => {
     const { onImport } = open({ holdings: [typed] });
     await preview({ ...SPARKS, cost: "0" }, { ...SPARKS, cost: "310", date: "2025-08-01" });
     expect(screen.getByText("It seems to be in your portfolio already. In that case, leave this row as it is.")).toBeInTheDocument();
-    expect(screen.queryByText(/You imported this before/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/with another quantity or cost/)).not.toBeInTheDocument();
     await press("Import 1 row");
     expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 310, purchase_date: "2025-08-01" }]);
+  });
+
+  const typedByHand = (change: Partial<NewHoldingInput> = {}) =>
+    holdingFor({
+      product_id: productId("SSP", "booster_box"), quantity: 1234, purchase_currency: "CAD", purchase_price_native: 250,
+      purchase_date: "2025-06-08", notes: "my shelf", ...change,
+    } as NewHoldingInput);
+
+  it("is recognised in a holding that was typed in or whose note was changed", async () => {
+    open({ holdings: [typedByHand()] });
+    await preview({ ...SPARKS, cost: "300", date: "2025-06-08" });
+    expect(box("Surging Sparks Booster Box")).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "This product, bought on the same day, is in your portfolio already with another quantity or cost. Tick this row to add it as well, or change the holding in your portfolio instead."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/You already have/)).not.toBeInTheDocument();
+  });
+
+  it.each(["my shelf", "Imported from Collectr"])("is not added twice when only its purchase date was corrected (%s)", async (notes) => {
+    open({ holdings: [typedByHand({ quantity: 1, notes })] });
+    await preview({ ...SPARKS, cost: "250", date: "2025-06-10" }, RIVALS);
+    expect(box("Surging Sparks Booster Box")).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "This product is in your portfolio already with another purchase date. Tick this row to add it as well, or change the holding in your portfolio instead."
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 row seems to be in your portfolio already, so it is not ticked.")).toBeInTheDocument();
+    expect(screen.queryByText(/You already have/)).not.toBeInTheDocument();
+    expect(button("Import 1 row")).toBeEnabled();
+  });
+
+  it("adds a second purchase, and says how many there are", async () => {
+    open({ holdings: [typedByHand()] });
+    await preview({ ...SPARKS, date: "2025-08-01" });
+    expect(box("Surging Sparks Booster Box")).toBeChecked();
+    expect(
+      screen.getByText("You already have 1,234 of these in your portfolio. Add this row only if it is another purchase.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not ticked/)).not.toBeInTheDocument();
   });
 
   it("says so when the holdings could not be checked", async () => {

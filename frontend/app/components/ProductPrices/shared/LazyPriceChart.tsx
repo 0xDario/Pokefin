@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import ResponsivePriceChart from "./ResponsivePriceChart";
+import ResponsivePriceChart, { PLACEHOLDER_HEIGHT_CLASSES } from "./ResponsivePriceChart";
 import { ChartTimeframe, PriceHistoryEntry, ProductReturnMetrics } from "../types";
 
 // Defers mounting the chart until it scrolls near the viewport. Because
@@ -65,7 +65,7 @@ export default function LazyPriceChart({
           priceWithheld={priceWithheld}
         />
       ) : (
-        <div className="h-[150px] md:h-[200px] w-full animate-pulse rounded-md border border-slate-200 bg-slate-100" />
+        <div className={`${PLACEHOLDER_HEIGHT_CLASSES} w-full animate-pulse rounded-md border border-slate-200 bg-slate-100`} />
       )}
     </div>
   );
