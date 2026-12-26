@@ -40,7 +40,7 @@ function getProductDisplayName(product: ProductSearchResult) {
  * Editable combobox with a listbox popup (WAI-ARIA APG "combobox with list
  * autocomplete"). DOM focus stays on the input; the highlighted option is
  * exposed with aria-activedescendant. ArrowDown/ArrowUp move (wrapping),
- * Enter picks (or searches again after a failure), Escape closes the popup first, then clears the text, and only
+ * Enter picks (or presses the button of a failed search), Escape closes the popup first, then clears the text, and only
  * then lets the dialog close.
  */
 export default function ProductSearchSelect({
@@ -53,7 +53,8 @@ export default function ProductSearchSelect({
   errorId,
 }: ProductSearchSelectProps) {
   const { formatPrice } = useCurrency();
-  const { searchQuery, setSearchQuery, results, total, loading, error, retry } = useProductSearch();
+  const { searchQuery, setSearchQuery, results, total, loading, error, reloadNeeded, retry } = useProductSearch();
+  const recover = () => (reloadNeeded ? window.location.reload() : retry());
   const selected = useMemo(() => (selectedProduct ? [selectedProduct] : NONE), [selectedProduct]);
   useLatePrices(selected, ([priced]) => onSelect(priced));
   const [isOpen, setIsOpen] = useState(false);
@@ -136,7 +137,7 @@ export default function ProductSearchSelect({
       case "Enter":
         if (isOpen && error) {
           event.preventDefault();
-          retry();
+          recover();
           return;
         }
         // With the popup closed, Enter keeps its normal meaning (submit).
@@ -170,7 +171,7 @@ export default function ProductSearchSelect({
       : loading
         ? "Searching…"
         : error
-          ? `${error} Press Enter to search again.`
+          ? `${error} Press Enter to ${reloadNeeded ? "reload the page" : "search again"}.`
           : displayProducts.length === 0
             ? "No products found"
             : `${displayProducts.length} product${displayProducts.length === 1 ? "" : "s"} found. ${cutNotice ? `${cutNotice} ` : ""}Use the up and down arrow keys to choose one.`;
@@ -251,10 +252,10 @@ export default function ProductSearchSelect({
                     type="button"
                     tabIndex={-1}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={retry}
+                    onClick={recover}
                     className="mt-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-50"
                   >
-                    Try again
+                    {reloadNeeded ? "Reload the page" : "Try again"}
                   </button>
                 </div>
               ) : displayProducts.length === 0 ? (

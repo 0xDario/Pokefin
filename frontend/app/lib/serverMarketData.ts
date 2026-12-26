@@ -50,6 +50,7 @@ import {
 } from "./marketMath";
 import {
   createMarketDataSupabaseClient,
+  isDatabasePaused,
   type MarketDataSupabaseClient,
 } from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
@@ -157,6 +158,32 @@ async function readForPage<T>(readCache: () => Promise<T>): Promise<T> {
       await readRetryMarker().catch(() => {});
     }
   }
+}
+
+const tablesFirst = new Set<string>();
+
+/**
+ * Reads the tables when the database function fails. Not when it failed slowly:
+ * nothing is asked then for a while (PAUSE_MS), and the older copy is shown at
+ * once. The next time the tables go first, or a function that is always too
+ * slow would leave the site with old figures for good.
+ */
+async function withFallback<T>(
+  key: string,
+  callFunction: () => Promise<T>,
+  readTables: () => Promise<T>
+): Promise<T> {
+  if (!tablesFirst.delete(key)) {
+    try {
+      return await callFunction();
+    } catch (error) {
+      if (isDatabasePaused()) {
+        tablesFirst.add(key);
+        throw error;
+      }
+    }
+  }
+  return readTables();
 }
 
 type FallbackSetStats = Omit<SetAnalyticsRow, "investScore" | "rank">;
@@ -864,24 +891,27 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
  * other reads: the fallback gives the same numbers, so it is safe to keep.
  */
 async function fetchMarketProductSummaries(): Promise<Product[]> {
-  return sharedRead("summaries", "server_market_products_failed", async () => {
-    const supabase = createMarketDataSupabaseClient();
-    const { data, error } = await supabase.rpc("get_market_product_summaries");
+  return sharedRead("summaries", "server_market_products_failed", () =>
+    withFallback("summaries", fetchSummariesFromRpc, fetchProductsWithFallbackReturns)
+  );
+}
 
-    if (!error && data) {
-      const rows = data as MarketSummaryRow[];
-      if (rows.length >= API_MAX_ROWS) {
-        logCaughtError(
-          "market_summaries_row_limit_reached",
-          new Error(`Got ${rows.length} products; any beyond that are missing.`)
-        );
-      }
-      return rows.map(mapMarketSummaryRowToProduct);
-    }
-
+async function fetchSummariesFromRpc(): Promise<Product[]> {
+  const supabase = createMarketDataSupabaseClient();
+  const { data, error } = await supabase.rpc("get_market_product_summaries");
+  if (error || !data) {
     logSupabaseError("server_market_summaries_failed", error);
-    return fetchProductsWithFallbackReturns();
-  });
+    throw error ?? new Error("no summaries");
+  }
+
+  const rows = data as MarketSummaryRow[];
+  if (rows.length >= API_MAX_ROWS) {
+    logCaughtError(
+      "market_summaries_row_limit_reached",
+      new Error(`Got ${rows.length} products; any beyond that are missing.`)
+    );
+  }
+  return rows.map(mapMarketSummaryRowToProduct);
 }
 
 /**
@@ -1084,16 +1114,18 @@ const getCachedSetAnalyticsFromRpc = unstable_cache(
  * only when /stats or /analytics regenerates.
  */
 export async function getCachedSetAnalytics(): Promise<SetAnalyticsRow[]> {
-  try {
-    return await readForPage(getCachedSetAnalyticsFromRpc);
-  } catch {
-    const products = await getCachedMarketProductSummaries();
-    return sharedRead(
-      "set-analytics-fallback",
-      "server_set_analytics_fallback_failed",
-      () => fetchSetAnalyticsFallback(products)
-    );
-  }
+  return withFallback(
+    "set-analytics",
+    () => readForPage(getCachedSetAnalyticsFromRpc),
+    async () => {
+      const products = await getCachedMarketProductSummaries();
+      return sharedRead(
+        "set-analytics-fallback",
+        "server_set_analytics_fallback_failed",
+        () => fetchSetAnalyticsFallback(products)
+      );
+    }
+  );
 }
 
 const getCachedProductPriceHistoryRows = unstable_cache(

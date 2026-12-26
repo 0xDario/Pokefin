@@ -12,6 +12,12 @@ jest.mock("../logger", () => ({
   logWarning: jest.fn(),
 }));
 
+const mockIsPaused = jest.fn(() => false);
+jest.mock("../marketDatabase", () => ({
+  ...jest.requireActual("../marketDatabase"),
+  isDatabasePaused: () => mockIsPaused(),
+}));
+
 type CacheOptions = { revalidate?: number; tags?: string[] };
 jest.mock("next/cache", () => {
   const registry: Array<{ keyParts: string[]; options: CacheOptions }> = [];
@@ -349,6 +355,40 @@ describe("failed reads", () => {
     expect(nextCache.__nested).toEqual([]);
     expect(rpcMock).toHaveBeenCalledWith("get_market_product_summaries");
     expect(nextCache.__reads).toContain(RETRY);
+  });
+});
+
+describe("a database function that is always too slow", () => {
+  afterEach(() => mockIsPaused.mockReturnValue(false));
+
+  it("gives way to the tables one try later, not in front of a waiting visitor", async () => {
+    await getCachedMarketProductSummaries();
+    nextCache.__stale.add("market-product-summaries");
+    rpcMock.mockClear();
+    mockIsPaused.mockReturnValue(true);
+    rpcMock.mockImplementation(failingRpc("get_market_product_summaries"));
+    expect(await getCachedMarketProductSummaries()).toHaveLength(2);
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+    expect(fromMock).not.toHaveBeenCalled();
+
+    mockIsPaused.mockReturnValue(false);
+    await getCachedMarketProductSummaries();
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+    expect(fromMock).toHaveBeenCalledWith("products");
+
+    // And the function again after that.
+    rpcMock.mockImplementation(async () => ({ data: [summaryRow(3)], error: null }));
+    expect((await getCachedMarketProductSummaries()).map(({ id }) => id)).toEqual([3]);
+  });
+
+  it("does the same for the set figures", async () => {
+    mockIsPaused.mockReturnValue(true);
+    rpcMock.mockImplementation(failingRpc("get_set_analytics"));
+    await expect(getCachedSetAnalytics()).rejects.toThrow("timeout");
+    mockIsPaused.mockReturnValue(false);
+    rpcMock.mockClear();
+    expect(await getCachedSetAnalytics()).toHaveLength(1);
+    expect(rpcMock).not.toHaveBeenCalledWith("get_set_analytics");
   });
 });
 

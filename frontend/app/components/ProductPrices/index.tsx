@@ -22,6 +22,7 @@ import NoResults from "../NoResults";
 import ResultCount from "../ResultCount";
 import LocationSearchSignal from "../LocationSearchSignal";
 import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
+import HideUnfilteredResults from "../HideUnfilteredResults";
 import ScrollToTop from "./shared/ScrollToTop";
 import { useProductData } from "./hooks/useProductData";
 import { useLegacyCurrencyParam } from "./hooks/useLegacyCurrencyParam";
@@ -51,7 +52,7 @@ import {
   useNavigationCount,
   watchLinkClicks,
 } from "../../lib/locationSearch";
-import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
+import { readEnteredValues } from "../../lib/prerenderedControls";
 import {
   ChartTimeframe,
   Product,
@@ -430,7 +431,7 @@ export default function ProductPrices({
         ) : (
           <div key="results" className="space-y-4 md:space-y-6">
             {!hydrated && (
-              <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(PRICES_URL_KEYS) }} />
+              <HideUnfilteredResults urlKeys={PRICES_URL_KEYS} />
             )}
 
             {/* Results Count */}

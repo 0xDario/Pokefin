@@ -60,3 +60,18 @@ it("getSupabaseOrNull logs under the caller's label and returns null", async () 
   await expect(getSupabaseOrNull("probe_label")).resolves.toBeNull();
   expect(logCaughtError).toHaveBeenCalledWith("probe_label", expect.any(Error));
 });
+
+it("says that a reload is needed when the script is missing a second time, not before", async () => {
+  mockFailuresLeft = 3;
+  const { getSupabase } = await import("../supabaseLoader");
+  const { isReloadNeeded, ScriptNotLoadedError } = await import("../scriptNotLoaded");
+  // One failure, however many asked for it.
+  const [first, together] = await Promise.all([getSupabase(), getSupabase()].map((load) => load.catch((e) => e)));
+  expect(first).toBeInstanceOf(ScriptNotLoadedError);
+  expect(together).toBe(first);
+  expect(isReloadNeeded(first)).toBe(false);
+  const second = await getSupabase().catch((e) => e);
+  expect(second.message).toContain("ChunkLoadError");
+  expect(isReloadNeeded(second)).toBe(true);
+  expect(isReloadNeeded(new Error("57014"))).toBe(false);
+});

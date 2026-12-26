@@ -46,9 +46,10 @@ it("hides the unfiltered results before they are painted when the URL has filter
 
   const hides = (search: string) => {
     const setAttribute = jest.fn();
-    new Function("document", "location", script)(
+    new Function("document", "location", "addEventListener", script)(
       { currentScript: { parentElement: { setAttribute } } },
-      { search }
+      { search },
+      jest.fn()
     );
     return setAttribute.mock.calls.length > 0;
   };

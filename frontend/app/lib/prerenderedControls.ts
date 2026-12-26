@@ -3,14 +3,22 @@
  * once React runs (/prices and /market). See also components/EarlyClicks.tsx.
  */
 
+const LATE_AFTER_MS = 5_000;
+
 /**
  * The text of an inline script that hides the element it is in when the URL
  * has filters, since the prerendered results are for none. It runs while the
  * browser reads the HTML, before anything after it is painted. See
  * [data-url-pending] in globals.css.
+ *
+ * Only React shows the results again, and it never starts when one of the
+ * page's scripts got lost on the way. So some seconds after the page has loaded
+ * (that waits for slow scripts, and comes after a failed one too), the element
+ * offers a reload instead. A lost script alone is no reason: Next asks for some
+ * of them again.
  */
 export function hideUnfilteredResults(urlKeys: readonly string[]): string {
-  return `if(${JSON.stringify(urlKeys)}.some(function(k){return this.has(k)},new URLSearchParams(location.search)))document.currentScript.parentElement.setAttribute("data-url-pending","")`;
+  return `(function(e,q){if(!${JSON.stringify(urlKeys)}.some(function(k){return q.has(k)}))return;e.setAttribute("data-url-pending","");addEventListener("load",function(){setTimeout(function(){if(e.hasAttribute("data-url-pending"))e.setAttribute("data-url-pending","late")},${LATE_AFTER_MS})})})(document.currentScript.parentElement,new URLSearchParams(location.search))`;
 }
 
 /**

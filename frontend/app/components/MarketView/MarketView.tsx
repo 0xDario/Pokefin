@@ -28,13 +28,14 @@ import {
   useNavigationCount,
   watchLinkClicks,
 } from "../../lib/locationSearch";
-import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
+import { readEnteredValues } from "../../lib/prerenderedControls";
 import {
   filterProducts,
   getAvailableGenerations,
 } from "../ProductPrices/utils/filtering";
 import type { Product, VolumeMetricsSummary } from "../ProductPrices/types";
 import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
+import HideUnfilteredResults from "../HideUnfilteredResults";
 import LocationSearchSignal from "../LocationSearchSignal";
 import NoResults from "../NoResults";
 import ResultCount from "../ResultCount";
@@ -320,7 +321,7 @@ export default function MarketView({
 
         <div ref={resultsRef} suppressHydrationWarning className="space-y-4 md:space-y-6">
           {!hydrated && (
-            <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(MARKET_URL_KEYS) }} />
+            <HideUnfilteredResults urlKeys={MARKET_URL_KEYS} />
           )}
 
           {ageFilter !== "all" && (

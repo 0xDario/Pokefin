@@ -202,3 +202,24 @@ test("scrolling the catalog loads no product page; pointing at one loads just th
   await visible(page.getByRole("heading", { name: "Return Metrics" }));
   assert.deepEqual(fetched.filter((path) => path === href), []);
 });
+
+// Last: from here on this server knows that its database does not answer.
+test("when the database hangs after a scrape, one visitor waits a little and the others get the last prices at once", async () => {
+  const pages = ["/", "/prices", "/market", "/analytics", "/compare", "/box-calculator", ...Array.from({ length: 12 }, (_, i) => `/product/${i + 10}`)];
+  await fetch(`${BASE_URL}/product/1`);
+  for (const path of pages) await fetch(`${BASE_URL}${path}`);
+  let asked = 0;
+  app.stack.breakRest(() => ((asked += 1), "hang"));
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+
+  let from = Date.now();
+  assert.match(await text("/product/1"), /C\$1,703\.69/);
+  assert.ok(Date.now() - from < 12_000, `the first waited ${Date.now() - from} ms`);
+
+  const askedByFirst = asked;
+  from = Date.now();
+  const answers = await Promise.all(pages.map((path) => fetch(`${BASE_URL}${path}`)));
+  assert.deepEqual(answers.map(({ status }) => status), pages.map(() => 200));
+  assert.ok(Date.now() - from < 8_000, `the others waited ${Date.now() - from} ms`);
+  assert.equal(asked, askedByFirst);
+});

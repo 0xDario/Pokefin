@@ -31,14 +31,45 @@ if (
 export const MAX_OPEN_READS = 4;
 
 /**
- * Longer than the database lets a read take (10 s waiting for a connection
- * plus the anon role's 3 s statement limit), so this only frees the slot of a
- * request that will never answer.
+ * During a build nobody waits, and a page that gets no data stays empty or
+ * fails the build. So a read then gets longer than the database lets it take
+ * (10 s waiting for a connection plus the anon role's 3 s statement limit), and
+ * a failed read never holds up the next one.
  */
-const READ_TIMEOUT_MS = 20_000;
+const IS_BUILD = process.env.NEXT_PHASE === "phase-production-build";
+const BUILD_READ_TIMEOUT_MS = 20_000;
+
+/**
+ * On the live site a visitor may be waiting, and there is nearly always an
+ * older copy to show. This is room for the 3 s limit and a short wait for a
+ * connection. The database may still be busy with a request that was given up
+ * here, so its slot must not go to the next one: see PAUSE_MS.
+ */
+export const READ_TIMEOUT_MS = 8_000;
+
+/**
+ * How long nothing is asked after a read that failed slowly: no answer in time,
+ * no free connection (PGRST003), a cancelled statement. Reads then fail at once
+ * and the caches hand out their last good copy. Without this, a page waited for
+ * each of its reads in turn, and other pages waited for their slots.
+ *
+ * Longer than the 13 s that the database can still be busy with a request given
+ * up here, so MAX_OPEN_READS holds for the database as well.
+ */
+export const PAUSE_MS = 30_000;
+
+/** The read that then finds out whether the database is back. Room for the 3 s limit. */
+export const TRIAL_TIMEOUT_MS = 4_000;
+
+/** A database that is down says so sooner than this, and may be asked again. */
+const SLOW_FAILURE_MS = 2_000;
 
 let openReads = 0;
 const waiting: Array<() => void> = [];
+/** 0 while the database is well. */
+let pausedUntil = 0;
+/** Settles with the read that ends a pause. Never rejects. */
+let trial: Promise<unknown> | null = null;
 
 async function takeSlot(): Promise<void> {
   if (openReads < MAX_OPEN_READS) {
@@ -55,15 +86,58 @@ function freeSlot(): void {
   else openReads -= 1;
 }
 
-/** fetch() that waits for a free slot. PostgREST has released its connection once the response starts. */
+/** Sends one read, and starts a pause when it fails slowly. */
+async function ask(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  timeoutMs: number
+): Promise<Response> {
+  const startedAt = Date.now();
+  const notePause = () => {
+    if (!IS_BUILD && !init?.signal?.aborted && Date.now() - startedAt >= SLOW_FAILURE_MS) {
+      pausedUntil = Date.now() + PAUSE_MS;
+    }
+  };
+  const signal = init?.signal ?? AbortSignal.timeout(timeoutMs);
+  try {
+    const response = await sendRead(() => fetch(input, { ...init, signal }));
+    if (response.status >= 500) notePause();
+    return response;
+  } catch (error) {
+    notePause();
+    throw error;
+  }
+}
+
+/** True while nothing is asked, because the last read failed slowly. */
+export const isDatabasePaused = () => Date.now() < pausedUntil;
+
+/**
+ * fetch() that waits for a free slot, and fails at once during a pause.
+ * PostgREST has released its connection once the response starts.
+ */
 export async function limitedFetch(
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<Response> {
   await takeSlot();
   try {
-    const signal = init?.signal ?? AbortSignal.timeout(READ_TIMEOUT_MS);
-    return await sendRead(() => fetch(input, { ...init, signal }));
+    if (IS_BUILD) return await ask(input, init, BUILD_READ_TIMEOUT_MS);
+    // Whoever comes during the trial shares its result: a page sends several
+    // reads at once, and must not lose all but one of them.
+    if (trial) await trial;
+    if (isDatabasePaused()) {
+      throw new Error("not asked: the database did not answer a moment ago");
+    }
+    if (pausedUntil === 0) return await ask(input, init, READ_TIMEOUT_MS);
+
+    pausedUntil = 0;
+    const answer = ask(input, init, TRIAL_TIMEOUT_MS);
+    const done = () => {
+      trial = null;
+    };
+    trial = answer.then(done, done);
+    return await answer;
   } finally {
     freeSlot();
   }

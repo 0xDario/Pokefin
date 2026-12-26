@@ -5,6 +5,7 @@ jest.mock("../../../lib/portfolio", () => ({ searchProducts: jest.fn(), loadPric
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 import { logCaughtError } from "../../../lib/logger";
 import { loadPrices, searchProducts } from "../../../lib/portfolio";
+import { ScriptNotLoadedError } from "../../../lib/scriptNotLoaded";
 import { useProductSearch } from "../hooks/useProductSearch";
 
 const searchMock = searchProducts as jest.Mock;
@@ -87,6 +88,17 @@ it("reports a failed search in fixed words and logs the original", async () => {
   expect(result.current).toMatchObject({ loading: true, error: null });
   await act(async () => jest.advanceTimersByTime(300));
   expect(result.current).toMatchObject({ loading: false, results: [P1], total: 7, error: null });
+});
+
+it("asks for a reload when the search itself is gone, until another text is searched", async () => {
+  searchMock.mockRejectedValue(new ScriptNotLoadedError(new Error("ChunkLoadError"), true));
+  const { result, type } = setup();
+  type("pika");
+  await act(async () => {});
+  expect(result.current.reloadNeeded).toBe(true);
+  expect(result.current.error).toMatch(/Reload the page/);
+  type("pikachu");
+  expect(result.current).toMatchObject({ loading: true, error: null, reloadNeeded: false });
 });
 
 it("fills in prices that arrive after the names", async () => {
