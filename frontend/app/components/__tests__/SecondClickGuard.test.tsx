@@ -3,6 +3,32 @@ import { useState } from "react";
 import SecondClickGuard from "../SecondClickGuard";
 
 let clock = 10_000;
+
+// jsdom has no layout. Here the controls stand below each other, `gap` apart,
+// the first one at y = 90, and an open dialog lies on top of everything.
+let gap: number;
+let shift: number;
+const controls = () => [...document.querySelectorAll("button, input")];
+const rectOf = (element: Element) =>
+  element instanceof HTMLDialogElement ? new DOMRect(0, 0, 400, 800) : new DOMRect(50, 90 + shift + gap * controls().indexOf(element), 100, 20);
+
+beforeAll(() => {
+  globalThis.DOMRect ??= class {
+    constructor(public x: number, public y: number, public width: number, public height: number) {}
+  } as unknown as typeof DOMRect;
+  document.elementFromPoint = (x, y) =>
+    document.querySelector("dialog[open]") ??
+    controls().find((control) => {
+      const rect = rectOf(control);
+      return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+    }) ??
+    document.body;
+  jest.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return rectOf(this);
+  });
+});
+afterAll(() => jest.restoreAllMocks());
+
 /** A click at a place and time, as a mouse or a finger makes it. */
 function press(element: Element, { after, x = 100, y = 100, pointerType = "mouse" }: { after: number; x?: number; y?: number; pointerType?: string }) {
   clock += after;
@@ -30,6 +56,8 @@ const first = () => screen.getAllByRole("button")[0];
 
 beforeEach(() => {
   clock += 10_000;
+  gap = 40;
+  shift = 0;
 });
 
 it("does not let the second and third click of a double click hit what took the first one's place", () => {
@@ -61,6 +89,52 @@ it("allows for a finger that does not hit the same spot twice", () => {
   render(<List />);
   press(first(), { after: 0, pointerType: "touch" });
   press(first(), { after: 200, x: 115, y: 112, pointerType: "touch" });
+  expect(rows()).toBe("bcd");
+});
+
+it("counts a quick second choice of a neighbour that was there all along, however close", () => {
+  gap = 24;
+  const chosen: string[] = [];
+  render(
+    <>
+      <SecondClickGuard />
+      {["USD", "CAD"].map((currency) => (
+        <button key={currency} onClick={() => chosen.push(currency)}>
+          {currency}
+        </button>
+      ))}
+    </>
+  );
+  press(screen.getByText("USD"), { after: 0, y: 100, pointerType: "touch" });
+  press(screen.getByText("CAD"), { after: 200, y: 122, pointerType: "touch" });
+  expect(chosen).toEqual(["USD", "CAD"]);
+});
+
+it("counts it also when the first choice has shifted the page a little", () => {
+  const chosen: string[] = [];
+  const choose = (currency: string) => () => {
+    chosen.push(currency);
+    // The dialog around them gets shorter, and both move up.
+    shift = -10;
+  };
+  gap = 28;
+  render(
+    <>
+      <SecondClickGuard />
+      <button onClick={choose("USD")}>USD</button>
+      <button onClick={choose("CAD")}>CAD</button>
+    </>
+  );
+  press(screen.getByText("USD"), { after: 0, y: 100, pointerType: "touch" });
+  press(screen.getByText("CAD"), { after: 80, y: 126, pointerType: "touch" });
+  expect(chosen).toEqual(["USD", "CAD"]);
+});
+
+it("stops the next row of a dense list, which was in reach but has moved", () => {
+  gap = 24;
+  render(<List />);
+  press(first(), { after: 0, pointerType: "touch" });
+  press(first(), { after: 150, pointerType: "touch" });
   expect(rows()).toBe("bcd");
 });
 
@@ -96,20 +170,24 @@ it("does not take the click that a label passes on to its field for a second one
 });
 
 it("covers a dialog that opened under the pointer, and the page behind one that closed", () => {
-  const hit = jest.fn();
-  render(
-    <>
-      <SecondClickGuard />
-      <button onClick={hit}>Delete</button>
-      <dialog open data-testid="dialog" onClick={hit}>
-        Delete this holding?
-      </dialog>
-    </>
-  );
+  const seen: string[] = [];
+  function Page() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <SecondClickGuard />
+        <button onClick={() => { seen.push("ask"); setOpen(true); }}>Delete</button>
+        <dialog open={open} data-testid="dialog" onClick={() => { seen.push("dialog"); setOpen(false); }}>
+          Delete this holding?
+        </dialog>
+      </>
+    );
+  }
+  render(<Page />);
   press(screen.getByText("Delete"), { after: 0 });
   press(screen.getByTestId("dialog"), { after: 100 });
-  expect(hit).toHaveBeenCalledTimes(1);
+  expect(seen).toEqual(["ask"]);
   press(screen.getByTestId("dialog"), { after: 900 });
   press(screen.getByText("Delete"), { after: 100 });
-  expect(hit).toHaveBeenCalledTimes(2);
+  expect(seen).toEqual(["ask", "dialog"]);
 });

@@ -105,3 +105,27 @@ test("quick taps on neighbours all count", async () => {
     await visible(page.getByRole("radio", { name: range, checked: true }));
   }
 });
+
+test("a quick correction to the choice right below counts", async () => {
+  const { page } = await signedIn({ ...PHONE, viewport: { width: 320, height: 640 } });
+  await page.goto("/portfolio");
+  await page.getByRole("button", { name: "Import", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Collectr CSV content").fill(
+    "Product Name,Set,Quantity,Average Cost Paid\nDestined Rivals Booster Box,Destined Rivals,1,300"
+  );
+  await dialog.getByRole("button", { name: "Process CSV" }).click();
+  const [usd, cad] = [dialog.getByText("US dollars (USD)"), dialog.getByText("Canadian dollars (CAD)")];
+  await visible(usd);
+  await page.waitForTimeout(600);
+  const [above, below] = [await centreOf(usd), await centreOf(cad)];
+  assert.ok(below[1] > above[1], "the choices are not below each other");
+  // The same column, as a thumb would do it.
+  await page.touchscreen.tap(...above);
+  await page.waitForTimeout(80);
+  await page.touchscreen.tap(above[0], below[1]);
+  await visible(dialog.getByRole("radio", { name: /Canadian dollars/, checked: true }));
+  await page.waitForTimeout(80);
+  await page.touchscreen.tap(...above);
+  await visible(dialog.getByRole("radio", { name: /US dollars/, checked: true }));
+});
