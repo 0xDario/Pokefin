@@ -491,6 +491,7 @@ test("the chart tooltip fits on a phone when only part of the portfolio had a pr
     await page.reload();
     const plot = page.locator(".recharts-wrapper").last();
     await visible(plot.locator("path.recharts-line-curve"));
+    await visible(page.getByText("A jump there can come from the missing prices or from something you bought that day, not only from the market."));
     await plot.scrollIntoViewIfNeeded();
     const { x, y, width: plotWidth } = await plot.boundingBox();
     for (const part of [0.35, 0.65, 0.95]) {
@@ -504,6 +505,95 @@ test("the chart tooltip fits on a phone when only part of the portfolio had a pr
     }
     await page.mouse.move(0, 0);
   }
+});
+
+/** Answers nothing about the portfolio until the returned function is called. */
+async function holdPortfolio(page) {
+  let open;
+  const opened = new Promise((resolve) => { open = resolve; });
+  await page.route(/\/api\/portfolio(\/history)?(\?|$)/, async (route) => {
+    await opened;
+    await route.continue().catch(() => {});
+  });
+  return open;
+}
+/** Taps the name of a holding far down the list, and comes back once `during` is done. */
+async function visitProductAndReturn(page, during = async () => {}) {
+  const link = page.locator('main a[href^="/product/"]:not([aria-hidden])').nth(9);
+  await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 300));
+  const place = async () => ({ y: (await link.boundingBox()).y, name: await link.innerText() });
+  const before = await place();
+  await link.click();
+  await page.waitForURL("**/product/*");
+  await visible(page.getByRole("heading", { name: "Return Metrics" }));
+  await during();
+  await page.goBack();
+  await page.waitForURL("**/portfolio");
+  await visible(page.getByText(/^Holdings \(/));
+  await page.waitForTimeout(300);
+  return { before, after: await place() };
+}
+const manyHoldings = () =>
+  Array.from({ length: 12 }, (_, i) => [(i % 3) + 1, 1, 40 + i * 5, daysAgo(35 - i)]);
+
+for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height: 700 }, phone: { width: 390, height: 844 } })) {
+  test(`Back from a product finds the portfolio as it was, before it has loaded again (${device})`, async () => {
+    const { page, user } = await openPortfolio();
+    await page.setViewportSize(viewport);
+    give(user, ...manyHoldings());
+    await page.reload();
+    await visible(page.locator(".recharts-line-curve").first());
+    // Without a choice of any kind, and then with one.
+    const plain = await visitProductAndReturn(page);
+    assert.deepEqual(plain.after, plain.before);
+
+    await page.getByRole("button", { name: "G/L %" }).click();
+    await page.getByRole("button", { name: "3M", exact: true }).click();
+    await page.waitForLoadState("networkidle");
+    let letThrough;
+    const { before, after } = await visitProductAndReturn(page, async () => {
+      give(user, [3, 7, 1, daysAgo(3)]);
+      letThrough = await holdPortfolio(page);
+    });
+    assert.deepEqual(after, before);
+    assert.deepEqual(await page.locator('main [aria-pressed="true"]').allInnerTexts(), ["3M", "G/L %↓"]);
+    await visible(page.getByText("Holdings (12)"));
+    assert.ok(await page.locator(".recharts-line-curve").first().isVisible());
+
+    letThrough();
+    await visible(page.getByText("Holdings (13)"));
+    assert.deepEqual(await page.locator('main [aria-pressed="true"]').allInnerTexts(), ["3M", "G/L %↓"]);
+  });
+}
+
+test("the next account in the same tab never sees the last one's holdings", async () => {
+  const { page, user } = await openPortfolio();
+  const next = await app.createUser();
+  give(user, [3, 5, 50, daysAgo(5)]);
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  const header = page.getByRole("banner");
+  // Away from the page, where nothing of it is left to clean up after itself.
+  await header.getByRole("link", { name: "Market View" }).click();
+  await page.waitForURL("**/market");
+  await page.evaluate(() => { window.isSameVisit = true; });
+  await header.getByRole("button", { name: user.username, exact: false }).click();
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  await header.getByRole("link", { name: "Sign In" }).click();
+  await page.waitForURL("**/auth/login**");
+  await page.getByLabel("Email").fill(next.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/");
+
+  const letThrough = await holdPortfolio(page);
+  await header.getByRole("button", { name: next.username, exact: false }).click();
+  await header.getByRole("link", { name: "My Portfolio" }).click();
+  await visible(page.getByText("Loading portfolio…"));
+  assert.equal(await page.getByText(/^Holdings \(/).count(), 0);
+  assert.ok(await page.evaluate(() => window.isSameVisit), "the memory of the page was still there");
+  letThrough();
+  await visible(page.getByText("No holdings yet"));
 });
 
 test("the mouse wheel scrolls the form and never changes the quantity or the price", async () => {
