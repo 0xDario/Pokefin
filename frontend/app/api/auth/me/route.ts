@@ -7,6 +7,7 @@ import {
   CONFIRMED_COOKIE_PATH,
   expireSessionCookies,
 } from "../../../lib/authCookies";
+import { PROFILE_READ_LIMIT_MS } from "../../../lib/authLimits";
 import { isAccountGone, isAuthoritativeSignedOut } from "../../../lib/authSession";
 import { hardenCookieOptions } from "../../../lib/cookieOptions";
 import { logCaughtError, logSupabaseError } from "../../../lib/logger";
@@ -77,6 +78,7 @@ export async function GET() {
     .from("profiles")
     .select("id, username, email")
     .eq("id", user.id)
+    .abortSignal(AbortSignal.timeout(PROFILE_READ_LIMIT_MS))
     .maybeSingle();
 
   if (profileError) {

@@ -8,6 +8,7 @@ import {
 const mockGetUser = jest.fn();
 const mockMaybeSingle = jest.fn();
 const mockEq = jest.fn();
+const mockAbortSignal = jest.fn();
 const mockSelect = jest.fn();
 const mockFrom = jest.fn();
 
@@ -29,6 +30,8 @@ jest.mock("next/headers", () => ({
   }),
 }));
 
+import { CHECK_TIMEOUT_MS } from "../../../../lib/authFetch";
+import { SESSION_CHECK_LIMIT_MS } from "../../../../lib/authLimits";
 import { GET } from "../route";
 
 const USER = { id: "u1", email: "ash@example.com" };
@@ -39,7 +42,8 @@ beforeEach(() => {
   jest.spyOn(console, "error").mockImplementation(() => {});
   mockFrom.mockReturnValue({ select: mockSelect });
   mockSelect.mockReturnValue({ eq: mockEq });
-  mockEq.mockReturnValue({ maybeSingle: mockMaybeSingle });
+  mockEq.mockReturnValue({ abortSignal: mockAbortSignal });
+  mockAbortSignal.mockReturnValue({ maybeSingle: mockMaybeSingle });
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -102,6 +106,16 @@ it("flags a failed profile read without dropping the user", async () => {
   const body = await (await GET()).json();
   expect(body).toEqual({ user: USER, profile: null, profileError: true });
   expect(JSON.stringify(body)).not.toContain("permission denied");
+});
+
+it("answers without a slow profile before the browser gives up on the check", async () => {
+  const timeout = jest.spyOn(AbortSignal, "timeout");
+  mockGetUser.mockResolvedValue({ data: { user: USER }, error: null });
+  mockMaybeSingle.mockResolvedValue({ data: null, error: { code: "", message: "TimeoutError" } });
+  expect(await (await GET()).json()).toMatchObject({ user: USER, profileError: true });
+  const [ms] = timeout.mock.calls[0];
+  expect(ms + CHECK_TIMEOUT_MS).toBeLessThan(SESSION_CHECK_LIMIT_MS);
+  expect(mockAbortSignal).toHaveBeenCalledWith(timeout.mock.results[0].value);
 });
 
 it("returns profile null (no flag) when the row does not exist", async () => {
