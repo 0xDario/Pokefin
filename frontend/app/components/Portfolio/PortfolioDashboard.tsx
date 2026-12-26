@@ -31,6 +31,8 @@ export default function PortfolioDashboard() {
     refreshing,
     timeframe,
     setTimeframe,
+    sort,
+    setSort,
     refresh,
     addHolding,
     updateHolding,
@@ -212,7 +214,14 @@ export default function PortfolioDashboard() {
       />
 
       {/* Holdings Table */}
-      <HoldingsTable holdings={holdings} view={view} onEdit={setEditingHolding} onDelete={handleDelete} />
+      <HoldingsTable
+        holdings={holdings}
+        view={view}
+        sort={sort}
+        onSortChange={setSort}
+        onEdit={setEditingHolding}
+        onDelete={handleDelete}
+      />
 
       {/* Add Modal: mounted only while open, so every open starts with a
           fresh form, a fresh idempotency key and today's date computed in

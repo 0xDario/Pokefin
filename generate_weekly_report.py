@@ -60,20 +60,21 @@ SETS_SHOWN = 9              # rows in the set table
 LIQUIDITY_MIN_DISTINCT_PRICES = 3
 LIQUIDITY_WINDOW_DAYS = 365
 
-# How far the newest price row may trail today before the edition is treated as
-# stale. Matches the 3-day tolerance used by the listings guard in
-# migrations/0022 and isListingsSnapshotFresh() in marketPulse.ts, and the
-# scraper's roughly-daily cadence.
+# How old a product's newest price row may be before it counts as stale; no
+# edition appears when a quarter or more of the active products are. Matches the
+# 3-day tolerance used by the listings guard in migrations/0022 and
+# isListingsSnapshotFresh() in marketPulse.ts, and the scraper's roughly-daily
+# cadence.
 ANCHOR_STALE_AFTER_DAYS = 3
 
 # How far a single product's newest price row may trail the anchor before that
 # product is dropped from the edition entirely. ANCHOR_STALE_AFTER_DAYS above
-# is a whole-report check and cannot fire while any one product is current, so
-# without this a dead SKU keeps contributing its last successful price as an
-# "end price" and anchors every window return on it — the same
-# fabricated-confidence bug migrations/0023 and the frontend guard exist to
-# stop. 14 = PRICE_STALENESS_TOLERANCE_DAYS in frontend/app/lib/marketPulse.ts;
-# keep the three in sync.
+# is a whole-report check and does not fire for a few products, so without this
+# a dead SKU keeps contributing its last successful price as an "end price" and
+# anchors every window return on it — the same fabricated-confidence bug
+# migrations/0023 and the frontend guard exist to stop. 14 =
+# PRICE_STALENESS_TOLERANCE_DAYS in frontend/app/lib/marketPulse.ts; keep the
+# three in sync.
 PRICE_STALENESS_TOLERANCE_DAYS = 14
 
 
@@ -318,6 +319,17 @@ def compute_returns(product_types, sets, products, history):
         per_product.append(rec)
 
     return anchor, per_product
+
+
+def count_stale(products, history):
+    """(active products without a price from the last days, active products with any price)"""
+    newest: dict[int, date] = {}
+    for h in history:
+        pid = h.get("product_id")
+        if (h.get("usd_price") or 0) > 0 and (products.get(pid) or {}).get("active"):
+            newest[pid] = max(newest.get(pid, date.min), parse_day(h["recorded_at"]))
+    today = utc_today()
+    return sum((today - day).days > ANCHOR_STALE_AFTER_DAYS for day in newest.values()), len(newest)
 
 
 def is_artifact(rec) -> bool:
@@ -796,13 +808,13 @@ def main():
 
     anchor, per_product = compute_returns(product_types, sets, products, history)
 
-    # A stalled scraper must not yield a normal-looking edition. The anchor is
-    # disclosed in the filename and masthead, but nothing previously alerted:
-    # the job exited 0 and the wrapper announced a fresh report.
-    staleness = (utc_today() - anchor).days
-    if staleness > ANCHOR_STALE_AFTER_DAYS:
-        print(f"! Price data is stale: newest row is {anchor} "
-              f"({staleness} days old, tolerance {ANCHOR_STALE_AFTER_DAYS}). "
+    # A stalled scraper must not yield a normal-looking edition: the job would
+    # exit 0 and the wrapper announce a fresh report. The newest row (the anchor)
+    # does not tell: one product that still gets a price keeps it at today.
+    stale, tracked = count_stale(products, history)
+    if stale * 4 >= tracked:
+        print(f"! Price data is stale: {stale} of {tracked} products have no price from "
+              f"the last {ANCHOR_STALE_AFTER_DAYS} days (newest row: {anchor}). "
               f"Refusing to publish an edition that would read as current.",
               file=sys.stderr)
         return 1

@@ -17,7 +17,7 @@ import {
   maxPurchaseDateKey,
 } from "./validation";
 
-export const IMPORT_NOTE = "Imported from Collectr";
+const IMPORT_NOTE = "Imported from Collectr";
 
 /** What the visitor corrected, as typed. A field that is absent is as in the file. */
 export type RowEdit = {
@@ -138,11 +138,21 @@ export const isUnitUnclear = (item: Pick<ImportItem, "unitDoubt">, edit: RowEdit
 /**
  * "saved": this import saved the row. The server said so, or its answer was
  * lost and the holding is there now. "same": the holding is in the portfolio
- * already. "changed": an earlier import put this product there with another
- * quantity, cost or date, as happens when a newer export of the same collection
- * is imported.
+ * already. "changed": the product is there with another quantity or cost, bought
+ * on the same day or, when the file has no date, on any day. "otherDate": it is
+ * there, bought on another day. Both happen when a newer export of the same
+ * collection is imported, or when the holding was corrected.
  */
-export type InPortfolio = "saved" | "same" | "changed";
+export type InPortfolio = "saved" | "same" | "changed" | "otherDate";
+
+export type Findings = {
+  found: ReadonlyMap<number, InPortfolio>;
+  /**
+   * For a row that looks new, although the portfolio holds the product from
+   * another day: how many it holds.
+   */
+  held: ReadonlyMap<number, number>;
+};
 
 /** A row this import has sent, with the holdings there were before that. */
 export type SentRow = { before: ReadonlySet<number>; isAnswered: boolean };
@@ -154,22 +164,29 @@ const hasCostOf = (holding: HoldingWithProduct, cost: number | null) =>
   cost !== null && Math.abs(paidPrice(holding).amount - cost) < 0.005;
 const distance = (a: number | null, b: number) => (a === null ? Number.POSITIVE_INFINITY : Math.abs(a - b));
 
+/** The date the file gives the row. Null: none, or one that cannot be read. */
+const dateInFile = ({ values }: FileRow) => (values.isToday ? null : values.date);
+
+const isSameDay = (row: FileRow, holding: HoldingWithProduct) => dateInFile(row) === holding.purchase_date;
+const hasValuesOf = ({ values }: FileRow, holding: HoldingWithProduct) =>
+  values.quantity === holding.quantity && hasCostOf(holding, values.cost);
+
 /**
  * How badly a row fits a holding that it does not match, the most important
  * reason first. Of the values a newer export leaves alone, the date says more
- * than the cost, and a date that the file does not have more than another date.
- * A row that cannot be saved must not hide one that fits as well: one more in a
+ * than the cost, and a date that the file does not have more than another date,
+ * unless that is all that differs. A row that cannot be saved must not hide one that fits as well: one more in a
  * lot changes its average cost too. Yet it can be the holding, with a cost that
  * was typed at the first import, so a new purchase does not go before it. The
  * rest only decides between equals, so that the order of the file never does.
  */
-function misfit({ values }: FileRow, holding: HoldingWithProduct): number[] {
+function misfit(row: FileRow, holding: HoldingWithProduct): number[] {
+  const { values } = row;
   const { quantity, cost } = values;
-  // Today's date stands in for the one that the file does not have.
-  const date = values.isToday ? null : values.date;
+  const date = dateInFile(row);
   return [
     date === holding.purchase_date ? 0 : 1,
-    hasCostOf(holding, cost) ? 0 : 1,
+    hasValuesOf(row, holding) ? 0 : hasCostOf(holding, cost) ? 1 : 2,
     date === null ? 0 : 1,
     isReady(values) ? 0 : 1,
     quantity === holding.quantity ? 0 : 1,
@@ -178,7 +195,7 @@ function misfit({ values }: FileRow, holding: HoldingWithProduct): number[] {
     distance(quantity, holding.quantity),
     -(quantity ?? 0),
     -(cost ?? 0),
-    date === null ? 0 : -Date.parse(date),
+    date === null ? (values.isToday ? 0 : 1) : -Date.parse(date),
   ];
 }
 function compareMisfits(a: number[], b: number[]): number {
@@ -186,29 +203,111 @@ function compareMisfits(a: number[], b: number[]): number {
   return at < 0 ? 0 : a[at] < b[at] ? -1 : 1;
 }
 
+/**
+ * Whether the row can be this holding, changed since. Another day is another
+ * purchase, unless only the date differs or an import has put the holding there.
+ * Anybody can edit the note, so without it the other reasons still count.
+ */
+const canBe = (row: FileRow, holding: HoldingWithProduct) =>
+  dateInFile(row) === null ||
+  isSameDay(row, holding) ||
+  hasValuesOf(row, holding) ||
+  (holding.notes?.startsWith(IMPORT_NOTE) ?? false);
+
 /** 1,000 rows against 1,000 holdings of one product took two seconds, after every change in the dialog. */
 const MAX_PAIRS_PER_PRODUCT = 10_000;
 
-/** Which of the rows take one of the holdings, all of one product. The closest pairs belong together. */
-function rowsThatChanged(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]): RowOfProduct[] {
-  if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) {
-    // The oldest rows were in the file the longest. What is new has the latest dates.
-    const byAge = (a: RowOfProduct, b: RowOfProduct) =>
-      Number(isReady(b.values)) - Number(isReady(a.values)) ||
-      (a.values.date ?? "").localeCompare(b.values.date ?? "") ||
-      (b.values.quantity ?? 0) - (a.values.quantity ?? 0) ||
-      (b.values.cost ?? 0) - (a.values.cost ?? 0);
-    return [...rows].sort(byAge).slice(0, holdings.length);
+/**
+ * Which of the rows, all of one product, are which of the holdings. The closest
+ * pairs belong together, and a row makes room for one that can be no other
+ * holding: a row without a holding is a new purchase, and would be added.
+ */
+function findChanged(
+  rows: readonly RowOfProduct[],
+  holdings: readonly HoldingWithProduct[]
+): Map<RowOfProduct, HoldingWithProduct> {
+  if (rows.length * holdings.length > MAX_PAIRS_PER_PRODUCT) return findChangedAmongMany(rows, holdings);
+  const changed = new Map<RowOfProduct, HoldingWithProduct>();
+  const rowOf = new Map<HoldingWithProduct, RowOfProduct>();
+  const pair = (row: RowOfProduct, holding: HoldingWithProduct) => {
+    changed.set(row, holding);
+    rowOf.set(holding, row);
+  };
+  const pairs = rows
+    .flatMap((row) =>
+      holdings
+        .filter((holding) => canBe(row, holding))
+        .map((holding) => ({ row, holding, misfit: misfit(row, holding) }))
+    )
+    .sort((a, b) => compareMisfits(a.misfit, b.misfit));
+  for (const { row, holding } of pairs) {
+    if (!changed.has(row) && !rowOf.has(holding)) pair(row, holding);
   }
-  const pairs = rows.flatMap((row) => holdings.map((holding) => ({ row, holding, misfit: misfit(row, holding) })));
-  const taken = new Set<HoldingWithProduct>();
-  const changed = new Set<RowOfProduct>();
-  for (const { row, holding } of pairs.sort((a, b) => compareMisfits(a.misfit, b.misfit))) {
-    if (changed.has(row) || taken.has(holding)) continue;
-    taken.add(holding);
-    changed.add(row);
+
+  const optionsOf = groupBy(pairs, ({ row }) => row);
+  /** Finds the row a holding, if need be by moving other rows to another holding that they can be. */
+  const makeRoom = (row: RowOfProduct, tried: Set<HoldingWithProduct>): boolean =>
+    optionsOf.get(row)!.some(({ holding }) => {
+      if (tried.has(holding)) return false;
+      tried.add(holding);
+      const other = rowOf.get(holding);
+      if (other !== undefined && !makeRoom(other, tried)) return false;
+      pair(row, holding);
+      return true;
+    });
+  for (const row of optionsOf.keys()) {
+    if (rowOf.size === holdings.length) break;
+    if (!changed.has(row)) makeRoom(row, new Set());
   }
-  return [...changed];
+  return changed;
+}
+
+/**
+ * The same for very many: the best reason first, then the oldest rows, which were
+ * in the file the longest, and then the largest. The order of the file makes no
+ * difference here either.
+ */
+function findChangedAmongMany(rows: readonly RowOfProduct[], holdings: readonly HoldingWithProduct[]) {
+  const rank = (row: RowOfProduct) => {
+    const { quantity, cost } = row.values;
+    const date = dateInFile(row);
+    return [
+      isReady(row.values) ? 0 : 1,
+      date === null ? Number.NEGATIVE_INFINITY : Date.parse(date),
+      -(quantity ?? 0),
+      -(cost ?? 0),
+    ];
+  };
+  const sortedRows = rows
+    .map((row) => ({ row, rank: rank(row) }))
+    .sort((a, b) => compareMisfits(a.rank, b.rank));
+  const left = new Set(
+    [...holdings].sort((a, b) => b.quantity - a.quantity || paidPrice(b).amount - paidPrice(a).amount)
+  );
+  const changed = new Map<RowOfProduct, HoldingWithProduct>();
+  for (const fits of [isSameDay, hasValuesOf, canBe]) {
+    for (const { row } of sortedRows) {
+      if (changed.has(row)) continue;
+      for (const holding of left) {
+        if (!fits(row, holding)) continue;
+        changed.set(row, holding);
+        left.delete(holding);
+        break;
+      }
+    }
+  }
+  return changed;
+}
+
+function groupBy<K, T>(list: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
+  const groups = new Map<K, T[]>();
+  for (const item of list) {
+    const key = keyOf(item);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return groups;
 }
 
 /**
@@ -220,13 +319,8 @@ function rowsThatChanged(rows: readonly RowOfProduct[], holdings: readonly Holdi
 export function findInPortfolio(
   rows: ReadonlyArray<FileRow>,
   holdings: readonly HoldingWithProduct[]
-): Map<number, InPortfolio> {
-  const unused = new Map<number, HoldingWithProduct[]>();
-  for (const holding of holdings) {
-    const list = unused.get(holding.product_id);
-    if (list) list.push(holding);
-    else unused.set(holding.product_id, [holding]);
-  }
+): Findings {
+  const unused = groupBy(holdings, (holding) => holding.product_id);
   const take = (productId: number, fits: (holding: HoldingWithProduct) => boolean): boolean => {
     const list = unused.get(productId) ?? [];
     const at = list.findIndex(fits);
@@ -234,9 +328,9 @@ export function findInPortfolio(
     return at >= 0;
   };
   /** Takes a holding with the values of the row. Without a date in the file, today's first and then any. */
-  const takeSame = ({ values }: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) => {
-    const isSame = (holding: HoldingWithProduct) =>
-      isAllowed(holding) && holding.quantity === values.quantity && hasCostOf(holding, values.cost);
+  const takeSame = (row: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) => {
+    const { values } = row;
+    const isSame = (holding: HoldingWithProduct) => isAllowed(holding) && hasValuesOf(row, holding);
     return (
       take(values.product.id, (holding) => isSame(holding) && holding.purchase_date === values.date) ||
       (values.isToday && take(values.product.id, isSame))
@@ -265,17 +359,18 @@ export function findInPortfolio(
   });
 
   // What is left has changed, or is new.
-  const rowsLeft = new Map<number, RowOfProduct[]>();
-  for (const row of open) {
-    const list = rowsLeft.get(row.values.product.id);
-    if (list) list.push(row);
-    else rowsLeft.set(row.values.product.id, [row]);
+  const held = new Map<number, number>();
+  for (const [productId, productRows] of groupBy(open, (row) => row.values.product.id)) {
+    const unusedOnes = unused.get(productId) ?? [];
+    const changed = findChanged(productRows, unusedOnes);
+    for (const [row, holding] of changed) {
+      found.set(row.id, dateInFile(row) === null || isSameDay(row, holding) ? "changed" : "otherDate");
+    }
+    if (changed.size === unusedOnes.length) continue;
+    const quantity = holdings.reduce((sum, h) => (h.product_id === productId ? sum + h.quantity : sum), 0);
+    for (const row of productRows) if (!changed.has(row)) held.set(row.id, quantity);
   }
-  for (const [productId, productRows] of rowsLeft) {
-    const imported = (unused.get(productId) ?? []).filter((holding) => holding.notes?.startsWith(IMPORT_NOTE));
-    for (const { id } of rowsThatChanged(productRows, imported)) found.set(id, "changed");
-  }
-  return found;
+  return { found, held };
 }
 
 /** The note a row is saved with, before it is cut to the limit. */

@@ -7,10 +7,10 @@
  * - Empty state display
  */
 
-import React from "react";
+import React, { useState } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
-import HoldingsTable from "../cards/HoldingsTable";
-import type { HoldingWithProduct } from "../types";
+import SortedHoldingsTable from "../cards/HoldingsTable";
+import type { HoldingSort, HoldingWithProduct } from "../types";
 import { USD_VIEW, type MoneyView } from "../../../lib/purchaseCurrency";
 
 const CAD_VIEW: MoneyView = {
@@ -18,6 +18,12 @@ const CAD_VIEW: MoneyView = {
   latestRate: { rate: 1.36, date: "2026-09-25" },
   dailyRates: [["2024-01-01", 1.36]],
 };
+
+/** With the order kept by the page, as the dashboard does. */
+function HoldingsTable(props: Omit<React.ComponentProps<typeof SortedHoldingsTable>, "sort" | "onSortChange">) {
+  const [sort, setSort] = useState<HoldingSort>({ by: "purchase_date", direction: "desc" });
+  return <SortedHoldingsTable {...props} sort={sort} onSortChange={setSort} />;
+}
 
 // Helper to create a mock HoldingWithProduct
 function createMockHolding(overrides: {

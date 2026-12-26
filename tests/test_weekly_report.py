@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from html.parser import HTMLParser
 from unittest.mock import MagicMock, patch
 
@@ -183,6 +183,36 @@ def test_source_and_disclaimer():
 # --------------------------------------------------------------------------- #
 # PDF render (review F137)
 # --------------------------------------------------------------------------- #
+class TestStalePrices:
+    """A few products that still get a price must not make an old edition look current."""
+
+    def _main(self, tmp_path, current, old, days):
+        today = report.utc_today()
+        products = {i: {"id": i, "set_id": 1, "product_type_id": 1, "active": True} for i in range(current + old)}
+        products[999] = {"id": 999, "set_id": 1, "product_type_id": 1, "active": False}
+        history = [
+            {"product_id": i, "usd_price": 100.0 + age, "recorded_at": str(today - timedelta(days=age))}
+            for i in products for age in ((0, 40) if i < current else (days, days + 40))
+        ]
+        data = ({1: "Booster Box"}, {1: {"id": 1, "name": "Evolutions"}}, products, history)
+        with patch.object(report, "load_data", return_value=data), \
+             patch.object(report, "OUT_DIR", str(tmp_path)), \
+             patch.object(report, "render_pdf", side_effect=lambda _, pdf: bool(open(pdf, "w").close()) or True):
+            return report.main()
+
+    @pytest.mark.parametrize("days", [4, 20])
+    def test_no_edition_when_a_quarter_of_the_products_went_quiet(self, tmp_path, capsys, days):
+        assert self._main(tmp_path, current=30, old=10, days=days) == 1
+        assert "Price data is stale: 10 of 40 products" in capsys.readouterr().err
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_few_quiet_products_are_normal(self, tmp_path):
+        assert self._main(tmp_path, current=31, old=9, days=20) == 0
+
+    def test_nor_when_every_price_is_old(self, tmp_path):
+        assert self._main(tmp_path, current=0, old=12, days=4) == 1
+
+
 class TestRenderPdf:
     def _render(self, tmp_path, wait=(0,), create_pdf=True, popen_error=None, euid=1000):
         pdf, page = tmp_path / "out.pdf", tmp_path / "in.html"

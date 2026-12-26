@@ -5,6 +5,7 @@ import { useAuth } from "../../../context/AuthContext";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
 import { startImportRun, useImportEndings, useImportRun, type ImportRun } from "../../../lib/importRun";
+import { getKeptPortfolio, keepPortfolio, type HistoryCache } from "../../../lib/portfolioMemory";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
   addHolding as sendNewHolding,
@@ -20,6 +21,7 @@ import { logCaughtError } from "../../../lib/logger";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import type { SessionNotice } from "../../../lib/sessionNotice";
 import type {
+  HoldingSort,
   HoldingWithProduct,
   NewHoldingInput,
   Portfolio,
@@ -42,7 +44,7 @@ interface UsePortfolioDataReturn {
   summary: PortfolioSummary;
   /** In USD, one point per day. */
   history: PortfolioHistoryPoint[];
-  /** True only until the first portfolio + holdings load for this user finishes. */
+  /** True only until there is a portfolio to show: from the first load, or from the last visit to this page. */
   loading: boolean;
   /** True while the chart's history for the current timeframe and holdings is loading. */
   historyLoading: boolean;
@@ -58,6 +60,9 @@ interface UsePortfolioDataReturn {
   refreshing: boolean;
   timeframe: PortfolioTimeframe;
   setTimeframe: (timeframe: PortfolioTimeframe) => void;
+  /** The order of the holdings. */
+  sort: HoldingSort;
+  setSort: (sort: HoldingSort) => void;
   /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
   refresh: () => void;
   addHolding: (input: NewHoldingInput) => WriteResult;
@@ -116,20 +121,9 @@ type HistoryResult = {
   error: PortfolioHistoryError | null;
 };
 
-/**
- * Non-empty history already computed for this portfolio and this exact
- * holdings array, by timeframe, so going back to a range already viewed is
- * instant (F144 verifier). Any change to holdings (add, edit, delete,
- * refresh) produces a new array and so invalidates every entry.
- */
-type HistoryCache = {
-  portfolioId: number;
-  holdings: HoldingWithProduct[];
-  byTimeframe: Partial<Record<PortfolioTimeframe, PortfolioHistoryPoint[]>>;
-};
-
 const NO_HOLDINGS: HoldingWithProduct[] = [];
 const NO_HISTORY: PortfolioHistoryPoint[] = [];
+const NEWEST_FIRST: HoldingSort = { by: "purchase_date", direction: "desc" };
 
 /** Fixed strings only: never show a thrown error's own text to the user. */
 function loadErrorMessage(err: unknown): string {
@@ -144,7 +138,8 @@ function loadErrorMessage(err: unknown): string {
  * Two independent loads, each cancelled by its effect cleanup:
  *  - portfolio + holdings: one GET /api/portfolio per user, repeated only by
  *    refresh(), when an import ends, and when the visitor comes back to the tab
- *    after a while. A timeframe click never refetches them (F144).
+ *    after a while. A timeframe click never refetches them (F144). Back on this
+ *    page, the last answer is shown until the new one is there (portfolioMemory).
  *  - history: keyed on portfolio id, timeframe and the holdings array it is
  *    computed from. Aborting the previous request means a slow 1Y response can
  *    never land after a later 7D one (F053). A range already computed for the
@@ -164,19 +159,24 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const { currency, exchangeRate, exchangeRateDate } = useCurrency();
   const userId = user?.id ?? null;
 
-  const [core, setCore] = useState<CoreState | null>(null);
+  // From the last visit to this page, while the holdings load again.
+  const [kept] = useState(() => getKeptPortfolio(userId));
+  const [core, setCore] = useState<CoreState | null>(
+    kept && { userId: kept.userId, status: "ready", data: kept.data, outdated: false, isQuiet: true }
+  );
   const [reloadToken, setReloadToken] = useState(0);
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
-  const [historyCache, setHistoryCache] = useState<HistoryCache | null>(null);
+  const [historyCache, setHistoryCache] = useState<HistoryCache | null>(kept?.historyCache ?? null);
   const [historyAttempt, setHistoryAttempt] = useState(0);
-  const [timeframe, setTimeframe] = useState<PortfolioTimeframe>("1M");
+  const [timeframe, setTimeframe] = useState<PortfolioTimeframe>(kept?.timeframe ?? "1M");
+  const [sort, setSort] = useState<HoldingSort>(kept?.sort ?? NEWEST_FIRST);
   const loadInFlight = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   /** When the last load with all its prices ended, and when one was last started by a return to the tab. */
   const loadedAt = useRef(0);
   const returnedAt = useRef(0);
-  /** The running load was started by a return to the tab, so the page must not show it. */
-  const isQuietLoad = useRef(false);
+  /** The running load was started by a return to the tab or the page, so the page must not show it. */
+  const isQuietLoad = useRef(kept !== null);
   const importRun = useImportRun(userId);
   const importEndings = useImportEndings();
 
@@ -247,6 +247,11 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const portfolio = data?.portfolio ?? null;
   const holdings = data?.holdings ?? NO_HOLDINGS;
   const portfolioId = portfolio?.id ?? null;
+
+  useEffect(() => {
+    if (userId !== null && data !== null) keepPortfolio({ userId, data, historyCache, timeframe, sort });
+  }, [userId, data, historyCache, timeframe, sort]);
+
   const hasHoldings = holdings.length > 0;
 
   /** For this range, but maybe computed from the holdings as they were before. */
@@ -441,6 +446,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     refreshing,
     timeframe,
     setTimeframe,
+    sort,
+    setSort,
     refresh,
     addHolding,
     updateHolding,

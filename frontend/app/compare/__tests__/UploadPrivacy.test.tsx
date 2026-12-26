@@ -1,5 +1,6 @@
 import { act, render, renderHook } from "@testing-library/react";
 import UploadPrivacy from "../UploadPrivacy";
+import { getKeptPortfolio, keepPortfolio, type KeptPortfolio } from "../../lib/portfolioMemory";
 import { resetSellerSessionForTests, setPicks, updateSellerSession, useSellerSession } from "../sellerSession";
 
 type Auth = { user: { id: string } | null; sessionStatus: string };
@@ -48,6 +49,19 @@ it.each<[string, Auth[]]>([
   ["an account whose details are read again", [signedIn("a"), signedIn("a")]],
 ])("keeps the file for %s", (_, states) => {
   expect(after(...states)).toEqual(KEPT);
+});
+
+it.each<[string, Auth, string | undefined]>([
+  ["is forgotten on signing out", NOBODY, undefined],
+  ["is forgotten when another account takes its place", signedIn("b"), undefined],
+  ["stays for the same account", signedIn("a"), "a"],
+])("the last portfolio %s", (_, next, left) => {
+  auth = signedIn("a");
+  const { rerender } = render(<UploadPrivacy />);
+  keepPortfolio({ userId: "a" } as KeptPortfolio);
+  auth = next;
+  rerender(<UploadPrivacy />);
+  expect(getKeptPortfolio("a")?.userId).toBe(left);
 });
 
 it("keeps a file that is chosen after signing out", () => {
