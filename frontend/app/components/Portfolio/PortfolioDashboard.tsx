@@ -25,6 +25,16 @@ import type { HoldingWithProduct } from "./types";
 const cardButton = (card: Element | null | undefined, title: "Edit" | "Delete") =>
   card?.querySelector<HTMLElement>(`button[title="${title}"]`) ?? null;
 
+/** Null when it no longer matters: the holding is deleted, or has the changes by now. */
+function asOfNow(change: UnsavedChange, holdings: HoldingWithProduct[]): UnsavedChange | null {
+  if (change.kind === "add" || (change.kind === "edit" && change.reason === "gone")) return change;
+  const holding = holdings.find((h) => h.id === change.holding.id);
+  if (!holding) return null;
+  if (change.kind === "delete") return { ...change, holding };
+  const edit = { ...change, ...onTopOf(change, holding) };
+  return isAlreadySaved(edit) ? null : edit;
+}
+
 export default function PortfolioDashboard() {
   const {
     portfolio,
@@ -65,16 +75,12 @@ export default function PortfolioDashboard() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // Closes by itself once the holding is gone, whichever way we learn of it.
   const deleting = pendingDelete && holdings.find((h) => h.id === pendingDelete.id);
-  // About the holdings as they are now, and without what no longer matters: the
-  // holding is deleted, or it has the changes by now.
-  const notSaved = unsaved.flatMap((change): UnsavedChange[] => {
-    if (change.kind === "add" || (change.kind === "edit" && change.reason === "gone")) return [change];
-    const holding = holdings.find((h) => h.id === change.holding.id);
-    if (!holding) return [];
-    if (change.kind === "delete") return [{ ...change, holding }];
-    const edit = { ...change, ...onTopOf(change, holding) };
-    return isAlreadySaved(edit) ? [] : [edit];
-  });
+  const notSaved = unsaved.flatMap((change) => asOfNow(change, holdings) ?? []);
+  // For good: another tab or device can still change the holding again.
+  useEffect(() => {
+    if (!portfolio) return;
+    for (const change of unsaved) if (!asOfNow(change, holdings)) dropUnsavedChange(change.id);
+  }, [portfolio, unsaved, holdings]);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);

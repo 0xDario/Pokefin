@@ -326,6 +326,16 @@ describe("a change that failed when its dialog was gone", () => {
     mockHookState.holdings = holdings;
     show({ ...edit, values: typed, failed: [typed] });
     expect(screen.queryAllByRole("alert")).toHaveLength(notices);
+    // For good: another tab can change it again.
+    expect(jest.mocked(dropUnsavedChange).mock.calls).toEqual(notices ? [] : [[5]]);
+  });
+
+  it("forgets nothing before the holdings are there", () => {
+    const { portfolio } = mockHookState;
+    Object.assign(mockHookState, { holdings: [], portfolio: null, loading: true });
+    show(edit, remove);
+    Object.assign(mockHookState, { portfolio, loading: false });
+    expect(dropUnsavedChange).not.toHaveBeenCalled();
   });
 
   it("names the holding as it is now, and opens the form on top of that", () => {
