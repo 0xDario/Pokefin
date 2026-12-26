@@ -26,7 +26,7 @@ import { currencyWrapper } from "../../../lib/testing/currency";
 import { clearImportRun } from "../../../lib/importRun";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import { SESSION_NOTICES } from "../../../lib/sessionNotice";
-import { usePortfolioData } from "../hooks/usePortfolioData";
+import { RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
 
 const { PortfolioApiError } = api;
 const fetchPortfolioMock = api.fetchPortfolio as jest.Mock;
@@ -172,6 +172,18 @@ it("serves a range already viewed from cache until the holdings change", async (
   await save(result, holding(2));
   expect(requests).toHaveLength(3);
   expect(requests[2].days).toBe(30);
+});
+
+it("keeps the chosen range on screen while a changed holding loads it again", async () => {
+  const requests = manualHistory();
+  const { result } = await ready();
+  await act(async () => requests[0].resolve([point("month")]));
+  act(() => result.current.setTimeframe("1Y"));
+  await act(async () => requests[1].resolve([point("year")]));
+  act(() => result.current.setTimeframe("1M"));
+  addMock.mockResolvedValue(holding(2));
+  await act(async () => void (await result.current.addHolding(NEW)));
+  expect(result.current).toMatchObject({ historyLoading: true, history: [point("month")] });
 });
 
 it("does not cache an empty result", async () => {
@@ -434,4 +446,102 @@ it("computes the summary in the currency on screen, with the rates of the answer
   await waitFor(() => expect(result.current.loading).toBe(false));
   // One bought at US$10 on a day with 1.25, worth US$20 now at 1.5.
   expect(result.current.summary).toMatchObject({ currency: "CAD", total_cost_basis: 12.5, total_current_value: 30 });
+});
+
+describe("coming back to the tab", () => {
+  const start = Date.now();
+  let now: jest.SpyInstance;
+  beforeEach(() => { now = jest.spyOn(Date, "now").mockReturnValue(start); });
+  afterEach(() => now.mockRestore());
+  const comeBack = (after: number, event = "focus") => {
+    now.mockReturnValue(start + after);
+    return act(async () => void window.dispatchEvent(new Event(event)));
+  };
+
+  it("loads the portfolio again after a few minutes, without a spinner or a dimmed chart", async () => {
+    const requests = manualHistory();
+    const { result } = await ready();
+    await act(async () => requests[0].resolve([point("a")]));
+    await comeBack(RETURN_REFRESH_AGE_MS - 1);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+
+    const load = deferred<unknown>();
+    fetchPortfolioMock.mockReturnValueOnce(load.promise);
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(2); // once, whatever the browser reports
+    // Both would renew an old session.
+    expect(mockAuth.refreshSession.mock.invocationCallOrder[0]).toBeLessThan(fetchPortfolioMock.mock.invocationCallOrder[1]);
+    expect(result.current).toMatchObject({ loading: false, refreshing: false, historyLoading: false });
+    await act(async () => load.resolve(payload(holding(1), holding(2))));
+    expect(result.current.holdings).toHaveLength(2);
+    expect(result.current).toMatchObject({ historyLoading: false, history: [point("a")] });
+    await act(async () => requests[1].resolve([point("b")]));
+    expect(result.current.history).toEqual([point("b")]);
+    // What the visitor asks for shows that it loads.
+    act(() => result.current.setTimeframe("7D"));
+    expect(result.current.historyLoading).toBe(true);
+  });
+
+  it("keeps the chart of the chosen range, not of the one that was loaded last", async () => {
+    const requests = manualHistory();
+    const { result } = await ready();
+    await act(async () => requests[0].resolve([point("month")]));
+    act(() => result.current.setTimeframe("1Y"));
+    await act(async () => requests[1].resolve([point("year")]));
+    act(() => result.current.setTimeframe("1M"));
+    fetchPortfolioMock.mockResolvedValueOnce(payload(holding(1)));
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(requests.map(({ days }) => days)).toEqual([30, 365, 30]);
+    expect(result.current).toMatchObject({ historyLoading: false, history: [point("month")] });
+    await act(async () => requests[2].resolve([point("new month")]));
+    expect(result.current.history).toEqual([point("new month")]);
+    // The year was loaded for the old holdings, so it is asked for again.
+    act(() => result.current.setTimeframe("1Y"));
+    expect(result.current).toMatchObject({ historyLoading: true, history: [point("new month")] });
+    expect(requests).toHaveLength(4);
+  });
+
+  it("shows that the chart loads when the visitor tries again after a failure", async () => {
+    historyMock.mockResolvedValueOnce([point("month")]);
+    const { result } = await ready();
+    historyMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
+    fetchPortfolioMock.mockResolvedValueOnce(payload(holding(1)));
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(result.current).toMatchObject({ historyError: "failed", history: [] });
+    manualHistory();
+    act(() => result.current.retryHistory());
+    expect(result.current).toMatchObject({ historyLoading: true, historyError: null });
+  });
+
+  it("says when that fails, and does not try on every focus", async () => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    fetchPortfolioMock.mockRejectedValue(new PortfolioApiError("x", 0, "unclear"));
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(result.current).toMatchObject({ outdated: true, error: null });
+    await comeBack(RETURN_REFRESH_AGE_MS + 1_000);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(2);
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1)));
+    await comeBack(RETURN_REFRESH_AGE_MS + 60_000, "online");
+    expect(result.current.outdated).toBe(false);
+  });
+
+  it("does not wait minutes when the prices were missing", async () => {
+    historyMock.mockResolvedValue([]);
+    const unpriced = { usd_price: null, price_unavailable: true } as HoldingWithProduct["products"];
+    fetchPortfolioMock.mockResolvedValueOnce(payload(holding(1, { products: unpriced })));
+    const { result } = await ready();
+    expect(result.current.summary.unavailable_prices_count).toBe(1);
+    await comeBack(1_000);
+    expect(result.current.summary.unavailable_prices_count).toBe(0);
+  });
+
+  it("stops when the session turns out to have ended", async () => {
+    historyMock.mockResolvedValue([]);
+    const { unmount } = await ready();
+    mockAuth.refreshSession.mockImplementationOnce(async () => { unmount(); return true; });
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+  });
 });

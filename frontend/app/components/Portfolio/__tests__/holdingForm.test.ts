@@ -1,5 +1,5 @@
 import type { HoldingWithProduct } from "../types";
-import { changedFields, dateLimits, formValuesOf, parseHoldingForm, typedPrice, type HoldingFormValues } from "../cards/holdingForm";
+import { changedFields, dateLimits, formValuesOf, parseHoldingForm, typedPrice, withoutCorrected, type HoldingFormValues } from "../cards/holdingForm";
 
 const stored = (change: Partial<HoldingWithProduct> = {}) =>
   ({
@@ -16,7 +16,7 @@ function edit(holding: HoldingWithProduct, typed: Partial<HoldingFormValues>) {
   const before = formValuesOf(holding);
   const values = { ...before, ...typed };
   const parsed = parseHoldingForm(values, before);
-  if (!parsed.ok) throw new Error(parsed.error);
+  if (!parsed.ok) throw new Error(`${parsed.error.field}: ${parsed.error.message}`);
   return changedFields(values, before, parsed.value, holding);
 }
 
@@ -52,15 +52,16 @@ it("lets a holding with an impossible date be edited, and its date only be corre
 });
 
 it.each([
-  [{ quantity: "" }, "Quantity must be a whole number between 1 and 100,000"],
+  [{ quantity: "" }, "quantity: Quantity must be a whole number between 1 and 100,000"],
   [{ quantity: "1.5" }, "Quantity must be"],
-  [{ price: "" }, "Use 0 for a gift"],
+  [{ price: "" }, /^price: .*Use 0 for a gift/],
   [{ price: "." }, "Use 0 for a gift"],
   [{ price: "-1" }, "an amount such as 129.99"],
   [{ price: "1.234,56" }, "an amount such as 129.99"],
   [{ price: "1000001" }, "Purchase price must be between"],
-  [{ price: "C$45" }, 'The price is set to USD. Enter it in USD, or choose CAD next to "Paid in".'],
-  [{ notes: "x".repeat(1001) }, "yours has 1,001"],
+  [{ price: "C$45" }, 'price: The price is set to USD. Enter it in USD, or choose CAD next to "Paid in".'],
+  [{ notes: "x".repeat(1001) }, /^notes: .*yours has 1,001/],
+  [{ date: "2999-01-01" }, "date: "],
 ])("refuses %p", (typed, message) => {
   expect(() => edit(stored(), typed)).toThrow(message);
 });
@@ -75,4 +76,13 @@ it.each([
 ])("reads the price %p", (price, amount) => {
   expect(typedPrice({ price, currency: "CAD" })).toBe(amount);
   expect(edit(stored(), { price })).toEqual({ purchase_currency: "USD", purchase_price_usd: amount });
+});
+
+it("forgets an error once its field is changed", () => {
+  const error = { field: "price", message: "x" } as const;
+  expect(withoutCorrected(error, { quantity: "2" })).toBe(error);
+  expect(withoutCorrected(error, { price: "2" })).toBeNull();
+  expect(withoutCorrected(error, { currency: "USD" })).toBeNull();
+  const failure = { field: null, message: "x" };
+  expect(withoutCorrected(failure, { price: "2" })).toBe(failure);
 });

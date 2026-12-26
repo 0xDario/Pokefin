@@ -6,6 +6,7 @@ import { CACHE_TAGS } from "../cacheTags";
 import { logSupabaseError } from "../logger";
 import { createMarketDataSupabaseClient } from "../marketDatabase";
 import { NO_DAILY_RATES, type DailyRates } from "../purchaseCurrency";
+import { currentRead } from "./currentRead";
 
 /** Throws on a failure, so that it is not cached. */
 async function fetchDailyRates(): Promise<DailyRates> {
@@ -22,6 +23,8 @@ const getCachedDailyRates = unstable_cache(fetchDailyRates, ["daily-exchange-rat
   tags: [CACHE_TAGS.exchangeRate],
 });
 
+const readDailyRates = currentRead("current-daily-exchange-rates", fetchDailyRates, getCachedDailyRates);
+
 /**
  * The exchange rate of every day we have one for (migration 0051), oldest
  * first. Empty when it could not be read: past amounts are then shown at
@@ -29,7 +32,7 @@ const getCachedDailyRates = unstable_cache(fetchDailyRates, ["daily-exchange-rat
  */
 export async function loadDailyRates(): Promise<DailyRates> {
   try {
-    return await getCachedDailyRates();
+    return await readDailyRates();
   } catch {
     return NO_DAILY_RATES;
   }

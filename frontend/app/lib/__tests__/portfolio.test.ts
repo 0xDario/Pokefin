@@ -86,6 +86,7 @@ describe("portfolio library functions", () => {
         total_gain_loss_percent: null,
         holdings_count: 0,
         unpriced_holdings_count: 0,
+        unavailable_prices_count: 0,
         unique_products_count: 0,
         priced_products_count: 0,
         converted_costs: null,

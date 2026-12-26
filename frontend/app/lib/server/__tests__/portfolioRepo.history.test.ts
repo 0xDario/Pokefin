@@ -3,7 +3,7 @@ jest.mock("server-only", () => ({}));
 // Same mock as WP05's portfolioRepo.test.ts: keeps the module-level Supabase
 // client and next/cache out of this test.
 jest.mock("../../serverMarketData", () => ({
-  getCachedMarketProductSummaries: jest.fn(),
+  getCurrentMarketProductSummaries: jest.fn(),
   fetchNewestPricedAtForProducts: jest.fn(),
 }));
 jest.mock("../dailyRates", () => ({ loadDailyRates: jest.fn() }));

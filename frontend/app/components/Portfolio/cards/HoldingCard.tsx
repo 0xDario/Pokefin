@@ -4,7 +4,9 @@ import { useState } from "react";
 import { formatDateOnly, formatMoney, formatSignedPercent } from "../../../lib/format";
 import { calculateHoldingPerformance, holdingNameParts } from "../../../lib/portfolio";
 import { paidPrice, type MoneyView } from "../../../lib/purchaseCurrency";
+import IntentLink from "../../IntentLink";
 import { gainColor } from "../shared/gainColor";
+import ProductThumb from "../shared/ProductThumb";
 import type { HoldingWithProduct } from "../types";
 
 interface HoldingCardProps {
@@ -22,31 +24,43 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
   const { title, detail } = holdingNameParts(holding);
   const holdingName = detail ? `${title} ${detail}` : title;
 
+  // Products the site no longer follows have no page.
+  const pageHref = product?.active ? `/product/${holding.product_id}` : null;
+  const picture = <ProductThumb imageUrl={product?.image_url} className="h-16 w-16 md:h-20 md:w-20" />;
+  const name = (
+    <>
+      {/* Never cut off: the variant, at the end, is what tells two products apart. */}
+      <h3 className="font-semibold text-slate-900 group-hover/link:text-[var(--pf-pokeball)]">{title}</h3>
+      <p className="text-sm text-slate-600">{detail}</p>
+    </>
+  );
+
   return (
     <div className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden">
       {/* On a phone the details go below the picture, over the full width: next
           to it there is no room for a large amount. */}
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 p-4 @sm:grid-rows-[auto_1fr]">
-        {/* Product Image */}
-        {product?.image_url ? (
-          <img
-            src={product.image_url}
-            alt={holdingName}
-            className="w-16 h-16 md:w-20 md:h-20 object-cover rounded-lg @sm:row-span-2"
-          />
-        ) : (
-          <div className="w-16 h-16 md:w-20 md:h-20 bg-slate-200 rounded-lg @sm:row-span-2 flex items-center justify-center">
-            <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-            </svg>
-          </div>
-        )}
-
-        <div>
-          {/* Never cut off: the variant, at the end, is what tells two products apart. */}
-          <h3 className="font-semibold text-slate-900">{title}</h3>
-          <p className="text-sm text-slate-600">{detail}</p>
+        <div className="@sm:row-span-2">
+          {pageHref ? (
+            // The name beside it is the same link, so this one is only for the pointer.
+            <IntentLink href={pageHref} tabIndex={-1} aria-hidden="true" className="block">
+              {picture}
+            </IntentLink>
+          ) : (
+            picture
+          )}
         </div>
+
+        {pageHref ? (
+          <IntentLink
+            href={pageHref}
+            className="group/link rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pf-pokeblue)]"
+          >
+            {name}
+          </IntentLink>
+        ) : (
+          <div>{name}</div>
+        )}
 
         {/* Actions: 32 px targets, 8 px apart, so Delete is hard to hit by
             accident; named for screen readers (title alone is not shown on
@@ -111,7 +125,7 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
           <div className="flex items-baseline justify-between gap-3 @2xs:block">
             <p className="text-xs text-slate-500">Market Value</p>
             <p className="font-semibold text-slate-900">
-              {formatMoney(performance.current_value, view.currency)}
+              {product?.price_unavailable ? "Price not loaded" : formatMoney(performance.current_value, view.currency)}
             </p>
           </div>
           <div className="flex items-baseline justify-between gap-3 @2xs:block @2xs:text-right">

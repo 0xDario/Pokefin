@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import CaptchaCheck from "./CaptchaCheck";
 import { linkClass } from "./authUi";
@@ -13,6 +13,7 @@ export default function ResendConfirmation({ email, label }: { email: string; la
   const [sent, setSent] = useState(false);
   const { waiting, start: startWaiting } = useEmailWait();
   const [error, setError] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
 
   const send = async (token: string | undefined) => {
     if (!token) return;
@@ -25,7 +26,7 @@ export default function ResendConfirmation({ email, label }: { email: string; la
   };
 
   return (
-    <div className="text-sm">
+    <div ref={box} tabIndex={-1} className="text-sm focus:outline-none">
       {error && (
         <p role="alert" className="mb-1 text-rose-700">
           {error}
@@ -43,6 +44,7 @@ export default function ResendConfirmation({ email, label }: { email: string; la
           onClick={() => {
             setError(null);
             setPhase("sending");
+            box.current?.focus(); // the button goes away
           }}
           className={linkClass}
         >

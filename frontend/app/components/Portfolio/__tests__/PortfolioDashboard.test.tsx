@@ -17,13 +17,14 @@ const mockHookState = {
   summary: {
     total_cost_basis: 0, priced_cost_basis: 0, total_current_value: 0, total_gain_loss: 0,
     total_gain_loss_percent: 0, holdings_count: 1, unpriced_holdings_count: 0, unique_products_count: 1,
-    priced_products_count: 1,
+    priced_products_count: 1, unavailable_prices_count: 0,
   },
   history: [],
   loading: false,
   historyLoading: false,
   error: null,
   outdated: false,
+  refreshing: false,
   timeframe: "1M",
   setTimeframe: jest.fn(),
   refresh: jest.fn(),
@@ -80,6 +81,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockHookState.holdings = [mockHolding];
   mockHookState.outdated = false;
+  mockHookState.refreshing = false;
+  mockHookState.summary.unavailable_prices_count = 0;
   mockHookState.importRun = null;
 });
 
@@ -214,5 +217,26 @@ describe("an import whose dialog is gone, because the page was left or the sessi
     press("onClose");
     expect(clearImportRun).toHaveBeenCalledTimes(1);
     expect(clearImportRun).toHaveBeenCalledWith("u1");
+  });
+});
+
+describe("when current prices could not be loaded", () => {
+  it("says so, tries again without losing the focus, and gives it back when it worked", () => {
+    mockHookState.summary.unavailable_prices_count = 1;
+    const { rerender } = render(<PortfolioDashboard />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Current prices could not be loaded, so values and gains are missing.");
+    const retry = screen.getByRole("button", { name: "Try Again" });
+    retry.focus();
+    fireEvent.click(retry);
+    mockHookState.refreshing = true;
+    rerender(<PortfolioDashboard />);
+    expect(screen.getByRole("button", { name: "Loading…" })).toHaveFocus();
+    fireEvent.click(retry);
+    expect(mockHookState.refresh).toHaveBeenCalledTimes(1);
+    mockHookState.refreshing = false;
+    mockHookState.summary.unavailable_prices_count = 0;
+    rerender(<PortfolioDashboard />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Import" })).toHaveFocus();
   });
 });

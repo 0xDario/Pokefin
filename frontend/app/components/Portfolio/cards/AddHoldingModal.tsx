@@ -10,7 +10,7 @@ import { maxPurchaseDateKey } from "../../../lib/validation";
 import type { Currency } from "../../../lib/currency";
 import { currentPriceIn, toPurchasePriceInput, type MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingFields from "./HoldingFields";
-import { parseHoldingForm, type HoldingFormValues } from "./holdingForm";
+import { parseHoldingForm, withoutCorrected, type HoldingFormError, type HoldingFormValues } from "./holdingForm";
 import type { WriteResult } from "../hooks/usePortfolioData";
 import type { NewHoldingInput, ProductSearchResult } from "../types";
 
@@ -34,7 +34,8 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
   const [isPriceTyped, setIsPriceTyped] = useState(false);
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<HoldingFormError | null>(null);
+  const errorId = useId();
   // One idempotency key per distinct submission (F033). A retry with the same
   // values reuses it, so a request that reached the database before its
   // response was lost dedupes on portfolio_holdings_idem_uidx instead of
@@ -54,12 +55,16 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
     return latestRate ? currentPriceIn(product.usd_price, { currency, latestRate, dailyRates })!.toFixed(2) : "";
   };
 
-  const suggest = (price: string) => setValues((current) => ({ ...current, price }));
+  const suggest = (price: string) => {
+    setValues((current) => ({ ...current, price }));
+    if (price) setError((current) => withoutCorrected(current, { price }));
+  };
 
   // A product without a current price empties the suggestion: the price of the
   // product chosen before would be saved as what this one cost.
   const handleProductSelect = (product: ProductSearchResult | null) => {
     setSelectedProduct(product);
+    if (product) setError((current) => (current?.field === "product" ? null : current));
     if (!product || (isPriceTyped && values.price !== "")) return;
     setIsPriceTyped(false);
     suggest(marketPrice(product, values.currency));
@@ -67,6 +72,7 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
 
   const handleChange = (change: Partial<HoldingFormValues>) => {
     setValues((current) => ({ ...current, ...change }));
+    setError((current) => withoutCorrected(current, change));
     if (change.price !== undefined) setIsPriceTyped(true);
     if (change.currency && selectedProduct && !isPriceTyped) {
       suggest(marketPrice(selectedProduct, change.currency));
@@ -88,7 +94,7 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
     setError(null);
 
     if (!selectedProduct) {
-      setError("Please select a product");
+      setError({ field: "product", message: "Please select a product" });
       return;
     }
     const parsed = parseHoldingForm(values);
@@ -113,7 +119,7 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
     setLoading(true);
     const problem = await onAdd({ ...holding, client_idempotency_key: attemptRef.current.key });
     setLoading(false);
-    if (problem) setError(problem);
+    if (problem) setError({ field: null, message: problem });
     else if (mountedRef.current) onClose();
   };
 
@@ -132,12 +138,17 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
             inputId={productInputId}
             labelId={productLabelId}
             inputRef={productInputRef}
+            errorId={error?.field === "product" ? errorId : undefined}
           />
         </div>
 
-        <HoldingFields values={values} onChange={handleChange} view={view} />
+        <HoldingFields values={values} onChange={handleChange} view={view} error={error} errorId={errorId} />
 
-        {error && <FormAlert message={error} className="text-rose-600 text-sm" />}
+        {error && (
+          <div id={errorId}>
+            <FormAlert message={error.message} className="text-rose-600 text-sm" />
+          </div>
+        )}
 
         <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
           <button

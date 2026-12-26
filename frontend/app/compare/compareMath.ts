@@ -9,6 +9,7 @@
  * a rate, everything that compares the two is null.
  */
 import { convertUsd } from "../lib/currency";
+import { roundToCents } from "../lib/format";
 import { daysSinceUtcMs, perDay, releaseDateUtcMs } from "../lib/marketMath";
 import { marketProductName, type MarketProduct } from "./marketProducts";
 import type { ShopifyRow } from "./shopifyCsv";
@@ -195,8 +196,10 @@ export function buildComparisonRows(
     const { row, product, status } = match;
     const { shopifyPrice, shopifyCost } = row;
     const marketPriceUsd = status === "compared" ? (product?.usd_price ?? null) : null;
-    const marketCad = convertUsd(marketPriceUsd, "CAD", exchangeRate);
-    const difference = calculateProfit(shopifyPrice, marketCad);
+    // To the cent, as the table prints it: a price equal to the one shown has no difference.
+    const exactCad = convertUsd(marketPriceUsd, "CAD", exchangeRate);
+    const marketCad = exactCad === null ? null : roundToCents(exactCad);
+    const difference = shopifyPrice === null ? null : calculateProfit(roundToCents(shopifyPrice), marketCad);
     const marketProfit = calculateProfit(marketCad, shopifyCost);
     const releaseDate = product?.sets?.release_date ?? null;
     const releaseDateMs = releaseDateUtcMs(releaseDate);
@@ -244,17 +247,23 @@ export function filterComparisonRows(
 /**
  * Shopify price vs market: more than `thresholdPct` under the market is
  * "Below", more than `thresholdPct` over is "Above", anything within
- * (inclusive) is "OK".
+ * (inclusive) is "OK". Judged by the figures on the screen: the percentage with
+ * the one decimal it is printed with, and at a threshold of 0 the cents, because
+ * a cent can be 0.0%.
  */
 export function getPriceStatus(
-  differencePct: number | null,
+  { difference, differencePct }: Pick<ComparisonRow, "difference" | "differencePct">,
   thresholdPct: number
 ): PriceStatus {
-  if (differencePct === null) return "N/A";
-  if (differencePct < -thresholdPct) return "Below";
-  if (differencePct > thresholdPct) return "Above";
+  if (difference === null || differencePct === null) return "N/A";
+  const gap = thresholdPct === 0 ? difference : roundPercent(differencePct);
+  if (gap < -thresholdPct) return "Below";
+  if (gap > thresholdPct) return "Above";
   return "OK";
 }
+
+/** A percentage with the one decimal that Seller Tools prints. */
+export const roundPercent = (value: number): number => Number(value.toFixed(1));
 
 /** The suggestions that one click may accept together: those without a warning. */
 export function plainSuggestions(rows: readonly ComparisonRow[]): ComparisonRow[] {
@@ -276,7 +285,7 @@ export function summarizeComparison(
 
   for (const row of rows) {
     if (row.shopifyCost === null) summary.missingCost += 1;
-    const status = getPriceStatus(row.differencePct, thresholdPct);
+    const status = getPriceStatus(row, thresholdPct);
     if (status === "Below") summary.below += 1;
     else if (status === "Above") summary.above += 1;
     else if (status === "OK") summary.ok += 1;

@@ -120,6 +120,7 @@ export function calculatePortfolioSummary(
   let pricedCostBasis = 0;
   let pricedCurrentValue = 0;
   let pricedHoldings = 0;
+  let unavailablePrices = 0;
   let convertedCosts: PortfolioSummary["converted_costs"] = null;
   const productIds = new Set<number>();
   const pricedProductIds = new Set<number>();
@@ -133,6 +134,8 @@ export function calculatePortfolioSummary(
       pricedCostBasis += cost_basis;
       pricedCurrentValue += current_value;
       pricedProductIds.add(holding.product_id);
+    } else if (holding.products?.price_unavailable) {
+      unavailablePrices += 1;
     }
     if (converted_at !== null) {
       convertedCosts ??= {
@@ -167,6 +170,7 @@ export function calculatePortfolioSummary(
     total_gain_loss_percent: percentOf(totalGainLoss, pricedCostBasis),
     holdings_count: holdings.length,
     unpriced_holdings_count: holdings.length - pricedHoldings,
+    unavailable_prices_count: unavailablePrices,
     unique_products_count: productIds.size,
     priced_products_count: pricedProductIds.size,
     converted_costs: convertedCosts,
@@ -263,7 +267,7 @@ async function fetchCatalog(): Promise<CatalogProduct[]> {
 }
 
 const SEARCH_RESULTS_MAX = 50;
-/** A visitor wants the names first: do not keep them waiting for slow prices. */
+/** A visitor wants the names first: do not keep them waiting for slow prices, see loadPrices. */
 const PRICES_WAIT_MS = 5_000;
 
 /** The products the site follows, and their prices when those come in time. */
@@ -296,6 +300,14 @@ export async function searchProducts(query: string): Promise<ProductSearchAnswer
     products: await applyFreshPricesToSearchResults(matches.slice(0, SEARCH_RESULTS_MAX), productsById),
     total: matches.length,
   };
+}
+
+/**
+ * The same products with their prices, however long those take. Products whose
+ * price cannot be read still come back with `price_unavailable`.
+ */
+export async function loadPrices(products: ProductSearchResult[]): Promise<ProductSearchResult[]> {
+  return applyFreshPricesToSearchResults(products, await getFreshProductsById());
 }
 
 /**

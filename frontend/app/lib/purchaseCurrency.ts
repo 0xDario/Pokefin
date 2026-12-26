@@ -12,7 +12,8 @@
  * bought at today's price shows no gain, whatever its quantity.
  *
  * The database converts by the same rule when it stores a CAD price
- * (apply_purchase_currency, migration 0051).
+ * (apply_purchase_currency, migration 0051), but with the rates it has at that
+ * moment. The page converts again, so that a rate published later is used.
  */
 import type { Currency, ExchangeRateSnapshot } from "./currency";
 import { formatDateOnly, formatMoney, roundToCents } from "./format";
@@ -129,12 +130,13 @@ export function purchasePriceIn(holding: StoredPurchasePrice, view: MoneyView): 
     const rate = rateForDay(holding.purchase_date, view);
     return { amount: roundToCents(paid.amount * rate.rate), convertedAt: rate };
   }
-  // The database converted a CAD purchase when it was saved, never at today's rate.
   const rate = rateForDay(holding.purchase_date, view);
-  return {
-    amount: roundToCents(holding.purchase_price_usd),
-    convertedAt: rate?.basis === "latest" ? null : rate,
-  };
+  // The database converted the price when it was saved, which can be hours before
+  // the rate of that day was published. That amount stands in while the rate is unknown.
+  if (rate === null || rate.basis === "latest") {
+    return { amount: roundToCents(holding.purchase_price_usd), convertedAt: null };
+  }
+  return { amount: roundToCents(paid.amount / rate.rate), convertedAt: rate };
 }
 
 /** A US dollar value of a past day in the currency on screen, at the rate of that day. */

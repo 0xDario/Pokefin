@@ -24,6 +24,7 @@ function createMockSummary(overrides: Partial<PortfolioSummary> = {}): Portfolio
     total_gain_loss_percent: 20,
     holdings_count: 5,
     unpriced_holdings_count: 0,
+    unavailable_prices_count: 0,
     unique_products_count: 3,
     priced_products_count: 3,
     converted_costs: null,
@@ -245,6 +246,23 @@ describe("PortfolioSummaryCard", () => {
 
       expect(screen.getByText("-US$0.01")).toHaveClass("text-[var(--pf-loss-text)]");
       expect(screen.getByText("0.00%")).toHaveClass("text-slate-900");
+    });
+  });
+
+  describe("Without any current price", () => {
+    const none = { total_current_value: null, total_gain_loss: null, total_gain_loss_percent: null, priced_cost_basis: 0, priced_products_count: 0, unpriced_holdings_count: 5 };
+
+    it("shows what everything cost, not a cost of 0", () => {
+      render(<PortfolioSummaryCard summary={createMockSummary(none)} />);
+      expect(screen.getByText("US$1,000.00")).toBeInTheDocument();
+      expect(screen.getByText("0 of 5 priced")).toBeInTheDocument();
+      expect(screen.queryByText(/US\$0\.00|total$/)).not.toBeInTheDocument();
+    });
+
+    it("says when that is because the prices did not load", () => {
+      render(<PortfolioSummaryCard summary={createMockSummary({ ...none, unavailable_prices_count: 5 })} />);
+      expect(screen.getByText("Prices not loaded")).toBeInTheDocument();
+      expect(screen.queryByText(/priced$/)).not.toBeInTheDocument();
     });
   });
 

@@ -94,6 +94,11 @@ describe("matching", () => {
     expect(match(shopify("PF-34", 700, 500, "Sword & Shield Ultra-Premium Collection")).status).toBe("compared");
   });
 
+  it("reads the number behind the series as the set's only when it is the whole number", () => {
+    expect(match(shopify("PF-7", 700, 500, "Prismatic Evolutions Scarlet & Violet 8.5 ETB")).status).toBe("compared");
+    expect(match(shopify("PF-7", 700, 500, "Prismatic Evolutions Scarlet & Violet 5 ETB")).status).toBe("check");
+  });
+
   it("trusts the sku when the title counts the packs in the box or gives the set's code", () => {
     expect(match(shopify("PF-1", 170, 120, "Destined Rivals ETB with 9 Booster Packs")).status).toBe("compared");
     expect(match(shopify("PF-38", 700, 500, "Lost Thunder (LOT) Booster Box")).status).toBe("compared");
@@ -305,6 +310,13 @@ describe("buildComparisonRows", () => {
     expect(row.difference).toBeCloseTo(10, 10);
   });
 
+  it("compares with the market price as it is shown, to the cent", () => {
+    // 118.64 x 1.4377 is 170.568728.
+    const [row] = compare([shopify("A", 170.57, 100)], [market("A", 118.64)], 1.4377);
+    expect(row).toMatchObject({ marketPriceCad: 170.57, difference: 0, differencePct: 0 });
+    expect(row.marketProfit).toBeCloseTo(70.57, 10);
+  });
+
   it("has no difference % when the market price is 0", () => {
     const [row] = compare([shopify("A", 10, 5)], [market("A", 0)]);
     expect(row.difference).toBe(10);
@@ -313,12 +325,35 @@ describe("buildComparisonRows", () => {
 });
 
 describe("getPriceStatus", () => {
-  it("is inclusive at the threshold", () => {
-    expect(getPriceStatus(-5, 5)).toBe("OK");
-    expect(getPriceStatus(5, 5)).toBe("OK");
-    expect(getPriceStatus(-5.01, 5)).toBe("Below");
-    expect(getPriceStatus(5.01, 5)).toBe("Above");
-    expect(getPriceStatus(null, 5)).toBe("N/A");
+  const status = (price: number, marketPrice: number, threshold: number) => {
+    const [row] = compare([shopify("A", price, null)], [market("A", marketPrice)], 1);
+    return getPriceStatus(row, threshold);
+  };
+
+  it("judges the percentage as it is printed, and is inclusive at the threshold", () => {
+    expect(status(95, 100, 5)).toBe("OK");
+    expect(status(105, 100, 5)).toBe("OK");
+    // Printed as 5.0%, and then as 5.1%.
+    expect(status(1050.4, 1000, 5)).toBe("OK");
+    expect(status(949.6, 1000, 5)).toBe("OK");
+    expect(status(1050.6, 1000, 5)).toBe("Above");
+    expect(status(949.4, 1000, 5)).toBe("Below");
+    // C$92.19 plus 5%, to the cent, is 5.0005% more.
+    expect(status(96.8, 92.19, 5)).toBe("OK");
+    expect(status(1050.6, 1000, 5.05)).toBe("Above");
+    expect(status(1050.4, 1000, 5.05)).toBe("OK");
+  });
+
+  it("counts every cent at a threshold of 0", () => {
+    expect(status(1000, 1000, 0)).toBe("OK");
+    expect(status(1000.004, 1000, 0)).toBe("OK");
+    expect(status(1000.01, 1000, 0)).toBe("Above");
+    expect(status(999.99, 1000, 0)).toBe("Below");
+  });
+
+  it("has no status without a market price", () => {
+    expect(getPriceStatus({ difference: null, differencePct: null }, 5)).toBe("N/A");
+    expect(status(10, 0, 5)).toBe("N/A");
   });
 });
 

@@ -38,7 +38,9 @@ export default function CaptchaCheck({
   const [attempt, setAttempt] = useState(0);
   // Measured before Cloudflare draws its box. Null: not measured yet.
   const [isNarrow, setIsNarrow] = useState<boolean | null>(null);
+  const box = useRef<HTMLDivElement>(null);
   const measure = useCallback((el: HTMLDivElement | null) => {
+    box.current = el;
     if (el) setIsNarrow(el.clientWidth < FULL_WIDTH_PX);
   }, []);
   const widget = useRef<TurnstileInstance | undefined>(undefined);
@@ -70,10 +72,11 @@ export default function CaptchaCheck({
     if (!window.turnstile) document.getElementById(SCRIPT_ID)?.remove();
     setPhase("checking");
     setAttempt((n) => n + 1);
+    box.current?.focus(); // the button goes away
   };
 
   return (
-    <div ref={measure}>
+    <div ref={measure} tabIndex={-1} className="focus:outline-none">
       {isNarrow !== null && (
         <Turnstile
           key={attempt}

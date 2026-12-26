@@ -5,12 +5,16 @@ import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 import CaptchaCheck, { type CaptchaHandle } from "../auth/CaptchaCheck";
 import FormError from "../auth/FormError";
+import { problemProps, type FormProblem } from "../auth/formProblem";
 import { useAuth } from "../context/AuthContext";
 import { useSessionGate } from "../context/useSessionGate";
 import SessionUnavailable from "../components/SessionUnavailable";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
+import { useFocusAfterBusy } from "../components/ui/useFocusAfterBusy";
 import { AUTH_MESSAGES } from "../lib/authErrors";
+import { ACCOUNT_REQUEST_LIMIT_MS, SESSION_CHECK_LIMIT_MS } from "../lib/authLimits";
 import { logCaughtError } from "../lib/logger";
+import { withTimeLimit } from "../lib/requests";
 import { apiFailureMessage, NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
 import {
   PASSWORD_HINT,
@@ -30,12 +34,19 @@ const DELETE_UNCONFIRMED_MESSAGE =
 /** After a deletion without an answer. Only asks, and only believes proof. */
 async function isDeleted(headers: Record<string, string>): Promise<boolean> {
   try {
-    const res = await fetch("/api/account/deletion", { headers, cache: "no-store" });
-    return res.ok && (await res.json()).deleted === true;
+    return await withTimeLimit(SESSION_CHECK_LIMIT_MS, async (signal) => {
+      const res = await fetch("/api/account/deletion", { headers, cache: "no-store", signal });
+      return res.ok && (await res.json()).deleted === true;
+    });
   } catch {
     return false;
   }
 }
+
+/** For a message that replaces what had the focus. Stable, so it acts only when the message appears. */
+const takeFocus = (message: HTMLElement | null) => message?.focus();
+
+const PASSWORD_ERROR_ID = "password-error";
 
 export default function AccountPage() {
   const { user, loading, sessionStatus, refreshSession } = useAuth();
@@ -89,7 +100,7 @@ function AccountSettings({ user }: { user: User }) {
   const [profileRetrying, setProfileRetrying] = useState(false);
   const [usernameLoading, setUsernameLoading] = useState(false);
   const [usernameSuccess, setUsernameSuccess] = useState(false);
-  const [usernameError, setUsernameError] = useState<{ message: string } | null>(null);
+  const [usernameError, setUsernameError] = useState<FormProblem | null>(null);
 
   // Password update
   const [newPassword, setNewPassword] = useState("");
@@ -97,7 +108,7 @@ function AccountSettings({ user }: { user: User }) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState(false);
-  const [passwordError, setPasswordError] = useState<{ message: string } | null>(null);
+  const [passwordError, setPasswordError] = useState<FormProblem | null>(null);
   // The check in front of the password form loads when someone starts to use it.
   const [passwordFormUsed, setPasswordFormUsed] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
@@ -112,7 +123,12 @@ function AccountSettings({ user }: { user: User }) {
 
   // Data export (GDPR Art. 15 / 20)
   const [exportLoading, setExportLoading] = useState(false);
-  const [exportError, setExportError] = useState<{ message: string } | null>(null);
+  const [exportError, setExportError] = useState<FormProblem | null>(null);
+
+  // Not the password button: it stays off until the next security check has passed.
+  useFocusAfterBusy(profileRetrying);
+  useFocusAfterBusy(usernameLoading);
+  useFocusAfterBusy(exportLoading);
 
   const handleProfileRetry = async () => {
     setProfileRetrying(true);
@@ -127,7 +143,7 @@ function AccountSettings({ user }: { user: User }) {
 
     const candidate = username.trim();
     if (!USERNAME_RE.test(candidate)) {
-      setUsernameError({ message: USERNAME_FORMAT_MESSAGE });
+      setUsernameError({ message: USERNAME_FORMAT_MESSAGE, field: "username" });
       return;
     }
     if (candidate === profile?.username) {
@@ -136,17 +152,16 @@ function AccountSettings({ user }: { user: User }) {
     }
 
     setUsernameLoading(true);
-    const { error } = await updateUsername(candidate);
+    const { error, refused } = await updateUsername(candidate);
     setUsernameLoading(false);
 
     if (error) {
-      setUsernameError({ message: error });
+      setUsernameError({ message: error, field: refused ? "username" : undefined });
       return;
     }
     // Keep anything typed while the save was running.
     setUsernameDraft((draft) => (draft?.trim() === candidate ? null : draft));
     setUsernameSuccess(true);
-    setTimeout(() => setUsernameSuccess(false), 3000);
   };
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
@@ -155,18 +170,21 @@ function AccountSettings({ user }: { user: User }) {
     setPasswordSuccess(false);
 
     if (newPassword !== confirmPassword) {
-      setPasswordError({ message: "Passwords do not match" });
+      setPasswordError({ message: "Passwords do not match", field: "confirmPassword" });
       return;
     }
 
     const problem = passwordProblem(newPassword);
     if (problem) {
-      setPasswordError({ message: problem });
+      setPasswordError({ message: problem, field: "password" });
       return;
     }
 
     if (!currentPassword) {
-      setPasswordError({ message: AUTH_MESSAGES.currentPasswordRequired });
+      setPasswordError({
+        message: AUTH_MESSAGES.currentPasswordRequired,
+        field: "currentPassword",
+      });
       return;
     }
 
@@ -201,15 +219,18 @@ function AccountSettings({ user }: { user: User }) {
     setExportError(null);
     setExportLoading(true);
     try {
-      const response = await fetch("/api/account/export", {
-        method: "POST",
-        headers: { "x-pokefin-request": "1", ...accountHeaders() },
+      const [response, blob] = await withTimeLimit(ACCOUNT_REQUEST_LIMIT_MS, async (signal) => {
+        const response = await fetch("/api/account/export", {
+          method: "POST",
+          headers: { "x-pokefin-request": "1", ...accountHeaders() },
+          signal,
+        });
+        return [response, response.ok ? await response.blob() : null] as const;
       });
-      if (!response.ok) {
+      if (!blob) {
         setExportError({ message: refusalMessage(response.status, EXPORT_FAILED_MESSAGE) });
         return;
       }
-      const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -217,7 +238,8 @@ function AccountSettings({ user }: { user: User }) {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      // Safari reads the address after the click has returned.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (err) {
       logCaughtError("account_export_failed", err);
       setExportError({ message: NETWORK_ERROR_MESSAGE });
@@ -233,7 +255,9 @@ function AccountSettings({ user }: { user: User }) {
     const headers = { "x-pokefin-request": "1", ...accountHeaders() };
     let response: Response;
     try {
-      response = await fetch("/api/account/delete", { method: "DELETE", headers });
+      response = await withTimeLimit(ACCOUNT_REQUEST_LIMIT_MS, (signal) =>
+        fetch("/api/account/delete", { method: "DELETE", headers, signal })
+      );
     } catch (err) {
       logCaughtError("account_delete_failed", err);
       if (await isDeleted(headers)) {
@@ -309,15 +333,19 @@ function AccountSettings({ user }: { user: User }) {
                   autoComplete="nickname"
                   maxLength={USERNAME_MAX_LENGTH}
                   value={username}
-                  onChange={(e) => setUsernameDraft(e.target.value)}
-                  className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                  onChange={(e) => {
+                    setUsernameDraft(e.target.value);
+                    setUsernameSuccess(false);
+                  }}
+                  {...problemProps(usernameError, "username", "username-error")}
+                  className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 />
                 <p className="text-xs text-slate-500 mt-1">
                   {USERNAME_HINT}
                 </p>
               </div>
 
-              <FormError error={usernameError} />
+              <FormError id="username-error" error={usernameError} />
 
               {usernameSuccess && (
                 <div role="status" className="text-emerald-700 text-sm">
@@ -370,8 +398,9 @@ function AccountSettings({ user }: { user: User }) {
                 autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
+                {...problemProps(passwordError, "currentPassword", PASSWORD_ERROR_ID)}
                 required
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
               <p className="text-xs text-slate-500 mt-1">
@@ -399,8 +428,9 @@ function AccountSettings({ user }: { user: User }) {
                 minLength={PASSWORD_MIN_LENGTH}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
+                {...problemProps(passwordError, "password", PASSWORD_ERROR_ID)}
                 required
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
               <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
@@ -420,18 +450,24 @@ function AccountSettings({ user }: { user: User }) {
                 minLength={PASSWORD_MIN_LENGTH}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
+                {...problemProps(passwordError, "confirmPassword", PASSWORD_ERROR_ID)}
                 required
-                className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
+                className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
             </div>
 
             {passwordFormUsed && <CaptchaCheck ref={captcha} onToken={setCaptchaToken} />}
 
-            <FormError error={passwordError} />
+            <FormError id={PASSWORD_ERROR_ID} error={passwordError} />
 
             {passwordSuccess && (
-              <div role="status" className="text-emerald-700 text-sm">
+              <div
+                ref={takeFocus}
+                role="status"
+                tabIndex={-1}
+                className="scroll-my-20 text-emerald-700 text-sm focus:outline-none"
+              >
                 Password updated. Your other devices have been signed out.
               </div>
             )}
@@ -455,7 +491,7 @@ function AccountSettings({ user }: { user: User }) {
             Download everything we hold about you as a JSON file: your profile, portfolio, box
             recipes, account events, sign-in log and open sessions.
           </p>
-          <FormError error={exportError} />
+          <FormError id="export-error" error={exportError} />
           <button
             onClick={handleExportData}
             disabled={exportLoading}

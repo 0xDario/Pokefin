@@ -3,7 +3,7 @@ import { formatDateOnly, formatMoney } from "../lib/format";
 import type { SortValue } from "../lib/sorting";
 import type { SortableColumn } from "../components/SortableTable/SortableTable";
 import IntentLink from "../components/IntentLink";
-import { calculateProfit, getPriceStatus, type ComparisonRow, type MatchedBy, type PriceStatus, type RowStatus } from "./compareMath";
+import { calculateProfit, getPriceStatus, roundPercent, type ComparisonRow, type MatchedBy, type PriceStatus, type RowStatus } from "./compareMath";
 
 // Page convention: missing values render as an em dash character.
 const MISSING = "\u2014";
@@ -42,8 +42,8 @@ const formatMarketUsd = (row: ComparisonRow) =>
 
 export function formatPercent(value: number | null): string {
   if (value === null || Number.isNaN(value)) return MISSING;
-  const digits = value.toFixed(1);
-  return `${digits === "-0.0" ? "0.0" : digits}%`;
+  // "+ 0" turns -0 into 0.
+  return `${(roundPercent(value) + 0).toFixed(1)}%`;
 }
 
 export type CompareSortKey =
@@ -143,6 +143,7 @@ function titleColumn<K extends AnySortKey>(onChoose: ChooseProduct): Column<K> {
     id: "title",
     label: "Title",
     sortKey: "title" as K,
+    rowHeader: true,
     cellClassName: "px-3 py-3 text-slate-600 break-words",
     cell: (row) => (
       <>
@@ -238,7 +239,7 @@ export function buildCompareColumns({
       widthClassName: "w-24",
       cellClassName: "px-3 py-3",
       cell: (row) => {
-        const status = getPriceStatus(row.differencePct, thresholdPct);
+        const status = getPriceStatus(row, thresholdPct);
         return (
           <span className={`rounded-full px-2 py-1 text-xs font-semibold ${STATUS_STYLES[status]}`}>
             {status}
