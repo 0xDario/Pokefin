@@ -168,6 +168,12 @@ const PRIMARY_BUTTON =
  * `sm` on it ends at the right edge, so they go in front of them.
  */
 const BESIDE_SAVE = "order-last sm:order-first";
+/**
+ * Nor may "Make shareable" wrap onto a line of its own: "Show saved recipes"
+ * was there. Narrower buttons fit beside each other from 320 px on, and below
+ * that its text wraps instead.
+ */
+const SAVE_ROW = "flex items-center gap-2 max-[359px]:*:px-2";
 
 /**
  * Reports ?recipe=. Alone under a <Suspense>, because useSearchParams leaves
@@ -973,7 +979,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
             aria-label="Recipe name"
             placeholder="Recipe name…"
           />
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={`${SAVE_ROW} ${shareCode ? "flex-wrap" : ""}`}>
             {sessionStatus === "anonymous" ? (
               <Link href={loginPath} className={PRIMARY_BUTTON}>
                 Sign in to save
