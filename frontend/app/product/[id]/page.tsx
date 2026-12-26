@@ -5,7 +5,7 @@ import CardRinkPromo from "../../components/CardRinkPromo";
 import IntentLink from "../../components/IntentLink";
 import Price from "../../components/Price";
 import SignedPercent from "../../components/SignedPercent";
-import { ExchangeRateNote } from "../../components/ProductPrices/controls/CurrencySelector";
+import { ExchangeRateNote, ReturnsCurrencyNote } from "../../components/ProductPrices/controls/CurrencySelector";
 import ProductImage from "../../components/ProductPrices/shared/ProductImage";
 import ExpansionTypeBadge from "../../components/ProductPrices/shared/ExpansionTypeBadge";
 import EraNumberBadge from "../../components/ProductPrices/shared/EraNumberBadge";
@@ -22,6 +22,7 @@ import {
 } from "../../lib/marketMath";
 import {
   getDaysOfSupply,
+  getDaysOnSale30d,
   isListingsSnapshotFresh,
   isPriceFresh,
   getPriorUnitsSold30d,
@@ -186,19 +187,22 @@ export default async function ProductPage({
   const unitsOnMarket = supplyIsFresh
     ? listings?.total_quantity_available ?? null
     : null;
-  const daysOfSupply = getDaysOfSupply(unitsOnMarket, unitsSold30d);
+  const daysOfSupply = getDaysOfSupply(
+    unitsOnMarket,
+    unitsSold30d,
+    getDaysOnSale30d(salesHistory, product.sets?.release_date)
+  );
   const priceReturn30d = product.returns?.["1M"] ?? null;
   const pulseSignal = getPulseSignal(priceReturn30d, volumeTrend);
   const pulseMeta = pulseSignal ? PULSE_SIGNAL_META[pulseSignal] : null;
-  // No signal means "Stable" only when both inputs exist. With either one
-  // missing there is no basis for a verdict, so say which it is.
+  // With either input missing there is no basis for a verdict, so say which.
   const pulseMissing = getPulseMissingReason({
     hasPrice: hasCurrentPrice(product),
     priceReturn30d,
     salesHistory: detail.salesHistory,
     unitsSold30d,
     unitsSoldPrior30d,
-    daysSinceRelease,
+    releaseDate: product.sets?.release_date,
   });
 
   // Same gate as the JSON-LD offers: current price and a listings snapshot at
@@ -363,7 +367,8 @@ export default async function ProductPage({
           {growth?.cagr != null && `CAGR is the yearly growth since ${formatDateOnly(growth.since)}, the first recorded price. `}
           Volatility is annualised: the standard deviation of daily price
           changes over the last 30 priced days, times the square root of 365.
-          Volatility on the Set Analytics page is the daily figure.
+          Volatility on the Set Analytics page is the daily figure.{" "}
+          <ReturnsCurrencyNote />
         </p>
       </section>
 
@@ -378,11 +383,9 @@ export default async function ProductPage({
                 : PULSE_TONE_CLASSES.neutral
             }`}
           >
-            {pulseMeta ? pulseMeta.label : pulseMissing ? "No signal" : "Stable"}
+            {pulseMeta?.label ?? "No signal"}
           </span>
-          {(pulseMeta || pulseMissing) && (
-            <span className="text-xs text-slate-500">{pulseMeta?.description ?? pulseMissing}</span>
-          )}
+          <span className="text-xs text-slate-500">{pulseMeta?.description ?? pulseMissing}</span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           <MetricTile label="Units sold (7d)">{formatCount(unitsSold7d)}</MetricTile>

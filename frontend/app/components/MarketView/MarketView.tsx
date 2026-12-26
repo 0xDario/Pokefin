@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import ControlBar from "../ProductPrices/controls/ControlBar";
+import { ReturnsCurrencyNote } from "../ProductPrices/controls/CurrencySelector";
 import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useCurrency } from "../../context/CurrencyContext";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
@@ -35,6 +36,7 @@ import type { Product, VolumeMetricsSummary } from "../ProductPrices/types";
 import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
 import LocationSearchSignal from "../LocationSearchSignal";
 import NoResults from "../NoResults";
+import ResultCount from "../ResultCount";
 import StickyHeaderTable from "../StickyHeaderTable";
 import { DAY_MS, createMarketRowsBuilder, getReleaseMs } from "./buildRows";
 import {
@@ -335,7 +337,10 @@ export default function MarketView({
             aria-busy={isSearchPending}
           >
             <div>
-              Found {rows.length} {rows.length === 1 ? "product" : "products"}
+              <ResultCount count={rows.length} />
+              <p className="text-xs text-slate-500">
+                <ReturnsCurrencyNote />
+              </p>
             </div>
             {/* On a phone the column headers are gone, so this does their job. */}
             <div className="flex items-center gap-2 md:hidden">

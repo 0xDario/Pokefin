@@ -55,6 +55,21 @@ export function ExchangeRateNote() {
   );
 }
 
+/**
+ * Once near the returns of a page whose prices are in CAD: a year in which the
+ * US dollar rose can be a loss here and a gain for a Canadian. Kept in place
+ * but hidden for a visitor who chose USD, whose page would otherwise jump: it
+ * arrives in CAD and switches once React runs.
+ */
+export function ReturnsCurrencyNote() {
+  const { currency } = useCurrency();
+  return (
+    <span className={currency === "CAD" ? undefined : "invisible"}>
+      Returns are measured on US dollar prices, so they are the same in both currencies.
+    </span>
+  );
+}
+
 interface CurrencySwitchProps extends CurrencySelectorProps {
   /** The id of the visible text that names it. Without one it is called "Currency". */
   labelledBy?: string;

@@ -95,16 +95,25 @@ export function releaseDateUtcMs(releaseDate?: string | null): number | null {
   return dateKeyUtcMs(releaseDate.split("T")[0].split(" ")[0]);
 }
 
+/** Whether a set's release date is still to come. Not on the day itself (UTC). */
+export function isUpcomingRelease(
+  releaseDate: string | null | undefined,
+  todayUtcMs: number = utcMidnightMs()
+): boolean {
+  const releaseMs = releaseDateUtcMs(releaseDate);
+  return releaseMs !== null && releaseMs > todayUtcMs;
+}
+
 /**
- * Whole UTC days from `startUtcMs` to `todayUtcMs`, floored, never negative.
- * Null when there is no start.
+ * Whole UTC days from `startUtcMs` to `todayUtcMs`, floored. Null when there
+ * is no start, or when it is still to come.
  */
 export function daysSinceUtcMs(
   startUtcMs: number | null,
   todayUtcMs: number = utcMidnightMs()
 ): number | null {
-  if (startUtcMs === null) return null;
-  return Math.max(0, Math.floor((todayUtcMs - startUtcMs) / DAY_MS));
+  if (startUtcMs === null || startUtcMs > todayUtcMs) return null;
+  return Math.floor((todayUtcMs - startUtcMs) / DAY_MS);
 }
 
 /** value / days, or null when either is missing or days is not positive. */
