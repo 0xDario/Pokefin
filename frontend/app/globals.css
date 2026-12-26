@@ -97,6 +97,12 @@ body {
 html {
   scroll-padding-top: 4.5rem;
 }
+/* The header's own controls are inside that space and never leave it: without
+   this, the page would scroll up at every one of them. The phone menu scrolls
+   by itself (Header.tsx), so there it would hide them. */
+[data-site-header] :is(a, button):not(#mobile-nav *) {
+  scroll-margin-top: -4.5rem;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse {
@@ -107,7 +113,8 @@ html {
 /*
  * Windows contrast themes replace every background colour and drop shadows, so
  * the chosen button of a group would look like the others. A focus ring drawn
- * as a shadow goes too: use outline-hidden for it, never outline-none.
+ * as a shadow goes too: use focus:outline-hidden for it, never
+ * outline-none, and never without focus:, or the outline is always there.
  */
 @media (forced-colors: active) {
   :is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], [aria-current="page"]) {

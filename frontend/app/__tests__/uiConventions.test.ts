@@ -55,6 +55,10 @@ describe("Windows contrast themes", () => {
   it("never removes a focus outline for them: outline-hidden, not outline-none", () => {
     expect(violations(/\boutline-none\b/g)).toEqual([]);
   });
+
+  it("hides the outline only of what has the focus: these themes draw outline-hidden", () => {
+    expect(violations(/(?<!focus:|focus-visible:)\boutline-hidden\b/g)).toEqual([]);
+  });
 });
 
 describe("user-facing copy (F103)", () => {

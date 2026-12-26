@@ -46,7 +46,7 @@ export default function AmountField({ label, hint, currency, text, onChange }: A
           value={text}
           onChange={(e) => onChange(e.target.value)}
           placeholder="0.00"
-          className={`w-full ${CURRENCY_SYMBOL[currency].length > 2 ? "pl-12" : "pl-9"} pr-3 py-2 rounded-lg border ${invalid ? "border-rose-500" : "border-slate-300"} bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] outline-hidden`}
+          className={`w-full ${CURRENCY_SYMBOL[currency].length > 2 ? "pl-12" : "pl-9"} pr-3 py-2 rounded-lg border ${invalid ? "border-rose-500" : "border-slate-300"} bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] focus:outline-hidden`}
         />
       </div>
       {invalid && (

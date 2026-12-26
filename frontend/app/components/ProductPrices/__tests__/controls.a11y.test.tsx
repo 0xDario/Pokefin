@@ -60,6 +60,14 @@ it("moves the choice of the chart range with the arrow keys, as one Tab stop", (
   expect(fireEvent.keyDown(radio("1Y"), { key: "Tab" })).toBe(true);
 });
 
+it.each(["altKey", "ctrlKey", "metaKey"])("leaves the browser its shortcuts with %s, such as Back", (modifier) => {
+  const onChange = jest.fn();
+  render(<ChartTimeframeButtons selected="6M" onChange={onChange} />);
+  // True: the browser gets the key.
+  expect(fireEvent.keyDown(screen.getByRole("radio", { name: "6M" }), { key: "ArrowLeft", [modifier]: true })).toBe(true);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("names the sort and view buttons as groups", () => {
   render(
     <SortControls sortKey="price" sortDirection="desc"

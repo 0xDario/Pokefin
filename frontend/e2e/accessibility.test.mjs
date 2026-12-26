@@ -579,6 +579,17 @@ test("a Windows contrast theme shows the focus and the chosen button", async () 
       assert.equal((await look(control)).outline, true, await control.textContent());
     }
   }
+  // Nothing looks focused before it is.
+  await page.goto("/box-calculator", { waitUntil: "networkidle" });
+  const outlined = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("body *")]
+        .filter((el) => getComputedStyle(el).outlineStyle !== "none")
+        .map((el) => el.getAttribute("aria-label") ?? el.id ?? el.tagName)
+    );
+  assert.deepEqual(await outlined(), []);
+  await page.getByLabel("Recipe name").focus();
+  assert.equal((await outlined()).length, 1);
   await page.goto("/compare", { waitUntil: "networkidle" });
   const upload = page.getByLabel(/^Upload Shopify CSV/);
   await page.keyboard.press("Tab");
@@ -636,6 +647,64 @@ test("going backwards, nothing is focused under the header or the frozen columns
   assert.ok(sideways <= 5, `the table moved sideways ${sideways} times`);
 });
 
+test("the page stays where it is while the keyboard is in the header", async () => {
+  const { page } = await openPortfolio({ viewport: { width: 1280, height: 400 } });
+  await page.goto("/prices", { waitUntil: "networkidle" });
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  // Cards drawn for the first time after a jump can still move the page a little.
+  const scrollDown = async () => {
+    await page.evaluate(() => window.scrollTo(0, 500));
+    let before;
+    do {
+      before = await scrollY();
+      await page.waitForTimeout(300);
+    } while ((await scrollY()) !== before);
+    assert.ok(before > 300);
+    return before;
+  };
+  const inHeader = () => page.evaluate(() => document.activeElement.closest("header") !== null);
+  let place = await scrollDown();
+  await page.getByRole("link", { name: "Pokéfin", exact: true }).focus();
+  const account = page.locator("header [aria-controls], header [aria-expanded]").locator("visible=true");
+  // The logo, five links, two currencies and the account.
+  for (const key of [...Array(8).fill("Tab"), ...Array(4).fill("Shift+Tab"), ...Array(4).fill("Tab")]) {
+    await page.keyboard.press(key);
+    assert.ok(await inHeader());
+    assert.equal(await scrollY(), place, await page.evaluate(() => document.activeElement.textContent));
+  }
+  assert.ok(await focused(account));
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, page.locator("#user-menu a").first(), "My Portfolio");
+  await page.keyboard.press("Escape");
+  await waitForFocus(page, account, "the account button");
+  assert.equal(await scrollY(), place);
+
+  // The phone menu, on a screen so low that the menu itself scrolls.
+  await page.setViewportSize({ width: 390, height: 300 });
+  place = await scrollDown();
+  await page.getByRole("button", { name: "Open main menu" }).press("Enter");
+  const menu = page.locator("#mobile-nav");
+  await visible(menu);
+  const items = await menu.locator("a, button").count();
+  for (const key of [...Array(items).fill("Tab"), ...Array(items - 1).fill("Shift+Tab")]) {
+    await page.keyboard.press(key);
+    assert.equal(await scrollY(), place);
+    assert.equal(
+      await page.evaluate(() => {
+        const box = document.activeElement.getBoundingClientRect();
+        const shown = (y) => document.activeElement.contains(document.elementFromPoint(box.left + box.width / 2, y));
+        return shown(box.top + 2) && shown(box.bottom - 2);
+      }),
+      true,
+      `${await page.evaluate(() => document.activeElement.textContent)} is cut off`
+    );
+  }
+  await page.keyboard.press("Escape");
+  await waitForFocus(page, page.getByRole("button", { name: "Open main menu" }), "the menu button");
+  assert.equal(await scrollY(), place);
+});
+
 test("a slow product page leaves only the header to the keyboard, and gives the page back", async () => {
   const page = await app.newPage();
   await page.goto("/prices", { waitUntil: "networkidle" });
@@ -645,13 +714,16 @@ test("a slow product page leaves only the header to the keyboard, and gives the 
     await held;
     await route.abort();
   });
-  const link = page.locator("main h3 >> xpath=..").first();
+  const link = page.locator('main a[href^="/product/"]').last();
   await link.press("Enter");
   await visible(page.locator("[data-product-loading]"));
   await page.waitForFunction(() => document.querySelector("main").inert);
+  const place = await page.evaluate(() => window.scrollY);
+  assert.ok(place > 0);
   for (let i = 0; i < 4; i += 1) {
     await page.keyboard.press("Tab");
     assert.equal(await page.evaluate(() => document.activeElement.closest("main, footer")), null);
+    assert.equal(await page.evaluate(() => window.scrollY), place);
   }
   release();
 });
