@@ -1,7 +1,7 @@
 /** @jest-environment node */
 jest.mock("server-only", () => ({}));
 jest.mock("../../serverMarketData", () => ({
-  getCachedMarketProductSummaries: jest.fn(),
+  getCurrentMarketProductSummaries: jest.fn(),
   fetchNewestPricedAtForProducts: jest.fn(),
 }));
 jest.mock("../dailyRates", () => ({ loadDailyRates: jest.fn(async () => [["2025-07-04", 1.36]]) }));
@@ -11,7 +11,7 @@ import { logSupabaseError } from "../../logger";
 import type { NewHoldingInput } from "../../../components/Portfolio/types";
 import {
   fetchNewestPricedAtForProducts,
-  getCachedMarketProductSummaries,
+  getCurrentMarketProductSummaries,
 } from "../../serverMarketData";
 import {
   getOrCreatePortfolio,
@@ -49,7 +49,7 @@ function q(result: Result) {
 
 const fromMock = jest.fn();
 const supabase = { from: fromMock } as never;
-const summariesMock = getCachedMarketProductSummaries as jest.Mock;
+const summariesMock = getCurrentMarketProductSummaries as jest.Mock;
 const newestMock = fetchNewestPricedAtForProducts as jest.Mock;
 
 beforeEach(() => {
@@ -142,9 +142,25 @@ describe("loadPortfolioPayload", () => {
     expect(newestMock).not.toHaveBeenCalled();
   });
 
-  it("withholds every price when the freshness source itself fails", async () => {
+  it("withholds every price when the freshness source itself fails, and says that it did", async () => {
     summariesMock.mockRejectedValue(new Error("summaries unavailable"));
-    expect((await loadPrice()).usd_price).toBeNull();
+    expect(await loadPrice()).toMatchObject({ usd_price: null, price_unavailable: true });
+    // Not the same as a product without a current price.
+    summariesMock.mockResolvedValue([{ id: 42, usd_price: null }]);
+    expect(await loadPrice()).toMatchObject({ usd_price: null, price_unavailable: false });
+  });
+
+  it("says so too when only the lookup of a deactivated product fails", async () => {
+    newestMock.mockRejectedValue(new Error("timeout"));
+    expect(await loadPrice()).toMatchObject({ usd_price: null, price_unavailable: true });
+  });
+
+  it("applies the 14 days again to a price from the cache", async () => {
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+    summariesMock.mockResolvedValue([{ id: 42, usd_price: 500, price_recorded_at: daysAgo(13) }]);
+    expect((await loadPrice()).usd_price).toBe(500);
+    summariesMock.mockResolvedValue([{ id: 42, usd_price: 500, price_recorded_at: daysAgo(20) }]);
+    expect(await loadPrice()).toMatchObject({ usd_price: null, price_recorded_at: daysAgo(20), price_unavailable: false });
   });
 
   it("reports a failed holdings read as a failure, not as an empty portfolio", async () => {

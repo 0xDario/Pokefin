@@ -389,9 +389,9 @@ describe("fetchNewestPricedAtForProducts", () => {
     );
   });
 
-  it("fails closed: a failed lookup dates nothing", async () => {
+  it("rejects when the lookup fails: that is not a product without a price", async () => {
     mockFailingDatabase();
-    expect(await fetchNewestPricedAtForProducts([42])).toEqual(new Map());
+    await expect(fetchNewestPricedAtForProducts([42])).rejects.toThrow("timeout");
     expect(logSupabaseError).toHaveBeenCalledWith("server_price_freshness_failed", expect.anything());
   });
 });

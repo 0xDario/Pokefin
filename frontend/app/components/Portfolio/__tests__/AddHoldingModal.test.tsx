@@ -223,3 +223,21 @@ it("counts a long note and refuses one that would be cut", async () => {
   await submit();
   expect(sent().notes).toHaveLength(1000);
 });
+
+it("ties an error to its field until the field is changed", () => {
+  render(<AddHoldingModal isOpen onClose={jest.fn()} onAdd={addHoldingMock} view={CAD_VIEW} />);
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Add Holding" }));
+  save();
+  expect(screen.getByRole("alert")).toHaveTextContent("Please select a product");
+  fireEvent.click(screen.getByText("pick"));
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  save();
+  const price = field("Price Each (CAD)");
+  expect(price).toBeInvalid();
+  expect(price).toHaveAccessibleDescription("Enter what you paid for one. Use 0 for a gift.");
+  expect(field("Quantity")).toBeValid();
+  type("Price Each (CAD)", "12");
+  expect(price).toBeValid();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

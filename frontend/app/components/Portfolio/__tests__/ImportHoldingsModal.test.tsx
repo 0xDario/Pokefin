@@ -374,6 +374,8 @@ describe("the preview", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(50);
     await press("Show 10 more of 60");
     expect(screen.getAllByRole("checkbox")).toHaveLength(60);
+    // The button is gone. Its focus is on the first of the new rows.
+    expect(screen.getAllByRole("checkbox")[50]).toHaveFocus();
     await press("Untick all");
     expect(button("Import 0 rows")).toBeDisabled();
     await press("Tick all");

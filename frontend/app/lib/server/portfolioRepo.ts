@@ -3,7 +3,7 @@ import "server-only";
 import type { createRouteSupabaseClient } from "../routeSupabase";
 import {
   fetchNewestPricedAtForProducts,
-  getCachedMarketProductSummaries,
+  getCurrentMarketProductSummaries,
 } from "../serverMarketData";
 import {
   applyGuardedPricesToHoldings,
@@ -37,7 +37,7 @@ type RouteSupabase = Awaited<ReturnType<typeof createRouteSupabaseClient>>;
 const HOLDING_SELECT = `
   *,
   products (
-    id, usd_price, image_url, variant, url,
+    id, usd_price, image_url, variant, url, active,
     sets ( id, name, code, release_date, expansion_type, generations ( id, name ) ),
     product_types ( id, name, label )
   )`;
@@ -54,7 +54,7 @@ const INSERT_BATCH = 50;
  */
 async function loadGuardedProducts(): Promise<Map<number, ProductWithPrice> | null> {
   try {
-    const products = await getCachedMarketProductSummaries();
+    const products = await getCurrentMarketProductSummaries();
     return new Map(products.map((p) => [p.id, p]));
   } catch (error) {
     logCaughtError("portfolio_fresh_prices_failed", error);
@@ -68,8 +68,8 @@ async function guardHoldings(
 ): Promise<HoldingWithProduct[]> {
   if (holdings.length === 0) return holdings;
   const missing = missingProductIds(productsById, holdings.map((h) => h.product_id));
-  const missingRecordedAt: Map<number, NewestPricedAt> =
-    missing.length > 0 ? await fetchNewestPricedAtForProducts(missing) : new Map();
+  const missingRecordedAt: Map<number, NewestPricedAt> | null =
+    missing.length > 0 ? await fetchNewestPricedAtForProducts(missing).catch(() => null) : new Map();
   return applyGuardedPricesToHoldings(holdings, productsById, missingRecordedAt);
 }
 

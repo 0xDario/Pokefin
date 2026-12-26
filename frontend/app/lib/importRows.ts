@@ -147,14 +147,50 @@ export type InPortfolio = "saved" | "same" | "changed";
 /** A row this import has sent, with the holdings there were before that. */
 export type SentRow = { before: ReadonlySet<number>; isAnswered: boolean };
 
+type FileRow = { id: number; values: RowValues; sent: SentRow | null };
+type RowOfProduct = FileRow & { values: { product: ProductSearchResult } };
+
+const hasCostOf = (holding: HoldingWithProduct, cost: number | null) =>
+  cost !== null && Math.abs(paidPrice(holding).amount - cost) < 0.005;
+const distance = (a: number | null, b: number) => (a === null ? Number.POSITIVE_INFINITY : Math.abs(a - b));
+
+/**
+ * How badly a row fits a holding that it does not match, the most important
+ * reason first: a row that cannot be saved must not hide one that can, and of
+ * the values a newer export leaves alone, the date says more than the cost, and
+ * the cost more than the quantity. The rest only decides between rows that fit
+ * equally well, so that the order of the file never does.
+ */
+function misfit({ values }: FileRow, holding: HoldingWithProduct): number[] {
+  const { quantity, cost } = values;
+  // Today's date stands in for the one that the file does not have.
+  const date = values.isToday ? null : values.date;
+  return [
+    isReady(values) ? 0 : 1,
+    date === holding.purchase_date ? 0 : 1,
+    hasCostOf(holding, cost) ? 0 : 1,
+    quantity === holding.quantity ? 0 : 1,
+    distance(date === null ? null : Date.parse(date), Date.parse(holding.purchase_date)),
+    distance(cost, paidPrice(holding).amount),
+    distance(quantity, holding.quantity),
+    -(quantity ?? 0),
+    -(cost ?? 0),
+    date === null ? 0 : -Date.parse(date),
+  ];
+}
+function compareMisfits(a: number[], b: number[]): number {
+  const at = a.findIndex((value, i) => value !== b[i]);
+  return at < 0 ? 0 : a[at] < b[at] ? -1 : 1;
+}
+
 /**
  * The rows that seem to be in the portfolio already. Every holding answers for
  * one row, so a file with two equal rows needs two equal holdings. The currency
  * of the cost is not compared: 400 is the same row whether it was read as CAD
- * or as USD the first time.
+ * or as USD the first time. The order of the rows makes no difference.
  */
 export function findInPortfolio(
-  rows: ReadonlyArray<{ id: number; values: RowValues; sent: SentRow | null }>,
+  rows: ReadonlyArray<FileRow>,
   holdings: readonly HoldingWithProduct[]
 ): Map<number, InPortfolio> {
   const unused = new Map<number, HoldingWithProduct[]>();
@@ -169,26 +205,48 @@ export function findInPortfolio(
     if (at >= 0) list.splice(at, 1);
     return at >= 0;
   };
-  const found = new Map<number, InPortfolio>();
-  const rest: Array<{ id: number; productId: number }> = [];
-  // What this dialog has saved, or may have, answers for its own rows first.
-  const rank = ({ sent }: { sent: SentRow | null }) => (sent === null ? 2 : sent.isAnswered ? 0 : 1);
-  for (const { id, values, sent } of [...rows].sort((a, b) => rank(a) - rank(b))) {
-    const { product, quantity, cost, date, isToday } = values;
-    if (product === null) continue;
+  /** Takes a holding with the values of the row. Without a date in the file, today's first and then any. */
+  const takeSame = ({ values }: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) => {
     const isSame = (holding: HoldingWithProduct) =>
-      holding.quantity === quantity &&
-      cost !== null &&
-      Math.abs(paidPrice(holding).amount - cost) < 0.005 &&
-      (isToday || holding.purchase_date === date);
-    const isNew = sent !== null && take(product.id, (holding) => !sent.before.has(holding.id) && isSame(holding));
-    const isThere = isNew || take(product.id, isSame);
-    if (isNew || sent?.isAnswered) found.set(id, "saved");
-    else if (isThere) found.set(id, "same");
-    else rest.push({ id, productId: product.id });
-  }
-  for (const { id, productId } of rest) {
-    if (take(productId, (holding) => holding.notes?.startsWith(IMPORT_NOTE) ?? false)) found.set(id, "changed");
+      isAllowed(holding) && holding.quantity === values.quantity && hasCostOf(holding, values.cost);
+    return (
+      take(values.product.id, (holding) => isSame(holding) && holding.purchase_date === values.date) ||
+      (values.isToday && take(values.product.id, isSame))
+    );
+  };
+
+  const found = new Map<number, InPortfolio>();
+  let open = rows.filter((row): row is RowOfProduct => row.values.product !== null);
+  // First what this dialog has saved, then what it may have.
+  const rank = ({ sent }: FileRow) => (sent === null ? 2 : sent.isAnswered ? 0 : 1);
+  // A row without a date fits a holding of any day, so the others choose first.
+  const byDate = (a: FileRow, b: FileRow) => Number(a.values.isToday) - Number(b.values.isToday);
+  open.sort((a, b) => rank(a) - rank(b) || byDate(a, b));
+  open = open.filter((row) => {
+    const { id, sent } = row;
+    if (sent === null || !takeSame(row, (holding) => !sent.before.has(holding.id))) return true;
+    found.set(id, "saved");
+    return false;
+  });
+  open.sort((a, b) => byDate(a, b) || rank(a) - rank(b));
+  open = open.filter((row) => {
+    const isThere = takeSame(row, () => true);
+    if (row.sent?.isAnswered) found.set(row.id, "saved");
+    else if (isThere) found.set(row.id, "same");
+    return !found.has(row.id);
+  });
+
+  // What is left has changed, or is new. The closest pairs belong together.
+  const pairs = open.flatMap((row) =>
+    (unused.get(row.values.product.id) ?? [])
+      .filter((holding) => holding.notes?.startsWith(IMPORT_NOTE))
+      .map((holding) => ({ id: row.id, holding, misfit: misfit(row, holding) }))
+  );
+  const taken = new Set<HoldingWithProduct>();
+  for (const { id, holding } of pairs.sort((a, b) => compareMisfits(a.misfit, b.misfit))) {
+    if (found.has(id) || taken.has(holding)) continue;
+    taken.add(holding);
+    found.set(id, "changed");
   }
   return found;
 }

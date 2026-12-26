@@ -42,9 +42,13 @@ export interface HoldingProduct {
   id: number;
   usd_price: number | null;
   price_recorded_at?: string | null;
+  /** The price could not be read, so a null one does not mean that there is none. */
+  price_unavailable?: boolean;
   image_url: string | null;
   variant: string | null;
   url: string;
+  /** Only products the site still follows have a page. */
+  active?: boolean;
   sets: {
     id: number;
     name: string;
@@ -105,6 +109,8 @@ export interface PortfolioSummary {
   // valuation above covers only part of the portfolio and must say so.
   unpriced_holdings_count: number;
   unique_products_count: number;
+  // How many of unpriced_holdings_count have no price because it could not be read.
+  unavailable_prices_count: number;
   // How many of unique_products_count have a current price.
   priced_products_count: number;
   // How the costs that were paid in the other currency were converted, or null
@@ -174,6 +180,8 @@ export interface ProductSearchResult {
   id: number;
   usd_price: number | null;
   price_recorded_at?: string | null;
+  /** The price could not be read, so a null one does not mean that there is none. */
+  price_unavailable?: boolean;
   image_url: string | null;
   variant: string | null;
   sets: {

@@ -54,6 +54,8 @@ interface UsePortfolioDataReturn {
   error: string | null;
   /** A later load failed: what is shown may be out of date. */
   outdated: boolean;
+  /** True while the load that refresh() started runs. */
+  refreshing: boolean;
   timeframe: PortfolioTimeframe;
   setTimeframe: (timeframe: PortfolioTimeframe) => void;
   /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
@@ -95,8 +97,13 @@ const IMPORT_STOPPED: StopTexts = {
 };
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
+/** Coming back to the tab loads the portfolio again when the last good load is older than this. */
+export const RETURN_REFRESH_AGE_MS = 5 * 60_000;
+/** And when that fails, not again on every focus. */
+const RETURN_RETRY_GAP_MS = 30_000;
+
 type CoreState =
-  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean }
+  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean; isQuiet: boolean }
   | { userId: string; status: "error"; errorText: string };
 
 /** The most recent settled history request, success or failure. */
@@ -136,7 +143,8 @@ function loadErrorMessage(err: unknown): string {
 /**
  * Two independent loads, each cancelled by its effect cleanup:
  *  - portfolio + holdings: one GET /api/portfolio per user, repeated only by
- *    refresh() and when an import ends. A timeframe click never refetches them (F144).
+ *    refresh(), when an import ends, and when the visitor comes back to the tab
+ *    after a while. A timeframe click never refetches them (F144).
  *  - history: keyed on portfolio id, timeframe and the holdings array it is
  *    computed from. Aborting the previous request means a slow 1Y response can
  *    never land after a later 7D one (F053). A range already computed for the
@@ -163,6 +171,12 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [historyAttempt, setHistoryAttempt] = useState(0);
   const [timeframe, setTimeframe] = useState<PortfolioTimeframe>("1M");
   const loadInFlight = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  /** When the last load with all its prices ended, and when one was last started by a return to the tab. */
+  const loadedAt = useRef(0);
+  const returnedAt = useRef(0);
+  /** The running load was started by a return to the tab, so the page must not show it. */
+  const isQuietLoad = useRef(false);
   const importRun = useImportRun(userId);
   const importEndings = useImportEndings();
 
@@ -174,11 +188,16 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       (data) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
-        setCore({ userId, status: "ready", data, outdated: false });
+        setRefreshing(false);
+        loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
+        setCore({ userId, status: "ready", data, outdated: false, isQuiet: isQuietLoad.current });
+        isQuietLoad.current = false;
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
+        isQuietLoad.current = false;
+        setRefreshing(false);
         logCaughtError("portfolio_data_fetch_failed", err);
         if (err instanceof PortfolioApiError) {
           // The page's session gate then leads to the login form.
@@ -194,6 +213,34 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     );
     return () => controller.abort();
   }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession]);
+
+  // A tab left open keeps its holdings and prices, while the exchange rate and
+  // the session are renewed around them. Dialogs keep what they hold.
+  useEffect(() => {
+    if (userId === null) return;
+    let isGone = false;
+    const onReturn = async () => {
+      const now = Date.now();
+      if (document.visibilityState !== "visible" || navigator.onLine === false || loadInFlight.current) return;
+      if (now - loadedAt.current < RETURN_REFRESH_AGE_MS || now - returnedAt.current < RETURN_RETRY_GAP_MS) return;
+      returnedAt.current = now;
+      // First the session check that a return starts anyway: both would renew an old session.
+      await refreshSession();
+      if (isGone || loadInFlight.current) return;
+      isQuietLoad.current = true;
+      setReloadToken((token) => token + 1);
+    };
+    const start = () => void onReturn();
+    window.addEventListener("focus", start);
+    window.addEventListener("online", start);
+    document.addEventListener("visibilitychange", start);
+    return () => {
+      isGone = true;
+      window.removeEventListener("focus", start);
+      window.removeEventListener("online", start);
+      document.removeEventListener("visibilitychange", start);
+    };
+  }, [userId, refreshSession]);
 
   const current = core !== null && core.userId === userId ? core : null;
   const data = current?.status === "ready" ? current.data : null;
@@ -255,7 +302,13 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     lastForPortfolio.timeframe === timeframe &&
     lastForPortfolio.holdings === holdings &&
     lastForPortfolio.attempt === historyAttempt;
-  const historyLoading = hasHoldings && !cacheHit && !lastIsCurrent;
+  // After a return to the tab the chart changes when the new values are there, without dimming.
+  const isQuietUpdate =
+    current?.status === "ready" &&
+    current.isQuiet &&
+    lastForPortfolio?.timeframe === timeframe &&
+    lastForPortfolio.error === null;
+  const historyLoading = hasHoldings && !cacheHit && !lastIsCurrent && !isQuietUpdate;
 
   const dailyRates = data?.daily_rates ?? NO_DAILY_RATES;
   const view = useMemo(
@@ -270,6 +323,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     // After an error, drop back to the spinner so "Try Again" visibly works;
     // after a success, keep showing the current data while the refetch runs.
     setCore((prev) => (prev?.status === "error" ? null : prev));
+    setRefreshing(true);
+    isQuietLoad.current = false;
     setReloadToken((token) => token + 1);
   }, []);
 
@@ -284,7 +339,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     (change: (holdings: HoldingWithProduct[]) => HoldingWithProduct[]) => {
       setCore((prev) =>
         prev?.status === "ready"
-          ? { ...prev, data: { ...prev.data, holdings: change(prev.data.holdings) } }
+          ? { ...prev, isQuiet: false, data: { ...prev.data, holdings: change(prev.data.holdings) } }
           : prev
       );
       restartPendingLoad();
@@ -380,6 +435,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     retryHistory,
     error: current?.status === "error" ? current.errorText : null,
     outdated: current?.status === "ready" && current.outdated,
+    refreshing,
     timeframe,
     setTimeframe,
     refresh,

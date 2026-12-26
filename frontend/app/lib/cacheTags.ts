@@ -11,6 +11,8 @@ export const CACHE_TAGS = {
   setAnalytics: "set-analytics",
   /** On every page that shows market data, and on no data: see readForPage. */
   marketPages: "market-pages",
+  /** On the copies for route handlers, which would hand out a stale entry: see currentRead. */
+  currentData: "current-data",
 } as const;
 
 export type CacheTag = (typeof CACHE_TAGS)[keyof typeof CACHE_TAGS];

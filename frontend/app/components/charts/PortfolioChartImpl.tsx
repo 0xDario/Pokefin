@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ResponsiveContainer,
   Area,
@@ -14,7 +15,6 @@ import {
 import { formatDateOnly, formatMoney, formatMonthDay } from "../../lib/format";
 import { utcDateKey } from "../../lib/validation";
 import { describeRate, rateForDay, valueOnDay, type DayRate, type MoneyView } from "../../lib/purchaseCurrency";
-import ChartHeader from "../Portfolio/shared/ChartHeader";
 import { moneyAxis } from "./moneyAxis";
 import type {
   PortfolioHistoryPoint,
@@ -32,9 +32,17 @@ export interface PortfolioChartImplProps {
   /** What the page shows above the chart, in the currency of `view`. */
   summary: ValueToday;
   timeframe: PortfolioTimeframe;
-  onTimeframeChange: (timeframe: PortfolioTimeframe) => void;
   height?: number;
 }
+
+const RANGE_NAMES: Record<PortfolioTimeframe, string> = {
+  "7D": "last 7 days",
+  "1M": "last month",
+  "3M": "last 3 months",
+  "6M": "last 6 months",
+  "1Y": "last year",
+  "ALL": "since your first priced day",
+};
 
 // Module scope so Recharts gets the same component type on every render
 // (review F056).
@@ -43,16 +51,25 @@ export function PortfolioTooltip({
   payload,
   label,
   currency,
-}: ChartTooltipProps & { currency: "USD" | "CAD" }) {
-  const value = payload?.[0]?.value;
-  if (!active || typeof value !== "number") return null;
-  const point = payload?.[0]?.payload as
+  announceIn,
+}: ChartTooltipProps & {
+  currency: "USD" | "CAD";
+  /** A live region that is always on the page. The tooltip itself comes and goes, so it would not be read out. */
+  announceIn?: HTMLElement | null;
+}) {
+  if (!active || !payload?.length) return null;
+  const value = payload[0].value;
+  const point = payload[0].payload as
     | { rate?: DayRate | null; isPartial?: boolean; pricedProducts?: number; heldProducts?: number }
     | undefined;
+  const announce = (text: string) => announceIn && createPortal(`${label}: ${text}`, announceIn);
+  if (typeof value !== "number") return announce("no price");
+  const coverage = point?.isPartial ? `, ${point.pricedProducts} of ${point.heldProducts} products priced` : "";
   return (
     // 11rem is what a 320 px phone has next to the value axis. Recharts never
     // starts a tooltip left of the axis, so a wider one ran off the screen.
     <div className="max-w-44 sm:max-w-xs bg-slate-900 text-white px-3 py-2 sm:px-4 sm:py-3 rounded-lg shadow-xl border-2 border-emerald-500">
+      {announce(`${formatMoney(value, currency)}${coverage}`)}
       <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-lg font-bold">
         <span className="text-emerald-400">{formatMoney(value, currency)}</span>
@@ -96,9 +113,10 @@ export default function PortfolioChartImpl({
   view,
   summary,
   timeframe,
-  onTimeframeChange,
   height = 250,
 }: PortfolioChartImplProps) {
+  const summaryId = useId();
+  const [liveRegion, setLiveRegion] = useState<HTMLElement | null>(null);
   const chartData = useMemo(() => {
     // A year or more: without the year, two days would have the same name.
     const formatDay = data.length > 365 ? formatDateOnly : formatMonthDay;
@@ -114,8 +132,10 @@ export default function PortfolioChartImpl({
       // whole value and reads as a loss that never happened. The point is
       // still plotted — dropping it would blank stretches where most holdings
       // are priced perfectly well — but it is marked, so the chart never
-      // silently passes partial coverage off as the portfolio total.
+      // silently passes partial coverage off as the portfolio total. A day
+      // without any price has no point, so there is nothing to compare.
       isPartial:
+        point.value !== null &&
         point.priced_products !== undefined &&
         point.held_products !== undefined &&
         point.priced_products < point.held_products,
@@ -138,21 +158,26 @@ export default function PortfolioChartImpl({
   // here could be valued".
   if (values.length === 0) {
     return (
-      <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-        <ChartHeader timeframe={timeframe} onTimeframeChange={onTimeframeChange} />
-        <div className="h-48 flex items-center justify-center text-slate-500">
-          No current prices for this period
-        </div>
+      <div className="h-48 flex items-center justify-center text-slate-500">
+        No current prices for this period
       </div>
     );
   }
 
   return (
-    <div className="bg-white rounded-lg shadow-lg p-4 md:p-6">
-      <ChartHeader timeframe={timeframe} onTimeframeChange={onTimeframeChange} />
+    <>
+      <p id={summaryId} className="sr-only">
+        {describeValues(data, chartData.map(({ value }) => value), view.currency)}
+      </p>
+      <p ref={setLiveRegion} role="status" className="sr-only" />
 
       <ResponsiveContainer width="100%" height={height}>
-        <ComposedChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+        <ComposedChart
+          data={chartData}
+          margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+          aria-label={`Portfolio value, ${RANGE_NAMES[timeframe]}`}
+          aria-describedby={summaryId}
+        >
           <defs>
             <linearGradient id="portfolioArea" x1="0" y1="0" x2="0" y2="1">
               <stop offset="5%" stopColor="#22c55e" stopOpacity={0.15} />
@@ -187,7 +212,9 @@ export default function PortfolioChartImpl({
           />
 
           <Tooltip
-            content={<PortfolioTooltip currency={view.currency} />}
+            // A day without a price is read out as one.
+            filterNull={false}
+            content={<PortfolioTooltip currency={view.currency} announceIn={liveRegion} />}
             cursor={{
               stroke: "#22c55e",
               strokeWidth: 1,
@@ -216,8 +243,9 @@ export default function PortfolioChartImpl({
 
       {values.length === 1 && (
         <p className="mt-2 text-sm text-slate-600">
-          One day has a value so far. The line starts on the day you bought your first
-          holding and grows every day.
+          {data.some(({ value, held_products = 0 }) => value === null && held_products > 0)
+            ? "We have prices for your holdings on only one day of this period, so there is no line yet."
+            : "One day has a value so far. The line starts on the day you bought your first holding and grows every day."}
         </p>
       )}
 
@@ -228,6 +256,20 @@ export default function PortfolioChartImpl({
           the market. Tap or hover over a day to see how much was priced.
         </p>
       )}
-    </div>
+    </>
   );
+}
+
+/** What the line shows, for a visitor who cannot see it. */
+export function describeValues(days: PortfolioHistoryPoint[], shown: Array<number | null>, currency: "USD" | "CAD"): string {
+  const priced = days.flatMap(({ date }, i) => {
+    const value = shown[i];
+    return value === null ? [] : [{ date, value }];
+  });
+  const text = ({ date, value }: { date: string; value: number }) =>
+    `${formatMoney(value, currency)} on ${formatDateOnly(date)}`;
+  const first = priced[0];
+  if (priced.length === 1) return `${text(first)}.`;
+  const sorted = [...priced].sort((a, b) => a.value - b.value);
+  return `From ${text(first)} to ${text(priced[priced.length - 1])}. Lowest ${text(sorted[0])}, highest ${text(sorted[sorted.length - 1])}. The left and right arrow keys go from day to day.`;
 }

@@ -5,7 +5,14 @@ import { CURRENCIES, type Currency } from "../../../lib/currency";
 import { CURRENCY_SYMBOL, formatInteger } from "../../../lib/format";
 import { NOTES_MAX_LEN } from "../../../lib/validation";
 import { conversionHint, type MoneyView } from "../../../lib/purchaseCurrency";
-import { dateLimits, notesLength, typedPrice, type HoldingFormValues } from "./holdingForm";
+import {
+  dateLimits,
+  fieldError,
+  notesLength,
+  typedPrice,
+  type HoldingFormError,
+  type HoldingFormValues,
+} from "./holdingForm";
 
 interface HoldingFieldsProps {
   values: HoldingFormValues;
@@ -14,11 +21,14 @@ interface HoldingFieldsProps {
   /** The date the holding is stored with, when it is being edited. */
   storedDate?: string;
   quantityRef?: RefObject<HTMLInputElement | null>;
+  error: HoldingFormError | null;
+  /** The id of the element that shows the error. */
+  errorId: string;
 }
 
 const LABEL = "block text-sm font-medium text-slate-700 mb-1";
 const FIELD =
-  "w-full border border-slate-300 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900";
+  "w-full border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white text-slate-900";
 /** From here on the counter is shown. */
 const NOTES_COUNTER_FROM = NOTES_MAX_LEN * 0.8;
 
@@ -36,6 +46,8 @@ export default function HoldingFields({
   view,
   storedDate,
   quantityRef,
+  error,
+  errorId,
 }: HoldingFieldsProps) {
   const id = useId();
   const { min, max } = dateLimits(storedDate);
@@ -66,6 +78,7 @@ export default function HoldingFields({
             value={values.quantity}
             onChange={(e) => onChange({ quantity: e.target.value })}
             onWheel={scrollInstead}
+            {...fieldError(error, "quantity", errorId)}
             className={`${FIELD} px-4 py-2`}
           />
         </div>
@@ -85,7 +98,7 @@ export default function HoldingFields({
               autoComplete="off"
               value={values.price}
               onChange={(e) => onChange({ price: e.target.value })}
-              aria-describedby={hint ? `${id}-hint` : undefined}
+              {...fieldError(error, "price", errorId, hint ? `${id}-hint` : undefined)}
               className={`${FIELD} pl-12 pr-2 py-2`}
             />
           </div>
@@ -112,6 +125,7 @@ export default function HoldingFields({
           min={min}
           max={max}
           onChange={(e) => onChange({ date: e.target.value })}
+          {...fieldError(error, "date", errorId)}
           className={`${FIELD} px-4 py-2`}
         />
       </div>
@@ -126,7 +140,7 @@ export default function HoldingFields({
           value={values.notes}
           onChange={(e) => onChange({ notes: e.target.value })}
           rows={2}
-          aria-describedby={length >= NOTES_COUNTER_FROM ? `${id}-count` : undefined}
+          {...fieldError(error, "notes", errorId, length >= NOTES_COUNTER_FROM ? `${id}-count` : undefined)}
           className={`${FIELD} px-4 py-2 resize-none placeholder:text-slate-500`}
           placeholder="e.g., Purchased from local game store"
         />
