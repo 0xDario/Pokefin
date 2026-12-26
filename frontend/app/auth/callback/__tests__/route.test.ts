@@ -104,3 +104,14 @@ it("passes sb_flow_id through to the exchange", async () => {
   await get("?code=abc");
   expect(mockExchange).toHaveBeenLastCalledWith("abc", undefined);
 });
+
+it("tells the landing page that an address was confirmed, but not after a reset link", async () => {
+  mockExchange.mockResolvedValue({ ...ok(), data: { user: { id: "u1" }, redirectType: null } });
+  expect((await get("?code=abc&next=/")).cookies.get("pf-confirmed")).toMatchObject({
+    value: "u1",
+    httpOnly: true,
+    path: "/api/auth/me",
+  });
+  mockExchange.mockResolvedValue(ok("recovery"));
+  expect((await get("?code=abc")).cookies.get("pf-confirmed")).toBeUndefined();
+});

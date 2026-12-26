@@ -76,6 +76,16 @@ it("confirms an address and signs in", async () => {
   expect(res.cookies.get("sb-test-auth-token")).toMatchObject({ value: "v", httpOnly: true });
   expect(res.cookies.get(COOKIE)).toMatchObject({ value: "", maxAge: 0 });
   expect(res.cookies.get("pf-recovery")).toBeUndefined();
+  // For the page where the visitor lands: it says that it worked.
+  expect(res.cookies.get("pf-confirmed")).toMatchObject({ value: "u1", httpOnly: true, path: "/api/auth/me" });
+});
+
+it.each([
+  ["a reset link", "recovery", ok],
+  ["a link that failed", "email", failed(new AuthApiError("x", 403, "otp_expired"))],
+])("does not call an address confirmed after %s", async (_label, kind, result) => {
+  mockVerify.mockResolvedValue(result);
+  expect((await press(`${kind}.${TOKEN}`)).cookies.get("pf-confirmed")).toBeUndefined();
 });
 
 it("opens the new password form for the account of the link", async () => {

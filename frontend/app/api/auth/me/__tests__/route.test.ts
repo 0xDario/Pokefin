@@ -8,6 +8,7 @@ import {
 const mockGetUser = jest.fn();
 const mockMaybeSingle = jest.fn();
 const mockEq = jest.fn();
+const mockAbortSignal = jest.fn();
 const mockSelect = jest.fn();
 const mockFrom = jest.fn();
 
@@ -19,20 +20,30 @@ jest.mock("../../../../lib/routeSupabase", () => ({
 }));
 
 const mockSetCookie = jest.fn();
+let mockConfirmedCookie: string | undefined;
 jest.mock("next/headers", () => ({
-  cookies: async () => ({ getAll: () => [{ name: "sb-x-auth-token" }], set: (...a: unknown[]) => mockSetCookie(...a) }),
+  cookies: async () => ({
+    getAll: () => [{ name: "sb-x-auth-token" }],
+    get: (name: string) =>
+      name === "pf-confirmed" && mockConfirmedCookie ? { name, value: mockConfirmedCookie } : undefined,
+    set: (...a: unknown[]) => mockSetCookie(...a),
+  }),
 }));
 
+import { CHECK_TIMEOUT_MS } from "../../../../lib/authFetch";
+import { SESSION_CHECK_LIMIT_MS } from "../../../../lib/authLimits";
 import { GET } from "../route";
 
 const USER = { id: "u1", email: "ash@example.com" };
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockConfirmedCookie = undefined;
   jest.spyOn(console, "error").mockImplementation(() => {});
   mockFrom.mockReturnValue({ select: mockSelect });
   mockSelect.mockReturnValue({ eq: mockEq });
-  mockEq.mockReturnValue({ maybeSingle: mockMaybeSingle });
+  mockEq.mockReturnValue({ abortSignal: mockAbortSignal });
+  mockAbortSignal.mockReturnValue({ maybeSingle: mockMaybeSingle });
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -97,6 +108,16 @@ it("flags a failed profile read without dropping the user", async () => {
   expect(JSON.stringify(body)).not.toContain("permission denied");
 });
 
+it("answers without a slow profile before the browser gives up on the check", async () => {
+  const timeout = jest.spyOn(AbortSignal, "timeout");
+  mockGetUser.mockResolvedValue({ data: { user: USER }, error: null });
+  mockMaybeSingle.mockResolvedValue({ data: null, error: { code: "", message: "TimeoutError" } });
+  expect(await (await GET()).json()).toMatchObject({ user: USER, profileError: true });
+  const [ms] = timeout.mock.calls[0];
+  expect(ms + CHECK_TIMEOUT_MS).toBeLessThan(SESSION_CHECK_LIMIT_MS);
+  expect(mockAbortSignal).toHaveBeenCalledWith(timeout.mock.results[0].value);
+});
+
 it("returns profile null (no flag) when the row does not exist", async () => {
   mockGetUser.mockResolvedValue({ data: { user: USER }, error: null });
   mockMaybeSingle.mockResolvedValue({ data: null, error: null });
@@ -112,4 +133,35 @@ it("says so when the account was deleted, and forgets its session", async () => 
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ user: null, profile: null, accountGone: true });
   expect(mockSetCookie).toHaveBeenCalledWith("sb-x-auth-token", "", expect.objectContaining({ maxAge: 0 }));
+});
+
+describe("an address that was just confirmed", () => {
+  beforeEach(() => mockGetUser.mockResolvedValue({ data: { user: USER }, error: null }));
+
+  it.each([
+    ["with the profile", { data: null, error: null }],
+    ["when the profile cannot be read", { data: null, error: { code: "42501", message: "x" } }],
+  ])("is reported once %s", async (_label, profile) => {
+    mockConfirmedCookie = "u1";
+    mockMaybeSingle.mockResolvedValue(profile);
+    expect(await (await GET()).json()).toMatchObject({ user: USER, emailConfirmed: true });
+    expect(mockSetCookie).toHaveBeenCalledWith(
+      "pf-confirmed",
+      "",
+      expect.objectContaining({ maxAge: 0, path: "/api/auth/me" })
+    );
+  });
+
+  it("is not reported to another account", async () => {
+    mockConfirmedCookie = "u2";
+    mockMaybeSingle.mockResolvedValue({ data: null, error: null });
+    expect(await (await GET()).json()).toEqual({ user: USER, profile: null });
+  });
+
+  it("is kept for later while the session cannot be checked", async () => {
+    mockConfirmedCookie = "u1";
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthRetryableFetchError("x", 503) });
+    expect((await GET()).status).toBe(503);
+    expect(mockSetCookie).not.toHaveBeenCalled();
+  });
 });
