@@ -269,7 +269,7 @@ describe("a change that failed when its dialog was gone", () => {
   const about = { id: 5, userId: "u1", message: "Too many requests.", reason: "refused" } as const;
   const product = mockHolding.products as unknown as ProductSearchResult;
   const add: UnsavedChange = { ...about, kind: "add", product, values, isPriceTyped: true, attempt: { signature: "s", key: "k" } };
-  const edit: UnsavedChange = { ...about, kind: "edit", holding: mockHolding, values, failed: [values] };
+  const edit: UnsavedChange = { ...about, kind: "edit", holding: mockHolding, values, failed: [values], updates: { quantity: 3 } };
   const remove: UnsavedChange = { ...about, kind: "delete", holding: mockHolding };
   const show = (...unsaved: UnsavedChange[]) => {
     mockHookState.unsaved = unsaved;
@@ -326,6 +326,28 @@ describe("a change that failed when its dialog was gone", () => {
     mockHookState.holdings = holdings;
     show({ ...edit, values: typed, failed: [typed] });
     expect(screen.queryAllByRole("alert")).toHaveLength(notices);
+  });
+
+  it("names the holding as it is now, and opens the form on top of that", () => {
+    const now = { ...mockHolding, quantity: 14, notes: "Gift", purchase_price_native: 20, purchase_currency: "CAD" } as HoldingWithProduct;
+    const typed = { ...values, quantity: "12", price: "10.00", date: "2026-01-15" };
+    mockHookState.holdings = [now];
+    // The first attempt also had another quantity, which was put back.
+    show({ ...edit, values: typed, failed: [{ ...typed, quantity: "13" }, typed] }, { ...remove, id: 6 });
+    const [about, notDeleted] = screen.getAllByRole("alert");
+    expect(about).toHaveTextContent(/were not saved: 14 × /);
+    expect(notDeleted).toHaveTextContent(/was not deleted: 14 × /);
+    fireEvent.click(screen.getByRole("button", { name: /^Open the form/ }));
+    const current = { price: "20.00", currency: "CAD", notes: "Gift", date: "2026-01-15" };
+    expect(mockEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        holding: now,
+        unsaved: expect.objectContaining({
+          values: { ...current, quantity: "12" },
+          failed: [{ ...current, quantity: "13" }, { ...current, quantity: "12" }],
+        }),
+      })
+    );
   });
 
   it("offers no form for a holding that is gone", () => {

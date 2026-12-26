@@ -71,7 +71,9 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
 
     setLoading(true);
     const failed = [...failedAttemptsRef.current, values];
-    const problem = await onSave(holding.id, updates, () => (mountedRef.current ? null : { kind: "edit", holding, values, failed }));
+    const problem = await onSave(holding.id, updates, () =>
+      mountedRef.current ? null : { kind: "edit", holding, values, failed, updates }
+    );
     setLoading(false);
     if (problem) {
       failedAttemptsRef.current = failed;

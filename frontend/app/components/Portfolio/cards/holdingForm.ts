@@ -36,11 +36,13 @@ export type AddDraft = {
 export const addSignature = (holding: Partial<NewHoldingInput>): string =>
   JSON.stringify({ ...holding, client_idempotency_key: undefined });
 
-/** The same for the Edit form. `failed`: see changedFields. */
+/** The same for the Edit form. `failed`: these values and those of earlier attempts, see changedFields. */
 export type EditDraft = {
   holding: HoldingWithProduct;
   values: HoldingFormValues;
   failed: HoldingFormValues[];
+  /** What was sent. */
+  updates: UpdateHolding;
 };
 
 export type ParsedHolding = {
@@ -148,13 +150,35 @@ export function changedFields(
   return Object.keys(updates).length > 0 ? updates : null;
 }
 
-/** Whether the holding has what was typed by now: another attempt, or this one after all, saved it. */
-export function isAlreadySaved({ holding, values, failed }: EditDraft, now: HoldingWithProduct): boolean {
-  const asSaved = (form: HoldingFormValues) => ({ ...form, price: typedPrice(form), notes: form.notes.trim() });
-  const [typed, before, current] = [values, formValuesOf(holding), formValuesOf(now)].map(asSaved);
-  const attempts = failed.map(asSaved);
-  return (Object.keys(typed) as (keyof HoldingFormValues)[]).every(
-    (field) => typed[field] === current[field] || attempts.every((attempt) => attempt[field] === before[field])
+/** Whether a later save of the holding sets everything that this one was to change, to these or other values. */
+export const isReplacedBy = ({ updates }: EditDraft, later: UpdateHolding): boolean =>
+  Object.keys(updates).every(
+    // A price is saved with its currency, and in another field for each.
+    (field) => field in later || (field.startsWith("purchase_price_") && "purchase_currency" in later)
+  );
+
+/** The attempt as if it had started from the holding as it is now. The fields that nobody touched may have changed since. */
+export function onTopOf(draft: EditDraft, now: HoldingWithProduct): EditDraft {
+  const before = formValuesOf(draft.holding);
+  const wasTouched = (field: keyof HoldingFormValues) => draft.failed.some((attempt) => attempt[field] !== before[field]);
+  const { price, currency, ...current } = formValuesOf(now);
+  const untouched: Partial<HoldingFormValues> = {
+    ...Object.fromEntries(Object.entries(current).filter(([field]) => !wasTouched(field as keyof HoldingFormValues))),
+    ...(!wasTouched("price") && !wasTouched("currency") && { price, currency }),
+  };
+  const update = (values: HoldingFormValues) => ({ ...values, ...untouched });
+  return { ...draft, holding: now, values: update(draft.values), failed: draft.failed.map(update) };
+}
+
+/** Whether the holding has what was typed: another attempt, or this one after all, saved it. */
+export function isAlreadySaved({ holding, values }: EditDraft): boolean {
+  const saved = formValuesOf(holding);
+  return (
+    values.quantity === saved.quantity &&
+    values.date === saved.date &&
+    values.currency === saved.currency &&
+    typedPrice(values) === typedPrice(saved) &&
+    values.notes.trim() === saved.notes.trim()
   );
 }
 

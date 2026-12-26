@@ -805,15 +805,20 @@ test("a notice about a change that was not saved goes once the visitor has made 
   await page.unroute("**/api/portfolio/holdings**");
 
   const edit = await holdSave(page);
-  const change = async () => {
+  const change = async (field = "Quantity", value = "33") => {
     await page.getByRole("button", { name: "Edit 7 ×" }).click();
     const dialog = page.getByRole("dialog", { name: "Edit Holding" });
-    await dialog.getByLabel("Quantity").fill("33");
+    await dialog.getByLabel(field).fill(value);
     await dialog.getByRole("button", { name: "Save Changes" }).click();
   };
   await change();
   await leave();
   edit.letGo(refuse);
+  await visible(notice(/^Your changes to this holding were not saved: 7 ×/));
+  // Another field does not settle it either.
+  await change("Notes", "Top shelf");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await visible(page.getByText("Top shelf"));
   await visible(notice(/^Your changes to this holding were not saved: 7 ×/));
   await change();
   await visible(page.getByText("Qty: 33"));

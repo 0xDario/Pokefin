@@ -16,7 +16,7 @@ import AddHoldingModal from "./cards/AddHoldingModal";
 import EditHoldingModal from "./cards/EditHoldingModal";
 import ImportHoldingsModal from "./cards/ImportHoldingsModal";
 import { LeftImportNotice } from "./cards/import/ImportNotice";
-import { isAlreadySaved } from "./cards/holdingForm";
+import { isAlreadySaved, onTopOf } from "./cards/holdingForm";
 import UnsavedNotice from "./cards/UnsavedNotice";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
@@ -65,11 +65,15 @@ export default function PortfolioDashboard() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // Closes by itself once the holding is gone, whichever way we learn of it.
   const deleting = pendingDelete && holdings.find((h) => h.id === pendingDelete.id);
-  // Without those that no longer matter: the holding is deleted, or has the changes by now.
-  const notSaved = unsaved.filter((change) => {
-    if (change.kind === "add" || (change.kind === "edit" && change.reason === "gone")) return true;
-    const now = holdings.find((h) => h.id === change.holding.id);
-    return now !== undefined && !(change.kind === "edit" && isAlreadySaved(change, now));
+  // About the holdings as they are now, and without what no longer matters: the
+  // holding is deleted, or it has the changes by now.
+  const notSaved = unsaved.flatMap((change): UnsavedChange[] => {
+    if (change.kind === "add" || (change.kind === "edit" && change.reason === "gone")) return [change];
+    const holding = holdings.find((h) => h.id === change.holding.id);
+    if (!holding) return [];
+    if (change.kind === "delete") return [{ ...change, holding }];
+    const edit = { ...change, ...onTopOf(change, holding) };
+    return isAlreadySaved(edit) ? [] : [edit];
   });
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);

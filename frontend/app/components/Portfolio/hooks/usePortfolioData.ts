@@ -28,7 +28,7 @@ import {
 } from "../../../lib/portfolioApi";
 import { NO_DAILY_RATES, toMoneyView, type MoneyView } from "../../../lib/purchaseCurrency";
 import { logCaughtError } from "../../../lib/logger";
-import { addSignature } from "../cards/holdingForm";
+import { addSignature, isReplacedBy } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import type { SessionNotice } from "../../../lib/sessionNotice";
 import type {
@@ -458,7 +458,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   );
   const updateHolding = useCallback(
     async (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => {
-      const repeats = (failed: UnsavedChange) => failed.kind !== "add" && failed.holding.id === holdingId;
+      const repeats = (failed: UnsavedChange) =>
+        failed.kind === "edit" && failed.holding.id === holdingId && isReplacedBy(failed, updates);
       const options = { left, ifGone: without(holdingId), repeats };
       const failure = await write((account) => sendUpdate(holdingId, updates, account), withEdited, options);
       return failure && failure.message;

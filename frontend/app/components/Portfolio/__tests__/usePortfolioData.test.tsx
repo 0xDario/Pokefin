@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { HoldingWithProduct, NewHoldingInput, PortfolioHistoryPoint } from "../types";
+import type { HoldingWithProduct, NewHoldingInput, PortfolioHistoryPoint, UpdateHolding } from "../types";
 
 const mockAuth = {
   user: { id: "user-1" },
@@ -715,7 +715,7 @@ describe("a save that outlives its page", () => {
     const { result } = await ready();
     const refused = new PortfolioApiError("Too many requests.", 429);
     const attempt = (input: typeof NEW, key: string) => ({ kind: "add", attempt: { signature: addSignature(input), key } }) as LeftChange;
-    const change = (id: number, kind: "edit" | "delete") => ({ kind, holding: holding(id) }) as LeftChange;
+    const edited = (id: number, updates: UpdateHolding) => ({ kind: "edit", holding: holding(id), updates }) as LeftChange;
     const other = { ...NEW, quantity: 8 };
     addMock.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValueOnce(holding(3));
     updateMock.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValueOnce(holding(1, { quantity: 9 }));
@@ -724,14 +724,38 @@ describe("a save that outlives its page", () => {
       const { addHolding, updateHolding, deleteHolding } = result.current;
       await addHolding({ ...NEW, client_idempotency_key: "a" }, () => attempt(NEW, "a"));
       await addHolding({ ...other, client_idempotency_key: "b" }, () => attempt(other, "b"));
-      await updateHolding(1, { quantity: 9 }, () => change(1, "edit"));
-      await updateHolding(2, { quantity: 9 }, () => change(2, "edit"));
-      await deleteHolding(1, () => change(1, "delete"));
+      await updateHolding(1, { quantity: 9 }, () => edited(1, { quantity: 9 }));
+      await updateHolding(2, { quantity: 9 }, () => edited(2, { quantity: 9 }));
+      await deleteHolding(1, () => ({ kind: "delete", holding: holding(1) }));
     });
     expect(result.current.unsaved).toHaveLength(5);
     await act(async () => void (await result.current.addHolding({ ...NEW, client_idempotency_key: "c" })));
     await act(async () => void (await result.current.updateHolding(1, { quantity: 9 })));
-    expect(result.current.unsaved).toMatchObject([{ attempt: { key: "b" } }, { kind: "edit", holding: { id: 2 } }]);
+    expect(result.current.unsaved).toMatchObject([
+      { attempt: { key: "b" } },
+      { kind: "edit", holding: { id: 2 } },
+      { kind: "delete", holding: { id: 1 } },
+    ]);
+  });
+
+  it.each<[string, UpdateHolding, UpdateHolding, number]>([
+    ["another field", { quantity: 9 }, { notes: "Gift" }, 1],
+    ["a part of it", { quantity: 9, notes: "Gift" }, { quantity: 9 }, 1],
+    ["all of it and more", { quantity: 9 }, { quantity: 8, notes: "Gift" }, 0],
+    [
+      "the price in the other currency",
+      { purchase_currency: "CAD", purchase_price_native: 9 },
+      { purchase_currency: "USD", purchase_price_usd: 7 },
+      0,
+    ],
+  ])("keeps an edit that failed until a later one has replaced it: %s", async (_what, failed, later, left) => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    updateMock.mockRejectedValueOnce(new PortfolioApiError("Too many requests.", 429)).mockResolvedValueOnce(holding(1));
+    const edit = { ...isGone, updates: failed } as LeftChange;
+    await act(async () => void (await result.current.updateHolding(1, failed, () => edit)));
+    await act(async () => void (await result.current.updateHolding(1, later)));
+    expect(result.current.unsaved).toHaveLength(left);
   });
 
   it("still says so when an earlier save of that holding is answered later", async () => {
