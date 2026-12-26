@@ -220,6 +220,22 @@ test("deleting a holding far down the list leaves the visitor at that place", as
   }
 });
 
+test("an edit that moves the holding in the list takes the visitor along", async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    const { page } = await openPortfolio({ holdings: 20, viewport });
+    await page.getByRole("button", { name: "Edit 17 ×" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    // Newest first: from the 17th place to the top.
+    await dialog.getByLabel("Purchase Date").fill(new Date().toISOString().slice(0, 10));
+    await dialog.getByRole("button", { name: "Save Changes" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const edit = page.locator("[id^='holding-']").first().getByRole("button", { name: "Edit 17 ×" });
+    await waitForFocus(page, edit, "the Edit button of the holding that moved");
+    const { y } = await edit.boundingBox();
+    assert.ok(y > 64 && y < viewport.height, `${viewport.width} px: at ${y}`);
+  }
+});
+
 test("what the keyboard focuses is never behind a notice that stays in sight", async () => {
   const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
   await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 503, json: { error: "Service temporarily unavailable. Please try again." } }));

@@ -28,6 +28,7 @@ import {
 } from "../../../lib/portfolioApi";
 import { NO_DAILY_RATES, toMoneyView, type MoneyView } from "../../../lib/purchaseCurrency";
 import { logCaughtError } from "../../../lib/logger";
+import { addSignature } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import type { SessionNotice } from "../../../lib/sessionNotice";
 import type {
@@ -123,6 +124,8 @@ type WriteOptions = {
   unclearText?: string;
   /** What a holding that turned out to be deleted changes. */
   ifGone?: HoldingsChange;
+  /** Whether this save, once it worked, settles one that had failed. */
+  repeats?: (failed: UnsavedChange) => boolean;
 };
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
@@ -411,7 +414,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       send: (account: Record<string, string>) => Promise<T>,
       /** What the answer changes. */
       change: ((answer: T) => HoldingsChange) | null,
-      { left, stopped = {}, unclearText, ifGone }: WriteOptions
+      { left, stopped = {}, unclearText, ifGone, repeats }: WriteOptions
     ): Promise<PortfolioApiError | null> => {
       if (userId === null) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, 401, "signedOut");
       const account = portfolioOf(userId);
@@ -423,6 +426,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       try {
         const answer = await send(accountHeaders());
         if (change) account.change(change(answer));
+        if (repeats) account.dropUnsaved(repeats);
         return null;
       } catch (err) {
         if (!(err instanceof PortfolioApiError)) {
@@ -444,7 +448,9 @@ export function usePortfolioData(): UsePortfolioDataReturn {
 
   const addHolding = useCallback(
     async (input: NewHoldingInput, left?: () => LeftChange | null) => {
-      const options = { left, unclearText: UNCLEAR_ADD_MESSAGE };
+      const signature = addSignature(input);
+      const repeats = (failed: UnsavedChange) => failed.kind === "add" && failed.attempt.signature === signature;
+      const options = { left, unclearText: UNCLEAR_ADD_MESSAGE, repeats };
       const failure = await write((account) => sendNewHolding(input, account), withAdded, options);
       return failure && failure.message;
     },
@@ -452,7 +458,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   );
   const updateHolding = useCallback(
     async (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => {
-      const options = { left, ifGone: without(holdingId) };
+      const repeats = (failed: UnsavedChange) => failed.kind !== "add" && failed.holding.id === holdingId;
+      const options = { left, ifGone: without(holdingId), repeats };
       const failure = await write((account) => sendUpdate(holdingId, updates, account), withEdited, options);
       return failure && failure.message;
     },

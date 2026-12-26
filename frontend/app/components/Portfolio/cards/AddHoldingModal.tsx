@@ -12,6 +12,7 @@ import type { LeftChange } from "../../../lib/portfolioMemory";
 import { currentPriceIn, toPurchasePriceInput, type MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingFields from "./HoldingFields";
 import {
+  addSignature,
   parseHoldingForm,
   withoutCorrected,
   type AddDraft,
@@ -125,7 +126,7 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view, unsaved 
       purchase_date: date,
       notes,
     };
-    const signature = JSON.stringify(holding);
+    const signature = addSignature(holding);
     if (attemptRef.current?.signature !== signature) {
       attemptRef.current = { signature, key: crypto.randomUUID() };
     }
@@ -143,7 +144,14 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view, unsaved 
   if (!isOpen) return null;
 
   return (
-    <Dialog open={isOpen} onClose={onClose} title="Add Holding" initialFocusRef={productInputRef}>
+    <Dialog
+      open={isOpen}
+      onClose={onClose}
+      title="Add Holding"
+      initialFocusRef={productInputRef}
+      // Then it was opened from a notice, maybe far below the Add Holding button that gets the focus.
+      keepScroll={unsaved !== undefined}
+    >
       <form onSubmit={handleSubmit} className="p-4 space-y-4">
         <div>
           <label id={productLabelId} htmlFor={productInputId} className="block text-sm font-medium text-slate-700 mb-1">

@@ -781,6 +781,45 @@ test("a form closed while it saves: the page says what was not saved, and opens 
   assert.equal(holdingsOf(user.id).split("\n").filter((h) => h === "3:7").length, 1);
 });
 
+test("a notice about a change that was not saved goes once the visitor has made it again", async () => {
+  const { page, user } = await openPortfolio();
+  const leave = async () => {
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+  };
+  const notice = (text) => page.getByRole("alert").filter({ hasText: text });
+
+  const add = await holdSave(page);
+  await (await fillAddForm(page, { quantity: "7" })).save();
+  await leave();
+  add.letGo(refuse);
+  await visible(notice(/^This holding was not added: 7 ×/));
+  // Not with the notice's own button. Another holding does not settle it.
+  await (await fillAddForm(page, { quantity: "4" })).save();
+  await visible(page.getByText("Holdings (1)"));
+  await visible(notice(/^This holding was not added: 7 ×/));
+  await (await fillAddForm(page, { quantity: "7" })).save();
+  await visible(page.getByText("Holdings (2)"));
+  assert.equal(await notice(/not added/).count(), 0);
+  assert.equal(holdingsOf(user.id), "3:4\n3:7");
+  await page.unroute("**/api/portfolio/holdings**");
+
+  const edit = await holdSave(page);
+  const change = async () => {
+    await page.getByRole("button", { name: "Edit 7 ×" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    await dialog.getByLabel("Quantity").fill("33");
+    await dialog.getByRole("button", { name: "Save Changes" }).click();
+  };
+  await change();
+  await leave();
+  edit.letGo(refuse);
+  await visible(notice(/^Your changes to this holding were not saved: 7 ×/));
+  await change();
+  await visible(page.getByText("Qty: 33"));
+  assert.equal(await notice(/not saved/).count(), 0);
+});
+
 test("a holding still being saved when the visitor leaves is there when they come back", async () => {
   const { page, user } = await openPortfolio();
   give(user, [1, 1, 500, today()]);
@@ -816,14 +855,20 @@ test("two purchases of one product are told apart, also in the question before d
 });
 
 test("on a phone set to large text, no amount runs out of its card", async () => {
-  const { page, user } = await openPortfolio();
+  const { page: desktop, user } = await openPortfolio();
   give(user, [3, 1, 50, today()], [1, 60, 4500, today()]);
-  await page.reload();
+  // Only a phone's browser has this setting.
+  const page = await app.newPage({
+    storageState: await desktop.context().storageState(), viewport: { width: 360, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  await page.goto("/portfolio");
   await visible(page.getByText("Holdings (2)"));
   await page.addStyleTag({ content: "body { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }" });
   for (const width of [360, 390, 430]) {
     await page.setViewportSize({ width, height: 844 });
-    const cut = await page.getByText(/^(Market Value|Gain\/Loss)$/).evaluateAll((labels) =>
+    const labels = page.getByText(/^(Market Value|Gain\/Loss)$/);
+    assert.equal(await labels.first().evaluate((label) => getComputedStyle(label.nextElementSibling).fontSize), "32px");
+    const cut = await labels.evaluateAll((labels) =>
       labels.flatMap((label) => {
         const amount = label.nextElementSibling;
         const card = amount.closest(".overflow-hidden").getBoundingClientRect();

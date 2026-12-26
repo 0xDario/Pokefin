@@ -185,3 +185,28 @@ it("does not report a close the parent asked for", () => {
   expect(dialog).not.toHaveAttribute("open");
   expect(onClose).not.toHaveBeenCalled();
 });
+
+it("brings the opener back in sight, unless the page must stay where it is", () => {
+  const focus = jest.spyOn(HTMLElement.prototype, "focus");
+  const close = (keepScroll?: boolean) => {
+    const view = (open: boolean) => (
+      <>
+        <button type="button">Opener</button>
+        <Dialog open={open} onClose={() => {}} title="Test dialog" keepScroll={keepScroll}>
+          Text
+        </Dialog>
+      </>
+    );
+    const { rerender, unmount } = render(view(false));
+    screen.getByRole("button", { name: "Opener" }).focus();
+    rerender(view(true));
+    focus.mockClear();
+    rerender(view(false));
+    expect(screen.getByRole("button", { name: "Opener" })).toHaveFocus();
+    unmount();
+    return focus.mock.calls;
+  };
+  expect(close()).toEqual([[{ preventScroll: false }]]);
+  focus.mockClear();
+  expect(close(true)).toEqual([[{ preventScroll: true }]]);
+});

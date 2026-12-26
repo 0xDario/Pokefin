@@ -5,6 +5,8 @@ const mockHolding = {
   id: 1,
   quantity: 12,
   purchase_date: "2025-08-15",
+  purchase_price_usd: 10,
+  notes: null,
   products: {
     sets: { name: "Surging Sparks" },
     product_types: { label: "Booster Box", name: "booster_box" },
@@ -313,7 +315,21 @@ describe("a change that failed when its dialog was gone", () => {
     expect(deleteHoldingMock).not.toHaveBeenCalled();
   });
 
+  it.each<[string, HoldingWithProduct[], number]>([
+    ["is as it was", [mockHolding], 1],
+    ["has other values", [{ ...mockHolding, quantity: 4 }], 1],
+    // Saved again while the first attempt still ran, or by that attempt after all.
+    ["has what was typed", [{ ...mockHolding, quantity: 3, notes: "From another tab" }], 0],
+    ["is deleted", [], 0],
+  ])("says that an edit was not saved only while that matters: the holding %s", (_what, holdings, notices) => {
+    const typed = { ...values, date: mockHolding.purchase_date };
+    mockHookState.holdings = holdings;
+    show({ ...edit, values: typed, failed: [typed] });
+    expect(screen.queryAllByRole("alert")).toHaveLength(notices);
+  });
+
   it("offers no form for a holding that is gone", () => {
+    mockHookState.holdings = [];
     show({ ...edit, reason: "gone", message: "This holding was already deleted." });
     expect(screen.getByRole("alert")).toHaveTextContent("This holding was already deleted.");
     expect(screen.queryByRole("button", { name: /^Open the form/ })).toBeNull();

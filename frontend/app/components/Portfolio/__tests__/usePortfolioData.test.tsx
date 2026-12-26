@@ -25,6 +25,7 @@ import { logCaughtError } from "../../../lib/logger";
 import { currencyWrapper } from "../../../lib/testing/currency";
 import { clearImportRun } from "../../../lib/importRun";
 import { dropUnsavedChange, forgetPortfolio, type LeftChange } from "../../../lib/portfolioMemory";
+import { addSignature } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import { SESSION_NOTICES } from "../../../lib/sessionNotice";
 import { RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
@@ -706,6 +707,42 @@ describe("a save that outlives its page", () => {
     expect(result.current.unsaved).toEqual([]);
     await act(async () => void (await result.current.addHolding(NEW, () => isGone)));
     expect(result.current.unsaved).toMatchObject([{ message: expect.stringMatching(/will not be added twice/) }]);
+  });
+
+  it("no longer says so once the same change was made again, but keeps the others", async () => {
+    historyMock.mockResolvedValue([]);
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1), holding(2)));
+    const { result } = await ready();
+    const refused = new PortfolioApiError("Too many requests.", 429);
+    const attempt = (input: typeof NEW, key: string) => ({ kind: "add", attempt: { signature: addSignature(input), key } }) as LeftChange;
+    const change = (id: number, kind: "edit" | "delete") => ({ kind, holding: holding(id) }) as LeftChange;
+    const other = { ...NEW, quantity: 8 };
+    addMock.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValueOnce(holding(3));
+    updateMock.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValueOnce(holding(1, { quantity: 9 }));
+    deleteMock.mockRejectedValueOnce(refused);
+    await act(async () => {
+      const { addHolding, updateHolding, deleteHolding } = result.current;
+      await addHolding({ ...NEW, client_idempotency_key: "a" }, () => attempt(NEW, "a"));
+      await addHolding({ ...other, client_idempotency_key: "b" }, () => attempt(other, "b"));
+      await updateHolding(1, { quantity: 9 }, () => change(1, "edit"));
+      await updateHolding(2, { quantity: 9 }, () => change(2, "edit"));
+      await deleteHolding(1, () => change(1, "delete"));
+    });
+    expect(result.current.unsaved).toHaveLength(5);
+    await act(async () => void (await result.current.addHolding({ ...NEW, client_idempotency_key: "c" })));
+    await act(async () => void (await result.current.updateHolding(1, { quantity: 9 })));
+    expect(result.current.unsaved).toMatchObject([{ attempt: { key: "b" } }, { kind: "edit", holding: { id: 2 } }]);
+  });
+
+  it("still says so when an earlier save of that holding is answered later", async () => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    const slow = deferred<HoldingWithProduct>();
+    updateMock.mockReturnValueOnce(slow.promise).mockRejectedValueOnce(new PortfolioApiError("Too many requests.", 429));
+    act(() => void result.current.updateHolding(1, { quantity: 8 }));
+    await act(async () => void (await result.current.updateHolding(1, { quantity: 9 }, () => isGone)));
+    await act(async () => slow.resolve(holding(1, { quantity: 8 })));
+    expect(result.current.unsaved).toHaveLength(1);
   });
 
   it("tells nobody else, and nothing after a sign-out", async () => {

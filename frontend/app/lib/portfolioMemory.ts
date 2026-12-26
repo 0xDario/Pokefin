@@ -103,6 +103,7 @@ export function openPortfolio(page: OpenPage): () => void {
  */
 export function portfolioOf(userId: string) {
   const startedAt = forgotten;
+  const lastSeen = lastUnsavedId;
   const pages = () => [...openPages].filter((page) => page.userId === userId);
   return {
     change(change: HoldingsChange) {
@@ -113,6 +114,10 @@ export function portfolioOf(userId: string) {
     },
     reload() {
       for (const page of pages()) page.reload();
+    },
+    /** The visitor has made these changes again. Only what had failed before this save was sent can be meant. */
+    dropUnsaved(isRepeated: (change: UnsavedChange) => boolean) {
+      showUnsaved(unsaved.filter((change) => change.id > lastSeen || !isRepeated(change)));
     },
     leaveUnsaved(left: LeftChange, { message, reason }: Pick<UnsavedChange, "message" | "reason">) {
       if (forgotten !== startedAt) return;

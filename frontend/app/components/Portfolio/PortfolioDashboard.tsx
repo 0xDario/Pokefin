@@ -16,6 +16,7 @@ import AddHoldingModal from "./cards/AddHoldingModal";
 import EditHoldingModal from "./cards/EditHoldingModal";
 import ImportHoldingsModal from "./cards/ImportHoldingsModal";
 import { LeftImportNotice } from "./cards/import/ImportNotice";
+import { isAlreadySaved } from "./cards/holdingForm";
 import UnsavedNotice from "./cards/UnsavedNotice";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import type { HoldingWithProduct } from "./types";
@@ -64,10 +65,12 @@ export default function PortfolioDashboard() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // Closes by itself once the holding is gone, whichever way we learn of it.
   const deleting = pendingDelete && holdings.find((h) => h.id === pendingDelete.id);
-  // A deletion without a clear answer may have worked.
-  const notSaved = unsaved.filter(
-    (change) => change.kind !== "delete" || holdings.some((h) => h.id === change.holding.id)
-  );
+  // Without those that no longer matter: the holding is deleted, or has the changes by now.
+  const notSaved = unsaved.filter((change) => {
+    if (change.kind === "add" || (change.kind === "edit" && change.reason === "gone")) return true;
+    const now = holdings.find((h) => h.id === change.holding.id);
+    return now !== undefined && !(change.kind === "edit" && isAlreadySaved(change, now));
+  });
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);

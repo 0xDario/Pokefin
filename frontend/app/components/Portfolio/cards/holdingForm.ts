@@ -11,7 +11,7 @@ import { formatInteger } from "../../../lib/format";
 import type { Currency } from "../../../lib/currency";
 import { amountDigits, namesOtherCurrency } from "../../../lib/typedAmount";
 import { paidPrice, toPurchasePriceInput } from "../../../lib/purchaseCurrency";
-import type { HoldingWithProduct, ProductSearchResult, UpdateHolding } from "../types";
+import type { HoldingWithProduct, NewHoldingInput, ProductSearchResult, UpdateHolding } from "../types";
 
 /** What the Add and Edit forms hold: the text as typed. */
 export type HoldingFormValues = {
@@ -31,6 +31,10 @@ export type AddDraft = {
   /** Its key, so that the same holding is not added twice. */
   attempt: { signature: string; key: string };
 };
+
+/** The same for two attempts to add the same holding. */
+export const addSignature = (holding: Partial<NewHoldingInput>): string =>
+  JSON.stringify({ ...holding, client_idempotency_key: undefined });
 
 /** The same for the Edit form. `failed`: see changedFields. */
 export type EditDraft = {
@@ -142,6 +146,16 @@ export function changedFields(
       toPurchasePriceInput(amount, values.currency)),
   };
   return Object.keys(updates).length > 0 ? updates : null;
+}
+
+/** Whether the holding has what was typed by now: another attempt, or this one after all, saved it. */
+export function isAlreadySaved({ holding, values, failed }: EditDraft, now: HoldingWithProduct): boolean {
+  const asSaved = (form: HoldingFormValues) => ({ ...form, price: typedPrice(form), notes: form.notes.trim() });
+  const [typed, before, current] = [values, formValuesOf(holding), formValuesOf(now)].map(asSaved);
+  const attempts = failed.map(asSaved);
+  return (Object.keys(typed) as (keyof HoldingFormValues)[]).every(
+    (field) => typed[field] === current[field] || attempts.every((attempt) => attempt[field] === before[field])
+  );
 }
 
 /** The limits of the date field. A stored date outside them must not block saving another field. */
