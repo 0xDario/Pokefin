@@ -40,7 +40,7 @@ export function TimeframeRadios({
       role="radiogroup"
       aria-label="Chart timeframe"
       onKeyDown={handleKeyDown}
-      className={`inline-flex rounded-lg border border-slate-300 bg-white p-0.5 ${className}`}
+      className={`inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-0.5 ${className}`}
     >
       {TIMEFRAMES.map((timeframe) => {
         const active = selected === timeframe;

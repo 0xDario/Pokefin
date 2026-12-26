@@ -366,9 +366,11 @@ for (const width of [390, 1180]) {
     const page = await app.newPage({ viewport: { width, height: 720 } });
     await page.goto("/market", { waitUntil: "networkidle" });
     const buttons = page.getByRole("button", { name: /price chart/ });
-    for (const i of [0, 1, 2]) await buttons.nth(i).click();
+    // Not click(): it scrolls each button to the same spot, and there the quick
+    // second click of a double click must not press another one (SecondClickGuard).
+    for (const i of [0, 1, 2]) await buttons.nth(i).press("Enter");
     await visible(page.locator(".recharts-surface").nth(2));
-    await buttons.nth(1).click();
+    await buttons.nth(1).press("Enter");
     const link = page.locator('tbody a[href^="/product/"]').nth(3);
     await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 200));
     const place = async () => ({
@@ -447,6 +449,48 @@ test("frozen columns sit edge to edge, and the chart stays in view", async () =>
   const chart = await page.locator(".recharts-surface").first().boundingBox();
   assert.ok(chart.x >= outer.x && chart.x + chart.width <= outer.x + outer.width, JSON.stringify({ outer, chart }));
 });
+
+for (const width of [390, 1280]) {
+  test(`the rows below an opened chart move once (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 900 } });
+    // The history first, and then the script that draws it.
+    let sendHistory, sendScript;
+    const historyHeld = new Promise((resolve) => (sendHistory = resolve));
+    const scriptHeld = new Promise((resolve) => (sendScript = resolve));
+    await page.goto("/market", { waitUntil: "networkidle" });
+    await page.route("**/rest/v1/product_price_history*", (route) => historyHeld.then(() => route.continue()));
+    await page.route("**/*.js*", async (route) => {
+      const response = await route.fetch();
+      if ((await response.text()).includes("recharts-surface")) await scriptHeld;
+      await route.fulfill({ response });
+    });
+    await page.getByRole("button", { name: /^Show price chart/ }).first().click();
+    const area = page.locator("[data-height-key]");
+    const height = async () => (await area.boundingBox()).height;
+    await visible(area.getByText("Loading price history…"));
+    const first = await height();
+    sendHistory();
+    await visible(area.locator(".animate-pulse"));
+    assert.equal(await height(), first);
+    sendScript();
+    await visible(area.locator(".recharts-surface").first());
+    assert.ok(Math.abs((await height()) - first) <= 2, `${first} -> ${await height()}`);
+  });
+}
+
+for (const width of [280, 390]) {
+  test(`every range of a product's chart is on the screen (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true });
+    await page.goto("/product/1");
+    // Twice the text size of a phone's settings.
+    if (width === 390) await page.addStyleTag({ content: "main { -webkit-text-size-adjust: 200% }" });
+    for (const range of ["7D", "1Y"]) {
+      const { x, width: size } = await page.getByRole("radio", { name: range }).boundingBox();
+      assert.ok(x >= 0 && x + size <= width, `${range}: ${x} to ${x + size}`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  });
+}
 
 for (const width of [390, 1280]) {
   test(`the set stays beside its numbers on Set Analytics (${width} px)`, async () => {

@@ -112,12 +112,13 @@ html {
 
 /*
  * Windows contrast themes replace every background colour and drop shadows, so
- * the chosen button of a group would look like the others. A focus ring drawn
- * as a shadow goes too: use focus:outline-hidden for it, never
- * outline-none, and never without focus:, or the outline is always there.
+ * the chosen button of a group would look like the others, a filled button like
+ * text, and a menu like the page under it. A focus ring drawn as a shadow goes
+ * too: use focus:outline-hidden for it, never outline-none, and never without
+ * focus:, or the outline is always there.
  */
 @media (forced-colors: active) {
-  :is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], [aria-current="page"]) {
+  :is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) {
     forced-color-adjust: none;
     background-color: Highlight;
     color: HighlightText;
@@ -125,6 +126,15 @@ html {
     & * {
       color: inherit;
     }
+  }
+  /* What a colour or a shadow set apart from the page needs an edge. Buttons
+     with a frame or without a fill keep what they have: only the filled ones
+     have white text, and the chosen ones are above. */
+  dialog,
+  #user-menu,
+  #mobile-nav,
+  :is(a, button).text-white:not([aria-pressed], [aria-checked]) {
+    border: 1px solid;
   }
   /* A label that stands for its hidden file field. */
   label:has(> input[type="file"]:focus-visible) {

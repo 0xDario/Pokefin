@@ -130,14 +130,14 @@ export function PriceTooltip({
   if (!price && !sales) return announcement;
 
   return (
-    <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border-2 border-blue-500">
+    <div className="bg-slate-900 text-white px-3 py-2 rounded-lg shadow-xl border-2 border-blue-500">
       {announcement}
-      <p className="text-xs font-semibold text-slate-300 mb-1">{day}</p>
+      <p className="text-xs font-semibold text-slate-300">{day}</p>
       {price ? (
-        <p className="text-lg font-bold">
+        <p className="font-bold">
           <span className="text-blue-400">{price}</span>
           {currency === "CAD" && (
-            <span className="text-xs text-slate-400 ml-1">at today&apos;s rate</span>
+            <span className="block text-xs font-normal text-slate-400">at today&apos;s rate</span>
           )}
         </p>
       ) : (
@@ -712,6 +712,9 @@ const PriceChart = memo(function PriceChart({
               <Tooltip
                 // A day without a price is read out as one.
                 filterNull={false}
+                // When it fits on neither side of the pointer it starts at the
+                // axis, and must end with the chart: the card cuts off the rest.
+                wrapperStyle={{ maxWidth: `calc(100% - ${yAxis.width}px)` }}
                 content={<PriceTooltip currency={currency} hasVolume={hasVolume} announceIn={liveRegion} />}
                 cursor={{
                   stroke: "#3b82f6",

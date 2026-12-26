@@ -52,7 +52,7 @@ export default function SortControls({
         <div
           role="group"
           aria-labelledby={`${baseId}-sort`}
-          className="grid grid-cols-2 rounded-lg border border-slate-300 bg-white p-0.5 min-[380px]:inline-flex"
+          className="grid grid-cols-2 rounded-lg border border-slate-300 bg-white p-0.5 min-[380px]:inline-flex min-[380px]:flex-wrap"
         >
           {SORT_KEYS.map(({ key, label }) => {
             const active = sortKey === key;
@@ -88,7 +88,7 @@ export default function SortControls({
         <div
           role="group"
           aria-labelledby={`${baseId}-view`}
-          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
+          className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-white p-0.5"
         >
           {VIEW_MODES.map(({ key, label }) => {
             const active = viewMode === key;

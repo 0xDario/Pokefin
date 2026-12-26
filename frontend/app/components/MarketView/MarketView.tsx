@@ -382,7 +382,6 @@ export default function MarketView({
                 type="button"
                 onClick={() => updateUrlState({ cols: showAllColumns ? "key" : "all" })}
                 className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
-                aria-pressed={showAllColumns}
               >
                 {showAllColumns ? "Show key columns" : "Show all columns"}
               </button>

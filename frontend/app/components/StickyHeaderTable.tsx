@@ -67,6 +67,24 @@ export default function StickyHeaderTable({
       schedule();
     };
 
+    // Chrome centres what gets the focus. Of a table taller than the window that
+    // is the middle, and the keyboard would miss the rows above it. The focus
+    // event comes after that jump, but data-stuck is still from before it.
+    // Without a jump, as on the way back to the browser window, nothing moves.
+    const showStart = () => {
+      const thead = wrapper.querySelector("thead");
+      const siteHeader = document.querySelector("[data-site-header]");
+      const top = siteHeader ? siteHeader.getBoundingClientRect().bottom : 0;
+      if (
+        wrapper.matches(":focus-visible") &&
+        !thead?.hasAttribute("data-stuck") &&
+        wrapper.getBoundingClientRect().top < top
+      ) {
+        wrapper.scrollIntoView({ block: "start" });
+      }
+    };
+
+    wrapper.addEventListener("focus", showStart);
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", reapply);
     const resizeObserver = new ResizeObserver(reapply);
@@ -77,6 +95,7 @@ export default function StickyHeaderTable({
 
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      wrapper.removeEventListener("focus", showStart);
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", reapply);
       resizeObserver.disconnect();

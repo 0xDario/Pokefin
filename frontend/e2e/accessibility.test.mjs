@@ -509,6 +509,49 @@ test("the analytics column definitions open without a mouse", async () => {
   await page.waitForFunction((el) => el.scrollLeft > 0, await table.elementHandle());
 });
 
+test("Tab goes to the first set of the full table, and coming back to it moves nothing", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 700 } });
+  await page.goto("/analytics", { waitUntil: "networkidle" });
+  const table = page.getByRole("region", { name: "All Set Metrics" });
+  const top = page.getByRole("region", { name: /^Top 10/ });
+  // As many sets as in production: the full table starts below the window.
+  for (const [region, rows] of [[top, 9], [table, 70]]) {
+    await region.locator("tbody").evaluate((body, count) => {
+      for (let i = 0; i < count; i += 1) body.append(body.rows[0].cloneNode(true));
+    }, rows);
+  }
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  const settle = () => page.waitForTimeout(100);
+  await top.focus();
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, table, "the full table");
+  await settle();
+  const header = await page.getByRole("banner").boundingBox();
+  const head = await table.locator("thead th").first().boundingBox();
+  const firstRow = await table.locator("tbody tr").first().boundingBox();
+  assert.ok(head.y >= header.y + header.height, JSON.stringify({ header, head }));
+  assert.ok(firstRow.y >= head.y + head.height - 1 && firstRow.y < 300, JSON.stringify({ head, firstRow }));
+
+  // From below, the visitor has seen the start already.
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, page.locator("summary"), "the definitions");
+  await settle();
+  const below = await scrollY();
+  await page.keyboard.press("Shift+Tab");
+  await waitForFocus(page, table, "the full table");
+  await settle();
+  assert.ok((await scrollY()) > below / 3, `${below} -> ${await scrollY()}`);
+
+  // The browser window gets the focus back: the same event, but no jump.
+  for (const y of [0, 100, 1500]) {
+    await page.evaluate((top) => window.scrollTo(0, top), y);
+    await settle();
+    await table.evaluate((el) => el.dispatchEvent(new FocusEvent("focus")));
+    await settle();
+    assert.equal(await scrollY(), y);
+  }
+});
+
 test("the Shopify upload can be reached with the keyboard", async () => {
   const page = await app.newPage();
   // Asked for before the page loads: the browser is told to report file
@@ -595,6 +638,37 @@ test("a Windows contrast theme shows the focus and the chosen button", async () 
   await page.keyboard.press("Tab");
   await upload.focus();
   assert.equal((await look(page.locator("label").filter({ has: upload }))).outline, true);
+});
+
+test("a Windows contrast theme draws an edge around menus, dialogs and filled buttons only", async () => {
+  const edge = (locator) =>
+    locator.evaluate((el) => {
+      const { borderTopWidth, borderTopStyle } = getComputedStyle(el);
+      return borderTopStyle === "none" ? 0 : parseFloat(borderTopWidth);
+    });
+  for (const forcedColors of ["active", "none"]) {
+    const drawn = forcedColors === "active" ? 1 : 0;
+    const { page } = await openPortfolio({ holdings: 1, forcedColors });
+    const add = page.getByRole("button", { name: "Add Holding" });
+    assert.equal(await edge(add), drawn);
+    await page.getByRole("banner").getByRole("button", { expanded: false }).first().click();
+    assert.equal(await edge(page.locator("#user-menu")), drawn);
+    // Plain text and icons get no frame.
+    assert.equal(await edge(page.getByRole("button", { name: "Sign Out" })), 0);
+    await page.keyboard.press("Escape");
+    await add.click();
+    const dialog = page.getByRole("dialog");
+    assert.equal(await edge(dialog), drawn);
+    assert.equal(await edge(dialog.getByRole("button", { name: "Add Holding" })), drawn);
+    assert.equal(await edge(dialog.getByRole("button", { name: "Close" })), 0);
+
+    const visitor = await app.newPage({ forcedColors });
+    await visitor.goto("/auth/signup");
+    assert.equal(await edge(visitor.getByRole("button", { name: "Create Account" })), drawn);
+    await visitor.goto("/prices", { waitUntil: "networkidle" });
+    // A chosen button is filled in the colour of the theme and keeps its size.
+    assert.equal(await edge(visitor.getByRole("button", { name: "CAD", exact: true })), 0);
+  }
 });
 
 test("the menu closes when the focus leaves it, so nothing is focused behind it", async () => {
