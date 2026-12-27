@@ -13,7 +13,7 @@ const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
 UPDATE public.products SET sku = 'SKU-' || id;
 -- Enough products to scroll through.
 INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant)
-  SELECT 1, 2, 100 + n, 'https://example.com/more-' || n, 'Variant ' || n FROM generate_series(1, 30) n;
+  SELECT 1, 2, 100 + n, 'https://example.com/more-' || n, 'Variant ' || n FROM generate_series(1, 100) n;
 INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
   SELECT p.id, p.usd_price, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
   FROM public.products p, generate_series(0, 40) d WHERE p.id > 4;
@@ -248,6 +248,57 @@ for (const release of ["the same", "a newer"]) {
     await page.waitForURL("**/product/1");
     await price("C$1,620.00");
     assert.equal(await page.locator("main").getByText(/C\$(745\.20|810\.00)/).count(), 0);
+  });
+}
+
+// The list is asked for again then, and the browser puts it where it was while the
+// shorter page is still on screen (Next drops every page it had: refresh-reducer.js).
+for (const [when, viewport] of [["after", { width: 390, height: 844 }], ["during", { width: 390, height: 844 }], ["during", { width: 1440, height: 900 }]]) {
+  test(`Back and Forward ${when} the renewal open the list at the same card (${viewport.width} px)`, async () => {
+    for (const [first, way] of [["/prices", "goBack"], ["/privacy", "goForward"]]) {
+      const page = await open(first, { viewport });
+      if (first !== "/prices") {
+        const footer = page.getByRole("contentinfo");
+        await footer.getByRole("link", { name: "Dashboard", exact: true }).click();
+        await page.waitForURL((url) => url.pathname === "/");
+        await footer.getByRole("link", { name: "Prices", exact: true }).click();
+        await page.waitForURL("**/prices");
+      }
+      const card = page.locator("[data-height-key]").filter({ hasText: "Variant 90" });
+      // Clear of the header, or the click below would scroll.
+      await card.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(500);
+      const place = async () => [Math.round((await card.boundingBox()).y), await page.evaluate(() => Math.round(window.scrollY))];
+      const before = await place();
+      if (way === "goBack") {
+        await card.locator('a[href^="/product/"]').first().click();
+        await page.waitForURL("**/product/*");
+      } else {
+        await page.goBack();
+        await page.waitForURL((url) => url.pathname === "/");
+      }
+      await page.waitForTimeout(500);
+      const bottom = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+      assert.ok(before[1] > bottom + 300, `${before[1]} is further down than the other page goes, ${bottom}`);
+
+      await scrape(2, 1.5);
+      await slowData(page, 400);
+      const asked = page.waitForRequest((request) => request.headers().rsc && !request.headers()["next-router-segment-prefetch"]);
+      await page.clock.fastForward(2 * HOUR);
+      await comeBack(page);
+      await asked;
+      if (when === "after") {
+        await visible(page.locator("main").getByText(way === "goBack" ? "C$570.00" : "C$1,620.00").first());
+        await page.waitForTimeout(300);
+      }
+      await page[way]();
+      await visible(page.getByRole("heading", { name: "Sealed Product Price Catalog" }));
+      await visible(card.getByText("C$570.00").first());
+      await page.waitForTimeout(500);
+      assert.deepEqual(await place(), before, way);
+      assert.equal(await isSameDocument(page), true);
+      await page.context().close();
+    }
   });
 }
 

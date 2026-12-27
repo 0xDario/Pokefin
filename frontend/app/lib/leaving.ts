@@ -6,15 +6,27 @@
 
 /** A page that takes longer does not come any more. */
 const GIVE_UP_AFTER_MS = 30_000;
+/** A phone's browser hides its bars while the page scrolls, which changes how far down it goes. */
+const BROWSER_BARS_PX = 120;
 
-type Asked = { address: string; opensAtTop: boolean; askedAt: number };
+type Asked = {
+  address: string;
+  opensAtTop: boolean;
+  /** Back or Forward. They change the address first, while the page before is still on screen. */
+  isBack: boolean;
+  /** Where the page before ends, and whether the browser stopped there on the way to the place it knows. */
+  end: number;
+  isCutOff: boolean;
+  askedAt: number;
+};
 let asked: Asked | null = null;
 
-export function startLeaving(href: string): void {
+export function startLeaving(href: string, isBack = false): void {
+  if (!isBack) rememberPlace();
   const url = new URL(href, window.location.href);
-  // Back and Forward change the address first, and the browser finds the place.
-  const opensAtTop = url.href !== window.location.href && url.hash === "";
-  asked = { address: url.href, opensAtTop, askedAt: Date.now() };
+  const opensAtTop = !isBack && url.href !== window.location.href && url.hash === "";
+  const end = document.documentElement.scrollHeight - window.innerHeight - BROWSER_BARS_PX;
+  asked = { address: url.href, opensAtTop, isBack, end, isCutOff: false, askedAt: Date.now() };
 }
 export function endLeaving(): void {
   asked = null;
@@ -24,3 +36,19 @@ export const isLeaving = (): boolean => asked !== null && Date.now() - asked.ask
 export const askedAddress = (): string | null => asked?.address ?? null;
 /** What was asked for, once the page has that address. Also a link to the same page with other filters, or none. */
 export const atAskedAddress = (): Asked | null => (asked?.address === window.location.href ? asked : null);
+
+/** By address. Lives as long as the document: after that the browser finds the place. */
+const places = new Map<string, number>();
+export function rememberPlace(): void {
+  if (asked?.isBack && isLeaving()) asked.isCutOff ||= window.scrollY >= asked.end;
+  else places.set(window.location.href, window.scrollY);
+}
+/**
+ * How far down the page was that Back or Forward has brought, when the browser
+ * could not go there. Else 0: it knows better, because the same address can be in
+ * the history twice.
+ */
+export function placeMissed(): number {
+  if (!asked?.isBack || !(asked.isCutOff || window.scrollY >= asked.end)) return 0;
+  return places.get(asked.address) ?? 0;
+}

@@ -1,4 +1,4 @@
-import { atAskedAddress, endLeaving, isLeaving, startLeaving } from "../leaving";
+import { atAskedAddress, endLeaving, isLeaving, placeMissed, rememberPlace, startLeaving } from "../leaving";
 import { onRouterTransitionStart } from "../../../instrumentation-client";
 
 const goTo = (address: string) => window.history.replaceState(null, "", address);
@@ -31,3 +31,72 @@ it.each([["/prices", true], ["/prices?q=box", false], ["/prices#top", false]])(
     expect(atAskedAddress()).toMatchObject({ opensAtTop });
   }
 );
+
+describe("the place on a page that was left", () => {
+  const LIST = 160_000;
+  const PRODUCT = 3_800;
+  const page = (href: string, height: number) => {
+    goTo(href);
+    Object.defineProperty(document.documentElement, "scrollHeight", { value: height, configurable: true });
+  };
+  const scrollTo = (y: number) => {
+    Object.defineProperty(window, "scrollY", { value: y, configurable: true });
+    rememberPlace();
+  };
+  /** From the list at `y` to a product, and to the address of the list again. */
+  const goAndComeBack = (y: number) => {
+    page("/prices", LIST);
+    scrollTo(y);
+    onRouterTransitionStart("/product/3", "push");
+    page("/product/3", PRODUCT);
+    endLeaving();
+    scrollTo(0);
+    goTo("/prices");
+    onRouterTransitionStart("/prices", "traverse");
+  };
+  const END = PRODUCT - window.innerHeight;
+  afterEach(() => {
+    endLeaving();
+    scrollTo(0);
+    Reflect.deleteProperty(document.documentElement, "scrollHeight");
+  });
+
+  it("is given after Back when the page before was too short for the browser", () => {
+    goAndComeBack(9000);
+    expect(placeMissed()).toBe(0);
+    scrollTo(END);
+    expect(atAskedAddress()).toMatchObject({ isBack: true, opensAtTop: false });
+    expect(placeMissed()).toBe(9000);
+    // Nothing happens at first, so the visitor scrolls.
+    scrollTo(700);
+    expect(placeMissed()).toBe(9000);
+    endLeaving();
+    expect(placeMissed()).toBe(0);
+  });
+
+  it("is left to the browser when that could go there: the address can be in the history twice", () => {
+    goAndComeBack(9000);
+    scrollTo(100);
+    expect(placeMissed()).toBe(0);
+  });
+
+  it("is not needed after a link", () => {
+    goAndComeBack(9000);
+    onRouterTransitionStart("/market", "push");
+    scrollTo(END);
+    expect(placeMissed()).toBe(0);
+  });
+
+  it("is known under new filters too, which change the address and scroll nothing", () => {
+    page("/prices", LIST);
+    scrollTo(9000);
+    goTo("/prices?q=tin");
+    onRouterTransitionStart("/product/3", "push");
+    page("/product/3", PRODUCT);
+    endLeaving();
+    goTo("/prices?q=tin");
+    onRouterTransitionStart("/prices?q=tin", "traverse");
+    scrollTo(END);
+    expect(placeMissed()).toBe(9000);
+  });
+});

@@ -34,6 +34,6 @@ if (dsn) {
 // must appear in this file: withSentryConfig greps for it and prints an
 // "ACTION REQUIRED" warning at build time when it is missing.
 export function onRouterTransitionStart(href: string, navigationType: string) {
-  startLeaving(href);
+  startLeaving(href, navigationType === "traverse");
   routerTransitionHook?.(href, navigationType);
 }
