@@ -75,23 +75,40 @@ test("a sign-up without a usable name still makes an account", async () => {
   for (const name of ["a b", "x", null, undefined]) assert.equal(nameOf(await signUp(name)), "(none)", String(name));
 });
 
-test("two people who sign up with one name at the same moment both get an account", async () => {
-  // The first has not finished yet: the auth service is still sending the email.
-  const [first, second] = [randomUUID(), randomUUID()];
-  const insert = (id) =>
-    `insert into auth.users (id, email, raw_user_meta_data) values ('${id}', '${id}@example.com', '{"username": "gary"}');`;
-  const psql = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", `begin; ${insert(first)} select pg_sleep(2); commit;`, stack.databaseUrl]);
+/** Runs `second` while the transaction with `first` is still open: the auth service is sending the email. */
+async function overlap(first, second) {
+  const psql = spawn("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", `begin; ${first} select pg_sleep(2); commit;`, stack.databaseUrl]);
   const done = once(psql, "exit");
   for (;;) {
     if (stack.sql("select count(*) from pg_stat_activity where wait_event = 'PgSleep'") === "1") break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  stack.sql(insert(second));
+  stack.sql(second);
   assert.equal((await done)[0], 0);
+}
+const insertUser = (id, username) =>
+  `insert into auth.users (id, email, raw_user_meta_data) values ('${id}', '${id}@example.com', '{"username": "${username}"}');`;
+
+test("two people who sign up with one name at the same moment both get an account", async () => {
+  const [first, second] = [randomUUID(), randomUUID()];
+  await overlap(insertUser(first, "gary"), insertUser(second, "gary"));
   assert.deepEqual([nameOf({ id: first }), nameOf({ id: second })], ["(none)", "gary"]);
 
   const crowd = await Promise.all(Array.from({ length: 6 }, () => signUp("oak")));
   assert.equal(crowd.map(nameOf).filter((name) => name === "oak").length, 1);
+});
+
+test("a sign-up at the moment of the confirmation does not take the name", async () => {
+  for (const confirmsFirst of [true, false]) {
+    const owner = await signUp(`janine_${confirmsFirst}`);
+    const other = randomUUID();
+    const steps = [
+      `update auth.users set email_confirmed_at = now() where id = '${owner.id}';`,
+      insertUser(other, `janine_${confirmsFirst}`),
+    ];
+    await overlap(...(confirmsFirst ? steps : steps.reverse()));
+    assert.deepEqual([nameOf(owner), nameOf({ id: other })], [`janine_${confirmsFirst}`, "(none)"]);
+  }
 });
 
 test("on the account page the same names can be had", async () => {

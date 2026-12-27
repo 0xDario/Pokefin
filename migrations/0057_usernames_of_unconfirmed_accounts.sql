@@ -44,6 +44,16 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
+  -- Waits for a confirmation that is under way (handle_new_user() locks the
+  -- profile). The UPDATE, a statement of its own, then sees its result.
+  PERFORM 1
+     FROM public.profiles p
+     JOIN auth.users u ON u.id = p.id
+    WHERE p.username = NEW.username
+      AND p.id <> NEW.id
+      AND u.email_confirmed_at IS NULL
+      FOR UPDATE OF p;
+
   UPDATE public.profiles p
      SET username = NULL
     FROM auth.users u
