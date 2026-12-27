@@ -172,9 +172,10 @@ const BESIDE_SAVE = "order-last sm:order-first";
 /**
  * Nor may "Make shareable" wrap onto a line of its own: "Show saved recipes"
  * was there. Narrower buttons fit beside each other from 320 px on, also while
- * the first one says "Saving…", and below that the text wraps instead.
+ * the first one says "Saving…". Below that, and with large text, the text of
+ * "Make shareable" wraps, also inside a word, while Save and New stay in place.
  */
-const SAVE_ROW = "flex items-center gap-2 max-[389px]:*:px-2";
+const SAVE_ROW = "flex items-start gap-2 max-[389px]:*:px-2";
 
 /**
  * Reports ?recipe=. Alone under a <Suspense>, because useSearchParams leaves
@@ -1045,9 +1046,10 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
                 onClick={() => void handleSetSharing(true)}
                 disabled={busy}
                 title="Anyone with the link can view the last saved version of this recipe"
-                className={`${SECONDARY_BUTTON} ${BESIDE_SAVE}`}
+                aria-label={sharing ? undefined : "Make shareable"}
+                className={`${SECONDARY_BUTTON} ${BESIDE_SAVE} min-w-0 wrap-anywhere max-sm:px-2`}
               >
-                {sharing ? "Sharing…" : "Make shareable"}
+                {sharing ? "Sharing…" : <>Make share<wbr />able</>}
               </button>
             )}
             {userId !== null && shareCode && (

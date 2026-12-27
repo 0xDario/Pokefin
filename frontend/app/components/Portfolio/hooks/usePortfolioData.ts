@@ -120,14 +120,14 @@ const IMPORT_STOPPED: StopTexts = {
     "You signed in to another account in this browser, so your import stopped. Any rows saved before that are in the account you started with. This page now shows the other account.",
 };
 type WriteOptions = {
-  left?: () => LeftChange | null;
+  left?: (failure: PortfolioApiError) => LeftChange | null;
   stopped?: StopTexts;
   /** Instead of the failure's own text. */
   unclearText?: string;
   /** What a holding that turned out to be deleted changes. */
   ifGone?: HoldingsChange;
   /** Whether this save, once it worked, settles one that had failed. */
-  repeats?: (failed: UnsavedChange) => boolean;
+  repeats?: (failed: LeftChange) => boolean;
 };
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
@@ -437,14 +437,14 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       if (userId === null) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, 401, "signedOut");
       const account = portfolioOf(userId);
       const fail = (failure: PortfolioApiError) => {
-        const change = left?.();
+        const change = left?.(failure);
         if (change) account.leaveUnsaved(change, failure);
         return failure;
       };
       try {
         const answer = await send(accountHeaders());
         if (change) account.change(change(answer));
-        if (repeats) account.dropUnsaved(repeats);
+        if (repeats) account.settle(repeats);
         return null;
       } catch (err) {
         if (!(err instanceof PortfolioApiError)) {
@@ -467,7 +467,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const addHolding = useCallback(
     async (input: NewHoldingInput, left?: () => LeftChange | null) => {
       const signature = addSignature(input);
-      const repeats = (failed: UnsavedChange) => failed.kind === "add" && failed.attempt.signature === signature;
+      const repeats = (failed: LeftChange) => failed.kind === "add" && failed.attempt.signature === signature;
       const options = { left, unclearText: UNCLEAR_ADD_MESSAGE, repeats };
       const failure = await write((account) => sendNewHolding(input, account), withAdded, options);
       return failure && failure.message;
@@ -476,9 +476,12 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   );
   const updateHolding = useCallback(
     async (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => {
-      const repeats = (failed: UnsavedChange) =>
+      const repeats = (failed: LeftChange) =>
         failed.kind === "edit" && failed.holding.id === holdingId && isReplacedBy(failed, updates);
-      const options = { left, ifGone: without(holdingId), repeats };
+      // The visitor who deleted it while this was being saved needs no notice.
+      const leftUnlessDeletedHere = ({ reason }: PortfolioApiError) =>
+        reason === "gone" && deletedHere.has(holdingId) ? null : (left?.() ?? null);
+      const options = { left: leftUnlessDeletedHere, ifGone: without(holdingId), repeats };
       const failure = await write((account) => sendUpdate(holdingId, updates, account), withEdited, options);
       return failure && failure.message;
     },

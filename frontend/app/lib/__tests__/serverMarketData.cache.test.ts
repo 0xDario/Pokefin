@@ -71,6 +71,7 @@ import {
   getCurrentMarketProductSummaries,
 } from "../serverMarketData";
 import { SCRAPE_REVALIDATED_TAGS } from "../cacheTags";
+import { NOT_ASKED } from "../marketDatabase";
 
 const nextCache = jest.requireMock("next/cache") as {
   __registry: Array<{ keyParts: string[]; options: CacheOptions }>;
@@ -150,6 +151,7 @@ const failingRpc = (failing: string) => async (name: string) =>
     : { data: name === "get_market_product_summaries" ? [summaryRow(1), summaryRow(2)] : [], error: null };
 
 const RETRY = "market-read-retry";
+const RETRY_AFTER_PAUSE = "market-read-retry-after-pause";
 const PAGE = "market-page";
 const HISTORY_ROW = { product_id: 1, usd_price: 10, recorded_at: "2026-09-24T09:00:00" };
 const HISTORY = [{ usd_price: 10, recorded_at: "2026-09-24T09:00:00" }];
@@ -178,7 +180,7 @@ describe("how long entries live", () => {
       else process.env.REVALIDATE_SECRET = before;
     }
     const added = nextCache.__registry.slice(known);
-    return added.filter(({ keyParts }) => keyParts[0] !== RETRY && keyParts[0] !== PAGE);
+    return added.filter(({ keyParts }) => ![RETRY, RETRY_AFTER_PAUSE, PAGE].includes(keyParts[0]));
   }
 
   it("is a day when the scraper hook is configured", () => {
@@ -327,6 +329,21 @@ describe("failed reads", () => {
     fromMock.mockImplementation(() => query(TIMEOUT));
     expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
     expect(nextCache.__reads).toContain(RETRY);
+  });
+
+  it("has the page retry much sooner when the database was not asked at all", async () => {
+    fromMock.mockImplementation(() => query({ data: RATE, error: null }));
+    await getCachedExchangeRate();
+    nextCache.__stale.add("exchange-rate");
+    // As the library reports it.
+    fromMock.mockImplementation(() => query({ data: null, error: { code: "", message: `Error: ${NOT_ASKED}` } }));
+    expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
+    expect(nextCache.__reads).toContain(RETRY_AFTER_PAUSE);
+    expect(nextCache.__reads).not.toContain(RETRY);
+    const periods = [RETRY_AFTER_PAUSE, RETRY].map(
+      (key) => nextCache.__registry.find(({ keyParts }) => keyParts[0] === key)?.options.revalidate
+    );
+    expect(periods).toEqual([60, 300]);
   });
 
   it("does not cache a failed volume read", async () => {

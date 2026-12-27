@@ -9,7 +9,7 @@ export default function HideUnfilteredResults({ urlKeys }: { urlKeys: readonly s
   return (
     <>
       <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(urlKeys) }} />
-      {/* A plain link, as there is no React to handle a click. "" is this page with its filters. */}
+      {/* "" is this page with its filters. There is no React to handle a click: the script above does. */}
       <p data-url-late="" role="alert" className="hidden text-sm text-slate-600">
         The results could not be loaded.{" "}
         <a href="" className="inline-flex min-h-11 items-center px-1 font-semibold text-[var(--pf-pokeblue)] underline">

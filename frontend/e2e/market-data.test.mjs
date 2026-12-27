@@ -347,7 +347,8 @@ test("a tap or a click on a price chart draws no box around it, the keyboard sti
     do await page.keyboard.press("Shift+Tab");
     while ((await focused(page)).chart);
     await page.keyboard.press("Tab");
-    assert.deepEqual(await focused(page), { chart: true, outline: "auto" }, path);
+    // Not "auto": Safari draws that one further out, where it is cut off at both sides.
+    assert.deepEqual(await focused(page), { chart: true, outline: "solid" }, path);
   }
 });
 

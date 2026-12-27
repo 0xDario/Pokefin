@@ -306,10 +306,12 @@ html[data-pf-scroll-lock="gutter"] {
 }
 /* A box that grows from one day to the next is drawn too far to the right for a
    moment, which made the page of a phone wider than its screen. The ring moves
-   inside, where it is not cut off. */
+   inside, where it is not cut off, and has a width of its own: each browser
+   draws its automatic one further out by another distance. */
 .recharts-wrapper {
   overflow-x: clip;
 }
-.recharts-surface {
+.recharts-surface:focus-visible {
+  outline: 2px solid var(--pf-pokeblue);
   outline-offset: -2px;
 }

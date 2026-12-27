@@ -85,6 +85,7 @@ import { dropUnsavedChange, type UnsavedChange } from "../../../lib/portfolioMem
 import PortfolioDashboard from "../PortfolioDashboard";
 
 global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+CSS.supports = () => true;
 
 const deleteHoldingMock = mockHookState.deleteHolding;
 
@@ -328,6 +329,19 @@ describe("a change that failed when its dialog was gone", () => {
     expect(screen.queryAllByRole("alert")).toHaveLength(notices);
     // For good: another tab can change it again.
     expect(jest.mocked(dropUnsavedChange).mock.calls).toEqual(notices ? [] : [[5]]);
+  });
+
+  it("does not take the list from before the attempt for a sign that it worked", () => {
+    // 12 became 20, but that answer was lost and nothing could be loaded since.
+    // Then the visitor set it back to 12, and nobody knows whether that worked.
+    const asListed = { ...values, quantity: "12", date: mockHolding.purchase_date };
+    const { rerender } = show({ ...edit, values: asListed, failed: [asListed] });
+    expect(screen.getByRole("alert")).toHaveTextContent(/12 × Surging Sparks Booster Box/);
+    expect(dropUnsavedChange).not.toHaveBeenCalled();
+    // Loaded again, the same values say that it did.
+    mockHookState.holdings = [{ ...mockHolding }];
+    rerender(<PortfolioDashboard />);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("forgets nothing before the holdings are there", () => {
