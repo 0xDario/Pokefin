@@ -197,6 +197,79 @@ test("a reload asks while an import runs, on every page of the site, and not aft
   assert.equal(holdings(user, "product_id"), "1");
 });
 
+test("an import goes on when the page is left while the portfolio is still checked", async () => {
+  const text = csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "60" });
+  /** Comes from another page of the site and presses Import. The check then waits for `answer`. */
+  const press = async ({ page, dialog, start }) => {
+    await page.goto("/prices");
+    await page.getByRole("contentinfo").getByRole("link", { name: "My Portfolio" }).click();
+    await page.waitForURL("/portfolio");
+    let answer;
+    const wait = new Promise((resolve) => (answer = resolve));
+    await start(text);
+    await visible(dialog.getByRole("button", { name: "Import 2 rows" }));
+    await page.waitForLoadState("networkidle");
+    await page.route("**/api/portfolio", async (route) => {
+      await wait;
+      return route.continue().catch(() => {});
+    });
+    await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+    await visible(dialog.getByRole("button", { name: "Checking your portfolio…" }));
+    return answer;
+  };
+
+  const { page, user, ...rest } = await openImport();
+  const answer = await press({ page, ...rest });
+  await page.goBack();
+  await page.waitForURL("/prices");
+  const asked = [];
+  page.on("dialog", (question) => {
+    asked.push(question.type());
+    return question.dismiss();
+  });
+  await page.reload({ timeout: 3_000 }).catch(() => {});
+  assert.deepEqual(asked, ["beforeunload"]);
+  const saved = page.waitForResponse("**/api/portfolio/import");
+  answer();
+  await saved;
+  await page.goForward();
+  await visible(page.getByText("Import complete. 2 holdings added to your portfolio."));
+  await visible(page.getByText("Holdings (2)"));
+  assert.equal(holdings(user, "product_id"), "1\n2");
+
+  // The same file again, from another device: nothing is sent, and the page says why.
+  const other = await openImport();
+  const answerOther = await press(other);
+  await other.page.keyboard.press("Escape");
+  await other.page.goBack();
+  await other.page.waitForURL("/prices");
+  app.stack.sql(`insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_currency, purchase_price_native, purchase_date)
+    select id, 1, 1, 290, 'CAD', 400, '2025-06-08' from public.portfolios where user_id = '${other.user.id}'`);
+  answerOther();
+  await other.page.goForward();
+  await visible(
+    other.page.getByText("Your import stopped early: 0 of 2 rows were saved. The reason: 1 row is in your portfolio by now, so nothing was sent. Import the file again")
+  );
+  await visible(other.page.getByText("Holdings (1)"));
+  assert.equal(holdings(other.user, "product_id"), "1");
+});
+
+test("an import that finds the session ended before it starts says that it was not done", async () => {
+  const { page, user, dialog, start } = await openImport();
+  await start(csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "60" }));
+  await visible(dialog.getByRole("button", { name: "Import 2 rows" }));
+  await page.waitForLoadState("networkidle");
+  app.stack.sql(`delete from auth.sessions where user_id = '${user.id}'`);
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await page.waitForURL(/\/auth\/login\?next=%2Fportfolio/);
+  await visible(page.getByText("Your session ended before your import was done. Sign in and import the file again to add what is missing."));
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await visible(page.getByText("Your import stopped early: 0 of 2 rows were saved. Your session had ended. Import the file again"));
+  assert.equal(holdings(user, "product_id"), "");
+});
+
 test("an import that loses the connection half way ends with every row once", async () => {
   const { page, user, dialog, start } = await openImport();
   const rows = Array.from({ length: 260 }, (_, i) => ({ cost: String(i + 1) }));

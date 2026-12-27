@@ -80,24 +80,24 @@ interface UsePortfolioDataReturn {
   /** The order of the holdings. */
   sort: HoldingSort;
   setSort: (sort: HoldingSort) => void;
-  /**
-   * Re-fetch portfolio + holdings in the background (after an import, or "Try Again").
-   * Resolves to the holdings, or to null when they could not be loaded. Never, when the
-   * page is left before that.
-   */
-  refresh: () => Promise<HoldingWithProduct[] | null>;
+  /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
+  refresh: () => void;
   addHolding: (input: NewHoldingInput, left?: () => LeftChange | null) => WriteResult;
   updateHolding: (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => WriteResult;
   deleteHolding: (holdingId: number, left?: () => LeftChange | null) => WriteResult;
   /** Changes that failed after their dialog was closed or the page was left. */
   unsaved: readonly UnsavedChange[];
   /**
-   * Save the rows of an import. `onAnswer` gets the results as they arrive. A
+   * Save the `total` rows of an import. They may have been saved in another tab or
+   * on another device since the list was made, so `choose` first gets the holdings
+   * as they are now. It returns what to send, or the reason to send nothing, for a
+   * visitor whose dialog is gone. `onAnswer` gets the results as they arrive. A
    * failure can leave a part of the rows saved, so the holdings are loaded again
-   * in any case. It goes on when the page is left: see `importRun`.
+   * once rows were sent. All of it goes on when the page is left: see `importRun`.
    */
   importHoldings: (
-    rows: NewHoldingInput[],
+    total: number,
+    choose: (latest: HoldingWithProduct[]) => NewHoldingInput[] | string,
     onAnswer: (results: ImportRowResult[]) => void
   ) => Promise<PortfolioApiError | null>;
   /** This account's last import, also one that was started before the page was left. */
@@ -123,6 +123,7 @@ const IMPORT_STOPPED: StopTexts = {
   account:
     "You signed in to another account in this browser, so your import stopped. Any rows saved before that are in the account you started with. This page now shows the other account.",
 };
+const IMPORT_NOT_CHECKED = "We couldn't check your portfolio for rows you already have.";
 type WriteOptions = {
   left?: (failure: PortfolioApiError) => LeftChange | null;
   stopped?: StopTexts;
@@ -183,6 +184,18 @@ const without =
   (list) =>
     list.filter(({ id }) => id !== holdingId);
 
+/** The holdings before an import. Without them nothing is sent, so a lost answer is not "unclear" here. */
+async function fetchLatestHoldings(account: Record<string, string>): Promise<HoldingWithProduct[]> {
+  try {
+    return (await fetchPortfolio(undefined, account)).holdings;
+  } catch (err) {
+    const known = err instanceof PortfolioApiError ? err : null;
+    if (known?.reason === "signedOut" || known?.reason === "accountChanged") throw known;
+    logCaughtError("portfolio_import_check_failed", err);
+    throw new PortfolioApiError(IMPORT_NOT_CHECKED, known?.status ?? 0);
+  }
+}
+
 const isBusy = (err: unknown) => err instanceof PortfolioApiError && err.status === 429;
 
 /** Fixed strings only: a PortfolioApiError has them, any other error's text is never shown. */
@@ -235,8 +248,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [sort, setSort] = useState<HoldingSort>(kept?.sort ?? NEWEST_FIRST);
   const loadInFlight = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
-  /** Who asked for a refresh, and waits for the load that ends it. */
-  const waiting = useRef<Array<(holdings: HoldingWithProduct[] | null) => void>>([]);
   /** When the last load with all its prices ended, and when one was last started by a return to the tab. */
   const loadedAt = useRef(0);
   const returnedAt = useRef(0);
@@ -251,9 +262,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   useEffect(() => {
     if (userId === null) return;
     const controller = new AbortController();
-    const answerWaiting = (loaded: HoldingWithProduct[] | null) => {
-      for (const answer of waiting.current.splice(0)) answer(loaded);
-    };
     loadInFlight.current = true;
     fetchPortfolio(controller.signal, accountHeaders()).then(
       (data) => {
@@ -263,7 +271,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
         setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
         isQuietLoad.current = false;
-        answerWaiting(data.holdings);
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
@@ -281,7 +288,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
             ? { ...prev, outdated: true, busy: isBusy(err) }
             : { userId, status: "error", errorText: loadErrorMessage(err) }
         );
-        answerWaiting(null);
       }
     );
     return () => controller.abort();
@@ -412,7 +418,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     setRefreshing(true);
     isQuietLoad.current = false;
     setReloadToken((token) => token + 1);
-    return new Promise<HoldingWithProduct[] | null>((resolve) => waiting.current.push(resolve));
   }, []);
 
   // A refresh that is still running may have read the database before this
@@ -508,14 +513,30 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     [write]
   );
   const importHoldings = useCallback(
-    async (rows: NewHoldingInput[], onAnswer: (results: ImportRowResult[]) => void) => {
+    async (
+      total: number,
+      choose: (latest: HoldingWithProduct[]) => NewHoldingInput[] | string,
+      onAnswer: (results: ImportRowResult[]) => void
+    ) => {
       if (userId === null) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, 401, "signedOut");
-      const run = startImportRun(userId, rows.length);
+      const run = startImportRun(userId, total);
       const report = (results: ImportRowResult[]) => {
         run.answered(results);
         onAnswer(results);
       };
-      const failure = await write((account) => importHoldingRows(rows, account, report), null, { stopped: IMPORT_STOPPED });
+      const send = async (account: Record<string, string>) => {
+        const latest = await fetchLatestHoldings(account);
+        const page = portfolioOf(userId);
+        page.change((list) => latest.reduce((all, holding) => withAdded(holding)(all), list));
+        const rows = choose(latest);
+        if (typeof rows === "string") {
+          page.reload();
+          throw new PortfolioApiError(rows, 0);
+        }
+        run.sends(rows.length);
+        if (rows.length > 0) await importHoldingRows(rows, account, report);
+      };
+      const failure = await write(send, null, { stopped: IMPORT_STOPPED });
       run.ended(failure);
       return failure;
     },

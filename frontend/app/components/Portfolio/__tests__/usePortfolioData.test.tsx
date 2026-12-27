@@ -64,7 +64,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   clearImportRun("user-1");
   forgetPortfolio();
-  for (const mock of [addMock, updateMock, deleteMock]) mock.mockReset();
+  for (const mock of [addMock, updateMock, deleteMock, importMock]) mock.mockReset();
   fetchPortfolioMock.mockResolvedValue(payload(holding(1)));
 });
 
@@ -324,22 +324,18 @@ it("keeps what is shown when a refresh fails, and says that it may be old", asyn
   historyMock.mockResolvedValue([]);
   const { result } = await ready();
   fetchPortfolioMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
-  const answers: unknown[] = [];
-  const refresh = () => act(async () => void result.current.refresh().then((loaded) => answers.push(loaded)));
-  await refresh();
+  await act(async () => result.current.refresh());
   expect(result.current).toMatchObject({ error: null, outdated: true, busy: false, loading: false });
   expect(result.current.holdings).toHaveLength(1);
-  await refresh();
+  await act(async () => result.current.refresh());
   expect(result.current.outdated).toBe(false);
-  // The import waits for these before it sends anything.
-  expect(answers).toEqual([null, result.current.holdings]);
 });
 
 describe("a write that fails", () => {
   const failWith = async (failure: Error) => {
     historyMock.mockResolvedValue([]);
     const view = await ready();
-    for (const mock of [addMock, updateMock, deleteMock]) mock.mockRejectedValueOnce(failure);
+    for (const mock of [addMock, updateMock, deleteMock, importMock]) mock.mockRejectedValueOnce(failure);
     return view.result;
   };
 
@@ -395,11 +391,12 @@ describe("an import", () => {
     const results = [{ index: 0, status: "imported" as const }];
     importMock.mockImplementation(async (_rows, _account, answer) => answer(results));
     let failure;
-    await act(async () => { failure = await result.current.importHoldings(rows, onAnswer); });
+    await act(async () => { failure = await result.current.importHoldings(1, () => rows, onAnswer); });
     expect(failure).toBeNull();
     expect(importMock).toHaveBeenCalledWith(rows, { "x-pokefin-account": "user-1" }, expect.any(Function));
     expect(onAnswer).toHaveBeenCalledWith(results);
-    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+    // Before the import, to compare the rows with it, and after it.
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(2);
   });
 
   it("that fails half way says why, and still loads what was saved", async () => {
@@ -407,9 +404,37 @@ describe("an import", () => {
     const problem = new PortfolioApiError("Too many requests.", 429);
     importMock.mockRejectedValue(problem);
     let failure;
-    await act(async () => { failure = await result.current.importHoldings(rows, jest.fn()); });
+    await act(async () => { failure = await result.current.importHoldings(1, () => rows, jest.fn()); });
     expect(failure).toBe(problem);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["signedOut", 401, "signedOut", "Session expired"],
+    ["accountChanged", 409, "accountChanged", "Other account"],
+    // No answer to a question leaves nothing in doubt.
+    ["unclear", 0, "refused", "We couldn't check your portfolio for rows you already have."],
+    ["refused", 429, "refused", "We couldn't check your portfolio for rows you already have."],
+  ] as const)("sends nothing when the holdings cannot be loaded before it: %s", async (reason, status, known, message) => {
+    const result = await ready();
+    fetchPortfolioMock.mockRejectedValueOnce(new PortfolioApiError(message, status, reason));
+    const choose = jest.fn(() => rows);
+    await act(async () => { await result.current.importHoldings(2, choose, jest.fn()); });
+    expect(choose).not.toHaveBeenCalled();
+    expect(importMock).not.toHaveBeenCalled();
+    expect(result.current.importRun).toMatchObject({ total: 2, saved: 0, end: { problem: { reason: known, message } } });
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+    if (reason === "signedOut") expect(mockAuth.sessionEnded).toHaveBeenCalledWith("import_stopped");
+    if (reason === "accountChanged") expect(mockAuth.accountChanged).toHaveBeenCalledWith(expect.stringMatching(/so your import stopped/));
+  });
+
+  it("shows what the portfolio holds by then when that keeps the rows from being sent", async () => {
+    const result = await ready();
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1), holding(2)));
+    await act(async () => { await result.current.importHoldings(1, () => "Not now.", jest.fn()); });
+    expect(result.current.holdings.map(({ id }) => id).sort()).toEqual([1, 2]);
+    expect(importMock).not.toHaveBeenCalled();
+    expect(result.current.importRun).toMatchObject({ saved: 0, end: { problem: { reason: "refused", message: "Not now." } } });
   });
 
   it("that a lost session or another account stops never says that nothing was saved", async () => {
@@ -419,15 +444,15 @@ describe("an import", () => {
         answer([{ index: 0, status: "imported" }]);
         throw problem;
       });
-      await act(async () => { await result.current.importHoldings(rows, jest.fn()); });
+      await act(async () => { await result.current.importHoldings(1, () => rows, jest.fn()); });
     };
     await stopWith(new PortfolioApiError("Session expired", 401, "signedOut"));
     expect(mockAuth.sessionEnded).toHaveBeenCalledWith("import_stopped");
     expect(SESSION_NOTICES.import_stopped).not.toMatch(/nothing was saved/);
     fetchPortfolioMock.mockClear();
     await stopWith(new PortfolioApiError("Other account", 409, "accountChanged"));
-    // It would be refused as well, and replace the notice.
-    expect(fetchPortfolioMock).not.toHaveBeenCalled();
+    // Only before it. Another load would be refused as well, and replace the notice.
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
     expect(mockAuth.accountChanged).toHaveBeenCalledWith(expect.stringMatching(/rows saved before that are in the account you started with/));
   });
 
@@ -441,8 +466,16 @@ describe("an import", () => {
       answer = onAnswer;
       return new Promise((_resolve, reject) => { fail = reject; });
     });
-    act(() => void first.result.current.importHoldings([rows[0], rows[0], rows[0]], jest.fn()));
+    // It is left as early as can be: while the holdings are loaded to compare the rows with them.
+    const check = deferred<ReturnType<typeof payload>>();
+    fetchPortfolioMock.mockReturnValueOnce(check.promise);
+    const choose = jest.fn(() => [rows[0], rows[0], rows[0]]);
+    act(() => void first.result.current.importHoldings(3, choose, jest.fn()));
     first.unmount();
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    await act(async () => check.resolve(payload(holding(1), holding(2))));
+    expect(choose).toHaveBeenCalledWith([holding(1), holding(2)]);
+    expect(importMock).toHaveBeenCalledTimes(1);
     const { result } = renderHook(() => usePortfolioData());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.importRun).toMatchObject({ total: 3, saved: 0, failed: 0, end: null });
@@ -462,7 +495,7 @@ describe("an import", () => {
   it("is nobody else's business", async () => {
     const result = await ready();
     importMock.mockResolvedValue([]);
-    await act(async () => { await result.current.importHoldings(rows, jest.fn()); });
+    await act(async () => { await result.current.importHoldings(1, () => rows, jest.fn()); });
     expect(result.current.importRun).not.toBeNull();
     mockAuth.user = { id: "user-2" };
     try {
