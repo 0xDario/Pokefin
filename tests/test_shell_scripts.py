@@ -42,7 +42,7 @@ class Host:
     def settings(self, text):
         path = self.root / ".config/pokefin/env"
         path.parent.mkdir(parents=True)
-        path.write_text(text)
+        path.write_bytes(text.encode())
 
     def run(self, name):
         return subprocess.run(
@@ -198,14 +198,31 @@ class TestSettingsFile:
         host.settings(f"A=1\nB={typed}\nC=3\nD='4 5'\nE='6 7'\n")
         text, said = self.problem(host, log, host.run(name))
         assert "got <1>" in text and "<3>" not in text
-        assert said.startswith("see line 2; line 2 and the lines below it were not loaded. ")
+        assert said.startswith("see line 2; some or all lines from line 2 on were not loaded. ")
+
+    @pytest.mark.parametrize("last", ["# the owner's site", "E=don't", "E='6 7'\nF=don't"])
+    def test_a_lone_quote_with_a_second_one_further_down(self, tmp_path, name, log, last):
+        """The shell takes everything between the two for one value, and finds nothing wrong with it."""
+        host = Host(tmp_path, self.PYTHON)
+        host.settings(f"A=1\nB=it's\nC=3\n{last}\n")
+        text, said = self.problem(host, log, host.run(name))
+        assert "got <1>" in text and "<3>" not in text
+        assert said.startswith("see line 2; some or all lines from line 2 on were not loaded. ")
+
+    def test_a_file_saved_by_a_windows_editor(self, tmp_path, name, log):
+        host = Host(tmp_path, self.PYTHON)
+        host.settings("\ufeffA=1\r\n\r\n# the owner's site\r\nB='2 2'\r\nC=3\r\n")
+        done = host.run(name)
+        text = (tmp_path / log).read_bytes().decode()
+        assert "got <1> <2 2> <3>" in text
+        assert "single quotes" not in text + done.stderr
 
     def test_both_kinds_in_one_file(self, tmp_path, name, log):
         host = Host(tmp_path, self.PYTHON)
         host.settings("A=1\nX=ab$efgh\nB=Pokefin Weekly <weekly@example.com>\nC=3")
         text, said = self.problem(host, log, host.run(name))
         assert "got <1> <> <>" in text
-        assert said.startswith("see line 2 3; line 3 and the lines below it were not loaded. ")
+        assert said.startswith("see line 2 3; some or all lines from line 3 on were not loaded. ")
 
     def test_a_bad_last_line_without_a_line_break(self, tmp_path, name, log):
         host = Host(tmp_path, self.PYTHON)

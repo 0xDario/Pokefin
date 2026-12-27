@@ -6,6 +6,7 @@
  * shop's costs, and browser storage would keep those on a shared computer.
  */
 import { useSyncExternalStore } from "react";
+import { giveBackUnlessLeft } from "../components/CancelledLoadRescue";
 import type { SortState } from "../components/SortableTable/SortableTable";
 import type { CompareTabId } from "./CompareTabs";
 import type {
@@ -61,7 +62,10 @@ const INITIAL: SellerSession = {
 };
 
 /** A reload or a closed tab forgets every choice, whichever page of the site it shows. */
-const askBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault();
+function askBeforeLeaving(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+  giveBackUnlessLeft();
+}
 
 let session = INITIAL;
 const listeners = new Set<() => void>();
