@@ -16,6 +16,8 @@ interface LazyPriceChartProps {
   /** The product's returns and price state, so the chart agrees with them (see PriceChart). */
   returns?: ProductReturnMetrics | null;
   priceWithheld?: boolean;
+  /** Called when the chart takes the place of the grey box. */
+  onDrawn?: () => void;
   className?: string;
 }
 
@@ -25,6 +27,7 @@ export default function LazyPriceChart({
   releaseDate,
   returns,
   priceWithheld,
+  onDrawn,
   className = "",
 }: LazyPriceChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -63,6 +66,7 @@ export default function LazyPriceChart({
           releaseDate={releaseDate}
           returns={returns}
           priceWithheld={priceWithheld}
+          onDrawn={onDrawn}
         />
       ) : (
         <div className={`${PLACEHOLDER_HEIGHT_CLASSES} w-full animate-pulse rounded-md border border-slate-200 bg-slate-100`} />

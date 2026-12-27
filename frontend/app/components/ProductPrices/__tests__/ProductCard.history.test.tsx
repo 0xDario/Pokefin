@@ -10,7 +10,9 @@ jest.mock("next/navigation", () => ({
 jest.mock("../shared/ProductImage", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/LazyPriceChart", () => ({
   __esModule: true,
-  default: ({ range }: { range: string }) => <div data-testid="full-chart">{range}</div>,
+  default: ({ range, onDrawn }: { range: string; onDrawn?: () => void }) => (
+    <button data-testid="full-chart" onClick={onDrawn}>{range}</button>
+  ),
 }));
 
 type ObserverRecord = { callback: IntersectionObserverCallback; elements: Element[] };
@@ -118,35 +120,58 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
     expect(screen.queryByTestId("full-chart")).toBeNull();
   });
 
-  it("is open again when the visitor comes back to /prices, until it is closed", () => {
+  it.each(["prices", "home"] as const)("is open again when the visitor comes back to it on %s, until it is closed", (page) => {
     resetOpenChartsForTests();
-    const card = <ProductCard {...props} product={makeProduct()} history={HISTORY} remembersChart />;
+    const card = <ProductCard {...props} product={makeProduct()} history={HISTORY} page={page} />;
     const first = render(card);
     fireEvent.click(screen.getByRole("button", { name: /^Show full chart/ }));
     first.unmount();
 
     // Back: the history is not there yet, and neither is the chart. The card has
     // the height it had, so the cards below it do not move twice.
-    const cardHeights = new Map([[`${viewMode === "flat" ? "flat" : "set"}:1`, 640]]);
+    const cardHeights = new Map([[`${page === "home" ? "home" : viewMode === "flat" ? "flat" : "set"}:1`, 640]]);
     const back = render(
-      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} remembersChart />
+      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} page={page} />
     );
     expect(back.container.firstChild).toHaveStyle({ minHeight: "640px" });
     back.rerender(
-      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} history={HISTORY} remembersChart />
+      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} history={HISTORY} page={page} />
     );
-    expect(screen.getByTestId("full-chart")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Hide chart/ }));
+    // Still a grey box, which can be lower than the chart was.
+    expect(back.container.firstChild).toHaveStyle({ minHeight: "640px" });
+    fireEvent.click(screen.getByTestId("full-chart"));
     expect((back.container.firstChild as HTMLElement).style.minHeight).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: /^Hide chart/ }));
     back.unmount();
 
     const again = render(card);
     expect(screen.queryByTestId("full-chart")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Show full chart/ }));
     again.unmount();
-    // The cards on the home page have charts of their own.
-    render(<ProductCard {...props} product={makeProduct()} history={HISTORY} />);
+    // The same product on the other page has a chart of its own.
+    render(<ProductCard {...props} product={makeProduct()} history={HISTORY} page={page === "home" ? "prices" : "home"} />);
     expect(screen.queryByTestId("full-chart")).toBeNull();
+  });
+
+  it("keeps no room for a chart that did not come back", () => {
+    resetOpenChartsForTests();
+    const card = <ProductCard {...props} product={makeProduct()} history={HISTORY} page="prices" />;
+    const first = render(card);
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart/ }));
+    first.unmount();
+    const store = createHistoryLoadingStore();
+    store.start(1);
+    const cardHeights = new Map([[`${viewMode === "flat" ? "flat" : "set"}:1`, 640]]);
+    const { container } = render(
+      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} historyLoadingStore={store} page="prices" />
+    );
+    expect(container.firstChild).toHaveStyle({ minHeight: "640px" });
+    act(() => {
+      store.fail(1);
+      store.finish(1);
+    });
+    expect(screen.getByRole("button", { name: /^Load chart again/ })).toBeInTheDocument();
+    expect((container.firstChild as HTMLElement).style.minHeight).toBe("");
   });
 
   it("marks its root for the catalog grid's content-visibility rule", () => {

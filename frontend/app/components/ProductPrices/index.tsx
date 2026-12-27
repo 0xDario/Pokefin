@@ -24,6 +24,7 @@ import LocationSearchSignal from "../LocationSearchSignal";
 import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
 import HideUnfilteredResults from "../HideUnfilteredResults";
 import ScrollToTop from "./shared/ScrollToTop";
+import { useCardHeights } from "./hooks/useCardHeights";
 import { useProductData } from "./hooks/useProductData";
 import { useLegacyCurrencyParam } from "./hooks/useLegacyCurrencyParam";
 import { useVolumeMetrics } from "./hooks/useVolumeMetrics";
@@ -36,7 +37,6 @@ import {
   groupProductsByType,
 } from "./utils/filtering";
 import { sortProducts } from "./utils/sorting";
-import { getCardHeights, rememberCardHeights } from "./utils/cardHeights";
 import {
   PRICES_URL_DEFAULTS,
   PRICES_URL_KEYS,
@@ -214,34 +214,7 @@ export default function ProductPrices({
   });
   useLayoutEffect(() => finishHydration(), []);
 
-  // Back from a product: the cards take the height they had, so the scroll
-  // position the browser restores shows the same cards. No longer true once
-  // the page has another width.
-  const [cardHeights, setCardHeights] = useState(getCardHeights);
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    // Phones also resize when their address bar slides away; same heights then.
-    const onResize = () => setCardHeights(getCardHeights);
-    window.addEventListener("resize", onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      if (root) rememberCardHeights(root);
-    };
-  }, []);
-  // Firefox goes back to that position when the cards are there, but no longer
-  // once it has kept one of them in its place on screen while the first cards
-  // came to life. So it does not do that for the first moment.
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root || getCardHeights().size === 0) return;
-    const keepInPlace = () => root.style.removeProperty("overflow-anchor");
-    root.style.setProperty("overflow-anchor", "none");
-    const timer = setTimeout(keepInPlace, 1000);
-    return () => {
-      clearTimeout(timer);
-      keepInPlace();
-    };
-  }, []);
+  const cardHeights = useCardHeights(rootRef);
 
   // The search box renders `searchTerm` (urgent, every keystroke paints
   // immediately); filtering, grouping and the card lists key off the deferred
@@ -308,7 +281,7 @@ export default function ProductPrices({
               unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
               onLoadChart={ensureHistoryLoaded}
               cardHeights={cardHeights}
-              remembersChart
+              page="prices"
             />
           ))}
         </ProductGrid>
@@ -342,7 +315,7 @@ export default function ProductPrices({
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
                     cardHeights={cardHeights}
-                    remembersChart
+                    page="prices"
                   />
                 ))}
               </ProductGrid>
@@ -377,7 +350,7 @@ export default function ProductPrices({
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
                     cardHeights={cardHeights}
-                    remembersChart
+                    page="prices"
                   />
                 ))}
               </ProductGrid>
