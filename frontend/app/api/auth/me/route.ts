@@ -38,7 +38,6 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
  */
 export async function GET() {
   const cookieStore = await cookies();
-  // Read now: the check removes the cookie of an ended session.
   const hadSession = cookieStore.getAll().some(({ name }) => isSessionCookie(name));
   const supabase = await createRouteSupabaseClient();
 
@@ -63,6 +62,8 @@ export async function GET() {
       return NextResponse.json({ user: null, profile: null, accountGone: true }, { headers: NO_STORE });
     }
     if (isAuthoritativeSignedOut(userError)) {
+      // Or every later check would ask the auth service about it again.
+      if (hadSession) expireSessionCookies(cookieStore);
       return NextResponse.json({ user: null, profile: null, hadSession }, { headers: NO_STORE });
     }
     logSupabaseError("auth_me_unavailable", userError as { message?: unknown; code?: unknown; name?: unknown });

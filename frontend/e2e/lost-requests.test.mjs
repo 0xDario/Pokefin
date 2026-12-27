@@ -46,7 +46,8 @@ const productLink = (page, id) => page.locator(`main a[href="/product/${id}"]`).
 const shows = async (page, id) => {
   await page.waitForURL(`**/product/${id}`);
   await visible(page.getByRole("heading", { name: "Return Metrics" }));
-  assert.match(await page.title(), /Pokéfin$/);
+  // For a moment the page has no title, between that of the old page and its own.
+  await page.waitForFunction(() => /Pokéfin$/.test(document.title));
 };
 
 /**

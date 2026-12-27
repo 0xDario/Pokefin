@@ -80,7 +80,7 @@ const PAGE = "/box-calculator";
 const RECIPE_GONE =
   "This recipe was deleted in another tab or on another device. What you see here is not lost: click Save to keep it as a new recipe.";
 const SIGNED_OUT =
-  "You are no longer signed in, so this was not done. Sign in again: your recipe stays in this browser.";
+  "You are no longer signed in, so this was not done. Sign in again: your recipe stays in this browser for 30 days.";
 const NOT_SAVED = "We couldn't save this recipe. Please try again.";
 
 /** What the newer version has that the visitor has otherwise. */
@@ -306,6 +306,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const show = useCallback((next: RecipeDraft, nextNotice: Notice | null = null) => {
     formGeneration.current += 1;
     clearTimeout(flashTimer.current);
+    // At once: on a slow device an answer can arrive before the next render, and
+    // would take the form for the one before.
+    latest.current = next;
     setDraft(next);
     setNotice(nextNotice);
     setProblem(null);
@@ -458,8 +461,25 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     let release = holdDraft(draftId);
     // A page that waits behind the Back button does not show anything.
     const onHide = () => release();
-    const onShow = (event: PageTransitionEvent) => {
-      if (event.persisted) release = holdDraft(draftId);
+    // Meanwhile another tab may have found the recipe and gone on with it. What
+    // it has there now must not be replaced by the version of this page.
+    const onShow = ({ persisted }: PageTransitionEvent) => {
+      if (!persisted) return;
+      draftsInOtherTabs((elsewhere) => {
+        const { current } = latest;
+        if (hasLeft.current || current.id !== draftId) return;
+        const kept = latestNotice.current?.kept;
+        const stored = readDraft(draftId);
+        const isGone = stored === null && isUnsaved(current.form) && canKeepDrafts();
+        if (elsewhere.has(draftId) || isGone) {
+          show(newDraft(EMPTY_FORM, address.current ?? null), { kept, elsewhere: nameOf(current.form) });
+          return;
+        }
+        release = holdDraft(draftId);
+        if (stored && contentOf(stored.form) !== contentOf(current.form)) {
+          show(movedTo(address.current ?? null, stored), { restored: true, kept });
+        }
+      });
     };
     window.addEventListener("pagehide", onHide);
     window.addEventListener("pageshow", onShow);
@@ -468,7 +488,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
       window.removeEventListener("pageshow", onShow);
       release();
     };
-  }, [draftId]);
+  }, [draftId, show]);
 
   // Also for a save that was sent before the visitor left this page and came back.
   const savingDraft = useRef<string | null>(null);
@@ -789,16 +809,21 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   if (newer && !isClash) {
     setDraft((current) => (current.form === form ? { ...current, form: newer.form } : current));
   }
-  // Nothing to open for the owner whose changes are in the form already. The
-  // form knows its own link before the list is there.
+  // Nothing to open for the owner whose changes are in the form already: the
+  // form knows its own link. Whether any other one is their own shows only when
+  // their list is there.
   const isInForm =
     form.id !== undefined && (ownShared ? form.id === ownShared.id : form.shareCode === sharedCode);
-  const sharedToOffer =
+  const sharedToOffer: SharedRecipe | null =
     shared?.status !== "waiting"
       ? shared
       : isInForm
         ? null
-        : { ...shared, recipe: ownShared ?? shared.recipe };
+        : ownShared
+          ? { ...shared, recipe: ownShared }
+          : checkingSession || (userId !== null && recipesLoading)
+            ? { status: "loading" }
+            : shared;
 
   const handleCopyShareLink = async () => {
     if (!shareUrl) return;
@@ -958,7 +983,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     return () => clearTimeout(timer);
   }, [packs, verdict, whyNoVerdict]);
 
-  // "Your recipe stays in this browser", also a shared one that was not changed.
+  // "Your recipe stays in this browser for 30 days", also a shared one that was not changed.
   // For every link to signing in or up: this page, the header and the footer have some.
   useEffect(() => {
     if (userId !== null || form.packs.length === 0 || form.id !== undefined || isUnsaved(form)) {
@@ -1265,11 +1290,11 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
               // While we ask, the text only holds its place: nothing moves
               // when the answer is that nobody is signed in.
               <span className={sessionStatus === "anonymous" ? undefined : "invisible"}>
-                Saving and sharing need a free account.{" "}
+                To save or share,{" "}
                 <Link href={signupPath} className={LINK_BUTTON}>
-                  Sign up
+                  sign up
                 </Link>{" "}
-                or sign in: your recipe stays in this browser.
+                for free or sign in. Your recipe stays in this browser for 30 days.
               </span>
             ) : (
               "We could not check whether you are signed in, so saving is off for now. We keep trying."

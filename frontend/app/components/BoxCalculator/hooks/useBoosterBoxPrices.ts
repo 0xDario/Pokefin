@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { fetchMarketProductsClient } from "../../../lib/clientMarketData";
 import { logCaughtError } from "../../../lib/logger";
+import { useNewestProducts } from "../../../lib/newestProducts";
 import { buildBoosterPackData, type BoosterPackData } from "../boosterPackData";
 
 export { compareSetsNewestFirst } from "../boosterPackData";
@@ -16,8 +17,13 @@ const NO_DATA: BoosterPackData = { prices: [], sets: [], untracked: [] };
  */
 export function useBoosterPackPrices(initialData?: BoosterPackData) {
   // Gate on content, like useProductData: an empty result means the server
-  // had nothing (the stub build, or the summaries failed).
-  const serverData = initialData && initialData.sets.length > 0 ? initialData : null;
+  // had nothing (the stub build, or the summaries failed). When that is a newer
+  // page for one that had prices, those stay.
+  const given = initialData && initialData.sets.length > 0 ? initialData : null;
+  const [serverData, setServerData] = useState(given);
+  if (given !== null && given !== serverData) setServerData(given);
+  const newest = useNewestProducts();
+  const newestData = useMemo(() => (newest ? buildBoosterPackData(newest) : null), [newest]);
   const [fetched, setFetched] = useState<BoosterPackData | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -50,7 +56,7 @@ export function useBoosterPackPrices(initialData?: BoosterPackData) {
     setAttempt((count) => count + 1);
   }, []);
 
-  const { prices, sets, untracked } = serverData ?? fetched ?? NO_DATA;
+  const { prices, sets, untracked } = newestData ?? serverData ?? fetched ?? NO_DATA;
 
   // The standard (non-variant) booster pack price for a set, falling back to
   // the cheapest variant only when the set genuinely has no standard pack.

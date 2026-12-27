@@ -5,7 +5,7 @@
  * owns; the hook under test is ProductPrices/hooks/useProductData and is the
  * data source for MarketView, ProductPrices and RecentlyReleased.
  */
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 
 jest.mock("../../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
@@ -17,6 +17,7 @@ import {
   fetchProductHistoryClient,
 } from "../../../lib/clientMarketData";
 import { useProductData } from "../../ProductPrices/hooks/useProductData";
+import { showNewestProducts } from "../../../lib/newestProducts";
 import type { ChartTimeframe, PriceHistoryEntry, Product } from "../../ProductPrices/types";
 
 const fetchHistoryMock = fetchProductHistoryClient as jest.MockedFunction<
@@ -374,6 +375,91 @@ describe("useProductData - products effect", () => {
       rerender({ initialProducts: [] });
     });
 
+    expect(fetchProductsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useProductData - newer products in a page that stayed open", () => {
+  const setup = () =>
+    renderHook((props: { initialProducts: Product[] }) => useProductData(props), {
+      initialProps: { initialProducts: PRODUCTS },
+    });
+  const newer = () => PRODUCTS.map((product) => ({ ...product, usd_price: 142 }));
+
+  it("loads a history again, and shows the old one until then without a sign of loading", async () => {
+    fetchHistoryMock.mockResolvedValue(makeHistory(3));
+    const { result, rerender } = setup();
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "1Y")));
+    const before = result.current.ensureHistoryLoaded;
+
+    rerender({ initialProducts: newer() });
+    expect(result.current.products[0].usd_price).toBe(142);
+    expect(result.current.priceHistory[475]).toHaveLength(3);
+    // The effects of the cards on screen depend on it, and ask again.
+    expect(result.current.ensureHistoryLoaded).not.toBe(before);
+
+    let answer!: (history: PriceHistoryEntry[]) => void;
+    fetchHistoryMock.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    let request!: Promise<unknown>;
+    act(() => { request = result.current.ensureHistoryLoaded(475, "1Y"); });
+    expect(result.current.historyLoadingStore.isLoading(475)).toBe(false);
+    expect(result.current.priceHistory[475]).toHaveLength(3);
+    await act(async () => { answer(makeHistory(4)); await request; });
+    expect(result.current.priceHistory[475]).toHaveLength(4);
+    expect(result.current.historyDays[475]).toBe(365);
+
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "1Y")));
+    expect(fetchHistoryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the chart when that fails, says nothing, and tries again", async () => {
+    fetchHistoryMock.mockResolvedValue(makeHistory(3));
+    const { result, rerender } = setup();
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "1Y")));
+    rerender({ initialProducts: newer() });
+    fetchHistoryMock.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "1Y")));
+    expect(result.current.priceHistory[475]).toHaveLength(3);
+    expect(result.current.historyLoadingStore.hasFailed(475)).toBe(false);
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "1Y")));
+    expect(fetchHistoryMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the products when the newer page came without any", () => {
+    const { result, rerender } = setup();
+    rerender({ initialProducts: [] });
+    expect(result.current.products).toEqual(PRODUCTS);
+    expect(result.current.loading).toBe(false);
+    expect(fetchProductsMock).not.toHaveBeenCalled();
+  });
+
+  it("does not go back to an older history that arrives late, also of a wider range", async () => {
+    const { result, rerender } = setup();
+    let answer!: (history: PriceHistoryEntry[]) => void;
+    fetchHistoryMock.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    let old!: Promise<unknown>;
+    act(() => { old = result.current.ensureHistoryLoaded(475, "1Y"); });
+    rerender({ initialProducts: newer() });
+    fetchHistoryMock.mockResolvedValue(makeHistory(4));
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "3M")));
+    await act(async () => { answer(makeHistory(9)); await old; });
+    expect(result.current.priceHistory[475]).toHaveLength(4);
+    expect(result.current.historyDays[475]).toBe(90);
+    // The year is still to be loaded.
+    await act(async () => void (await result.current.ensureHistoryLoaded(475, "1Y")));
+    expect(fetchHistoryMock).toHaveBeenCalledTimes(3);
+    expect(result.current.historyDays[475]).toBe(365);
+  });
+
+  it("takes newer prices also for products that the browser had to load itself", async () => {
+    fetchProductsMock.mockResolvedValue(PRODUCTS);
+    const { result } = renderHook(() => useProductData({ initialProducts: [] }));
+    await waitFor(() => expect(result.current.products).toHaveLength(PRODUCTS.length));
+    const before = result.current.ensureHistoryLoaded;
+    act(() => showNewestProducts(newer()));
+    expect(result.current.products[0].usd_price).toBe(142);
+    expect(result.current.ensureHistoryLoaded).not.toBe(before);
+    act(() => showNewestProducts(null));
     expect(fetchProductsMock).toHaveBeenCalledTimes(1);
   });
 });

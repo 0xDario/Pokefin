@@ -95,6 +95,9 @@ export function useUnsavedChanges(userId: string | null): readonly UnsavedChange
   return all.some((change) => change.userId !== userId) ? NOTHING_UNSAVED : all;
 }
 
+/** Whether a change is waiting here to be saved again. */
+export const holdsUnsavedChanges = (): boolean => unsaved.length > 0;
+
 /** The visitor has seen it. */
 export function dropUnsavedChange(id: number): void {
   showUnsaved(unsaved.filter((change) => change.id !== id));

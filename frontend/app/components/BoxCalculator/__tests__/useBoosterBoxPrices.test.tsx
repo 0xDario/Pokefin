@@ -6,6 +6,7 @@ import {
 } from "../hooks/useBoosterBoxPrices";
 import { buildBoosterPackData } from "../boosterPackData";
 import type { Product } from "../../ProductPrices/types";
+import { showNewestProducts } from "../../../lib/newestProducts";
 
 jest.mock("../../../lib/clientMarketData", () => ({
   fetchMarketProductsClient: jest.fn(),
@@ -176,5 +177,21 @@ describe("server-supplied data (F143)", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(fetchProductsMock).toHaveBeenCalledTimes(1);
     expect(result.current.getPackPrice(3)).toBe(4);
+  });
+
+  it("keeps the prices when a newer page came without any, and takes those that it has", () => {
+    const priced = (usdPrice: number) => buildBoosterPackData([makeProduct(1, usdPrice)]);
+    const { result, rerender } = renderHook(({ data }) => useBoosterPackPrices(data), {
+      initialProps: { data: priced(8.5) as ReturnType<typeof priced> | undefined },
+    });
+    rerender({ data: undefined });
+    expect(result.current.getPackPrice(1)).toBe(8.5);
+    expect(result.current.loading).toBe(false);
+    rerender({ data: priced(9) });
+    expect(result.current.getPackPrice(1)).toBe(9);
+    act(() => showNewestProducts([makeProduct(1, 10)]));
+    expect(result.current.getPackPrice(1)).toBe(10);
+    act(() => showNewestProducts(null));
+    expect(fetchProductsMock).not.toHaveBeenCalled();
   });
 });

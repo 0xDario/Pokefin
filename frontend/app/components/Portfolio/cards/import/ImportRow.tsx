@@ -10,7 +10,7 @@ import ProductSearchSelect from "../../shared/ProductSearchSelect";
 import ProductThumb from "../../shared/ProductThumb";
 import type { ProductSearchResult } from "../../types";
 import { dateLimits, priceText } from "../holdingForm";
-import { scrollInstead } from "../HoldingFields";
+import { scrollInstead } from "../../../ui/scrollInstead";
 import type { PreviewRow } from "./useImportPreview";
 
 const FIELD =

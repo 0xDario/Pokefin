@@ -79,7 +79,7 @@ test("a recipe can be saved, reloaded, changed and deleted", async () => {
 test("a recipe built without an account is still there after signing in, and after signing up", async () => {
   const page = await app.newPage();
   await page.goto("/box-calculator");
-  await visible(page.getByText(/Saving and sharing need a free account/));
+  await visible(page.getByText(/To save or share/));
   await addPacks(page, 4);
   await nameField(page).fill("Found in a store");
   await page.getByLabel(/^Retail/).pressSequentially("45,99");
@@ -103,7 +103,7 @@ test("a recipe built without an account is still there after signing in, and aft
   await visitor.goto("/box-calculator");
   await addPacks(visitor, 2);
   await nameField(visitor).fill("Before my account");
-  await visitor.getByRole("link", { name: "Sign up", exact: true }).first().click();
+  await visitor.getByRole("link", { name: "sign up", exact: true }).first().click();
   await visitor.waitForURL("**/auth/signup?next=%2Fbox-calculator");
   await visitor.close();
   const tab = await visitor.context().newPage();
@@ -417,7 +417,7 @@ test("a shared link leaves the visitor's own recipe alone, and changes to it sur
   await visitor.goto(link);
   await nameIs(visitor, "Friend box");
   await nameField(visitor).fill("Friend box, at my store");
-  await visitor.getByRole("main").getByRole("link", { name: "Sign up", exact: true }).click();
+  await visitor.getByRole("main").getByRole("link", { name: "sign up", exact: true }).click();
   await visitor.waitForURL((url) => url.pathname === "/auth/signup" && url.searchParams.get("next") === link);
   const account = await app.createUser();
   const tab = await visitor.context().newPage();

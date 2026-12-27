@@ -10,8 +10,7 @@ import { logCaughtError } from "./logger";
 
 /**
  * How long a fetched rate may be reused. Same clock as CLIENT_CACHE_TTL_MS in
- * clientMarketData.ts (review F150). Only asked for by CurrencyProvider, and
- * only when the server had no rate.
+ * clientMarketData.ts (review F150).
  */
 export const EXCHANGE_RATE_TTL_MS = 60 * 60 * 1000;
 
@@ -22,7 +21,10 @@ let exchangeRatePromise: Promise<ExchangeRateSnapshot | null> | null = null;
 // per cache fill (serverMarketData.ts, exchange_rate_stale).
 let staleRateReported = false;
 
-/** The newest stored rate, or null when it could not be read. Never rejects. */
+/**
+ * The newest stored rate, or null when it could not be read: the page then keeps
+ * the one it shows, and whoever asked knows to try again. Never rejects.
+ */
 export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnapshot | null> {
   if (
     exchangeRateCache &&
@@ -61,9 +63,8 @@ export async function fetchLatestExchangeRateClient(): Promise<ExchangeRateSnaps
       return snapshot;
     } catch (error) {
       logCaughtError("client_exchange_rate_failed", error);
-      // Not cached, so the next call retries. An expired real rate is still a
-      // real rate with its date; without one the answer is "unknown".
-      return exchangeRateCache;
+      // Not cached, so the next call retries.
+      return null;
     }
   })();
 

@@ -152,7 +152,7 @@ describe("fetchMarketProductsClient cache lifetime", () => {
       error: null,
     });
 
-    let current = history(100);
+    let current: ReturnType<typeof history> | Promise<ReturnType<typeof history>> = history(100);
     fromMock.mockImplementation(() => {
       const builder = {
         select: () => builder,
@@ -178,5 +178,38 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     const refreshed = fetchProductHistoryClient(1, "1M");
     await jest.advanceTimersByTimeAsync(100);
     expect((await refreshed)[0].usd_price).toBe(142);
+
+    // The page has just taken newer prices: this history ends on the old one.
+    current = history(150);
+    jest.advanceTimersByTime(1_000);
+    const { figuresRenewed } = await import("../pageAge");
+    figuresRenewed();
+    const renewed = fetchProductHistoryClient(1, "1M");
+    await jest.advanceTimersByTimeAsync(100);
+    expect((await renewed)[0].usd_price).toBe(150);
+
+    // Asked for just before newer prices came, and answered after that.
+    let answerLate!: (answer: ReturnType<typeof history>) => void;
+    current = new Promise((resolve) => { answerLate = resolve; });
+    const old = fetchProductHistoryClient(1, "1Y");
+    await jest.advanceTimersByTimeAsync(100);
+    current = history(160);
+    figuresRenewed();
+    const both = [fetchProductHistoryClient(1, "1Y"), fetchProductHistoryClient(1, "1Y")];
+    await jest.advanceTimersByTimeAsync(100);
+    answerLate(history(150));
+    expect((await old)[0].usd_price).toBe(150);
+    for (const asked of both) expect((await asked)[0].usd_price).toBe(160);
+    expect((await fetchProductHistoryClient(1, "1Y"))[0].usd_price).toBe(160);
+
+    // Not sent yet: it will bring the newer prices, and nobody waits in vain.
+    current = history(170);
+    jest.advanceTimersByTime(60 * 60 * 1000);
+    const queued = fetchProductHistoryClient(1, "1Y");
+    jest.advanceTimersByTime(1);
+    figuresRenewed();
+    const joined = fetchProductHistoryClient(1, "1Y");
+    await jest.advanceTimersByTimeAsync(100);
+    for (const asked of [queued, joined]) expect((await asked)[0].usd_price).toBe(170);
   });
 });

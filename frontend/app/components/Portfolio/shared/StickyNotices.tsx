@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 
 /**
  * What is below moves when the notices come, go or change their height. Other
@@ -20,25 +20,33 @@ function scrollAlong(notices: HTMLElement, by: number) {
  */
 export default function StickyNotices({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  /** The height that the page is scrolled for. */
+  const height = useRef(0);
+  const adjust = useCallback(() => {
+    const notices = ref.current;
+    if (!notices) return;
+    scrollAlong(notices, notices.offsetHeight - height.current);
+    height.current = notices.offsetHeight;
+    // On the parent, because the controls that need it are next to the notices.
+    notices.parentElement?.style.setProperty("--notices-height", `${height.current}px`);
+  }, []);
   useLayoutEffect(() => {
     const notices = ref.current;
     if (!notices) return;
     const gap = parseFloat(getComputedStyle(notices).marginBlockEnd) || 0;
-    let height = notices.offsetHeight;
-    scrollAlong(notices, height + gap);
-    const observer = new ResizeObserver(() => {
-      scrollAlong(notices, notices.offsetHeight - height);
-      height = notices.offsetHeight;
-      // On the parent, because the controls that need it are next to the notices.
-      notices.parentElement?.style.setProperty("--notices-height", `${height}px`);
-    });
+    scrollAlong(notices, gap);
+    const observer = new ResizeObserver(adjust);
     observer.observe(notices);
     return () => {
       observer.disconnect();
       // Still in the page here.
-      scrollAlong(notices, -(height + gap));
+      scrollAlong(notices, -(height.current + gap));
+      height.current = 0;
     };
-  }, []);
+  }, [adjust]);
+  // Whoever takes a notice away measures at once whether the page has moved, and
+  // would make up for it a second time if this waited for the observer.
+  useLayoutEffect(adjust);
   return (
     <div
       ref={ref}

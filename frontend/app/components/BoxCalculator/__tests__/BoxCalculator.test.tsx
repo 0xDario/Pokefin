@@ -521,6 +521,15 @@ const name = () => screen.getByLabelText("Recipe name");
 const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
 describe("the number fields", () => {
+  it("lets the wheel scroll the page instead of changing the quantity (monday-5)", () => {
+    render(<BoxCalculator />);
+    const quantity = screen.getByLabelText("Qty:");
+    quantity.focus();
+    // A browser changes the number only in a field that has the focus.
+    fireEvent.wheel(quantity);
+    expect(quantity).not.toHaveFocus();
+  });
+
   it("lets the quantity be emptied and typed again (box-2)", () => {
     render(<BoxCalculator />);
     const quantity = screen.getByLabelText("Qty:");
@@ -765,8 +774,8 @@ describe("the recipe of a visitor who has to sign in first (box-6)", () => {
   it("says that saving needs an account", () => {
     signedIn(null);
     render(<BoxCalculator />);
-    expect(screen.getByText(/Saving and sharing need a free account/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign up" })).toHaveAttribute(
+    expect(screen.getByText(/for free or sign in\. Your recipe stays in this browser for 30 days/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "sign up" })).toHaveAttribute(
       "href",
       "/auth/signup?next=%2Fbox-calculator"
     );
