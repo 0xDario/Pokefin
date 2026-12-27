@@ -32,7 +32,9 @@ export function linkFailure(error: unknown): LinkFailure {
   if (isAuthPKCECodeVerifierMissingError(error)) return "other_browser";
   if (isAuthApiError(error)) {
     if (error.code === "bad_code_verifier") return "other_browser";
-    return error.status === 429 ? "unavailable" : "invalid";
+    if (error.code === "user_banned") return "suspended";
+    // 402: Supabase has paused the whole project. That says nothing about the link.
+    return error.status === 429 || error.status === 402 ? "unavailable" : "invalid";
   }
   return isAuthRetryableFetchError(error) ? "unavailable" : "invalid";
 }

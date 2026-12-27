@@ -28,19 +28,26 @@ export const AUTH_MESSAGES = {
     "Please confirm your email address first. Open the link in the email we sent you when you signed up.",
   weakPassword: PASSWORD_WEAK_MESSAGE,
   passwordTooLong: PASSWORD_TOO_LONG_MESSAGE,
+  leakedPassword:
+    "This password has appeared in a data leak, so others may know it. Please choose a different one.",
   samePassword: "Your new password must be different from your current password.",
   // Never says that the address has an account: that is private.
   userExists:
     "We could not create an account with these details. If you already have one, sign in or reset your password.",
   invalidEmail: "Please enter a valid email address.",
   invalidUsername: USERNAME_FORMAT_MESSAGE,
-  // One text for two causes the auth service does not tell apart: the username
-  // is taken, or the confirmation email could not be sent.
+  usernameTaken: "This username is taken. Please choose another one.",
+  signUpFailed:
+    "We could not create your account. Our email service may be down. Please try again later.",
+  // Only when we could not ask whether the username is free. The auth service
+  // does not say why it failed: the name is taken, or the email could not be sent.
   usernameUnavailable:
     "We could not create your account. The username may be taken, so try another one. If that does not help, our email service may be down. Please try again later.",
   rateLimited: "Too many attempts. Please wait a minute and try again.",
-  emailRateLimited:
-    "Too many emails requested. Check your inbox first, or wait a few minutes and try again.",
+  // The auth service refuses a banned account whatever the password is. So this
+  // is no place to say what is known about the account.
+  accountRefused:
+    "We can't sign you in to this account. If you think that is a mistake, contact us: the Privacy page says how.",
   signupDisabled: "New sign-ups are temporarily disabled.",
   sessionExpired: "Your session has expired. Please sign in again.",
   currentPasswordRequired: "Please enter your current password.",
@@ -52,7 +59,8 @@ export const AUTH_MESSAGES = {
 } as const;
 
 export type AuthMessageKey = keyof typeof AUTH_MESSAGES;
-export type AuthErrorContext = "sign_in" | "sign_up" | "update_password" | "forgot_password";
+/** "sign_up_unchecked": a sign-up without knowing whether the username is free. */
+export type AuthErrorContext = "sign_in" | "sign_up" | "sign_up_unchecked" | "update_password" | "forgot_password";
 
 export interface MappedAuthError {
   status: number;
@@ -70,7 +78,7 @@ const BY_CODE: Record<string, { key: AuthMessageKey; status: number }> = {
   email_address_invalid: { key: "invalidEmail", status: 400 },
   validation_failed: { key: "invalidInput", status: 400 },
   over_request_rate_limit: { key: "rateLimited", status: 429 },
-  over_email_send_rate_limit: { key: "emailRateLimited", status: 429 },
+  user_banned: { key: "accountRefused", status: 403 },
   signup_disabled: { key: "signupDisabled", status: 403 },
   session_not_found: { key: "sessionExpired", status: 401 },
   session_expired: { key: "sessionExpired", status: 401 },
@@ -96,6 +104,17 @@ export function authMessage(key: AuthMessageKey, status: number): MappedAuthErro
   return { status, body: { error: AUTH_MESSAGES[key], code: key } };
 }
 
+/**
+ * No email went out: this address got one less than a minute ago, or the whole
+ * site has used up its emails for the hour. The auth service has one code for
+ * both. The first happens only to a real account, so no visitor may hear of
+ * either: the routes answer as if the email had been sent, and the pages say
+ * what to do when none arrives. The message in the log tells the owner which it
+ * was ("email rate limit exceeded" is the whole site's).
+ */
+export const isEmailLimit = (error: { code?: unknown }) => error.code === "over_email_send_rate_limit";
+export const EMAIL_LIMIT_EVENT = "email_limit_reached";
+
 /** The refusal for a password that breaks our rule, or null when it passes. */
 export function passwordRefusal(password: string): MappedAuthError | null {
   const problem = passwordProblem(password);
@@ -104,7 +123,7 @@ export function passwordRefusal(password: string): MappedAuthError | null {
 }
 
 export function mapAuthError(
-  error: { code?: unknown; status?: unknown } | null | undefined,
+  error: { code?: unknown; status?: unknown; reasons?: unknown } | null | undefined,
   context: AuthErrorContext
 ): MappedAuthError {
   const code = typeof error?.code === "string" ? error.code : undefined;
@@ -117,21 +136,23 @@ export function mapAuthError(
     return authMessage("currentPasswordIncorrect", 400);
   }
 
+  // Our own rule has passed by then, so the general text would be no help.
+  if (code === "weak_password" && Array.isArray(error?.reasons) && error.reasons.includes("pwned")) {
+    return authMessage("leakedPassword", 422);
+  }
+
   // Own-property lookup only: a code such as "constructor" or "toString"
   // must not resolve to an Object.prototype member.
   const known =
     code && Object.prototype.hasOwnProperty.call(BY_CODE, code) ? BY_CODE[code] : undefined;
   if (known) return authMessage(known.key, known.status);
 
-  // GoTrue answers "Database error saving new user" (HTTP 500, which
-  // auth-js turns into AuthRetryableFetchError with status 500 and no
-  // code) when the on_auth_user_created trigger (migrations/0004) fails:
-  // after the route's own checks that means the profiles.username UNIQUE
-  // constraint. A confirmation email that could not be sent is a 500 too, so
-  // the text names both. Exactly 500 only: 502-504 and status 0 are outages.
-  if (context === "sign_up" && status === 500) {
-    return authMessage("usernameUnavailable", 409);
-  }
+  // GoTrue answers 500 (which auth-js turns into AuthRetryableFetchError with
+  // status 500 and no code) when the confirmation email could not be sent.
+  // Before migration 0057 a taken username is a 500 too. Exactly 500 only:
+  // 502-504 and status 0 are outages.
+  if (status === 500 && context === "sign_up") return authMessage("signUpFailed", 503);
+  if (status === 500 && context === "sign_up_unchecked") return authMessage("usernameUnavailable", 409);
   if (status === 429) return authMessage("rateLimited", 429);
   if (status !== undefined && status >= 400 && status < 500) {
     return authMessage("generic", status);

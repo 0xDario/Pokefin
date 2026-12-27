@@ -26,7 +26,7 @@ export default function AmountField({ label, hint, currency, text, onChange }: A
   return (
     <div className="bg-white rounded-xl shadow-sm p-5">
       <label htmlFor={id} className="block text-sm font-medium text-slate-700 mb-2">
-        {label} ({currency})
+        {`${label} (${currency})`}
       </label>
       <p id={`${id}-hint`} className="text-xs text-slate-500 mb-3">
         {hint}

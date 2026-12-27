@@ -7,6 +7,7 @@ import UploadPrivacy from "./compare/UploadPrivacy";
 import Header from "./components/Header";
 import Footer from "./components/Footer";
 import SecondClickGuard from "./components/SecondClickGuard";
+import TranslationGuard from "./components/TranslationGuard";
 import EmptyPageRescue from "./components/EmptyPageRescue";
 import { getCachedExchangeRate } from "./lib/serverMarketData";
 import { OG_LOCALE, PUBLIC_ORIGIN, SITE_NAME } from "./lib/site";
@@ -82,6 +83,7 @@ export default async function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
         <SecondClickGuard />
+        <TranslationGuard />
         <EmptyPageRescue />
         <AuthProvider>
           <UploadPrivacy />

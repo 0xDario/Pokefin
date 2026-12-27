@@ -200,3 +200,24 @@ it.each([
   const { container } = render(<LoginForm />);
   expect(container.querySelector('input[type="hidden"][name="next"]')).toHaveValue(expected);
 });
+
+it("stays busy after a sign-in that worked, until it turns out that the browser did not keep it", async () => {
+  mockSearch = "?next=%2Fportfolio";
+  const { rerender } = render(<LoginForm />);
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ash@example.com" } });
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pikachu-pikachu" } });
+  mockSignIn.mockImplementation(async () => {
+    mockStatus = "authenticated";
+    return { error: null };
+  });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Sign In" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+  await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/portfolio"));
+  expect(screen.getByRole("button", { name: "Signing in…" })).toBeDisabled();
+
+  // /portfolio led back here.
+  mockStatus = "anonymous";
+  rerender(<LoginForm />);
+  expect(screen.getByRole("button", { name: "Sign In" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Password")).toHaveValue("pikachu-pikachu");
+});

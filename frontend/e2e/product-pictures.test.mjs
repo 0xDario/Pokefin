@@ -106,3 +106,25 @@ test("a product whose picture is gone says so instead of showing a broken one", 
   await visible(page.getByText("No Image").first());
   assert.equal(await page.getByAltText("Destined Rivals Booster Box", { exact: true }).count(), 0);
 });
+
+for (const width of [390, 1180]) {
+  test(`a small picture that is missing or loading keeps inside its box (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 800 } });
+    await page.route(`${IMAGES}/**`, (route) => {
+      // The pictures of product 1 are gone. The others never arrive.
+      if (/\/1(_thumb)?\.\w+$/.test(route.request().url())) return route.fulfill({ status: 404, body: "" });
+    });
+    await page.goto("/market");
+    const picture = (id) => page.locator(`tbody a[href="/product/${id}"] > span`).first();
+    await visible(picture(1).locator("svg"));
+    for (const id of [1, 2]) {
+      const { spills, says } = await picture(id).evaluate((span) => {
+        const box = span.getBoundingClientRect();
+        const inside = (r) => r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right;
+        const parts = [...span.querySelectorAll("*")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+        return { spills: parts.filter((r) => !inside(r)).length, says: span.innerText.trim() };
+      });
+      assert.deepEqual({ id, spills, says }, { id, spills: 0, says: "" });
+    }
+  });
+}

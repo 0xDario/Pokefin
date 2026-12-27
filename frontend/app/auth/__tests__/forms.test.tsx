@@ -53,7 +53,9 @@ it.each([
   ["Username", ["a!", "ash@example.com", GOOD, GOOD], undefined],
   ["Password", ["ash", "ash@example.com", "Longenoughpassword", "Longenoughpassword"], undefined],
   ["Confirm Password", ["ash", "ash@example.com", GOOD, `${GOOD}x`], undefined],
+  ["Username", ["ash", "ash@example.com", GOOD, GOOD], "usernameTaken"],
   ["Username", ["ash", "ash@example.com", GOOD, GOOD], "usernameUnavailable"],
+  ["Password", ["ash", "ash@example.com", GOOD, GOOD], "leakedPassword"],
   ["Email", ["ash", "ash@example.com", GOOD, GOOD], "invalidEmail"],
   [null, ["ash", "ash@example.com", GOOD, GOOD], "captchaFailed"],
 ])("sign-up ties the message to %s (%#)", async (wrong, values, code) => {
@@ -75,6 +77,20 @@ it.each([
 
 it("puts the focus on the heading that takes the place of the sign-up form", async () => {
   await signUp(["ash", "ash@example.com", GOOD, GOOD]);
+  expect(screen.getByRole("heading", { name: "Check your email" })).toHaveFocus();
+});
+
+it("lets a mistyped address be corrected, with everything else as it was", async () => {
+  await signUp(["ash", "ahs@example.com", GOOD, GOOD]);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Change it" })));
+  const email = screen.getByLabelText("Email");
+  expect(email).toHaveFocus();
+  expect(LABELS.map((label) => (screen.getByLabelText(label) as HTMLInputElement).value)).toEqual([
+    "ash", "ahs@example.com", GOOD, GOOD,
+  ]);
+  fireEvent.change(email, { target: { value: "ash@example.com" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Account" })));
+  expect(mockAuth.signUp).toHaveBeenLastCalledWith("ash@example.com", GOOD, "ash", "test-token", "/");
   expect(screen.getByRole("heading", { name: "Check your email" })).toHaveFocus();
 });
 

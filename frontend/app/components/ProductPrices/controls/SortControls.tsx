@@ -68,7 +68,7 @@ export default function SortControls({
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
-                {key === "change" ? `${chartTimeframe} ${label}` : label}
+                <span>{key === "change" ? `${chartTimeframe} ${label}` : label}</span>
                 {active && (
                   <span className="ml-1 inline-block">
                     {sortDirection === "asc" ? "↑" : "↓"}

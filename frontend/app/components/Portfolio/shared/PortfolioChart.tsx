@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRef } from "react";
 import { loginPathWithNext } from "../../../lib/redirects";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../../../lib/userMessages";
 import LazyChart from "../../charts/LazyChart";
 import ChartHeader from "./ChartHeader";
 import type { PortfolioHistoryError, PortfolioHistoryPoint, PortfolioSummary, PortfolioTimeframe } from "../types";
@@ -35,7 +36,9 @@ function PortfolioChartError({ error, onRetry }: { error: PortfolioHistoryError;
       <p role="alert" className="text-rose-600">
         {error === "session-expired"
           ? "Your session has expired. Please sign in again."
-          : "Could not load the chart. Please try again."}
+          : error === "busy"
+            ? TOO_MANY_REQUESTS_MESSAGE
+            : "Could not load the chart. Please try again."}
       </p>
       {error === "session-expired" ? (
         <Link href={loginPathWithNext("/portfolio")} className={action}>

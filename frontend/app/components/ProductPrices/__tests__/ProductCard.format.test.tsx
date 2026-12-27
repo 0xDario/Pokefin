@@ -50,6 +50,20 @@ describe("ProductCard formatting", () => {
     expect(screen.getByText("US$1,649.99")).toBeInTheDocument();
   });
 
+  it.each(["flat", "grouped"] as const)("%s: says nothing about a release that has no date yet", (viewMode) => {
+    const sets = { name: "Test Set", code: "TST", release_date: "", generations: { id: 1, name: "XY" } };
+    const product = makeProduct({ sets });
+    const { container } = render(<ProductCard {...baseProps} product={product} viewMode={viewMode} showSetAsPrimary />);
+    expect(container).toHaveTextContent("TST");
+    expect(container).not.toHaveTextContent(/Release|Unknown|•\s*$/);
+    if (viewMode === "grouped") expect(screen.getByText("XY • TST")).toBeInTheDocument();
+  });
+
+  it.each(["flat", "grouped"] as const)("%s: groups the digits of the units sold", (viewMode) => {
+    render(<ProductCard {...baseProps} product={makeProduct()} viewMode={viewMode} unitsSold30d={33800} />);
+    expect(screen.getByText("33,800 sold/30d")).toBeInTheDocument();
+  });
+
   it.each(["flat", "grouped"] as const)("%s: the edge has the colour of the picked range", (viewMode) => {
     const product = makeProduct({
       returns: { "1D": null, "7D": 0, "1M": 4, "3M": null, "6M": 2, "1Y": -36.56 },

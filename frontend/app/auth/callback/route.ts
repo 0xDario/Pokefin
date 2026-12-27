@@ -38,7 +38,9 @@ export async function GET(request: NextRequest) {
     // GoTrue redirects here with ?error=...&error_code=... and no code when
     // the email link is expired or already used. Treat that like a failed
     // exchange instead of silently landing on `next`.
-    return go(requestUrl.searchParams.has("error") ? failedLinkPath(type, "invalid") : next);
+    if (!requestUrl.searchParams.has("error")) return go(next);
+    const banned = requestUrl.searchParams.get("error_code") === "user_banned";
+    return go(failedLinkPath(type, banned ? "suspended" : "invalid"));
   }
 
   // Cookies and no-cache headers set during the exchange are collected and

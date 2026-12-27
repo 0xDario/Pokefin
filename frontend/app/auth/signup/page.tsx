@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { useEarlyInput } from "../../components/ui/useEarlyInput";
 import { useAuth } from "../../context/AuthContext";
 import { safeReturnToPath } from "../../lib/redirects";
@@ -83,12 +82,15 @@ export default function SignUpPage() {
     } else {
       setSuccess(true);
       setLoading(false);
+      setCaptchaToken(undefined); // spent
     }
   };
 
   // Every sentence here is true whether or not the address already has an
   // account. We cannot say which it is: that would tell anyone who asks.
   if (success) {
+    // Also for "sign up again": the links to this page do nothing on this page.
+    const backToForm = () => setSuccess(false);
     return (
       <ResultCard icon="mail" title="Check your email">
         <p>
@@ -96,17 +98,30 @@ export default function SignUpPage() {
           confirmation link is on its way. Open it on any device to activate your account.
         </p>
         <p className="text-sm">
+          Wrong address?{" "}
+          <button type="button" onClick={backToForm} className={linkClass}>
+            Change it
+          </button>
+        </p>
+        <p className="text-sm">
           Already have an account?{" "}
           <AuthLink href="/auth/login">Sign in</AuthLink> or{" "}
-          <Link href="/auth/forgot-password" className={linkClass}>
-            reset your password
-          </Link>
-          . If you signed up before and never confirmed, the password you chose first still counts.
+          <AuthLink href="/auth/forgot-password">reset your password</AuthLink>
+          . If you signed up before and never confirmed, the username and password you chose first
+          still count.
         </p>
         <div>
           <p className="text-sm">No email after a few minutes? Check your spam folder first.</p>
           <ResendConfirmation email={email} label="Send the link again" />
         </div>
+        <p className="text-sm">
+          When many people sign up at once, an email can be refused. If nothing arrives within an
+          hour,{" "}
+          <button type="button" onClick={backToForm} className={linkClass}>
+            sign up again
+          </button>
+          .
+        </p>
       </ResultCard>
     );
   }
@@ -137,6 +152,8 @@ export default function SignUpPage() {
           <label htmlFor="email" className={labelClass}>Email</label>
           <input
             ref={emailRef}
+            // Only after a button on the card, which went away with the focus on it.
+            autoFocus={email !== ""}
             id="email"
             name="email"
             type="email"

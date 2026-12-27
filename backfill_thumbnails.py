@@ -29,8 +29,7 @@ import time
 from urllib.parse import urlparse
 
 import requests
-from supabase import create_client
-
+from database import connect
 from secrets_loader import load_supabase_credentials
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
@@ -42,7 +41,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+supabase = connect(SUPABASE_URL, SUPABASE_KEY)
 
 BUCKET = "product-images"
 

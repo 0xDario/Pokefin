@@ -5,9 +5,18 @@
  * main set they follow plus .5.
  */
 
+/**
+ * The letters of the era numbers in the catalogue. A new era has to be added
+ * here ("When a new era starts" in the README). Not any letters: "set 2" and
+ * "box 3" are ordinary words. update_shopify_skus.py has the same list.
+ */
+const ERA_PREFIXES = ["xy", "sm", "swsh", "sv", "me"];
+/** The same as a group for a regular expression, in lower case. */
+export const ERA_PREFIX = `(${ERA_PREFIXES.join("|")})`;
+
 // An era number as people type it: prefix, optional space or dash, optional
 // leading zeros, optional ".5". Matches "sv3.5", "SV 3.5", "sv03.5", "swsh-12.5".
-const ERA_QUERY_PATTERN = /^(xy|sm|swsh|sv|me)[\s-]*0*(\d{1,2})(\.5)?$/i;
+const ERA_QUERY_PATTERN = new RegExp(`^${ERA_PREFIX}[\\s-]*0*(\\d{1,2})(\\.5)?$`, "i");
 
 /**
  * Canonical form of a typed era number ("sv03.5" -> "SV3.5"), or null when the

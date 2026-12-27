@@ -14,6 +14,7 @@ import subprocess
 import sys
 from datetime import date, timedelta
 from html.parser import HTMLParser
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -262,3 +263,15 @@ class TestRenderPdf:
         ok, _, _, pdf = self._render(tmp_path, create_pdf=False)
         assert ok is False
         assert not pdf.exists()
+
+
+def test_the_windows_reach_back_as_far_as_the_site_does():
+    # After a hole in the history the paper otherwise prints a return for
+    # which the product's page says that there is no price to compare with.
+    source = Path(__file__).resolve().parents[1] / "frontend" / "app" / "lib" / "marketMath.ts"
+    rule = re.search(r"return days <= (\d+) \? (\d+) : (\d+);", source.read_text(encoding="utf-8"))
+    assert rule, "returnAnchorToleranceDays() is written in another way now: update this test"
+    limit, short, long = map(int, rule.groups())
+    assert [(days, tolerance) for _label, days, tolerance in report.WINDOWS] == [
+        (days, short if days <= limit else long) for days in (30, 90, 180, 365)
+    ]

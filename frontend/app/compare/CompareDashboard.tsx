@@ -268,7 +268,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   };
 
   return (
-    <main ref={mainRef} className="min-h-screen bg-[var(--pf-bg)]">
+    <main ref={mainRef} data-personal={upload !== null || undefined} className="min-h-screen bg-[var(--pf-bg)]">
       <EarlyClickRecorder />
       <div className="mx-auto max-w-[96rem] space-y-6 px-4 py-6 sm:px-6 lg:px-8 print:px-0">
         <div>
@@ -322,8 +322,9 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                 className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
               >
                 <span>
-                  We could not load current market prices, so nothing can be compared yet.
-                  {upload && " Your file is kept."}
+                  {`We could not load current market prices, so nothing can be compared yet.${
+                    upload ? " Your file is kept." : ""
+                  }`}
                 </span>
                 <button
                   type="button"
@@ -429,13 +430,14 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
                 }}
                 className={`mt-3 ${SMALL_BUTTON}`}
               >
-                Say yes to {deferredSearch.trim() ? "the" : "all"} {formatInteger(suggestions.length)} suggestions
-                {deferredSearch.trim() && " found"}
+                {deferredSearch.trim()
+                  ? `Say yes to the ${formatInteger(suggestions.length)} suggestions found`
+                  : `Say yes to all ${formatInteger(suggestions.length)} suggestions`}
               </button>
             )}
             {acceptedTogether && (
               <p role="status" className="mt-3 flex flex-wrap items-center gap-3 text-sm text-slate-700">
-                You said yes to {formatInteger(Object.keys(acceptedTogether).length)} suggestions.
+                <span>{`You said yes to ${formatInteger(Object.keys(acceptedTogether).length)} suggestions.`}</span>
                 <button
                   ref={undoRef}
                   type="button"
@@ -502,7 +504,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
               {filteredRows.length > visibleRows.length && (
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-sm text-slate-600">
                   <span>
-                    Showing {formatInteger(visibleRows.length)} of {formatInteger(filteredRows.length)} rows
+                    {`Showing ${formatInteger(visibleRows.length)} of ${formatInteger(filteredRows.length)} rows`}
                   </span>
                   <button
                     type="button"

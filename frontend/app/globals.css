@@ -93,6 +93,13 @@ body {
   }
 }
 
+/* Firefox keeps what is on screen in its place when something is added above it.
+   On Back from a product the footer can be all there is, until the list has been
+   drawn above it: the page then stayed at the footer, at the end of the list. */
+footer {
+  overflow-anchor: none;
+}
+
 /* What the keyboard focuses must not end up under the site header (4rem). */
 html {
   scroll-padding-top: 4.5rem;
@@ -269,6 +276,15 @@ table {
   animation: pf-appear 0s 120ms backwards;
 }
 
+/* The page came back from the browser's memory, and nobody knows yet whether its
+   account is still signed in (SessionCover.tsx). Chrome shows a modal dialog
+   even on a hidden page, unless told otherwise. */
+[data-unconfirmed] [data-account],
+[data-unconfirmed="page"],
+[data-unconfirmed="page"] dialog:not([data-session-cover]) {
+  visibility: hidden;
+}
+
 /* A modal <dialog> makes the page inert but does not stop it scrolling
    under the backdrop. Lock the root scroller while any dialog is open. The
    gutter keeps the space of a classic scroll bar, so the page behind does not
@@ -276,6 +292,12 @@ table {
 html:has(dialog[open]) {
   overflow: hidden;
   scrollbar-gutter: stable;
+}
+/* A fixed colour, not a class: Tailwind's colours are variables, which
+   ::backdrop does not inherit before Safari 17.4, Chrome 122 and Firefox 120.
+   There the page behind a dialog was not darkened at all. */
+dialog::backdrop {
+  background-color: rgb(0 0 0 / 0.5);
 }
 /* Set by ProductLoadingScreen while it covers the page. The second rule keeps
    the header from shifting by the width of the scrollbar. */

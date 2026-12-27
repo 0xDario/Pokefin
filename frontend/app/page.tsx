@@ -6,6 +6,7 @@ import ProductImage from "./components/ProductPrices/shared/ProductImage";
 import { ExchangeRateNote, ReturnsCurrencyNote } from "./components/ProductPrices/controls/CurrencySelector";
 import Price from "./components/Price";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
+import ScrollRow from "./components/dashboard/ScrollRow";
 import {
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
@@ -16,10 +17,12 @@ import {
   formatRecordedTime,
   parseRecordedAt,
 } from "./lib/format";
-import { isUpcomingRelease } from "./lib/marketMath";
+import { isUpcomingRelease, releaseDateUtcMs } from "./lib/marketMath";
 import { getProductLabel, getProductDisplayName } from "./product/[id]/productMeta";
 import { getShownChange, getTopMovers } from "./components/dashboard/topMovers";
 import { Product } from "./components/ProductPrices/types";
+import { groupProductsBySet } from "./components/ProductPrices/utils/filtering";
+import { sortProducts } from "./components/ProductPrices/utils/sorting";
 
 /** "+1.20%", "-0.35%", and "0.00%" without a sign when it rounds to zero. */
 function formatChange(percent: number): string {
@@ -101,33 +104,20 @@ function StatCard({
 }
 
 export default async function Home() {
-  const [products, volumeMetrics] = await Promise.all([
+  const [catalogue, volumeMetrics] = await Promise.all([
     getCachedMarketProductSummaries(),
     getCachedVolumeMetrics(),
   ]);
+  // The same order as on /prices, for everything below.
+  const products = sortProducts(catalogue, "release_date", "desc");
 
   const { gainers, losers } = getTopMovers(products);
 
-  // Recently Released — products from the 1–2 most recent sets that are out
-  const setMap = new Map<string, { releaseDate: string; products: Product[] }>();
-  for (const p of products) {
-    if (!p.sets) continue;
-    const key = String(p.sets.id ?? `${p.sets.code}:${p.sets.name}`);
-    const existing = setMap.get(key);
-    if (existing) {
-      existing.products.push(p);
-    } else {
-      setMap.set(key, {
-        releaseDate: p.sets.release_date || "",
-        products: [p],
-      });
-    }
-  }
-  const recentSets = Array.from(setMap.values())
-    .filter((s) => s.releaseDate && !isUpcomingRelease(s.releaseDate))
-    .sort((a, b) => b.releaseDate.localeCompare(a.releaseDate))
-    .slice(0, 2);
-  const recentProducts = recentSets.flatMap((s) => s.products);
+  // Recently Released: the products of the 2 newest sets that are out
+  const releasedProducts = products.filter(
+    ({ sets }) => releaseDateUtcMs(sets?.release_date) !== null && !isUpcomingRelease(sets?.release_date)
+  );
+  const recentProducts = Array.from(groupProductsBySet(releasedProducts).values()).slice(0, 2).flat();
 
   // RecentlyReleased is a client component, so whatever we hand it is
   // serialised into the RSC payload. It only reads its own products' metrics,
@@ -247,14 +237,14 @@ export default async function Home() {
           <p className="-mt-2 mb-3 text-xs text-slate-600">
             Without booster packs, where a few cents is a large percentage. <ReturnsCurrencyNote />
           </p>
-          <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
+          <ScrollRow name="Top Movers" className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
             {gainers.map((product) => (
               <MoverCard key={`gain-${product.id}`} product={product} />
             ))}
             {losers.map((product) => (
               <MoverCard key={`lose-${product.id}`} product={product} />
             ))}
-          </div>
+          </ScrollRow>
         </section>
       )}
 

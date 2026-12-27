@@ -19,7 +19,6 @@ import {
   actionClass,
   fieldClass,
   labelClass,
-  linkClass,
   submitClass,
 } from "../authUi";
 
@@ -45,6 +44,8 @@ const LINK_FAILED: Record<LinkFailure, string> = {
   // Only for a link that arrived without our own parameters.
   other_browser:
     "That link was opened in a different browser from the one that asked for it. If it was to confirm your email address, that worked: sign in below. If it was to reset your password, choose \"Forgot your password?\" below to get a new link here.",
+  suspended:
+    "The account of that link is suspended, so nobody can sign in to it. If you think that is a mistake, contact us: the Privacy page says how.",
   unavailable:
     "We couldn't sign you in from that link just now. Sign in with your email and password below.",
 };
@@ -53,6 +54,7 @@ const LINK_FAILED: Record<LinkFailure, string> = {
 const LINK_FAILED_SIGNED_IN: Record<LinkFailure, string> = {
   invalid: "That link has expired or was already used. You don't need it: you are signed in.",
   other_browser: "That link was already used. You don't need it: you are signed in.",
+  suspended: "The account of that link is suspended. You are signed in to another one.",
   unavailable: "We couldn't open that link just now. You are still signed in.",
 };
 
@@ -139,7 +141,8 @@ export default function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<FormProblem | null>(null);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
   const captcha = useRef<CaptchaHandle>(null);
   const [linkOutcome, setLinkOutcome] = useState<LinkOutcome | null>(null);
@@ -147,6 +150,13 @@ export default function LoginForm() {
   const router = useRouter();
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  // After a sign-in that worked, this form is left. It is still there, or there
+  // again, when the browser did not keep the session: AuthContext says why.
+  const isRefused = accepted && sessionStatus === "anonymous";
+  const loading = submitting || (accepted && !isRefused);
+  useEffect(() => {
+    if (isRefused) captcha.current?.reset();
+  }, [isRefused]);
   useEarlyInput(emailRef, setEmail);
   useEarlyInput(passwordRef, setPassword);
 
@@ -158,16 +168,17 @@ export default function LoginForm() {
     const target = safeReturnToPath(typeof rawNext === "string" ? rawNext : null);
     setError(null);
     setUnconfirmedEmail(null);
-    setLoading(true);
+    setSubmitting(true);
+    setAccepted(false);
 
     const { error } = await signIn(email, password, captchaToken);
-
+    setSubmitting(false);
     if (error) {
       setError(error);
       if (error.code === "emailNotConfirmed") setUnconfirmedEmail(email);
-      setLoading(false);
       captcha.current?.reset();
     } else {
+      setAccepted(true);
       // replace, not push: Back after signing in must not return to the form.
       router.replace(target);
     }
@@ -250,9 +261,7 @@ export default function LoginForm() {
       </form>
 
       <div className="mt-6 text-center text-sm space-y-2">
-        <Link href="/auth/forgot-password" className={linkClass}>
-          Forgot your password?
-        </Link>
+        <AuthLink href="/auth/forgot-password">Forgot your password?</AuthLink>
         <p className="text-slate-500">
           Don&apos;t have an account? <AuthLink href="/auth/signup">Sign up</AuthLink>
         </p>

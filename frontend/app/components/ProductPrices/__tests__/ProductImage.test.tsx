@@ -40,5 +40,7 @@ describe("ProductImage in the browser (review F069)", () => {
     expect(original.getAttribute("src")).toMatch(/42\.jpg$/);
     fireEvent.error(original);
     expect(screen.getByText("No Image")).toBeInTheDocument();
+    // It names a link, as the picture did.
+    expect(screen.getByRole("img", { name: "Sibling" })).toBeInTheDocument();
   });
 });

@@ -243,7 +243,7 @@ describe("rows that are not compared", () => {
 
   it("accounts for every uploaded row", async () => {
     await upload(MIXED);
-    expect(screen.getByText(/We read 6 product rows/)).toHaveTextContent(
+    expect(screen.getByText(/We read 6 product rows/).closest("p")).toHaveTextContent(
       "We read 6 product rows: 1 compared, 2 need your check, 1 without a current market price, " +
         "1 without a price we can read, 1 not matched to a product."
     );
@@ -258,7 +258,7 @@ describe("rows that are not compared", () => {
 
   it.each([[1, "1 needs your check"], [2, "2 need your check"]])("says it right for %i row", async (rows, words) => {
     await upload([HEADER, ...Array.from({ length: rows }, (_, i) => `${i},Paradox Rift ETB,X-${i},60,30`)].join("\n"));
-    expect(screen.getByText(/We read/)).toHaveTextContent(words);
+    expect(screen.getByText(/We read/).closest("p")).toHaveTextContent(words);
   });
 
   it("shows the store's own margin for every row with a price", async () => {

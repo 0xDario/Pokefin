@@ -379,10 +379,13 @@ test("account deletion needs the word DELETE, and letting go outside the dialog 
   const confirm = dialog.getByRole("button", { name: "Delete account" });
   await waitForFocus(page, word, "the confirmation field");
 
-  await page.keyboard.type("delete");
+  await page.keyboard.type("delet");
   assert.equal(await confirm.isDisabled(), true);
-  await word.fill("DELETE");
-  assert.equal(await confirm.isEnabled(), true);
+  // In capitals or not.
+  for (const text of ["delete", "DELETE"]) {
+    await word.fill(text);
+    assert.equal(await confirm.isEnabled(), true, text);
+  }
 
   const field = await word.boundingBox();
   await page.mouse.move(field.x + 60, field.y + 12);
@@ -428,12 +431,17 @@ test("a browser that blocks site data can still open the price pages", async () 
     for (const name of ["sessionStorage", "localStorage"]) {
       Object.defineProperty(window, name, { get() { throw new DOMException("blocked", "SecurityError"); } });
     }
+    // Firefox, when all cookies are blocked.
+    window.BroadcastChannel = class { constructor() { throw new DOMException("blocked", "SecurityError"); } };
   });
   for (const path of ["/prices", "/market"]) {
     await page.goto(path, { waitUntil: "networkidle" });
     await visible(page.getByText(/^Found \d+ products$/));
     assert.equal(await page.getByText("Something went wrong").count(), 0, path);
   }
+  await page.goto("/box-calculator", { waitUntil: "networkidle" });
+  await visible(page.getByRole("heading", { level: 1 }));
+  await visible(page.locator("header").getByRole("link", { name: "Sign In" }));
 });
 
 test("dismissing the file picker keeps the import dialog and the pasted text", async () => {

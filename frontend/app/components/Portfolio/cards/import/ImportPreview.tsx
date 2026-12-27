@@ -126,8 +126,9 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
         <div className="space-y-1 text-sm text-slate-700">
           {saved > 0 && (
             <p className="font-medium text-amber-800">
-              {count(saved, "row seems", "rows seem")} to be in your portfolio already, so{" "}
-              {saved === 1 ? "it is" : "they are"} not ticked.
+              {`${count(saved, "row seems", "rows seem")} to be in your portfolio already, so ${
+                saved === 1 ? "it is" : "they are"
+              } not ticked.`}
             </p>
           )}
           {outdated && (
@@ -137,7 +138,7 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
           )}
           {leftOut.length > 0 && (
             <p>
-              Not listed: {leftOut.join(" and ")}. Pokéfin only tracks sealed Pokémon products.
+              {`Not listed: ${leftOut.join(" and ")}. Pokéfin only tracks sealed Pokémon products.`}
             </p>
           )}
         </div>
@@ -211,7 +212,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-slate-900">
-          {title} ({formatInteger(rows.length)})
+          {`${title} (${formatInteger(rows.length)})`}
         </h3>
         {withTickAll && tickable.length > 1 && (
           <button
@@ -247,7 +248,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
           onClick={() => setShown(shown + PAGE)}
           className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
         >
-          Show {formatInteger(Math.min(PAGE, left))} more of {formatInteger(rows.length)}
+          {`Show ${formatInteger(Math.min(PAGE, left))} more of ${formatInteger(rows.length)}`}
         </button>
       )}
     </section>

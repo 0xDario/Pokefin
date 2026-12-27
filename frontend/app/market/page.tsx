@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import MarketView from "../components/MarketView/MarketView";
 import CardRinkPromo from "../components/CardRinkPromo";
+import { sortProducts } from "../components/ProductPrices/utils/sorting";
 import {
   getCachedHistoryMetrics,
   getCachedMarketProductSummaries,
@@ -22,7 +23,12 @@ export default async function MarketPage() {
   ]);
 
   // Only the fields the client tree reads go into the HTML (review F068).
-  const catalogProducts = withHistoryMetrics(toCatalogProducts(products), historyMetrics);
+  // The order of rows with the same figure, and of the products of one set.
+  const catalogProducts = sortProducts(
+    withHistoryMetrics(toCatalogProducts(products), historyMetrics),
+    "release_date",
+    "desc"
+  );
   const catalogVolumeMetrics = toVolumeSummaries(volumeMetrics);
 
   return (

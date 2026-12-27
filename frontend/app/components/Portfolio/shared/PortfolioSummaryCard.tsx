@@ -33,7 +33,7 @@ function SummaryTile({
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-lg bg-slate-50 p-3 @md:block">
       <p className="text-xs uppercase tracking-wider text-slate-500 @md:mb-1">{label}</p>
       <div className="ml-auto text-right @md:text-left">
-        <p className={`text-xl font-bold ${color}`}>{value}</p>
+        <p translate="no" className={`text-xl font-bold ${color}`}>{value}</p>
         {note && <p className="mt-1 text-xs text-slate-500">{note}</p>}
       </div>
     </div>
@@ -92,11 +92,9 @@ export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardPr
 
       {/* Additional stats */}
       <div className="mt-4 pt-4 border-t border-slate-200 flex items-center justify-between text-sm text-slate-600">
+        <span>{`${summary.holdings_count} ${summary.holdings_count === 1 ? "holding" : "holdings"}`}</span>
         <span>
-          {summary.holdings_count} holding{summary.holdings_count !== 1 ? "s" : ""}
-        </span>
-        <span>
-          {summary.unique_products_count} unique product{summary.unique_products_count !== 1 ? "s" : ""}
+          {`${summary.unique_products_count} unique ${summary.unique_products_count === 1 ? "product" : "products"}`}
         </span>
       </div>
       {summary.converted_costs && (

@@ -9,7 +9,7 @@ import { useEmailWait } from "./useEmailWait";
 /** "Send it again" for the confirmation email. The captcha loads only when it is asked for. */
 export default function ResendConfirmation({ email, label }: { email: string; label: string }) {
   const { resendConfirmation } = useAuth();
-  const [phase, setPhase] = useState<"idle" | "sending">("idle");
+  const [phase, setPhase] = useState<"idle" | "checking" | "sending">("idle");
   const [sent, setSent] = useState(false);
   const { waiting, start: startWaiting } = useEmailWait();
   const [error, setError] = useState<string | null>(null);
@@ -17,6 +17,7 @@ export default function ResendConfirmation({ email, label }: { email: string; la
 
   const send = async (token: string | undefined) => {
     if (!token) return;
+    setPhase("sending");
     const { error } = await resendConfirmation(email, token);
     setError(error?.message ?? null);
     setPhase("idle");
@@ -43,7 +44,7 @@ export default function ResendConfirmation({ email, label }: { email: string; la
           type="button"
           onClick={() => {
             setError(null);
-            setPhase("sending");
+            setPhase("checking");
             box.current?.focus(); // the button goes away
           }}
           className={linkClass}
@@ -52,7 +53,8 @@ export default function ResendConfirmation({ email, label }: { email: string; la
         </button>
       ) : (
         <>
-          <p role="status">Sending…</p>
+          {/* Until there is a token, nothing is sent. CaptchaCheck says what it waits for. */}
+          <p role="status">{phase === "sending" && "Sending…"}</p>
           <CaptchaCheck onToken={send} />
         </>
       )}

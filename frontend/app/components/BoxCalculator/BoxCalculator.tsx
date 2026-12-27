@@ -979,6 +979,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
 
   return (
     <div
+      data-personal={edited || savedRecipes.length > 0 || undefined}
       className="max-w-4xl mx-auto space-y-6"
       onFocus={(event) => (lastFocused.current = event.target)}
     >
@@ -1089,8 +1090,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         {isClash && (
           <div role="alert" className="space-y-2 text-sm font-medium text-amber-800">
             <p>
-              This recipe was changed in another tab or on another device after you opened it. The
-              newer version has {otherParts(newer.clashes)}.
+              {`This recipe was changed in another tab or on another device after you opened it. The newer version has ${otherParts(newer.clashes)}.`}
             </p>
             <div className="flex flex-wrap gap-2">
               <button
@@ -1120,8 +1120,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         )}
         {hasUnsavedChanges && !isClash && (
           <p role="status" className="text-sm font-medium text-amber-800">
-            Unsaved changes.{" "}
-            {shareCode && "Your share link shows the last saved version until you click Update."}
+            {shareCode
+              ? "Unsaved changes. Your share link shows the last saved version until you click Update."
+              : "Unsaved changes."}
           </p>
         )}
         {problem && (
@@ -1131,23 +1132,27 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         )}
         {notice?.restored && (
           <p role="status" className="text-sm text-slate-600">
-            {isCopy(draft)
-              ? "This is the shared recipe as it was on your last visit."
-              : "We kept the recipe you were working on."}{" "}
-            {userId !== null &&
-              !isClash &&
-              (isUnconfirmed(form)
-                ? "Your last save was not confirmed. Click Save to make sure it is in your account."
-                : `Click ${form.id === undefined ? "Save" : "Update"} to keep it in your account.`)}
+            <span>
+              {isCopy(draft)
+                ? "This is the shared recipe as it was on your last visit."
+                : "We kept the recipe you were working on."}
+            </span>{" "}
+            {userId !== null && !isClash && (
+              <span>
+                {isUnconfirmed(form)
+                  ? "Your last save was not confirmed. Click Save to make sure it is in your account."
+                  : `Click ${form.id === undefined ? "Save" : "Update"} to keep it in your account.`}
+              </span>
+            )}
           </p>
         )}
         {notice?.replaced && (
           <p role="status" className="text-sm text-slate-600 break-words">
-            {isUnconfirmed(notice.replaced.form) ? (
-              <>Your last save of &ldquo;{nameOf(notice.replaced.form)}&rdquo; was not confirmed.</>
-            ) : (
-              <>Your changes to &ldquo;{nameOf(notice.replaced.form)}&rdquo; were not saved.</>
-            )}{" "}
+            <span>
+              {isUnconfirmed(notice.replaced.form)
+                ? `Your last save of “${nameOf(notice.replaced.form)}” was not confirmed.`
+                : `Your changes to “${nameOf(notice.replaced.form)}” were not saved.`}
+            </span>{" "}
             <button
               type="button"
               onClick={() => {
@@ -1161,15 +1166,16 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
         )}
         {notice?.elsewhere && (
           <p role="status" className="text-sm text-slate-600 break-words">
-            Your recipe &ldquo;{notice.elsewhere}&rdquo; is open in another tab, or was saved or
-            removed there.
+            {`Your recipe “${notice.elsewhere}” is open in another tab, or was saved or removed there.`}
           </p>
         )}
         {notice?.kept && notice.kept.length > 0 && (
           <div role="status" className="text-sm text-slate-600 break-words">
-            {notice.kept.length === 1
-              ? "You also have an unsaved recipe in this browser:"
-              : "You also have unsaved recipes in this browser:"}
+            <p>
+              {notice.kept.length === 1
+                ? "You also have an unsaved recipe in this browser:"
+                : "You also have unsaved recipes in this browser:"}
+            </p>
             <ul className="mt-1 space-y-1">
               {notice.kept.map((other) => (
                 <li key={other.id}>
@@ -1308,16 +1314,18 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
 
       {noPrice && (
         <div className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
-          <span className="font-medium text-slate-900">NAV unavailable:</span> {noPrice} Valuing{" "}
-          {unpricedPacks.length === 1 ? "it" : "them"} at zero would understate the box. Remove{" "}
-          {unpricedPacks.length === 1 ? "it" : "them"} and add what{" "}
-          {unpricedPacks.length === 1 ? "it is" : "they are"} worth to Promo / Extras instead.
+          <span className="font-medium text-slate-900">NAV unavailable:</span>{" "}
+          <span>
+            {unpricedPacks.length === 1
+              ? `${noPrice} Valuing it at zero would understate the box. Remove it and add what it is worth to Promo / Extras instead.`
+              : `${noPrice} Valuing them at zero would understate the box. Remove them and add what they are worth to Promo / Extras instead.`}
+          </span>
         </div>
       )}
       {noRate && <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">{noRate}</p>}
       {packs.length > 0 && refused && (
         <p className="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600">
-          Correct the {refused} to see the result.
+          {`Correct the ${refused} to see the result.`}
         </p>
       )}
       {noRetailPrice && (
@@ -1371,8 +1379,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
           onDismiss={closeDialog}
         >
           <p className="break-words">
-            &ldquo;{recipeToDelete.name}&rdquo; will be deleted for good.
-            {recipeToDelete.shareCode && " Its share link will stop working."}
+            {`“${recipeToDelete.name}” will be deleted for good.${
+              recipeToDelete.shareCode ? " Its share link will stop working." : ""
+            }`}
           </p>
         </ConfirmDialog>
       )}
@@ -1386,19 +1395,11 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
           onDismiss={closeDialog}
         >
           <p className="break-words">
-            {isUnconfirmed(toDiscard.form) ? (
-              <>
-                Your last save of &ldquo;{nameOf(toDiscard.form)}&rdquo; was not confirmed, so a
-                copy may be in your account. What is in this browser will be gone for good.
-              </>
-            ) : toDiscard.form.id === undefined ? (
-              <>&ldquo;{nameOf(toDiscard.form)}&rdquo; is only in this browser. It will be gone for good.</>
-            ) : (
-              <>
-                Your changes to &ldquo;{nameOf(toDiscard.form)}&rdquo; are only in this browser. The
-                saved recipe in your account stays as it is.
-              </>
-            )}
+            {isUnconfirmed(toDiscard.form)
+              ? `Your last save of “${nameOf(toDiscard.form)}” was not confirmed, so a copy may be in your account. What is in this browser will be gone for good.`
+              : toDiscard.form.id === undefined
+                ? `“${nameOf(toDiscard.form)}” is only in this browser. It will be gone for good.`
+                : `Your changes to “${nameOf(toDiscard.form)}” are only in this browser. The saved recipe in your account stays as it is.`}
           </p>
         </ConfirmDialog>
       )}
@@ -1431,12 +1432,13 @@ function SharedRecipeStatus({
   }
   return (
     <p role="status" className="text-sm text-slate-600 break-words">
-      {shared.status === "loading" && "Loading the shared recipe…"}
-      {shared.status === "missing" && "This shared recipe link is invalid or is no longer shared."}
+      {shared.status === "loading" && <span>Loading the shared recipe…</span>}
+      {shared.status === "missing" && <span>This shared recipe link is invalid or is no longer shared.</span>}
       {shared.status === "waiting" && (
         <>
-          The shared recipe &ldquo;{shared.recipe.name}&rdquo; is ready.{" "}
-          {!isRestored && "We kept what you had started. "}
+          <span>
+            {`The shared recipe “${shared.recipe.name}” is ready.${isRestored ? "" : " We kept what you had started."}`}
+          </span>{" "}
           <button
             type="button"
             onClick={() => onOpen(shared.recipe)}

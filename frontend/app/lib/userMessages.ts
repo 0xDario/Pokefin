@@ -10,6 +10,8 @@ import { AUTH_MESSAGES } from "./authErrors";
 export const NETWORK_ERROR_MESSAGE =
   "We couldn't reach Pokéfin. Check your connection and try again.";
 
+export const TOO_MANY_REQUESTS_MESSAGE = "Too many requests. Please wait a minute and try again.";
+
 /** Our 403s come from the CSRF / origin gate (app/lib/csrf.ts). */
 export const BLOCKED_REQUEST_MESSAGE =
   "This request was blocked. Refresh the page and try again.";

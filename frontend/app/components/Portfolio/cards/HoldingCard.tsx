@@ -102,13 +102,13 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
             </span>
             <span>
               Paid:{" "}
-              <span className="font-medium text-slate-900">
+              <span translate="no" className="font-medium text-slate-900">
                 {formatMoney(performance.purchase_price, view.currency)}
               </span>{" "}
               each
               {/* The amount on the receipt, when the page is in the other currency. */}
               {paid.currency !== view.currency && paid.amount > 0 && (
-                <> ({formatMoney(paid.amount, paid.currency)})</>
+                <span translate="no">{` (${formatMoney(paid.amount, paid.currency)})`}</span>
               )}
             </span>
             <span>
@@ -131,14 +131,14 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
         <div className="flex flex-col gap-x-4 gap-y-1 @2xs:flex-row @2xs:flex-wrap @2xs:justify-between">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 @2xs:block">
             <p className="text-xs text-slate-500">Market Value</p>
-            <p className="ml-auto font-semibold text-slate-900">
+            <p translate={product?.price_unavailable ? undefined : "no"} className="ml-auto font-semibold text-slate-900">
               {product?.price_unavailable ? "Price not loaded" : formatMoney(performance.current_value, view.currency)}
             </p>
           </div>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 @2xs:ml-auto @2xs:block @2xs:text-right">
             <p className="text-xs text-slate-500">Gain/Loss</p>
-            <p className={`ml-auto text-right font-semibold ${gainColor(performance.gain_loss)}`}>
-              {formatMoney(performance.gain_loss, view.currency, { signed: true })}{" "}
+            <p translate="no" className={`ml-auto text-right font-semibold ${gainColor(performance.gain_loss)}`}>
+              <span>{formatMoney(performance.gain_loss, view.currency, { signed: true })}</span>{" "}
               {performance.gain_loss_percent !== null && (
                 <span className="whitespace-nowrap text-xs">
                   {`(${formatSignedPercent(performance.gain_loss_percent)})`}

@@ -20,6 +20,10 @@ const LINK_FAILED: Record<LinkFailure | "spent", { title: string; text: string }
     title: "This link needs the browser that asked for it",
     text: "For your security, a reset link only opens in the browser where it was requested, and each link works once. Request a new link here, then open the email on this device in this same browser.",
   },
+  suspended: {
+    title: "This account is suspended",
+    text: "Your link is fine, but nobody can sign in to this account or change its password at the moment. If you think that is a mistake, contact us.",
+  },
   spent: {
     title: "This link no longer works",
     text: "It was already used, or it was opened too long ago. If you just changed your password, the new one is saved. Otherwise, request a new link.",
@@ -42,9 +46,16 @@ function LinkFailed({ failure }: { failure: keyof typeof LINK_FAILED }) {
   return (
     <ResultCard icon="problem" title={title}>
       <p>{text}</p>
-      <Link href="/auth/forgot-password" className={actionClass}>
-        Request New Link
-      </Link>
+      {/* Another link would lead to this page again. */}
+      {failure === "suspended" ? (
+        <Link href="/privacy#contact" className={actionClass}>
+          Contact Us
+        </Link>
+      ) : (
+        <Link href="/auth/forgot-password" className={actionClass}>
+          Request New Link
+        </Link>
+      )}
     </ResultCard>
   );
 }
@@ -104,7 +115,7 @@ export default function ResetPasswordForm({
   if (outcome === "saved") {
     return (
       <ResultCard icon="ok" title="Password updated">
-        <p>{user && "You are signed in. "}Use your new password the next time you sign in.</p>
+        <p>{`${user ? "You are signed in. " : ""}Use your new password the next time you sign in.`}</p>
         <Link href="/portfolio" className={actionClass}>
           Go to your portfolio
         </Link>

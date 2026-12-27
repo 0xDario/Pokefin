@@ -65,6 +65,9 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** For SessionCover: whether there is a shop's file to hide. */
+export const holdsUpload = (): boolean => session.upload !== null;
+
 /** For event handlers only: the server renders every visitor's page from INITIAL. */
 export function updateSellerSession(patch: Partial<SellerSession>): void {
   session = { ...session, ...patch };

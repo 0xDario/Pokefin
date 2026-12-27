@@ -36,14 +36,13 @@ export default function UploadSummary({
   return (
     <div role="status" className="mt-4 space-y-2 border-t border-slate-200 pt-4 text-sm text-slate-700">
       <p>
-        We read {plural(rows.length, "product row")}:{" "}
+        <span>{`We read ${plural(rows.length, "product row")}: `}</span>
         {parts.map(({ status, label, value }, i) => (
           <span key={status}>
-            {i > 0 && ", "}
-            <strong className="font-semibold text-slate-900">{formatInteger(value)}</strong> {label}
+            <strong className="font-semibold text-slate-900">{formatInteger(value)}</strong>{" "}
+            <span>{`${label}${i < parts.length - 1 ? ", " : ". "}`}</span>
           </span>
         ))}
-        .{" "}
         {notCompared > 0 && (
           <button
             type="button"
@@ -56,17 +55,19 @@ export default function UploadSummary({
       </p>
       {upload.pictureRows > 0 && (
         <p className="text-xs text-slate-600">
-          {plural(upload.pictureRows, "more row")} only {upload.pictureRows === 1 ? "holds an" : "hold"} extra
-          product {upload.pictureRows === 1 ? "picture" : "pictures"}.
+          {upload.pictureRows === 1
+            ? "1 more row only holds an extra product picture."
+            : `${formatInteger(upload.pictureRows)} more rows only hold extra product pictures.`}
         </p>
       )}
       {badCosts.length > 0 && (
         <p className="text-xs font-medium text-amber-800">
-          We could not read the cost in {badCosts.length === 1 ? "row" : "rows"}{" "}
-          {badCosts.slice(0, 10).map((row) => row.line).join(", ")}
-          {badCosts.length > 10 && ` and ${formatInteger(badCosts.length - 10)} more`}
-          {badCosts.length > 1 ? ", for example " : ": "}
-          &quot;{badCosts[0].row.unreadableCost}&quot;. Write it like 1299.99, in Canadian dollars.
+          {`We could not read the cost in ${badCosts.length === 1 ? "row" : "rows"} ${badCosts
+            .slice(0, 10)
+            .map((row) => row.line)
+            .join(", ")}${badCosts.length > 10 ? ` and ${formatInteger(badCosts.length - 10)} more` : ""}${
+            badCosts.length > 1 ? ", for example " : ": "
+          }"${badCosts[0].row.unreadableCost}". Write it like 1299.99, in Canadian dollars.`}
         </p>
       )}
     </div>

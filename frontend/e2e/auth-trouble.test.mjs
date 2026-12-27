@@ -35,7 +35,8 @@ async function expireSession(page) {
   await page.context().addCookies([{ ...cookie, value }]);
 }
 
-for (const fault of [503, 429, "drop", "hang"]) {
+// 402: the project is over its quota.
+for (const fault of [503, 402, 429, "drop", "hang"]) {
   test(`a signed-in visitor is not sent to the login form when the auth service answers with ${fault}`, async () => {
     const { page } = await signedInPage();
     app.stack.breakAuth(() => fault);
@@ -50,13 +51,15 @@ for (const fault of [503, 429, "drop", "hang"]) {
   });
 }
 
-test("a session survives a renewal that is refused with 429, and is renewed once per page", async () => {
+test("a session survives a renewal that is refused, and is renewed once per page", async () => {
   const { page } = await signedInPage();
   await expireSession(page);
-  app.stack.breakAuth((_method, path) => (path.includes("refresh_token") ? 429 : null));
-  await page.goto("/portfolio");
-  await visible(unavailable(page));
-  assert.equal((await sessionCookies(page)).length, 1);
+  for (const fault of [429, 402]) {
+    app.stack.breakAuth((_method, path) => (path.includes("refresh_token") ? fault : null));
+    await page.goto("/portfolio");
+    await visible(unavailable(page));
+    assert.equal((await sessionCookies(page)).length, 1);
+  }
 
   app.stack.breakAuth();
   const before = app.stack.requests.length;
@@ -256,7 +259,7 @@ test("a refused form says why where the visitor is looking, on a small phone", a
     await onScreen(page, alert("Passwords do not match"), where("the same mistake again"));
     await page.getByLabel("Confirm Password").fill(PASSWORD);
     await create.click();
-    const taken = alert("The username may be taken");
+    const taken = alert("This username is taken.");
     await onScreen(page, taken, where("a taken username"));
     // The button was switched off meanwhile. The keyboard must not lose its place.
     assert.ok(await taken.evaluate((el) => el === document.activeElement));
@@ -506,7 +509,7 @@ test("a visitor who is signed in does not get the login or sign-up form", async 
   await page.waitForURL("/");
 });
 
-// All tabs share one limit of 60 requests a minute. Every tab that hears of a
+// All tabs share one limit of requests a minute. Every tab that hears of a
 // change asks the server once, and its own report must not restart the others.
 test("a dozen open tabs follow a sign-in and a sign-out with one check each", async () => {
   const user = await app.createUser();
@@ -548,6 +551,31 @@ test("a dozen open tabs follow a sign-in and a sign-out with one check each", as
   assert.equal(signOut, 11);
 });
 
+test("a browser that does not keep the session is told so, and the form works again", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  // As with blocked cookies: the answer arrives, the session cookie does not.
+  await page.route("**/api/auth/sign-in", (route) =>
+    route.fulfill({ json: { user: { id: user.id, email: user.email } } })
+  );
+  const notice = page.getByRole("alert").filter({ hasText: "your browser blocks cookies" });
+  await page.goto("/portfolio");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  const button = page.getByRole("button", { name: "Sign In", exact: true });
+  for (let i = 0; i < 2; i++) {
+    await button.click();
+    await visible(notice);
+    await visible(button.and(page.locator(":enabled")));
+    assert.equal(new URL(page.url()).pathname, "/auth/login");
+    assert.equal(await page.getByText("Your session has ended").count(), 0);
+  }
+  // The usual way in, without a page to return to, leaves the form.
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await visible(notice);
+});
+
 test("a session check that is never answered ends, and a new one starts when the connection is back", async () => {
   const { page } = await signedInPage();
   const url = "**/api/auth/me";
@@ -568,6 +596,48 @@ test("a session check that is never answered ends, and a new one starts when the
   await page.unroute(url, stall);
   await page.getByRole("button", { name: "Try again" }).click();
   await visible(page.getByRole("heading", { name: "Account Settings" }));
+});
+
+// Safari keeps the page that is left in memory. Chromium does not do that here, so the test says so.
+test("a page that Back brings from memory waits for the session, and keeps what was typed", async () => {
+  const { page, user } = await signedInPage("/portfolio");
+  const url = "**/api/auth/me";
+  const lose = (route) => route.abort();
+  const comeBack = () =>
+    page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+
+  await page.getByRole("button", { name: "Add Holding" }).first().click();
+  const quantity = page.getByRole("dialog").getByLabel("Quantity");
+  await quantity.fill("7");
+  await page.route(url, lose);
+  await comeBack();
+  await visible(unavailable(page));
+  assert.equal(await quantity.isVisible(), false);
+  // Escape does not lift the cover, and the button works above the open form.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await visible(unavailable(page));
+  await page.unroute(url, lose);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await visible(quantity);
+  assert.equal(await quantity.inputValue(), "7");
+  assert.equal(await quantity.evaluate((field) => field === document.activeElement), true);
+
+  // Nothing on this page belongs to the account, except the name in the header.
+  await page.goto("/prices");
+  const name = page.locator("header").getByText(user.username);
+  await visible(name);
+  await page.route(url, lose);
+  await comeBack();
+  await name.waitFor({ state: "hidden" });
+  await visible(page.getByRole("heading", { level: 1 }));
+  assert.equal(await signedOutHeader(page).count(), 0);
+  await page.unroute(url, lose);
+  // It asks again by itself.
+  await visible(name);
 });
 
 test("what is entered before the page's scripts have arrived is kept", async () => {

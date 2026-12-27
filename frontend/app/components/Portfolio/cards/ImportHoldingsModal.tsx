@@ -162,7 +162,7 @@ export default function ImportHoldingsModal({
             Back
           </button>
           <button type="button" onClick={handleImport} disabled={preview.ticked === 0} className={PRIMARY}>
-            Import {formatInteger(preview.ticked)} {preview.ticked === 1 ? "row" : "rows"}
+            {`Import ${formatInteger(preview.ticked)} ${preview.ticked === 1 ? "row" : "rows"}`}
           </button>
         </div>
       </div>
@@ -220,7 +220,7 @@ export default function ImportHoldingsModal({
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <div aria-hidden="true" className="mb-4 h-12 w-12 animate-spin rounded-full border-b-2 border-[var(--pf-pokeball)]"></div>
               <p className="text-slate-600">
-                Importing {formatInteger(preview.progress.done)} of {formatInteger(preview.progress.total)}…
+                {`Importing ${formatInteger(preview.progress.done)} of ${formatInteger(preview.progress.total)}…`}
               </p>
               <p className="mt-1 text-sm text-slate-500">Keep this page open until it is done.</p>
             </div>

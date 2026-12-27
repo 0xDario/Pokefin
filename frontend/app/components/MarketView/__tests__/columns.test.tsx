@@ -63,3 +63,8 @@ it("shows a change that rounds to nothing as a neutral 0.00%", () => {
   expect(cell("return_7d").className).not.toMatch(/gain|loss/);
   expect(cell("return_6m")).toHaveTextContent("--");
 });
+
+it("groups the thousands of what was sold", () => {
+  const { container } = render(<>{columnById("vol_30d").render({ ...row, unitsSold30d: 33800 }, money)}</>);
+  expect(container).toHaveTextContent(/^33,800$/);
+});

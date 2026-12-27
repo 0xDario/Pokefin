@@ -102,6 +102,33 @@ it("keeps the choice for the tab when storage is blocked", () => {
   }
 });
 
+describe("a page that comes back from the browser's memory", () => {
+  const comeBack = () =>
+    act(() => void window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
+
+  it("takes over the currency that was chosen meanwhile", () => {
+    render(page());
+    choose("CAD");
+    window.localStorage.setItem(CURRENCY_STORAGE_KEY, "USD");
+    comeBack();
+    expect(price()).toBe("US$100.00");
+  });
+
+  it("keeps the visitor's choice when the browser stores nothing", () => {
+    const get = jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+    const set = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    try {
+      render(page());
+      choose("USD");
+      comeBack();
+      expect(price()).toBe("US$100.00");
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
+  });
+});
+
 it("hydrates the shared CAD page for a USD visitor without an error, then switches", async () => {
   const container = document.createElement("div");
   document.body.appendChild(container);
