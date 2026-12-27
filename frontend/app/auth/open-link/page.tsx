@@ -48,6 +48,13 @@ export default async function OpenLinkPage({
           </Link>{" "}
           or sign in.
         </p>
+        {/* The address names a link that no cookie holds: opening it again cannot help if cookies are blocked. */}
+        {isEmailLinkId(id) && (
+          <p>
+            If you see this page every time, your browser blocks cookies. Allow cookies for this site,
+            or open the link in another browser.
+          </p>
+        )}
         <Link href="/auth/login" className={actionClass}>
           Sign In
         </Link>
