@@ -37,7 +37,7 @@ const TYPE_ORDER = Object.keys(TYPE_ALIASES);
 
 // Words people add that rarely appear in a product. They count when they
 // match and are ignored when they do not. On their own they fit every product.
-const OPTIONAL_WORDS = new Set([
+export const OPTIONAL_WORDS: ReadonlySet<string> = new Set([
   "pokemon", "tcg", "trading", "card", "cards", "game", "sealed", "product", "products", "english",
   "set", "sets", "the", "a", "of", "and", "with",
 ]);
