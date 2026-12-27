@@ -5,6 +5,22 @@ export const RECOVERY_COOKIE = "pf-recovery";
 export const RECOVERY_MAX_AGE_SECONDS = 60 * 60;
 
 /**
+ * Holds the id of the account whose owner still has to choose the password (see
+ * authPassword.ts). As long as the session can last: until then every page
+ * leads to the form.
+ */
+export const CHOOSE_PASSWORD_COOKIE = "pf-choose-password";
+export const CHOOSE_PASSWORD_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
+
+/**
+ * For which address somebody last signed up in this browser, and when
+ * (authPassword.ts). Set by every sign-up that is not refused, so it does not
+ * tell whether the address has an account.
+ */
+export const SIGN_UP_COOKIE = "pf-sign-up";
+export const SIGN_UP_MAX_AGE_SECONDS = 24 * 60 * 60;
+
+/**
  * Holds the unused token of an email link between opening it and pressing the
  * button. One cookie for each link (see emailLinkId), so that links opened in
  * two tabs never stand in for each other.
@@ -59,7 +75,7 @@ type CookieStore = {
 export function expireSessionCookies(store: CookieStore, before: Array<{ name: string }> = []) {
   const names = new Set([...before, ...store.getAll()].map(({ name }) => name));
   for (const name of names) {
-    if (isSessionCookie(name) || name === RECOVERY_COOKIE) {
+    if (isSessionCookie(name) || name === RECOVERY_COOKIE || name === CHOOSE_PASSWORD_COOKIE) {
       store.set(name, "", { ...hardenCookieOptions(), maxAge: 0 });
     }
   }

@@ -96,7 +96,7 @@ it.each([
   ["?error=other_browser", "opened in a different browser"],
   ["?error=unavailable", "couldn't sign you in from that link"],
   ["?notice=confirmed", "Your email address is confirmed. Sign in below."],
-  ["?notice=session_ended", "Your session has ended. Sign in to continue."],
+  ["?notice=session_ended", "Your session has ended. Changes you had not saved may be lost. Sign in to continue."],
 ])("says why the visitor is here (%s)", (search, text) => {
   mockSearch = search;
   render(<LoginForm />);
@@ -144,7 +144,7 @@ it.each([
   await act(async () => {});
   expect(mockRefresh).toHaveBeenCalledTimes(1);
   expect(mockReplace).not.toHaveBeenCalled();
-  expect(screen.getByRole("status")).toHaveTextContent("Your session has ended. Sign in to continue.");
+  expect(screen.getByRole("status")).toHaveTextContent("Your session has ended. Changes you had not saved may be lost. Sign in to continue.");
   expect(screen.getByLabelText("Password")).toBeVisible();
 });
 
@@ -177,7 +177,7 @@ it("offers a new link when the address was never confirmed", async () => {
 });
 
 it.each([
-  ["session_ended", "Your session has ended. Sign in to continue."],
+  ["session_ended", "Your session has ended. Changes you had not saved may be lost. Sign in to continue."],
   ["nothing_changed", "so nothing was saved or changed."],
   ["password_unclear", "try the new one."],
 ])("says that the session ended while the site was open (%s)", (notice, text) => {

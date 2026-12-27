@@ -11,19 +11,20 @@ import re
 from datetime import datetime
 
 
-def requested_languages(preferred_language):
+def pinned_languages(preferred_language):
     """
-    The languages a product URL pins (?Language=...), lower-cased, as a set.
+    The languages a product URL pins (?Language=...), spelled as in the URL.
 
     Empty when the URL pins none. "all" is TCGplayer's way of saying "do not
     filter", not a language.
     """
-    names = {
-        name.strip().lower()
-        for name in re.split(r"[|,]", preferred_language or "")
-        if name.strip()
-    }
-    return set() if "all" in names else names
+    names = [name.strip() for name in re.split(r"[|,]", preferred_language or "") if name.strip()]
+    return [] if "all" in map(str.lower, names) else names
+
+
+def requested_languages(preferred_language):
+    """The same as a set of lower-case names, to compare with."""
+    return {name.lower() for name in pinned_languages(preferred_language)}
 
 
 def select_api_result(data, preferred_variant=None, preferred_language=None):

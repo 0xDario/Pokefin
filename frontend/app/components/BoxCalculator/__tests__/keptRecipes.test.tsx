@@ -1142,6 +1142,21 @@ describe("the visitor's own share link (boxbuyer-4)", () => {
     Object.assign(hook, { recipesLoading: false, recipesError: false, remainingRecipes: 0 });
   });
 
+  it("offers nothing after a reload in the middle of the work, also before the list is there", async () => {
+    hook.savedRecipes = [OWN];
+    const page = await visit(CODE);
+    type(retail(), "80");
+    page.unmount();
+    Object.assign(hook, { savedRecipes: [], recipesLoading: true });
+    const reloaded = await visit(CODE);
+    expect(retail()).toHaveValue("80");
+    expect(screen.queryByText(/is ready/)).toBeNull();
+    Object.assign(hook, { savedRecipes: [OWN], recipesLoading: false });
+    reloaded.rerender(<BoxCalculator />);
+    expect(screen.queryByText(/is ready/)).toBeNull();
+    expect(isOwn()).toBe(true);
+  });
+
   it("is still the saved one when the changes are found on the plain page", async () => {
     hook.savedRecipes = [];
     const page = await visit(CODE);

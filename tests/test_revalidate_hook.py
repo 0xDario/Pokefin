@@ -67,6 +67,15 @@ def test_network_errors_never_raise(configured, exc):
     assert hook.trigger_site_revalidation(session=FakeSession(exc=exc)) == hook.FAILED
 
 
+@pytest.mark.parametrize("inside", ["\n", "\r\n", "\u2019"])
+def test_a_secret_that_cannot_be_sent_is_not_printed(monkeypatch, caplog, inside):
+    monkeypatch.setenv("REVALIDATE_URL", URL)
+    monkeypatch.setenv("REVALIDATE_SECRET", f"first{inside}second")
+    assert hook.trigger_site_revalidation() == hook.REFUSED
+    assert "REVALIDATE_SECRET" in caplog.text
+    assert "first" not in caplog.text and "second" not in caplog.text
+
+
 @pytest.mark.parametrize("url", [
     "http://pokefin.example/api/revalidate", "pokefin.example/api/revalidate", "https://[pokefin.example/api",
 ])

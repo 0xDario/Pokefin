@@ -118,11 +118,20 @@ SUPABASE_SERVICE_ROLE_KEY=your-supabase-secret-key
 REVALIDATE_URL=https://www.pokefin.ca/api/revalidate
 REVALIDATE_SECRET=the-same-value-as-in-vercel
 EOF
-chmod 600 ~/.config/pokefin/env
+chmod 600 ~/.config/pokefin/env   # the shell reads it: see "Quotes" below
 
 # Alternative for local dev only:
 cp secretsFileTemplate.py secretsFile.py   # then edit it
 ```
+
+**Quotes.** The shell reads the env file. A value with a space or a symbol such as
+`&`, `$`, `;`, `#` or `<` needs single quotes, `NAME='a value & more'`, or part of
+it is lost. (A single quote inside such a value is written `'\''`.) Both wrapper
+scripts log an error with the number of a line that the shell cannot take, and
+carry on with the others. An unquoted `Name <address>`, a bracket or a lone quote
+also costs some or all of the lines below it. The error then says so. Correct the
+line soon: with the `REVALIDATE_*` lines below it, the website
+is not told about new prices.
 
 After each run that writes something the site shows (a price, picture, exchange
 rate, sales or listings), the scraper POSTs to `REVALIDATE_URL` so the site
@@ -154,8 +163,15 @@ python main.py
 `.scraper.lock`. If the previous run is still going, the next one logs
 "skipping this run" and exits 0. No run holds the lock for good: each request
 has a time limit, and after 3 hours the run is told to stop. It then stores what
-it has collected, and `run_scraper.sh` exits 124. (macOS has no `timeout`
-command; there only the limits of the requests apply.)
+it has collected, tells the website, and `run_scraper.sh` exits 124. (macOS has no
+`timeout` command; there only the limits of the requests apply.) A run stopped
+with Ctrl-C stores and tells the same; a second Ctrl-C while it calls the website
+ends it at once.
+
+**Cron.** One line runs it every 4 hours:
+`0 */4 * * * /home/you/pokefin/run_scraper.sh >/dev/null`. The script writes its
+own `scraper.log`, and prints a line with the reason to stderr when a run fails,
+so on a host that can send mail, cron then mails failures only.
 
 **Exit code.** `run_scraper.sh` exits 1 when someone should look at
 `scraper.log`. The line `update_prices finished with problems` gives the reason:
@@ -367,28 +383,31 @@ the edition it is attached to, and no HTML is scraped to build it.
 
 It is **opt-in and non-fatal**. With nothing configured it prints a line and
 exits 2; the wrapper treats that as normal, because the PDF on disk is the
-deliverable and email is only delivery. A genuine send failure (exit 1) is
-logged and flips the notification, but the run still counts as a success.
+deliverable and email is only delivery. A genuine send failure, or settings of
+which some are missing (exit 1), is logged, printed to stderr and flips the
+notification, but the run still counts as a success.
 
 Configuration is plain SMTP, so the provider is config rather than code. Add to
 `~/.config/pokefin/env` (the same file the scraper's credentials live in — it is
 gitignored, and nothing is ever read from the repo):
 
 ```sh
-REPORT_EMAIL_TO=you@example.com          # comma-separated for several
-REPORT_EMAIL_FROM=weekly@yourdomain.com  # must be verified with the provider
-SMTP_HOST=smtp-relay.brevo.com           # Brevo
-SMTP_PORT=587                            # 465 switches to implicit TLS
-SMTP_USER=...                            # Brevo: the SMTP login, not your email
-SMTP_PASS=...                            # the SMTP key
+REPORT_EMAIL_TO='you@example.com, friend@example.com'  # one address, or several with commas
+REPORT_EMAIL_FROM='Pokefin Weekly <weekly@yourdomain.com>'  # must be verified with the provider
+SMTP_HOST='smtp-relay.brevo.com'         # Brevo
+SMTP_PORT='587'                          # 465 switches to implicit TLS
+SMTP_USER='...'                          # Brevo: the SMTP login, not your email
+SMTP_PASS='...'                          # the SMTP key
 ```
+
+Keep the single quotes: without them a space or a symbol cuts the value off.
 
 For Amazon SES instead, only the first three change:
 
 ```sh
-SMTP_HOST=email-smtp.us-east-1.amazonaws.com   # your region
-SMTP_USER=...                                  # SMTP username from IAM
-SMTP_PASS=...                                  # SMTP password from IAM
+SMTP_HOST='email-smtp.us-east-1.amazonaws.com'   # your region
+SMTP_USER='...'                                  # SMTP username from IAM
+SMTP_PASS='...'                                  # SMTP password from IAM
 ```
 
 Two provider gotchas worth knowing before the first Friday: the **From address
@@ -407,9 +426,10 @@ To test without waiting for Friday:
 ## 📊 How It Works
 
 1. **Cron runs the Python scraper** on the host (via `run_scraper.sh`). Each
-   product is refreshed roughly once per day — the staleness gate is 23h,
-   deliberately just under 24h so a product locks to a stable daily slot
-   instead of drifting later each run and skipping calendar days.
+   product is visited once per UTC day, the day its price counts for: it is due
+   when its last price is from before 00:00 UTC today. The first run of a day
+   visits everything, and the later ones only what is left: products that TCGplayer
+   refused or has no price for, and price jumps that wait for confirmation.
 2. **Prices and sales volume** come from TCGPlayer's `infinite-api`. In the
    normal case that is one request per product — `range=month` returns the
    latest market price *and* 30 days of daily buckets together. When `month`

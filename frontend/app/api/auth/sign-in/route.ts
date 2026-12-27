@@ -3,7 +3,7 @@ import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
 import { authMessage, mapAuthError } from "../../../lib/authErrors";
-import { RECOVERY_COOKIE } from "../../../lib/authCookies";
+import { CHOOSE_PASSWORD_COOKIE, RECOVERY_COOKIE } from "../../../lib/authCookies";
 import { hardenCookieOptions } from "../../../lib/cookieOptions";
 
 /**
@@ -67,10 +67,10 @@ export async function POST(req: NextRequest) {
   }
 
   const res = NextResponse.json({ user: data.user });
-  // This session began with a password, so an earlier reset link no longer
-  // opens the "set new password" form.
-  if (req.cookies.has(RECOVERY_COOKIE)) {
-    res.cookies.set(RECOVERY_COOKIE, "", { ...hardenCookieOptions(), maxAge: 0 });
+  // This session began with a password, so an earlier email link no longer
+  // opens the "set new password" form, or asks for it.
+  for (const name of [RECOVERY_COOKIE, CHOOSE_PASSWORD_COOKIE]) {
+    if (req.cookies.has(name)) res.cookies.set(name, "", { ...hardenCookieOptions(), maxAge: 0 });
   }
   return res;
 }

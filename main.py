@@ -41,7 +41,7 @@ from browser_env import chrome_needs_no_sandbox, scrubbed_browser_env
 from database import connect, is_passing_failure
 from revalidate_hook import REFUSED, should_revalidate_site, trigger_site_revalidation
 from secrets_loader import load_supabase_credentials
-from tcgplayer_api import select_api_result
+from tcgplayer_api import pinned_languages, select_api_result
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 
@@ -522,8 +522,9 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
     Issue one mp-search-api listings request. Returns a dict with
     active_listings (int|None), total_quantity_available (int|None) and
     lowest_listing_price (float|None), or None on any failure (non-200,
-    parse error, ...). language_filter, when given, is applied verbatim as
-    the API's `language` term. Callers should use fetch_listings_snapshot.
+    parse error, ...). language_filter, when given, is a list of names, applied
+    verbatim as the API's `language` term. Callers should use
+    fetch_listings_snapshot.
     """
     if not tcgplayer_product_id:
         return None
@@ -541,7 +542,7 @@ def _fetch_listings_snapshot_once(session, tcgplayer_product_id, referer=None,
 
     term_filters = {"sellerStatus": "Live", "channelId": 0, "listingType": "standard"}
     if language_filter:
-        term_filters["language"] = [language_filter]
+        term_filters["language"] = language_filter
 
     payload = {
         "filters": {
@@ -659,8 +660,9 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
     its answer could not be read, the reason is appended to `refusals` (a list),
     so the run can tell a blocked endpoint from a product without data.
 
-    preferred_language scopes the snapshot to one language when the product URL
-    pins one (?Language=...), so multi-language product ids don't mix markets.
+    preferred_language scopes the snapshot to the language (or languages, as in
+    English|Japanese) that the product URL pins with ?Language=..., so
+    multi-language product ids don't mix markets.
     "all" is a TCGPlayer URL convention meaning "don't scope", not a language
     the API accepts — forwarding it matches zero listings, so it and any blank
     value are dropped before the request.
@@ -686,9 +688,7 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
     if not tcgplayer_product_id:
         return None
 
-    language_filter = (preferred_language or "").strip()
-    if language_filter.lower() == "all":
-        language_filter = ""
+    language_filter = pinned_languages(preferred_language)
 
     snapshot = _fetch_listings_snapshot_once(
         session, tcgplayer_product_id, referer=referer,
@@ -706,8 +706,8 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
             return None
 
         present = unfiltered.get("_languages_present") or {}
-        key = language_filter.lower()
-        scoped_listings = present.get(key, 0)
+        wanted = {name.lower() for name in language_filter}
+        scoped_listings = sum(present.get(name, 0) for name in wanted)
 
         if scoped_listings <= 0:
             # Our language simply has no live listings. The scoped zero is
@@ -718,7 +718,7 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
                 f"{language_filter!r} listings (available: "
                 f"{sorted(present) or 'none'}); recording a scoped zero"
             )
-        elif set(present) == {key}:
+        elif set(present) <= wanted:
             # Every live listing is already in our language, so the
             # unfiltered snapshot IS the scoped snapshot.
             logger.debug(
@@ -737,7 +737,7 @@ def fetch_listings_snapshot(session, tcgplayer_product_id, referer=None,
                 f"Listings filter language={language_filter!r} returned 0 for "
                 f"TCGPlayer product {tcgplayer_product_id}, but the catalogue "
                 f"reports {scoped_listings} in it alongside "
-                f"{sorted(set(present) - {key})}; recording the scoped count "
+                f"{sorted(set(present) - wanted)}; recording the scoped count "
                 f"only, with depth and price unknown"
             )
             snapshot = {
@@ -1019,8 +1019,9 @@ def upload_image(image_bytes, fmt, product_id):
 # How often a stored picture is compared with TCGplayer's. Artwork almost never
 # changes, and the check used to upload nearly every picture again every day.
 PICTURE_RECHECK_INTERVAL = timedelta(days=30)
-# How often a product without a stored picture is tried again. Under 24 hours
-# for the same reason as the price gate: see update_prices.
+# How often a product without a stored picture is tried again: at its next daily
+# visit, which can start a little less than 24 hours after the last one. (A
+# product without a price is visited by every run, but its picture is not.)
 PICTURE_RETRY_INTERVAL = timedelta(hours=23)
 
 
@@ -1375,10 +1376,24 @@ def fetch_and_store_exchange_rate():
 
 
 # === Main Logic ===
-def fetch_products_needing_update(price_interval_ago, batch_size=500):
+def start_of_utc_day(now):
+    """
+    00:00 UTC of the day of `now`. A product is due when its last price is older.
+
+    The site counts one price and one listings row per UTC day, so the calendar
+    day is the only limit that gives every product exactly one visit a day,
+    whenever and however often cron starts the scraper: the first run of a day
+    visits everything, and the later ones what is left. A limit in hours cannot.
+    With 24 hours a visit slipped to a later run every day until a day was
+    skipped, and with 23 a visit after 21:00 left out the whole next day.
+    """
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def fetch_products_needing_update(due_before, batch_size=500):
     """
     Fetch the products to visit now, using pagination: every product without a
-    price or whose price is older than price_interval_ago, plus products whose
+    price or whose price is older than due_before, plus products whose
     picture was never looked for. A picture that is merely due for its regular
     check waits for the product's next price visit; giving pictures their own
     schedule used to visit almost every product twice a day.
@@ -1386,7 +1401,7 @@ def fetch_products_needing_update(price_interval_ago, batch_size=500):
     all_products = []
     offset = 0
     or_filter = (
-        f"last_updated.is.null,usd_price.is.null,last_updated.lt.{price_interval_ago.isoformat()},"
+        f"last_updated.is.null,usd_price.is.null,last_updated.lt.{due_before.isoformat()},"
         "and(image_url.is.null,last_image_update.is.null)"
     )
 
@@ -1728,7 +1743,7 @@ def _record_price(product, price, pending_prices, now):
     # "accept" or "confirm". get_market_product_summaries withholds any price
     # that disagrees with its latest history row, so the history row goes
     # first and the products row follows at once.
-    if not _record_price_history(product_id, price):
+    if not _record_price_history(product_id, price, now):
         logger.error(
             f"   Price history insert failed; leaving usd_price unchanged for product {product_id}"
         )
@@ -1744,7 +1759,7 @@ def _record_price(product, price, pending_prices, now):
     return "priced"
 
 
-def _capture_listings(product, tcgplayer_product_id, session, history):
+def _capture_listings(product, tcgplayer_product_id, session, history, now):
     """Buffer today's listings-depth snapshot. Never raises."""
     try:
         # Extra politeness delay before hitting the listings endpoint
@@ -1764,7 +1779,7 @@ def _capture_listings(product, tcgplayer_product_id, session, history):
             return
         history.add_listing({
             "product_id": product["id"],
-            "snapshot_date": datetime.now(timezone.utc).date().isoformat(),
+            "snapshot_date": now.date().isoformat(),
             "active_listings": snapshot.get("active_listings"),
             "total_quantity_available": snapshot.get("total_quantity_available"),
             "lowest_listing_price": snapshot.get("lowest_listing_price"),
@@ -1814,7 +1829,7 @@ def _visit_price(product, session, pending_prices, history, now):
         history.sales_failed += failed
 
     if market.get("tcgplayer_product_id"):
-        _capture_listings(product, market["tcgplayer_product_id"], session, history)
+        _capture_listings(product, market["tcgplayer_product_id"], session, history, now)
     return outcome
 
 
@@ -1854,36 +1869,13 @@ def update_prices(history=None):
     """
     history = history or HistoryWriter()
 
-    # Calculate timestamps in UTC.
-    #
-    # Deliberately UNDER 24h. With a flat 24h gate a product scraped at 08:03
-    # is not *strictly* older than 24h at the next day's 08:00 run, so it slips
-    # to the 12:00 run — and then 16:00, 20:00, 00:00... Each product's scrape
-    # time drifted +4h per day (one scheduler interval), and every ~6 days that
-    # drift wrapped past midnight and the product skipped a calendar day
-    # outright. That silently cost 3,053 product-days of price history across
-    # the catalogue before it was spotted.
-    #
-    # The window must satisfy (24h - run_interval) <= X < 24h so a product
-    # qualifies at the SAME slot each day but never twice in one day.
-    #
-    # X is deliberately NOT tuned to one cadence. run_scraper.sh invokes
-    # --run-now, so the interval is whatever cron on the host uses and the code
-    # cannot see it. Production is currently `0 */4 * * *` (4-hourly), which
-    # matches the +4h/day march observed under the old gate, but the host's
-    # schedule can change without this file changing. 23 is the only value
-    # safe across the plausible range — hourly needs X >= 23, 4-hourly needs
-    # X >= 20, and every cadence needs X < 24.
-    #
-    # Picking 22 would work for a 4-hourly cron but double-scrape on an hourly
-    # one (a product updated 00:30 would re-qualify at 23:00 the SAME day),
-    # churning last_updated and colliding with the unique
-    # (product_id, recorded_at::date) index from migration 0003.
-    price_update_interval_hours = 23
-    price_interval_ago = datetime.now(timezone.utc) - timedelta(hours=price_update_interval_hours)
+    global _volume_tables_missing
+    _volume_tables_missing = False  # python main.py runs for weeks: each run asks again
+
+    due_before = start_of_utc_day(datetime.now(timezone.utc))
 
     # Get products that need updates using pagination
-    products_to_update = fetch_products_needing_update(price_interval_ago)
+    products_to_update = fetch_products_needing_update(due_before)
 
     if not products_to_update:
         logger.info("No products requiring updates (within time windows).")
@@ -1934,7 +1926,7 @@ def update_prices(history=None):
                 price_due = (
                     product.get("usd_price") is None
                     or last_updated_dt is None
-                    or last_updated_dt < price_interval_ago
+                    or last_updated_dt < due_before
                 )
                 if price_due:
                     if product.get("usd_price") is not None and last_updated_dt and last_updated_dt >= recent_since:
@@ -2039,9 +2031,11 @@ def update_prices(history=None):
     return updated_count
 
 
-def _record_price_history(product_id, price):
+def _record_price_history(product_id, price, now):
     """
-    Make today's product_price_history row for product_id carry `price`.
+    Make the product_price_history row of the day of `now` carry `price`. It is
+    dated like products.last_updated, not by the database: a visit in the last
+    seconds of a day would otherwise leave that day without a price.
 
     Inserts a row, or, when today's row already exists (the one-row-per-day
     index from migration 0003 rejects the insert), moves that row to `price`.
@@ -2051,7 +2045,7 @@ def _record_price_history(product_id, price):
 
     Returns True when today's row holds `price`, False otherwise.
     """
-    entry = {"product_id": product_id, "usd_price": price}
+    entry = {"product_id": product_id, "usd_price": price, "recorded_at": now.isoformat()}
     try:
         supabase.table("product_price_history").insert(entry).execute()
         return True
@@ -2059,9 +2053,7 @@ def _record_price_history(product_id, price):
         insert_error = e
 
     try:
-        today_start = datetime.now(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0, tzinfo=None
-        ).isoformat()
+        today_start = start_of_utc_day(now).replace(tzinfo=None).isoformat()
         existing = (
             supabase.table("product_price_history")
             .select("id")
@@ -2268,6 +2260,10 @@ def run_jobs_once():
         updated_count = e.updated_count
         prices_ok = True
         ok = False
+    except (SystemExit, KeyboardInterrupt):
+        if rate_stored or history.rows_written:
+            _refresh_site_after_stop()
+        raise
     except Exception as e:
         logger.error(f"update_prices failed: {e}")
         ok = False
@@ -2283,6 +2279,24 @@ def run_jobs_once():
         logger.info("Site revalidation not needed: this run wrote nothing new (or update_prices failed).")
 
     return ok
+
+
+def _refresh_site_after_stop():
+    """Show what a stopped run has stored. Another Ctrl-C ends the call at once."""
+    logger.info("The run was stopped; telling the website about what it stored.")
+    try:
+        # Signals are still ignored here. The copy of the first Ctrl-C that
+        # `timeout` passes on (see _stop_run) must not count as a second one.
+        time.sleep(0.5)
+        signal.signal(signal.SIGINT, _end_refresh)
+        trigger_site_revalidation()
+    except KeyboardInterrupt:
+        logger.warning("The refresh of the website was cut off; the next run repeats it.")
+
+
+def _end_refresh(signum, frame):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # this one comes twice as well
+    raise KeyboardInterrupt
 
 
 def _stop_run(signum, frame):

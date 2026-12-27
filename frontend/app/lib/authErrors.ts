@@ -36,7 +36,7 @@ export const AUTH_MESSAGES = {
     "We could not create an account with these details. If you already have one, sign in or reset your password.",
   invalidEmail: "Please enter a valid email address.",
   invalidUsername: USERNAME_FORMAT_MESSAGE,
-  usernameTaken: "This username is taken. Please choose another one.",
+  usernameTaken: "This username is taken. Choose another one, or sign in if it is yours.",
   signUpFailed:
     "We could not create your account. Our email service may be down. Please try again later.",
   // Only when we could not ask whether the username is free. The auth service
@@ -114,6 +114,15 @@ export function authMessage(key: AuthMessageKey, status: number): MappedAuthErro
  */
 export const isEmailLimit = (error: { code?: unknown }) => error.code === "over_email_send_rate_limit";
 export const EMAIL_LIMIT_EVENT = "email_limit_reached";
+
+/**
+ * The email service refused the email (500), or took too long (504). Neither has
+ * a code. For a reset or another confirmation email this, too, happens only to
+ * a real account, so the routes answer as above. An auth service that does not
+ * answer at all fails for every address, and stays an error.
+ */
+export const isSendingFailure = (error: { code?: unknown; status?: unknown }) =>
+  !error.code && (error.status === 500 || error.status === 504);
 
 /** The refusal for a password that breaks our rule, or null when it passes. */
 export function passwordRefusal(password: string): MappedAuthError | null {

@@ -303,7 +303,7 @@ test("a visitor who never confirmed gets a new link from the login form", async 
   const page = await app.newPage();
   await signUp(page, "janine", "janine@example.com");
   await visible(page.getByRole("heading", { name: "Check your email" }));
-  app.stack.sql("update auth.users set confirmation_sent_at = now() - interval '2 minutes' where email = 'janine@example.com'");
+  app.stack.sql("update auth.users set created_at = now() - interval '2 minutes', confirmation_sent_at = now() - interval '2 minutes' where email = 'janine@example.com'");
   await page.signIn("janine@example.com");
   await visible(page.getByText("Please confirm your email address first."));
   const before = app.stack.mails.length;
@@ -311,5 +311,14 @@ test("a visitor who never confirmed gets a new link from the login form", async 
   await visible(page.getByText("use the newest link we sent"));
   assert.equal(app.stack.mails.length, before + 1);
   await page.goto(app.stack.mails.at(-1).links[0]);
+  // More than one email went out for this address, so its owner chooses the password.
+  await page.waitForURL("**/auth/reset-password");
+  await visible(page.getByRole("heading", { name: "Choose your password" }));
   await visible(inHeader(page, /janine/));
+  await page.getByLabel("New Password", { exact: true }).fill(NEW_PASSWORD);
+  await page.getByLabel("Confirm New Password").fill(NEW_PASSWORD);
+  await button(page, "Update Password").click();
+  await visible(page.getByRole("heading", { name: "Password updated" }));
+  await page.goto("/account");
+  await visible(page.getByRole("heading", { name: "Account Settings" }));
 });

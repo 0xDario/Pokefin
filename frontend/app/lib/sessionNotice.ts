@@ -1,14 +1,16 @@
 /**
  * What the login form says to a visitor whose session ended by itself. Never
  * used after a sign-out in this browser: that visitor knows why.
- * - "session_ended": nothing was going on, as far as we know. Also the
- *   `?notice=` code with which proxy.ts sends a visitor to the form.
+ * - "session_ended": we do not know whether something was going on, such as an
+ *   edit that was never sent. Also the `?notice=` code with which proxy.ts sends
+ *   a visitor to the form. Any other notice is more exact, and replaces it.
  * - "nothing_changed": the visitor had just asked for something, and it was refused.
  * - "import_stopped": the same, during an import that may have saved a part.
  * - "password_unclear": the same, after a password change that got no answer.
  */
 export const SESSION_NOTICES = {
-  session_ended: "Your session has ended. Sign in to continue.",
+  session_ended:
+    "Your session has ended. Changes you had not saved may be lost. Sign in to continue.",
   nothing_changed:
     "Your session has ended, so nothing was saved or changed. Sign in to try again.",
   import_stopped:

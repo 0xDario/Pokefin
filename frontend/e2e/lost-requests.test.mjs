@@ -102,16 +102,29 @@ test("a page of the menu opens when the request for its content is lost", async 
   await visible(page.getByRole("heading", { level: 1, name: "Market View" }));
 });
 
-for (const [what, answer] of [["a release", otherRelease], ["a lost request", lost]]) {
+/** A seller with a choice to lose, who now looks at the prices. */
+async function chooseInSellerTools(page, reported = true) {
+  // Firefox does not say that the visitor stayed, and Safari has no such event.
+  if (!reported) {
+    await page.addInitScript(() => window.navigation.addEventListener("navigateerror", (event) => event.stopImmediatePropagation()));
+  }
+  await page.goto("/compare");
+  const csv = "Title,Variant SKU,Variant Price\nDestined Rivals Booster Box dented,D-1,700";
+  await page.locator('input[type="file"]').setInputFiles({ name: "shop.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+  await page.getByRole("tab", { name: "Not compared (1)" }).click();
+  await page.getByRole("button", { name: /^Yes, compare it/ }).click();
+  await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
+  await page.waitForURL("**/prices");
+}
+
+for (const [what, answer, reported] of [
+  ["a release", otherRelease],
+  ["a lost request", lost],
+  ["a lost request, in a browser that does not report the answer,", lost, false],
+]) {
   test(`a seller who stays, when ${what} would load the page in full, can go on, and leave later`, async () => {
     const page = await app.newPage(DESKTOP);
-    await page.goto("/compare");
-    const csv = "Title,Variant SKU,Variant Price\nDestined Rivals Booster Box dented,D-1,700";
-    await page.locator('input[type="file"]').setInputFiles({ name: "shop.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
-    await page.getByRole("tab", { name: "Not compared (1)" }).click();
-    await page.getByRole("button", { name: /^Yes, compare it/ }).click();
-    await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
-    await page.waitForURL("**/prices");
+    await chooseInSellerTools(page, reported);
 
     let decision = "dismiss";
     page.on("dialog", (dialog) => dialog[decision]());
@@ -127,5 +140,58 @@ for (const [what, answer] of [["a release", otherRelease], ["a lost request", lo
     decision = "accept";
     await link.click({ noWaitAfter: true });
     await shows(page, 1);
+  });
+}
+
+for (const [what, answer, times, reported] of [
+  ["a release", otherRelease, undefined],
+  ["a lost request", lost, 1],
+  ["a lost request, in a browser that does not report the answer,", lost, 1, false],
+]) {
+  test(`a seller who stays on a page that came up empty after ${what} is told so, and can go on`, async () => {
+    const page = await app.newPage(DESKTOP);
+    await chooseInSellerTools(page, reported);
+    await productLink(page, 1).click();
+    await shows(page, 1);
+    await productLink(page, 2).click();
+    await shows(page, 2);
+    await page.goBack();
+    await shows(page, 1);
+    await page.waitForLoadState("networkidle");
+
+    page.on("dialog", (dialog) => dialog.dismiss());
+    const slowly = async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await answer(route);
+    };
+    await page.route(PRODUCT_DATA, slowly, { times });
+    await Promise.all([page.waitForEvent("dialog"), hoverAndClick(productLink(page, 3))]);
+    const outline = page.locator("[data-product-loading]");
+    await outline.waitFor({ state: "detached" });
+    const message = page.getByRole("main");
+    await visible(message.getByRole("heading", { level: 1, name: "This page did not load" }));
+    assert.equal(await page.title(), "This page did not load · Pokéfin");
+    assert.equal(new URL(page.url()).pathname, "/product/3");
+    // Try again would lose the choices too, so it asks too.
+    await Promise.all([page.waitForEvent("dialog"), message.getByRole("button", { name: "Try again" }).click()]);
+    await visible(message);
+    // The product itself, with the choices still here.
+    const [beside] = await Promise.all([
+      page.waitForEvent("popup"),
+      message.getByRole("link", { name: "Open in a new tab" }).click(),
+    ]);
+    await shows(beside, 3);
+    await beside.close();
+
+    await page.unroute(PRODUCT_DATA, slowly);
+    await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
+    await page.waitForURL("**/prices");
+    await message.getByRole("heading", { name: "This page did not load" }).waitFor({ state: "detached" });
+    await productLink(page, 2).click();
+    await shows(page, 2);
+    await outline.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.querySelector("main").inert), false);
+    await page.getByRole("banner").getByRole("link", { name: "Seller Tools" }).click();
+    await visible(page.getByRole("tab", { name: "Not compared (0)" }));
   });
 }

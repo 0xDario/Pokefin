@@ -86,13 +86,13 @@ export default async function RootLayout({
       >
         <SecondClickGuard />
         <TranslationGuard />
-        <EmptyPageRescue />
         <CancelledLoadRescue />
         <AuthProvider>
           <UploadPrivacy />
           <CurrencyProvider initialRate={exchangeRate}>
             <Header />
             {children}
+            <EmptyPageRescue />
             <Footer />
             <FreshFigures />
           </CurrencyProvider>

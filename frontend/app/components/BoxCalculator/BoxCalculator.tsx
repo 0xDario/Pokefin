@@ -809,18 +809,21 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   if (newer && !isClash) {
     setDraft((current) => (current.form === form ? { ...current, form: newer.form } : current));
   }
-  // Nothing to open for the owner whose changes are in the form already. Whether
-  // it is their own shows only when their list is there.
+  // Nothing to open for the owner whose changes are in the form already: the form
+  // knows its own link before the list is there. Whether any other recipe is
+  // their own shows only in the list.
+  const isInForm =
+    form.id !== undefined && (ownShared ? form.id === ownShared.id : form.shareCode === sharedCode);
   const sharedToOffer: SharedRecipe | null =
     shared?.status !== "waiting"
       ? shared
-      : ownShared
-        ? form.id === ownShared.id
-          ? null
-          : { ...shared, recipe: ownShared }
-        : checkingSession || (userId !== null && recipesLoading)
-          ? { status: "loading" }
-          : shared;
+      : isInForm
+        ? null
+        : ownShared
+          ? { ...shared, recipe: ownShared }
+          : checkingSession || (userId !== null && recipesLoading)
+            ? { status: "loading" }
+            : shared;
 
   const handleCopyShareLink = async () => {
     if (!shareUrl) return;

@@ -3,6 +3,7 @@ import type { User } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import {
+  CHOOSE_PASSWORD_COOKIE,
   CONFIRMED_COOKIE,
   CONFIRMED_COOKIE_PATH,
   expireSessionCookies,
@@ -30,6 +31,7 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
  *   200 { user, profile }                    signed in (profile may be null if no row)
  *   200 { user, profile: null, profileError: true }  signed in, profile read failed
  *   200 { user, ..., emailConfirmed: true }  same, once, after the link in the confirmation email
+ *   200 { user, ..., mustChoosePassword: true }  same, until the owner of a new account has chosen its password
  *   503 { error }                            could not determine the session
  * No CSRF guard: read-only, reflects only the caller's own session, and
  * never returns tokens.
@@ -78,7 +80,10 @@ export async function GET() {
       maxAge: 0,
     });
   }
-  const news = justConfirmed ? { emailConfirmed: true } : {};
+  const news = {
+    ...(justConfirmed && { emailConfirmed: true }),
+    ...(cookieStore.get(CHOOSE_PASSWORD_COOKIE)?.value === user.id && { mustChoosePassword: true }),
+  };
 
   const { data: profile, error: profileError } = await supabase
     .from("profiles")

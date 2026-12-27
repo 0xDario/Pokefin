@@ -241,3 +241,146 @@ test("the account page names a wrong current password", async () => {
   await change(PASSWORD);
   await visible(page.getByText("Password updated."));
 });
+
+const STRANGERS_PASSWORD = "Strangers-own-pass-3";
+
+async function signUp(page, { username, email, password }, path = "/auth/signup") {
+  await page.goto(path);
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm Password").fill(password);
+  await page.locator('form button[type="submit"]').click();
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+}
+
+/** A stranger signed up with this address days ago, and nobody opened the link. */
+async function strangerFirst(username) {
+  const email = `${username}-owner@example.com`;
+  const stranger = await app.newPage();
+  await signUp(stranger, { username, email, password: STRANGERS_PASSWORD });
+  await app.stack.mailTo(email);
+  app.stack.sql(`update auth.users set created_at = created_at - interval '9 days', confirmation_sent_at = confirmation_sent_at - interval '9 days' where email = '${email}'`);
+  return { stranger, email };
+}
+
+async function openNewestLink(page, email) {
+  await page.goto((await app.stack.mailTo(email)).links[0]);
+  await page.getByRole("button", { name: "Confirm email" }).click();
+}
+
+async function choosePassword(page, password) {
+  await page.getByLabel("New Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm New Password").fill(password);
+  await page.getByRole("button", { name: "Update Password" }).click();
+  await visible(page.getByRole("heading", { name: "Password updated" }));
+}
+
+async function isRefused(email, password) {
+  const page = await app.newPage();
+  await page.signIn(email, password);
+  await visible(page.getByText("Incorrect email or password."));
+  await page.context().close();
+}
+
+const chooses = (page) => visible(page.getByRole("heading", { name: "Choose your password" }));
+
+test("an account belongs to whoever opens the link, not to whoever typed the address first", async () => {
+  const { stranger, email } = await strangerFirst("proton");
+  const owner = await app.newPage({ viewport: { width: 390, height: 844 } });
+  const mails = app.stack.mails.length;
+  await signUp(owner, { username: "real_owner", email, password: PASSWORD }, "/auth/signup?next=%2Fbox-calculator");
+  while (app.stack.mails.length === mails) await owner.waitForTimeout(50);
+  await openNewestLink(owner, email);
+  await owner.waitForURL("**/auth/reset-password");
+  await chooses(owner);
+  await visible(owner.getByText("Your email address is confirmed. Choose the password"));
+  await visible(owner.getByText("The username is proton. You can change it in Account Settings afterwards."));
+
+  // Before anything is chosen, the stranger is locked out already.
+  await isRefused(email, STRANGERS_PASSWORD);
+  // The rest of the site waits, by a link and by the address.
+  await owner.getByRole("link", { name: "Pokéfin" }).first().click();
+  await owner.waitForURL("**/auth/reset-password");
+  await chooses(owner);
+  for (const path of ["/prices", "/portfolio"]) {
+    await owner.goto(path);
+    await owner.waitForURL("**/auth/reset-password");
+    await chooses(owner);
+  }
+
+  await choosePassword(owner, NEW_PASSWORD);
+  await owner.getByRole("link", { name: "Go back to where you were" }).click();
+  await owner.waitForURL("**/box-calculator");
+  await owner.goto("/account");
+  await visible(owner.getByRole("heading", { name: "Account Settings" }));
+  await owner.goto("/auth/reset-password");
+  await owner.waitForURL("**/account");
+
+  await stranger.signIn(email, STRANGERS_PASSWORD);
+  await visible(stranger.getByText("Incorrect email or password."));
+  const later = await app.newPage();
+  await later.signIn(email, NEW_PASSWORD);
+  await later.waitForURL("/");
+});
+
+test("when the old password cannot be replaced at once, choosing one does it, and ends the stranger's session", async () => {
+  const { stranger, email } = await strangerFirst("petrel");
+  const owner = await app.newPage();
+  await signUp(owner, { username: "petrel_too", email, password: PASSWORD });
+  app.stack.breakAuth((method, path) => (method === "PUT" && path.startsWith("/auth/v1/user") ? 503 : null));
+  try {
+    await openNewestLink(owner, email);
+    await owner.waitForURL("**/auth/reset-password");
+    await chooses(owner);
+  } finally {
+    app.stack.breakAuth();
+  }
+  // The gap that an outage leaves.
+  await stranger.signIn(email, STRANGERS_PASSWORD);
+  await stranger.waitForURL("/");
+  await choosePassword(owner, NEW_PASSWORD);
+  await stranger.goto("/portfolio");
+  await stranger.waitForURL("**/auth/login?*");
+  await isRefused(email, STRANGERS_PASSWORD);
+});
+
+test("a password corrected within a minute is asked for again, and the hour to choose it can be renewed", async () => {
+  const email = "archer@example.com";
+  const page = await app.newPage();
+  await signUp(page, { username: "archer", email, password: STRANGERS_PASSWORD });
+  await app.stack.mailTo(email);
+  // As if the next sign-up came some seconds later. No second email goes out for it.
+  app.stack.sql(`update auth.users set created_at = created_at - interval '20 seconds', confirmation_sent_at = confirmation_sent_at - interval '20 seconds' where email = '${email}'`);
+  const mails = app.stack.mails.length;
+  await signUp(page, { username: "archer", email, password: PASSWORD });
+  assert.equal(app.stack.mails.length, mails);
+  await openNewestLink(page, email);
+  await chooses(page);
+
+  // The visitor comes back the next day.
+  await page.context().clearCookies({ name: "pf-recovery" });
+  await page.goto("/prices");
+  await page.waitForURL("**/auth/reset-password");
+  await visible(page.getByText("Your account still needs a password."));
+  await page.getByRole("link", { name: "Request New Link" }).click();
+  await page.waitForURL("**/auth/forgot-password");
+  await page.goto(await requestReset(email));
+  await page.getByRole("button", { name: "Choose a new password" }).click();
+  await chooses(page);
+  await choosePassword(page, PASSWORD);
+  await page.getByRole("link", { name: "Go to your portfolio" }).click();
+  await page.waitForURL("**/portfolio");
+});
+
+test("whoever lost the username before confirming is told so", async () => {
+  const [late, early] = [await app.newPage(), await app.newPage()];
+  await signUp(late, { username: "cassidy", email: "cassidy-1@example.com", password: PASSWORD });
+  await signUp(early, { username: "cassidy", email: "cassidy-2@example.com", password: PASSWORD });
+  await openNewestLink(early, "cassidy-2@example.com");
+  await visible(inHeader(early, /cassidy/));
+  await openNewestLink(late, "cassidy-1@example.com");
+  await visible(late.getByText("You have no username yet: choose one in Account Settings."));
+  await late.goto("/account");
+  await visible(late.getByText("If you chose one when you signed up, somebody else has it now."));
+});

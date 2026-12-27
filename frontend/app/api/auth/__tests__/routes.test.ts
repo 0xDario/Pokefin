@@ -102,6 +102,14 @@ describe("a JSON body of null", () => {
 describe("sign-in forwarding", () => {
   const ok = { data: { user: null, session: null }, error: null };
 
+  it("ends what an earlier email link had opened: this visitor knows the password", async () => {
+    mockAuth.signInWithPassword.mockResolvedValue(ok);
+    const body = { email: "a@b.co", password: "x", captchaToken: "t" };
+    const res = await signIn(post("/api/auth/sign-in", body, { cookie: "pf-recovery=u1; pf-choose-password=u1" }));
+    expect(res.headers.get("set-cookie")).toMatch(/pf-recovery=;.*pf-choose-password=;/);
+    expect((await signIn(post("/api/auth/sign-in", body))).headers.get("set-cookie")).toBeNull();
+  });
+
   it("rejects a request without the CSRF header", async () => {
     const res = await signIn(
       post("/api/auth/sign-in", { email: "a@b.co", password: "x", captchaToken: "t" }, { "x-pokefin-request": "0" })
@@ -209,6 +217,7 @@ describe("sign-up", () => {
 
   // Only an address without a confirmed account can hit it.
   it("does not give an account away by the email rate limit, and tells the owner", async () => {
+    jest.spyOn(Date, "now").mockReturnValue(1_798_372_800_000);
     const error = { code: "over_email_send_rate_limit", status: 429, message: "email rate limit exceeded" };
     mockAuth.signUp.mockResolvedValue({ data: {}, error: null });
     const known = await signUp(post("/api/auth/sign-up", { ...valid, next: "/compare" }));
@@ -218,6 +227,18 @@ describe("sign-up", () => {
     expect(await limited.json()).toEqual(await known.json());
     expect(limited.headers.get("set-cookie")).toBe(known.headers.get("set-cookie"));
     expect(logSupabaseError).toHaveBeenCalledWith("email_limit_reached", error);
+    jest.restoreAllMocks();
+  });
+
+  // For the link in the email: was the account there before (authPassword.ts)?
+  it("notes when somebody signed up here, without the address", async () => {
+    mockAuth.signUp.mockResolvedValue({ data: {}, error: null });
+    const before = Date.now();
+    const cookie = (await signUp(post("/api/auth/sign-up", valid))).headers.get("set-cookie")!;
+    const [, at, attributes] = /pf-sign-up=[0-9a-f]{16}\.(\d+);([^,]*,[^,]*)/.exec(cookie)!;
+    expect(Number(at)).toBeGreaterThanOrEqual(before);
+    expect(attributes).toMatch(/Path=\/auth;.*Max-Age=86400;.*HttpOnly/i);
+    expect(cookie).not.toContain("a@b.co");
   });
 });
 
@@ -311,12 +332,26 @@ describe("update-password", () => {
       mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: null });
     });
 
-    it.each(["recovery", "otp"])("needs no current password, once (%s)", async (method) => {
+    it.each(["recovery", "otp", "email/signup"])("needs no current password, once (%s)", async (method) => {
       mockAuth.getSession.mockResolvedValue(session(method));
       const res = await fromLink();
       expect(res.status).toBe(200);
       expect(mockAuth.updateUser).toHaveBeenLastCalledWith({ password: GOOD_PASSWORD });
       expect(res.headers.get("set-cookie")).toMatch(/pf-recovery=;.*Max-Age=0/);
+    });
+
+    it("ends the choice of a new account's password, also when it is the one the account had", async () => {
+      mockAuth.getSession.mockResolvedValue(session("otp"));
+      const choose = (cookie: string) =>
+        updatePassword(post("/api/auth/update-password", { password: GOOD_PASSWORD }, { cookie }));
+      const both = "pf-recovery=u1; pf-choose-password=u1";
+      expect((await choose(both)).headers.get("set-cookie")).toMatch(/pf-choose-password=;.*Max-Age=0/);
+
+      mockAuth.updateUser.mockResolvedValue({ data: { user: null }, error: { code: "same_password", status: 422 } });
+      const kept = await choose(both);
+      expect(kept.status).toBe(200);
+      expect(kept.headers.get("set-cookie")).toMatch(/pf-choose-password=;.*Max-Age=0/);
+      await expectMessage(await choose("pf-recovery=u1; pf-choose-password=u2"), 422, "samePassword");
     });
 
     it.each([
@@ -378,6 +413,34 @@ describe("forgot-password", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     expect(logSupabaseError).toHaveBeenCalledWith("email_limit_reached", expect.anything());
+  });
+});
+
+// The email service refuses the email, or takes too long. Only an address with
+// an account gets that far.
+describe.each([
+  ["forgot-password", forgotPassword, "resetPasswordForEmail", "forgot_password_failed"],
+  ["resend-confirmation", resend, "resend", "resend_confirmation_failed"],
+] as const)("%s while the email service fails", (path, handler, method, event) => {
+  const answer = async (error: object) => {
+    mockAuth[method].mockResolvedValue({ data: {}, error });
+    return handler(post(`/api/auth/${path}`, { email: "a@b.co", captchaToken: "t" }));
+  };
+
+  it.each([500, 504])("does not give an account away (%s), and tells the owner", async (status) => {
+    const error = new AuthRetryableFetchError("Error sending email", status);
+    const res = await answer(error);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(logSupabaseError).toHaveBeenCalledWith(event, error);
+  });
+
+  it.each([
+    new AuthRetryableFetchError("fetch failed", 0),
+    new AuthRetryableFetchError("Bad gateway", 502),
+    new AuthApiError("Database error", 500, "unexpected_failure"),
+  ])("still reports an auth service that does not work (%#)", async (error) => {
+    await expectMessage(await answer(error), 500, "generic");
   });
 });
 

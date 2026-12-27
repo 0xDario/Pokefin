@@ -110,8 +110,12 @@ const AFTER_LOST_PASSWORD_ANSWER: Record<string, string> = {
 const COOKIES_BLOCKED =
   "You are not signed in, because your browser blocks cookies. Allow cookies for this site, then sign in again.";
 const EMAIL_CONFIRMED = "Your email address is confirmed, and you are signed in.";
+/** The account page says why: somebody else confirmed an account with the name first. */
+const EMAIL_CONFIRMED_WITHOUT_NAME = `${EMAIL_CONFIRMED} You have no username yet: choose one in Account Settings.`;
 /** True only for the account that was on screen when they were said. */
-const SAYS_SIGNED_IN = [EMAIL_CONFIRMED, SIGN_OUT_FAILED];
+const SAYS_SIGNED_IN = [EMAIL_CONFIRMED, EMAIL_CONFIRMED_WITHOUT_NAME, SIGN_OUT_FAILED];
+/** Where the owner of a new account chooses its password (lib/authPassword.ts). */
+const CHOOSE_PASSWORD_PATH = "/auth/reset-password";
 const SIGNING_OUT = "Signing you out…";
 /** Signing out usually takes less, and then needs no words. */
 export const SIGNING_OUT_NOTICE_AFTER_MS = 1_000;
@@ -159,6 +163,7 @@ type MeResponse = {
   /** With `user: null`: the browser still had a session cookie. */
   hadSession?: boolean;
   emailConfirmed?: boolean;
+  mustChoosePassword?: boolean;
 };
 
 const INITIAL_SNAPSHOT: AuthSnapshot = {
@@ -217,7 +222,13 @@ function sameJson(a: unknown, b: unknown): boolean {
 /** Returns `prev` itself when nothing changed, so React skips the re-render. */
 function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot {
   if (!incoming.user) {
-    if (prev.status === "anonymous" && prev.user === null && prev.profile === null) return prev;
+    if (prev.status === "anonymous" && prev.user === null && prev.profile === null) {
+      // Two checks can find the same end: one on focus, and one after a change
+      // was refused, which knows more.
+      const isKnown = !incoming.sessionNotice || incoming.sessionNotice === prev.sessionNotice;
+      if (prev.sessionNotice !== "session_ended" || isKnown) return prev;
+      return { ...prev, sessionNotice: incoming.sessionNotice ?? null };
+    }
     return {
       status: "anonymous",
       signedOutHere: incoming.signedOutHere ?? false,
@@ -258,6 +269,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<AuthSnapshot>(INITIAL_SNAPSHOT);
   const [initialCheckDone, setInitialCheckDone] = useState(false);
   const [tooManyRequests, setTooManyRequests] = useState(false);
+  // The account whose owner has yet to choose its password.
+  const [passwordOpenFor, setPasswordOpenFor] = useState<string | null>(null);
 
   const lastRefreshStartedAt = useRef(0);
   // True when the last /api/auth/me attempt ended without an answer
@@ -419,9 +432,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (isOutdated(body.user?.id ?? null)) return start(notice);
+      setPasswordOpenFor(body.user && body.mustChoosePassword ? body.user.id : null);
       // After apply, which takes away what was said about another account.
       const sayIfConfirmed = () => {
-        if (body.emailConfirmed) setNotice({ tone: "status", text: EMAIL_CONFIRMED });
+        if (!body.emailConfirmed) return;
+        const hasNoName = body.profile && !body.profile.username;
+        setNotice({ tone: "status", text: hasNoName ? EMAIL_CONFIRMED_WITHOUT_NAME : EMAIL_CONFIRMED });
       };
       if (body.user && body.profileError) {
         apply({ user: body.user, profileUnavailable: true });
@@ -548,6 +564,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("online", onOnline);
     };
   }, [refreshSession, startRefresh]);
+
+  // Nothing else on the site until the password is chosen, except asking for a
+  // new link. A new page load: this tab may be out of date, and the server knows.
+  const userId = snapshot.user?.id;
+  useEffect(() => {
+    if (userId && userId === passwordOpenFor && !pathname.startsWith("/auth/")) {
+      window.location.replace(CHOOSE_PASSWORD_PATH);
+    }
+  }, [userId, passwordOpenFor, pathname]);
 
   const accountHeaders = useCallback((): Record<string, string> => {
     const id = shown.current.user?.id;
@@ -713,6 +738,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       if (!error) {
         passwordChangeUnclear.current = null;
+        setPasswordOpenFor(null);
         return { error: null };
       }
       if (error.code === ACCOUNT_CHANGED_CODE) accountChanged();
