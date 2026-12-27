@@ -75,6 +75,39 @@ test("a confirmation link opened on another device signs in there", async () => 
   assert.equal(await phone.getByLabel("Password").count(), 0);
 });
 
+test("the links the owner can send from the dashboard sign in as well", async () => {
+  const member = await app.createUser("karen");
+  await app.stack.asOwner("POST", "magiclink", { email: member.email });
+  const invited = "koichi@example.com";
+  await app.stack.asOwner("POST", "invite", { email: invited });
+  for (const [email, name] of [[member.email, /karen/], [invited, /koichi/]]) {
+    const mail = await app.stack.mailTo(email);
+    const page = await app.newPage();
+    await page.goto(mail.links[0]);
+    await page.getByRole("button", { name: "Confirm email" }).click();
+    await page.waitForURL("/");
+    await visible(inHeader(page, name));
+  }
+
+  // The invitation says how to get a password.
+  const mail = await app.stack.mailTo(invited);
+  assert.match(mail.links[1], /\/auth\/forgot-password$/);
+  const page = await app.newPage();
+  await page.goto(await requestReset(invited));
+  await page.getByRole("button", { name: "Choose a new password" }).click();
+  await page.getByLabel("New Password", { exact: true }).fill(NEW_PASSWORD);
+  await page.getByLabel("Confirm New Password").fill(NEW_PASSWORD);
+  await page.getByRole("button", { name: "Update Password" }).click();
+  await visible(page.getByRole("heading", { name: "Password updated" }));
+  await page.goto("/account");
+  await page.getByLabel("Username").fill("koichi_k");
+  await page.getByRole("button", { name: "Update Username" }).click();
+  await visible(inHeader(page, /koichi_k/));
+  const later = await app.newPage();
+  await later.signIn(invited, NEW_PASSWORD);
+  await later.waitForURL("/");
+});
+
 test("someone who signs up to save something comes back to it", async () => {
   const page = await app.newPage();
   await page.goto("/auth/login?next=%2Fbox-calculator");
@@ -152,12 +185,17 @@ test("a link pressed during an outage still works afterwards", async () => {
   const user = await app.createUser("clair");
   const page = await app.newPage();
   await page.goto(await requestReset(user.email));
-  app.stack.breakAuth(() => 503);
-  try {
-    await page.getByRole("button", { name: "Choose a new password" }).click();
-    await visible(page.getByText("Your link still works"));
-  } finally {
-    app.stack.breakAuth();
+  // 402: Supabase has paused the project, because it is over its quota.
+  for (const status of [503, 402]) {
+    app.stack.breakAuth(() => status);
+    try {
+      await page.getByRole("button", { name: "Choose a new password" }).click();
+      await page.waitForURL(/error=unavailable/);
+      await visible(page.getByText("Your link still works"));
+    } finally {
+      app.stack.breakAuth();
+    }
+    await page.goBack();
   }
   await page.getByRole("button", { name: "Choose a new password" }).click();
   await visible(page.getByRole("heading", { name: "Set new password" }));

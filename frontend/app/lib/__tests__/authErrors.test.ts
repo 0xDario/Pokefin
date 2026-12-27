@@ -1,4 +1,4 @@
-import { AUTH_MESSAGES, authMessage, mapAuthError, passwordRefusal } from "../authErrors";
+import { AUTH_MESSAGES, authMessage, isEmailLimit, mapAuthError, passwordRefusal } from "../authErrors";
 
 describe("mapAuthError", () => {
   it.each([
@@ -6,7 +6,7 @@ describe("mapAuthError", () => {
     ["captcha_failed", "captchaFailed", 400],
     ["weak_password", "weakPassword", 422],
     ["email_not_confirmed", "emailNotConfirmed", 400],
-    ["over_email_send_rate_limit", "emailRateLimited", 429],
+    ["user_banned", "accountRefused", 403],
     ["current_password_required", "currentPasswordRequired", 400],
     ["current_password_invalid", "currentPasswordIncorrect", 400],
     ["current_password_mismatch", "currentPasswordIncorrect", 400],
@@ -18,17 +18,27 @@ describe("mapAuthError", () => {
     });
   });
 
-  it("reads a sign-up 500 as a taken username, and nothing else as one", () => {
+  it("blames the username for a sign-up 500 only when nobody could ask whether it is free", () => {
     // auth-js turns every GoTrue 500 into this shape, with no `code`.
     const err = {
       name: "AuthRetryableFetchError",
       status: 500,
       message: "Database error saving new user",
     };
-    expect(mapAuthError(err, "sign_up")).toEqual(authMessage("usernameUnavailable", 409));
+    expect(mapAuthError(err, "sign_up_unchecked")).toEqual(authMessage("usernameUnavailable", 409));
+    expect(mapAuthError(err, "sign_up")).toEqual(authMessage("signUpFailed", 503));
     expect(mapAuthError(err, "sign_in")).toEqual(authMessage("generic", 500));
-    expect(mapAuthError({ status: 503 }, "sign_up")).toEqual(authMessage("generic", 500));
-    expect(mapAuthError({ status: 0 }, "sign_up")).toEqual(authMessage("generic", 500));
+    for (const context of ["sign_up", "sign_up_unchecked"] as const) {
+      expect(mapAuthError({ status: 503 }, context)).toEqual(authMessage("generic", 500));
+      expect(mapAuthError({ status: 0 }, context)).toEqual(authMessage("generic", 500));
+    }
+  });
+
+  it("names a leaked password as one, not as too short", () => {
+    const weak = (reasons?: string[]) => mapAuthError({ code: "weak_password", status: 422, reasons }, "sign_up");
+    expect(weak(["pwned"])).toEqual(authMessage("leakedPassword", 422));
+    expect(weak(["length", "characters"])).toEqual(authMessage("weakPassword", 422));
+    expect(weak()).toEqual(authMessage("weakPassword", 422));
   });
 
   it("falls back by status for unknown codes", () => {
@@ -59,6 +69,15 @@ it("never says that an address has an account", () => {
   for (const text of Object.values(AUTH_MESSAGES)) {
     expect(text).not.toMatch(/already (exists|registered)|email (address )?is (taken|registered)/i);
   }
+});
+
+it("says nothing about a banned account", () => {
+  expect(AUTH_MESSAGES.accountRefused).not.toMatch(/suspend|ban|block/i);
+});
+
+it("knows the limit on emails by its code alone", () => {
+  expect(isEmailLimit({ code: "over_email_send_rate_limit" })).toBe(true);
+  expect(isEmailLimit({ code: "over_request_rate_limit" })).toBe(false);
 });
 
 it("names what is wrong with a password", () => {

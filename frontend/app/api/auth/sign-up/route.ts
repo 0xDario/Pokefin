@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { RETURN_COOKIE, RETURN_MAX_AGE_SECONDS } from "../../../lib/authCookies";
+import { PROFILE_READ_LIMIT_MS } from "../../../lib/authLimits";
 import { hardenCookieOptions } from "../../../lib/cookieOptions";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
-import { authMessage, mapAuthError, passwordRefusal } from "../../../lib/authErrors";
+import {
+  EMAIL_LIMIT_EVENT,
+  authMessage,
+  isEmailLimit,
+  mapAuthError,
+  passwordRefusal,
+} from "../../../lib/authErrors";
 import { safeReturnToPath } from "../../../lib/redirects";
 import { authCallbackUrl } from "../../../lib/siteUrl";
 import { isValidUsername } from "../../../lib/validation";
 
 /**
  * Server-side sign-up. The profile row is created by the
- * on_auth_user_created trigger reading raw_user_meta_data.
+ * on_auth_user_created trigger reading raw_user_meta_data. Answers the same
+ * whether or not the address has an account.
  */
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
@@ -66,6 +74,18 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = await createRouteSupabaseClient();
+  // First, and whatever the address is: the auth service itself never looks at
+  // the name when the address has an account. Without an answer (or before
+  // migration 0057) the sign-up goes ahead.
+  const { data: nameIsFree, error: nameError } = await supabase
+    .rpc("is_username_free", { p_username: username })
+    .abortSignal(AbortSignal.timeout(PROFILE_READ_LIMIT_MS));
+  if (nameError) logSupabaseError("username_check_failed", nameError);
+  if (nameIsFree === false) {
+    const m = authMessage("usernameTaken", 409);
+    return NextResponse.json(m.body, { status: m.status });
+  }
+
   const { error } = await supabase.auth.signUp({
     email,
     password,
@@ -80,9 +100,11 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  if (error) {
+  if (error && isEmailLimit(error)) {
+    logSupabaseError(EMAIL_LIMIT_EVENT, error);
+  } else if (error) {
     logSupabaseError("sign_up_failed", error);
-    const mapped = mapAuthError(error, "sign_up");
+    const mapped = mapAuthError(error, nameIsFree ? "sign_up" : "sign_up_unchecked");
     return NextResponse.json(mapped.body, { status: mapped.status });
   }
 

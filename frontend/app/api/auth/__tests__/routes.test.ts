@@ -18,11 +18,17 @@ jest.mock("@supabase/supabase-js", () => ({
   ...jest.requireActual("@supabase/supabase-js"),
   createClient: () => ({ auth: mockProbe }),
 }));
+/** What the database says about a username. */
+const mockNameIsFree = jest.fn();
 jest.mock("../../../lib/routeSupabase", () => ({
-  createRouteSupabaseClient: async () => ({ auth: mockAuth }),
+  createRouteSupabaseClient: async () => ({
+    auth: mockAuth,
+    rpc: (fn: string, args: unknown) => ({ abortSignal: () => mockNameIsFree(fn, args) }),
+  }),
 }));
 jest.mock("../../../lib/logger", () => ({ logSupabaseError: jest.fn() }));
 
+import { logSupabaseError } from "../../../lib/logger";
 import { POST as signIn } from "../sign-in/route";
 import { POST as signUp } from "../sign-up/route";
 import { POST as updatePassword } from "../update-password/route";
@@ -47,7 +53,10 @@ const GOOD_PASSWORD = "Correct-horse-battery-1";
 beforeAll(() => {
   process.env.NEXT_PUBLIC_SITE_URL = "https://pokefin.ca";
 });
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockNameIsFree.mockResolvedValue({ data: true, error: null });
+});
 
 describe("sign-in", () => {
   it("rejects a missing captcha token with 400 and never calls Supabase", async () => {
@@ -170,12 +179,45 @@ describe("sign-up", () => {
     await expectMessage(res, 400, "passwordTooLong");
   });
 
-  it("explains a taken username without leaking the database error", async () => {
-    mockAuth.signUp.mockResolvedValue({
-      data: { user: null, session: null },
-      error: { name: "AuthRetryableFetchError", status: 500, message: "Database error saving new user" },
-    });
-    await expectMessage(await signUp(post("/api/auth/sign-up", valid)), 409, "usernameUnavailable");
+  it("refuses a taken username before the auth service sees the address", async () => {
+    mockNameIsFree.mockResolvedValue({ data: false, error: null });
+    await expectMessage(await signUp(post("/api/auth/sign-up", valid)), 409, "usernameTaken");
+    expect(mockNameIsFree).toHaveBeenCalledWith("is_username_free", { p_username: "ash_ketchum" });
+    expect(mockAuth.signUp).not.toHaveBeenCalled();
+  });
+
+  // Before migration 0057, or when the database does not answer.
+  const unanswered = { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
+  const failed500 = {
+    data: { user: null, session: null },
+    error: { name: "AuthRetryableFetchError", status: 500, message: "Database error saving new user" },
+  };
+  it("goes ahead when it cannot ask about the username", async () => {
+    mockNameIsFree.mockResolvedValue(unanswered);
+    mockAuth.signUp.mockResolvedValue({ data: {}, error: null });
+    expect((await signUp(post("/api/auth/sign-up", valid))).status).toBe(200);
+  });
+
+  it.each([
+    ["the username may be taken", unanswered, 409, "usernameUnavailable"],
+    ["the email could not be sent", { data: true, error: null }, 503, "signUpFailed"],
+  ] as const)("explains a failure without leaking the database error: %s", async (_name, answer, status, key) => {
+    mockNameIsFree.mockResolvedValue(answer);
+    mockAuth.signUp.mockResolvedValue(failed500);
+    await expectMessage(await signUp(post("/api/auth/sign-up", valid)), status, key);
+  });
+
+  // Only an address without a confirmed account can hit it.
+  it("does not give an account away by the email rate limit, and tells the owner", async () => {
+    const error = { code: "over_email_send_rate_limit", status: 429, message: "email rate limit exceeded" };
+    mockAuth.signUp.mockResolvedValue({ data: {}, error: null });
+    const known = await signUp(post("/api/auth/sign-up", { ...valid, next: "/compare" }));
+    mockAuth.signUp.mockResolvedValue({ data: {}, error });
+    const limited = await signUp(post("/api/auth/sign-up", { ...valid, next: "/compare" }));
+    expect(limited.status).toBe(200);
+    expect(await limited.json()).toEqual(await known.json());
+    expect(limited.headers.get("set-cookie")).toBe(known.headers.get("set-cookie"));
+    expect(logSupabaseError).toHaveBeenCalledWith("email_limit_reached", error);
   });
 });
 
@@ -335,6 +377,7 @@ describe("forgot-password", () => {
     const res = await call({ email: "a@b.co", captchaToken: "t" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
+    expect(logSupabaseError).toHaveBeenCalledWith("email_limit_reached", expect.anything());
   });
 });
 

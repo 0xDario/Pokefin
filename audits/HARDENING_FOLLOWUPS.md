@@ -76,25 +76,32 @@ These are configured in the project dashboard (not in code):
 | Leaked password protection | Auth → Configuration → Attack Protection | Enable HIBP check | Deferred (Supabase Pro+ only) | L-2 |
 | Minimum password length and requirements | Auth → Configuration → Password Security | 12, with lowercase, uppercase, digits and symbols (app enforces the same rule since WP02: `app/lib/validation.ts` `passwordProblem`; change both together) | Done | L-2 |
 | Require current password on password change | Auth → Providers → Email (or Sign In / Providers → Email) | On; fallback: "Secure password change". `/api/auth/update-password` now checks the current password itself, so this is a second lock, for anyone who calls Supabase directly | Pending (WP02 owner action 6) | F078 |
-| Rate limits | Auth → Rate Limits | Defaults are conservative — verify | Done | H-5 |
+| Rate limits | Auth → Rate Limits | Defaults are conservative — verify. "Rate limit for sending emails" counts for the whole site: with your own SMTP it starts at 30 an hour, and every sign-up and reset link needs one. Raise it before sharing a link widely (see section 2b) | Check the email limit | H-5 |
 | Email confirmation | Auth → Providers | Email confirmation enabled | Done | M-2 |
 | Email templates | Auth → Email Templates | "Confirm signup" and "Reset password" as in section 2a, so that the links work on every device | Done (2026-12-24) | auth-1 |
+| Email templates for what you send yourself | Auth → Email Templates | "Magic Link" and "Invite user" as in section 2a. Until then, "Send password recovery" is the only button in the dashboard whose link signs anybody in | Pending | newcomer-4 |
 | Auth audit logs in the database | Auth → Audit Logs | Either value works. Off stops new rows in `auth.audit_log_entries`; migration 0048 removes an account's rows when it is deleted | Optional | auth-17 |
 
-### 2a. Email templates (done, 2026-12-24)
+### 2a. Email templates (two done on 2026-12-24, two pending)
 
 Supabase's default emails link through Supabase with a code that only the
 browser that asked for the email can use. Opened on a phone, a reset link fails,
 and a confirmation link confirms the address but does not sign in. The templates
 below link to `/auth/confirm`, which works in any browser. The app handles both
-kinds. Both templates are in place since 2026-12-24. When one changes, deploy
-the code first and paste afterwards: a template must never link to a page that
-is not live yet.
+kinds. "Confirm signup" and "Reset password" are in place since 2026-12-24. When
+one changes, deploy the code first and paste afterwards: a template must never
+link to a page that is not live yet.
+
+"Magic Link" and "Invite user" are pending. The site never sends them, but the
+dashboard does, when you press "Send magic link" or "Invite user" to help
+somebody. With Supabase's default templates those links lead to the home page,
+signed out, without a word, and are used up. The page they need is live already.
 
 1. Supabase dashboard, Authentication, Email Templates.
 2. Open "Confirm signup", replace the message body (source view) with the first
    block below and set the subject. Save.
-3. Do the same for "Reset password" with the second block.
+3. Do the same for "Reset password", "Magic Link" and "Invite user" with the
+   blocks that follow.
 4. Check: ask for a reset link on a computer and open it on a phone. It should
    show "Reset your password" with one button, then the form.
 
@@ -116,12 +123,45 @@ is not live yet.
 <p>The link works once. If you did not ask for this, you can ignore this email. Your password stays the same.</p>
 ```
 
+**Magic Link** (subject: `Sign in to Pokéfin`), from `frontend/emails/magic-link.html`:
+
+```html
+<h2>Sign in to Pokéfin</h2>
+<p>Open the link below, on any device, to sign in to your Pokéfin account without a password.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email">Sign in to Pokéfin</a></p>
+<p>The link works once. If you did not ask for this, you can ignore this email.</p>
+```
+
+**Invite user** (subject: `You are invited to Pokéfin`), from `frontend/emails/invite-user.html`:
+
+```html
+<h2>You are invited to Pokéfin</h2>
+<p>We made a Pokéfin account for this address. Open the link below, on any device, to confirm it and sign in.</p>
+<p><a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email">Accept the invitation</a></p>
+<p>The account has no password yet. To sign in again later you need one: after you have opened the link above, <a href="{{ .SiteURL }}/auth/forgot-password">ask for a link to choose a password</a>. You can pick a username under Account Settings.</p>
+<p>The link works once. If you did not expect this, you can ignore this email.</p>
+```
+
+An invited person has no password and no username. The email says how to get
+both: "Forgot your password?" once, and Account Settings.
+
 The Site URL must stay `https://pokefin.ca`: `{{ .SiteURL }}` is where the links
 go. The browser suite sends exactly these files
 (`frontend/e2e/auth-email-templates.test.mjs`), so change them there first.
 
 The button is there on purpose. Mail scanners open every link in an email, and
 would use up a link that worked by opening it.
+
+### 2b. When an email is not sent
+
+The auth service sends one email a minute to an address, and a limited number an
+hour for the whole site. It answers with the same code for both, and only a real
+account can meet the first. So sign-up, reset and "send the link again" answer
+as if the email had been sent, and the pages say what to do when none arrives.
+You hear of it in the log (and in Sentry, once it is on): the event is
+`email_limit_reached`, and its message is `email rate limit exceeded` when the
+hour's emails for the whole site are used up. A sign-up that meets that limit
+has made no account. Raise the limit under Auth, Rate Limits.
 
 ## 3. Vercel environment variables (done)
 
@@ -208,6 +248,15 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
+- **Migration 0057_usernames_of_unconfirmed_accounts: not applied yet.** An
+  account that was never confirmed no longer keeps a username: whoever signs up
+  with it, or chooses it on `/account`, gets it. `handle_new_user()` does not fail
+  because of a name any more, so a sign-up with a taken name no longer tells
+  whether an address has an account. `is_username_free(text)` is SECURITY DEFINER
+  and may be called by anon on purpose (`/api/auth/sign-up` asks it first); it
+  says only whether a confirmed account has the name. The site works before and
+  after: until it is applied, a taken name gives the older text ("The username
+  may be taken..."). Tested in `frontend/e2e/usernames.test.mjs`.
 - **Migration 0048_delete_auth_audit_log: applied (2026-12-24, via Supabase MCP).** `delete_my_account()`
   also deletes the account's rows in `auth.audit_log_entries`, which hold the
   email address, and the file removes the rows of accounts that are already gone.

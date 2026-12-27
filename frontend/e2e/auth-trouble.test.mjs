@@ -259,7 +259,7 @@ test("a refused form says why where the visitor is looking, on a small phone", a
     await onScreen(page, alert("Passwords do not match"), where("the same mistake again"));
     await page.getByLabel("Confirm Password").fill(PASSWORD);
     await create.click();
-    const taken = alert("The username may be taken");
+    const taken = alert("This username is taken.");
     await onScreen(page, taken, where("a taken username"));
     // The button was switched off meanwhile. The keyboard must not lose its place.
     assert.ok(await taken.evaluate((el) => el === document.activeElement));

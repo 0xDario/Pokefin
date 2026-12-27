@@ -45,6 +45,21 @@ const type = (label: string, value: string) =>
 
 beforeEach(() => jest.clearAllMocks());
 
+it("asks for a new captcha token when a mistyped address is corrected", async () => {
+  mockAuth.signUp.mockResolvedValueOnce({ error: null } as never);
+  render(<SignUpPage />);
+  type("Username", "ash_ketchum");
+  type("Email", "ahs@example.com");
+  type("Password", PASSWORD);
+  type("Confirm Password", PASSWORD);
+  act(() => mockSolve("token-1"));
+  fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Change it" }));
+  expect(screen.getByRole("button", { name: "Create Account" })).toBeDisabled();
+  act(() => mockSolve("token-2"));
+  expect(screen.getByRole("button", { name: "Create Account" })).toBeEnabled();
+});
+
 it.each([
   ["login", LoginPage, "Sign In", mockAuth.signIn, () => { type("Email", "a@b.co"); type("Password", "x"); }],
   [

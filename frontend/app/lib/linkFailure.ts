@@ -4,15 +4,17 @@
  * - "invalid": expired, already used, or not a link of ours.
  * - "other_browser": the link was fine, but this browser did not ask for it. It
  *   is used up now. A confirmation link has done its work all the same.
+ * - "suspended": the link was fine, but the owner has banned its account.
  * - "unavailable": the auth service did not answer.
  *
  * Apart from ./authLinks so that pages can read it without loading supabase-js.
  */
-export type LinkFailure = "invalid" | "other_browser" | "unavailable";
+export type LinkFailure = "invalid" | "other_browser" | "suspended" | "unavailable";
 
 export const LINK_FAILURE_CODE: Record<LinkFailure, string> = {
   invalid: "auth_link",
   other_browser: "other_browser",
+  suspended: "suspended",
   unavailable: "unavailable",
 };
 
