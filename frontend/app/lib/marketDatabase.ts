@@ -70,12 +70,24 @@ export const PAUSE_MS = 30_000;
 /** A database that is down says so sooner than this, and may be asked again. */
 const SLOW_FAILURE_MS = 2_000;
 
+/**
+ * Whether a request without an answer was held up by the database. One that
+ * took longer than its own limit was not: Vercel stops a server that has
+ * nothing left to answer, also in the middle of a request.
+ */
+const wasSlow = (startedAt: number, limitMs: number) => {
+  const took = Date.now() - startedAt;
+  return took >= SLOW_FAILURE_MS && took < limitMs + 1_000;
+};
+
 let openReads = 0;
 const waiting: Array<() => void> = [];
 /** 0 while the database is well. */
 let pausedUntil = 0;
 /** The check that is running, if any. Never rejects. */
 let check: Promise<void> | null = null;
+/** Ends it: a read that is answered says as much. */
+let answered = new AbortController();
 /** The queries that failed slowly when they were last asked, and when that was. */
 const failedAt = new Map<string, number>();
 
@@ -110,18 +122,22 @@ const queryOf = (input: RequestInfo | URL, init?: RequestInit) =>
 function checkDatabase(): Promise<void> {
   check ??= (async () => {
     const startedAt = Date.now();
-    const { status } = await createMarketClient((input, init) => fetch(input, init))
-      .from("product_price_history")
-      .select("usd_price, recorded_at")
-      .order("product_id")
-      .order("recorded_at")
-      .limit(365)
-      .abortSignal(AbortSignal.timeout(CHECK_TIMEOUT_MS));
-    // The library reports a request without an answer as status 0.
-    const answered = status > 0 && status < 500;
-    const slow = Date.now() - startedAt >= SLOW_FAILURE_MS;
-    pausedUntil = !answered && slow ? Date.now() + PAUSE_MS : 0;
-    check = null;
+    answered = new AbortController();
+    const { signal } = answered;
+    try {
+      const { status } = await createMarketClient((input, init) => fetch(input, init))
+        .from("product_price_history")
+        .select("usd_price, recorded_at")
+        .order("product_id")
+        .order("recorded_at")
+        .limit(365)
+        .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(CHECK_TIMEOUT_MS)]));
+      // The library reports a request without an answer as status 0.
+      const isWell = signal.aborted || (status > 0 && status < 500);
+      pausedUntil = !isWell && wasSlow(startedAt, CHECK_TIMEOUT_MS) ? Date.now() + PAUSE_MS : 0;
+    } finally {
+      check = null;
+    }
   })();
   return check;
 }
@@ -131,7 +147,7 @@ async function ask(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
   const query = queryOf(input, init);
   const startedAt = Date.now();
   const noteFailure = () => {
-    if (init?.signal?.aborted || Date.now() - startedAt < SLOW_FAILURE_MS) return;
+    if (init?.signal?.aborted || !wasSlow(startedAt, READ_TIMEOUT_MS)) return;
     failedAt.set(query, Date.now());
   };
   const waitedLong = setTimeout(() => {
@@ -142,6 +158,7 @@ async function ask(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     const response = await sendRead(() => fetch(input, { ...init, signal }));
     if (response.status >= 500) noteFailure();
     else failedAt.delete(query);
+    if (response.ok) answered.abort();
     return response;
   } catch (error) {
     noteFailure();
