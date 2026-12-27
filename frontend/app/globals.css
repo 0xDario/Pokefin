@@ -249,21 +249,19 @@ table {
  * /prices and /market are prerendered without filters. When the link has some, a
  * script in the page sets data-url-pending, and the unfiltered results stay
  * hidden until React has applied them. "late" is when React did not come
- * (HideUnfilteredResults.tsx).
+ * (HideUnfilteredResults.tsx), "shown" the moment before it ends (MarketView.tsx).
  */
-/* Not display: none. When that ends and the page gets shorter in the same
-   moment, Safari's engine lays the page out without them first, and jumps up. */
-[data-url-pending=""] > * {
-  visibility: hidden;
-  height: 0;
-  overflow: clip;
+[data-url-pending=""] > *,
+[data-url-pending="late"] > * {
+  display: none;
 }
 /* On a reload and on Back the browser goes to where the visitor was, which can
    be the 300th card, while React is still on its way. A shorter page would cut
    that position off. So it is far longer than the longest list (187,000 px, the
    flat view on a phone). Not on paper, that would be a thousand empty pages. */
 @media screen {
-  [data-url-pending=""] {
+  [data-url-pending=""],
+  [data-url-pending="shown"] {
     min-height: 1000000px;
   }
 }
@@ -276,9 +274,6 @@ table {
   color: var(--color-slate-600);
   font-size: var(--text-sm);
   animation: pf-appear 0s 300ms backwards;
-}
-[data-url-pending="late"] > :not([data-url-late]) {
-  display: none;
 }
 [data-url-pending="late"] > [data-url-late] {
   display: block;

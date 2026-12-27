@@ -611,20 +611,23 @@ test("a filtered link never shows the unfiltered catalog", async () => {
   await visible(page.getByLabel("Search products"));
   await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
   await page.getByText("Found 6 products").waitFor({ state: "hidden" });
+  const lines = page.waitForRequest(/product_price_history/);
   release();
   await visible(page.getByText("Found 2 products", { exact: true }));
+  await lines;
   await page.waitForLoadState("networkidle");
   assert.ok(history.length > 0);
   for (const url of history) assert.match(url, /product_id=(eq\.[56]&|in\.\([56](,[56])?\))/);
 });
 
 // On a small screen, so that the six products reach far below the page without them.
-for (const [path, link] of [["/prices?view=flat&sort=price", '.pf-card-flat a[href="/product/6"]'], ["/market?sort=price", 'tbody a[href="/product/2"]']]) {
+for (const [path, link] of [["/prices?view=flat&sort=price", '.pf-card-flat a[href^="/product/"]'], ["/market?sort=price", 'tbody a[href^="/product/"]']]) {
   test(`a reload of ${path} keeps the visitor's place`, async () => {
     const page = await app.newPage({ viewport: { width: 390, height: 320 } });
     await page.goto(path, { waitUntil: "networkidle" });
-    const product = page.locator(link).first();
+    const product = page.locator(link).last();
     await product.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    await page.waitForTimeout(1000); // until the cards have their real height, and Chromium has noted the position
     const place = () => page.evaluate(() => Math.round(window.scrollY));
     const before = await place();
     const top = (await product.boundingBox()).y;
@@ -642,7 +645,10 @@ for (const [path, link] of [["/prices?view=flat&sort=price", '.pf-card-flat a[hr
     release();
     await visible(product);
     await page.waitForLoadState("networkidle");
-    assert.ok(Math.abs((await product.boundingBox()).y - top) <= 40, `${before} -> ${await place()}`);
+    assert.ok(Math.abs((await place()) - before) <= 2, `${before} -> ${await place()}`);
+    // The cards above are not laid out yet and have the average height, so not to the pixel.
+    const moved = (await product.boundingBox()).y - top;
+    assert.ok(Math.abs(moved) < 275, `half a card: ${moved}`);
   });
 }
 

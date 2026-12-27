@@ -155,8 +155,9 @@ export default function MarketView({
   useLayoutEffect(() => {
     const results = resultsRef.current;
     if (!hydrated || !results?.hasAttribute("data-url-pending")) return;
-    // Lays out the new rows while the page is still long. Safari's engine would
+    // Lays out the rows while the page is still long. Safari's engine would
     // otherwise first make it short without them, and lose the visitor's place.
+    results.setAttribute("data-url-pending", "shown");
     results.getBoundingClientRect();
     results.removeAttribute("data-url-pending");
   }, [hydrated]);
