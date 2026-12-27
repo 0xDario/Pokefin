@@ -593,10 +593,10 @@ test("a filtered link never shows the unfiltered catalog", async () => {
 for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
   test(`${path} offers a reload when one of its scripts is lost`, async () => {
     const page = await app.newPage({ viewport: { width: 390, height: 844 } });
-    let lost = false;
+    let lost = "";
     await page.route("**/_next/static/chunks/*.js", async (route) => {
       if (lost || !(await (await fetch(route.request().url())).text()).includes("data-url-pending")) return route.fallback();
-      lost = true;
+      lost = route.request().url();
       return route.abort("connectionreset");
     });
     await page.goto(path);
@@ -606,7 +606,10 @@ for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
     await notice.waitFor({ state: "hidden" }); // not at once: some scripts come after all
     await visible(notice);
     await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
+    // Asked for by the link: Safari would not ask for a script named in the page's <head> again.
+    const askedAgain = page.waitForRequest((request) => request.url() === lost && request.resourceType() === "fetch");
     await page.getByRole("link", { name: "Reload the page" }).click();
+    await askedAgain;
     await visible(page.getByText("Found 2 products", { exact: true }));
     await urlStays(page, path);
     assert.equal(await notice.count(), 0);

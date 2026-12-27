@@ -52,6 +52,7 @@ export type LeftChange =
   | { kind: "delete"; holding: HoldingWithProduct };
 
 export type UnsavedChange = LeftChange & {
+  /** Of the save that failed: a higher one was sent later. */
   id: number;
   userId: string;
   /** What the dialog would have said. */
@@ -61,8 +62,11 @@ export type UnsavedChange = LeftChange & {
 
 let unsaved: readonly UnsavedChange[] = [];
 const NOTHING_UNSAVED: readonly UnsavedChange[] = [];
-let lastUnsavedId = 0;
-/** Goes up when everything is forgotten: a save from before that may leave nothing here. */
+let lastSave = 0;
+type WorkedSave = { id: number; isSameChange: (failed: LeftChange) => boolean };
+/** In the order of their answers. */
+let worked: WorkedSave[] = [];
+/** Goes up when everything is forgotten: a save from before that may change nothing here. */
 let forgotten = 0;
 const listeners = new Set<() => void>();
 
@@ -75,6 +79,15 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+/**
+ * Whether the visitor has made the failed change again. Of two edits, only the
+ * later one says what they want. The same holding added twice was meant once,
+ * whichever of the two worked: from the notice about the other one it would be
+ * added a second time.
+ */
+const isSettledBy = (failed: LeftChange, failedId: number, { id, isSameChange }: WorkedSave) =>
+  (failed.kind === "add" || id > failedId) && isSameChange(failed);
 
 /** Only ever one account's: another one that signs in empties the list. */
 export function useUnsavedChanges(userId: string | null): readonly UnsavedChange[] {
@@ -103,7 +116,9 @@ export function openPortfolio(page: OpenPage): () => void {
  */
 export function portfolioOf(userId: string) {
   const startedAt = forgotten;
-  const lastSeen = lastUnsavedId;
+  lastSave += 1;
+  const id = lastSave;
+  const workedBefore = worked.length;
   const pages = () => [...openPages].filter((page) => page.userId === userId);
   return {
     change(change: HoldingsChange) {
@@ -115,14 +130,17 @@ export function portfolioOf(userId: string) {
     reload() {
       for (const page of pages()) page.reload();
     },
-    /** The visitor has made these changes again. Only what had failed before this save was sent can be meant. */
-    dropUnsaved(isRepeated: (change: UnsavedChange) => boolean) {
-      showUnsaved(unsaved.filter((change) => change.id > lastSeen || !isRepeated(change)));
+    /** This save worked. It settles the same change in another save, which failed before or fails later. */
+    settle(isSameChange: WorkedSave["isSameChange"]) {
+      if (forgotten !== startedAt) return;
+      const save = { id, isSameChange };
+      worked.push(save);
+      showUnsaved(unsaved.filter((change) => !isSettledBy(change, change.id, save)));
     },
     leaveUnsaved(left: LeftChange, { message, reason }: Pick<UnsavedChange, "message" | "reason">) {
       if (forgotten !== startedAt) return;
-      lastUnsavedId += 1;
-      showUnsaved([...unsaved, { ...left, id: lastUnsavedId, userId, message, reason }]);
+      if (worked.slice(workedBefore).some((save) => isSettledBy(left, id, save))) return;
+      showUnsaved([...unsaved, { ...left, id, userId, message, reason }]);
     },
   };
 }
@@ -130,5 +148,6 @@ export function portfolioOf(userId: string) {
 export function forgetPortfolio(): void {
   kept = null;
   forgotten += 1;
+  worked = [];
   if (unsaved.length > 0) showUnsaved(NOTHING_UNSAVED);
 }

@@ -52,6 +52,7 @@ import {
 import {
   createMarketDataSupabaseClient,
   isDatabasePaused,
+  NOT_ASKED,
   type MarketDataSupabaseClient,
 } from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
@@ -60,6 +61,11 @@ import { currentRead } from "./server/currentRead";
 
 /** How soon a page that had to render without some of its data tries again. */
 const RETRY_SECONDS = 5 * 60;
+/**
+ * The same when the database was not even asked, during a pause (PAUSE_MS). It
+ * may be well again by now, and the scraper hook may have come already.
+ */
+const RETRY_AFTER_PAUSE_SECONDS = 60;
 
 /*
  * Never call one of the cached functions at the bottom of this file from
@@ -81,6 +87,8 @@ const RETRY_SECONDS = 5 * 60;
 
 const inFlight = new Map<string, Promise<unknown>>();
 let failedReads = 0;
+/** Those that failed only because of a pause. */
+let skippedReads = 0;
 
 type DatabaseError = { code?: unknown; message?: unknown };
 
@@ -111,8 +119,9 @@ function sharedRead<T>(
 
   const started = read()
     .catch((cause: unknown) => {
-      failedReads += 1;
       const error = new MarketReadError(cause);
+      if (error.message.includes(NOT_ASKED)) skippedReads += 1;
+      else failedReads += 1;
       logSupabaseError(failureLabel, error);
       throw error;
     })
@@ -121,12 +130,17 @@ function sharedRead<T>(
   return started;
 }
 
-// Reading this inside a render caps that page's own ISR period at
-// RETRY_SECONDS; unstable_cache has no other way to say so.
+// Reading one of these inside a render caps that page's own ISR period at its
+// own period; unstable_cache has no other way to say so.
 const readRetryMarker = unstable_cache(
   async () => true,
   ["market-read-retry"],
   { revalidate: RETRY_SECONDS }
+);
+const readRetryAfterPauseMarker = unstable_cache(
+  async () => true,
+  ["market-read-retry-after-pause"],
+  { revalidate: RETRY_AFTER_PAUSE_SECONDS }
 );
 
 // Reading this inside a render puts the market-pages tag on that page and on
@@ -151,13 +165,13 @@ const markMarketPage = cache(
 async function readForPage<T>(readCache: () => Promise<T>): Promise<T> {
   // Both markers are only hints about the page; neither may replace the result.
   await markMarketPage().catch(() => {});
-  const failuresBefore = failedReads;
+  const failedBefore = failedReads;
+  const skippedBefore = skippedReads;
   try {
     return await readCache();
   } finally {
-    if (failedReads !== failuresBefore) {
-      await readRetryMarker().catch(() => {});
-    }
+    if (failedReads !== failedBefore) await readRetryMarker().catch(() => {});
+    if (skippedReads !== skippedBefore) await readRetryAfterPauseMarker().catch(() => {});
   }
 }
 

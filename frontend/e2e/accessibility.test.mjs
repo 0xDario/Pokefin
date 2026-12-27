@@ -265,6 +265,61 @@ test("what the keyboard focuses is never behind a notice that stays in sight", a
   assert.deepEqual(covered, []);
 });
 
+test("the holdings stay where they are when a notice comes or goes, also in Safari", async () => {
+  const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
+  // Safari does not make up for what is added above.
+  await page.evaluate(() => {
+    CSS.supports = () => false;
+    document.body.style.overflowAnchor = "none";
+  });
+  let answer;
+  await page.route("**/api/portfolio/holdings/*", async (route) => {
+    await new Promise((resolve) => (answer = resolve));
+    await route.fulfill({ status: 503, json: { error: "Service temporarily unavailable. Please try again." } });
+  });
+  const place = async () => Math.round((await page.getByRole("button", { name: "Delete 9 ×" }).boundingBox()).y);
+  const notices = page.getByRole("alert").filter({ hasText: "not saved" });
+  const failToSave = async (quantity, count) => {
+    await page.getByRole("button", { name: `Edit ${quantity} ×` }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    await dialog.getByLabel("Quantity").fill("99");
+    answer = null;
+    await dialog.getByRole("button", { name: "Save Changes" }).click();
+    await dialog.getByText("Close", { exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    const before = await place();
+    while (!answer) await page.waitForTimeout(20);
+    answer();
+    await visible(notices.nth(count - 1));
+    assert.equal(await place(), before, `${count} notices`);
+  };
+  await failToSave(9, 1);
+  await failToSave(8, 2);
+  const before = await place();
+  for (const left of [1, 0]) {
+    await page.getByRole("button", { name: "Close this message" }).first().click();
+    await page.waitForFunction((count) => document.querySelectorAll("main .sticky [role=alert]").length === count, left);
+    // A second click on the same spot counts only after half a second.
+    await page.waitForTimeout(600);
+    assert.equal(await place(), before, `${left} left`);
+  }
+  // At the top of the page the notice is what the visitor should see first.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByRole("button", { name: "Edit 9 ×" }).evaluate((button) => button.click());
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  await dialog.getByLabel("Quantity").fill("99");
+  answer = null;
+  await dialog.getByRole("button", { name: "Save Changes" }).evaluate((save) => {
+    save.click();
+    document.querySelector("dialog [aria-label='Close']").click();
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  while (!answer) await page.waitForTimeout(20);
+  answer();
+  await visible(notices.first());
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+});
+
 test("a form that failed to save keeps the focus on its button", async () => {
   const { page } = await openPortfolio({ holdings: 1 });
   await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
@@ -494,14 +549,16 @@ test("no page scrolls sideways on the narrowest phones", async () => {
 });
 
 // Safari's "aA" menu, and the text scaling of Chrome for Android.
-async function pageWithLargeText(percent, viewport) {
-  const page = await app.newPage({ viewport, isMobile: true, hasTouch: true });
-  await page.addInitScript((size) =>
+const enlargeText = (page, percent) =>
+  page.addInitScript((size) =>
     document.addEventListener("DOMContentLoaded", () => {
       const style = document.createElement("style");
       style.textContent = `html { -webkit-text-size-adjust: ${size}% !important }`;
       document.head.append(style);
     }), percent);
+async function pageWithLargeText(percent, viewport) {
+  const page = await app.newPage({ viewport, isMobile: true, hasTouch: true });
+  await enlargeText(page, percent);
   await page.goto("/prices");
   return page;
 }
@@ -538,6 +595,28 @@ test("with large text on a tablet, the links in the header do not cover the curr
     await header.getByRole("button", { name: "USD" }).tap(); // Playwright refuses if something covers it
     await visible(header.getByRole("button", { name: "USD", pressed: true }));
     assert.equal(new URL(page.url()).pathname, "/prices");
+  }
+});
+
+test("with text at twice its size, a saved recipe does not make the Box Calculator wider than a phone", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await enlargeText(page, 200);
+  await page.goto("/box-calculator");
+  await page.getByLabel("Recipe name").fill("Mine alone");
+  await page.locator("select").first().selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Add Packs" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).tap();
+  const share = page.getByRole("button", { name: "Make shareable" });
+  await visible(share);
+  for (const width of [360, 390, 412]) {
+    await page.setViewportSize({ width, height: 844 });
+    const { x, width: wide } = await share.boundingBox();
+    // The card ends 12 px before the edge of the screen, and its content 20 px before that.
+    assert.ok(x + wide <= width - 32, `${width} px: ends at ${x + wide}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
 });
 

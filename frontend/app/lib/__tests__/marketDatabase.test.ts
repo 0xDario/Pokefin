@@ -228,6 +228,30 @@ describe("when the database does not answer", () => {
     });
   });
 
+  describe("when everything is answered, but slowly", () => {
+    // The check gives up after 4 s. A read may take 8 s, so it still tells better.
+    it.each([4_500, 6_000])("asks for everything else after a read that took %i ms", async (after) => {
+      const database = freshDatabase();
+      answer = { after, status: 200 };
+      expect(await read(database, 1, ["summaries"])).toEqual([{ end: 200, ms: after }]);
+      expect(await database.isDatabasePaused()).toBe(false);
+      expect(await read(database, 3)).toEqual(Array(3).fill({ end: 200, ms: after }));
+    });
+
+    it("makes no read wait longer than for its own answer", async () => {
+      const database = freshDatabase();
+      answer = { after: 1_500, status: 200 };
+      const given = (async () => {
+        const from = Date.now();
+        // One after the other, as /market reads its history figures.
+        for (let i = 0; i < 7; i++) await database.limitedFetch(`page ${i}`);
+        return Date.now() - from;
+      })();
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(await given).toBe(7 * 1_500);
+    });
+  });
+
   it("tells whoever asks during a check how it ends", async () => {
     const database = freshDatabase();
     answer = CANCELLED;

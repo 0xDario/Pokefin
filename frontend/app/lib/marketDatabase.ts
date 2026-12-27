@@ -158,7 +158,11 @@ async function ask(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     const response = await sendRead(() => fetch(input, { ...init, signal }));
     if (response.status >= 500) noteFailure();
     else failedAt.delete(query);
-    if (response.ok) answered.abort();
+    if (response.ok) {
+      answered.abort();
+      // A read may take longer than the check, which then gave up too early.
+      pausedUntil = 0;
+    }
     return response;
   } catch (error) {
     noteFailure();
@@ -167,6 +171,9 @@ async function ask(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     clearTimeout(waitedLong);
   }
 }
+
+/** Of a read that failed without a question to the database, because of a pause. */
+export const NOT_ASKED = "not asked: the database did not answer a moment ago";
 
 const isPaused = () => Date.now() < pausedUntil;
 
@@ -197,7 +204,7 @@ export async function limitedFetch(
     // After a pause nothing is asked before the database has answered a check.
     if (check || (pausedUntil !== 0 && !isPaused())) await checkDatabase();
     if (isPaused() || isQueryPaused(queryOf(input, init))) {
-      throw new Error("not asked: the database did not answer a moment ago");
+      throw new Error(NOT_ASKED);
     }
     return await ask(input, init);
   } finally {

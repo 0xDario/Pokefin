@@ -709,7 +709,7 @@ test("tapping or clicking a chart draws no focus box, and the keyboard still sho
   // With the keyboard, the ring is the only sign of where you are.
   await page.getByRole("button", { name: "ALL", exact: true }).focus();
   await page.keyboard.press("Tab");
-  assert.deepEqual(await focused(page), { chart: true, outline: "auto" });
+  assert.deepEqual(await focused(page), { chart: true, outline: "solid" });
 });
 
 /** Holds the next save until the test lets it go. */
