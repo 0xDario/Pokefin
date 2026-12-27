@@ -21,12 +21,15 @@ jest.mock("../../../../lib/routeSupabase", () => ({
 
 const mockSetCookie = jest.fn();
 let mockConfirmedCookie: string | undefined;
+let mockChooseCookie: string | undefined;
 let mockCookies: string[] = [];
 jest.mock("next/headers", () => ({
   cookies: async () => ({
     getAll: () => mockCookies.map((name) => ({ name })),
-    get: (name: string) =>
-      name === "pf-confirmed" && mockConfirmedCookie ? { name, value: mockConfirmedCookie } : undefined,
+    get: (name: string) => {
+      const value = { "pf-confirmed": mockConfirmedCookie, "pf-choose-password": mockChooseCookie }[name];
+      return value ? { name, value } : undefined;
+    },
     set: (...a: unknown[]) => mockSetCookie(...a),
   }),
 }));
@@ -40,6 +43,7 @@ const USER = { id: "u1", email: "ash@example.com" };
 beforeEach(() => {
   jest.clearAllMocks();
   mockConfirmedCookie = undefined;
+  mockChooseCookie = undefined;
   mockCookies = ["sb-x-auth-token"];
   jest.spyOn(console, "error").mockImplementation(() => {});
   mockFrom.mockReturnValue({ select: mockSelect });
@@ -175,4 +179,16 @@ describe("an address that was just confirmed", () => {
     expect((await GET()).status).toBe(503);
     expect(mockSetCookie).not.toHaveBeenCalled();
   });
+});
+
+it("says until it is done that the owner of a new account must choose its password", async () => {
+  mockGetUser.mockResolvedValue({ data: { user: USER }, error: null });
+  mockMaybeSingle.mockResolvedValue({ data: null, error: null });
+  mockChooseCookie = "u1";
+  for (let i = 0; i < 2; i++) {
+    expect(await (await GET()).json()).toEqual({ user: USER, profile: null, mustChoosePassword: true });
+  }
+  expect(mockSetCookie).not.toHaveBeenCalled();
+  mockChooseCookie = "u2";
+  expect(await (await GET()).json()).toEqual({ user: USER, profile: null });
 });

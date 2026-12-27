@@ -89,7 +89,9 @@ export default function PrivacyPage() {
           <strong>Supabase</strong> (database, authentication, file storage).
         </li>
         <li>
-          <strong>Vercel</strong> (hosting, edge functions, application logs).
+          <strong>Vercel</strong> (hosting, edge functions, application logs,
+          and anonymous visitor and speed statistics of our pages, with Web
+          Analytics and Speed Insights, which use no cookies).
         </li>
         <li>
           <strong>Cloudflare Turnstile</strong> (bot protection when you

@@ -64,8 +64,8 @@ export default function ForgotPasswordPage() {
           </button>
         </p>
         <p className="text-sm">
-          When many people sign up at once, an email can be refused. If nothing arrives, ask again
-          in an hour.
+          When many people sign up at once, or our email service has trouble, an email can be
+          refused. If nothing arrives, ask again in an hour.
         </p>
         <p>
           <AuthLink href="/auth/login">Return to Sign In</AuthLink>

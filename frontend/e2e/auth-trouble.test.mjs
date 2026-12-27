@@ -419,7 +419,7 @@ test("a tab never acts on an account that another tab signed in to", async () =>
 // As when the visitor chooses Sign Out on a phone, which ends every session.
 const endSessions = (user) => app.stack.sql(`delete from auth.sessions where user_id = '${user.id}'`);
 const NOTHING_CHANGED = "Your session has ended, so nothing was saved or changed.";
-const SESSION_ENDED = "Your session has ended. Sign in to continue.";
+const SESSION_ENDED = "Your session has ended. Changes you had not saved may be lost. Sign in to continue.";
 
 test("a change that fails because the session has ended says so on the login form", async () => {
   const attempts = {

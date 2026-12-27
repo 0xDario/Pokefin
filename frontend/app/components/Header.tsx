@@ -124,6 +124,7 @@ export default function Header() {
   };
 
   const handleSignOut = async () => {
+    const from = window.location.pathname;
     const { error } = await signOut();
     setDropdownOpen(false);
     setMobileMenuOpen(false);
@@ -133,7 +134,8 @@ export default function Header() {
     // page goes home by itself, too (useSessionGate): two times replace is one
     // step in the history, whichever comes first.
     if (needsSession(window.location.pathname)) router.replace("/");
-    else router.push("/");
+    // Whoever went on to another page while it took its time stays there.
+    else if (window.location.pathname === from) router.push("/");
   };
 
   const displayName = profile?.username || user?.email?.split("@")[0] || "User";

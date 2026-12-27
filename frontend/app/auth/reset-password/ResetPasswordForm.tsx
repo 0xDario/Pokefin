@@ -11,7 +11,7 @@ import FormError from "../FormError";
 import { problemProps, type FormProblem } from "../formProblem";
 import { FormCard, LoadingCard, ResultCard, actionClass, fieldClass, labelClass, submitClass } from "../authUi";
 
-const LINK_FAILED: Record<LinkFailure | "spent", { title: string; text: string }> = {
+const LINK_FAILED: Record<LinkFailure | "spent" | "late", { title: string; text: string }> = {
   invalid: {
     title: "Link invalid or expired",
     text: "This password reset link is invalid or has expired, or was already used. Please request a new one.",
@@ -27,6 +27,10 @@ const LINK_FAILED: Record<LinkFailure | "spent", { title: string; text: string }
   spent: {
     title: "This link no longer works",
     text: "It was already used, or it was opened too long ago. If you just changed your password, the new one is saved. Otherwise, request a new link.",
+  },
+  late: {
+    title: "Choose your password",
+    text: "Your account still needs a password. For your security, you can only choose one within an hour of opening a link from our emails. Request a new link, and it leads back here.",
   },
   unavailable: {
     title: "We couldn't open your link",
@@ -62,12 +66,18 @@ function LinkFailed({ failure }: { failure: keyof typeof LINK_FAILED }) {
 
 export default function ResetPasswordForm({
   recoveryUserId,
+  newAccountId = null,
+  returnTo = "/",
   linkFailure,
 }: {
   recoveryUserId: string | null;
+  /** The account whose address was confirmed, and whose owner has yet to choose the password. */
+  newAccountId?: string | null;
+  /** Where that visitor was before signing up. */
+  returnTo?: string;
   linkFailure: LinkFailure | null;
 }) {
-  const { user, loading: authLoading, sessionStatus, refreshSession, updatePassword } = useAuth();
+  const { user, profile, loading: authLoading, sessionStatus, refreshSession, updatePassword } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<FormProblem | null>(null);
@@ -75,9 +85,13 @@ export default function ResetPasswordForm({
   const [loading, setLoading] = useState(false);
   const router = useRouter();
 
+  const isNew = user !== null && user.id === newAccountId;
   // Signed in the ordinary way: /account asks for the current password.
   const belongsOnAccount =
-    !linkFailure && !outcome && user !== null && (user.id !== recoveryUserId || user.id === finishedFor);
+    !linkFailure &&
+    !outcome &&
+    user !== null &&
+    ((user.id !== recoveryUserId && !isNew) || user.id === finishedFor);
   useEffect(() => {
     if (belongsOnAccount) router.replace("/account");
   }, [belongsOnAccount, router]);
@@ -113,11 +127,12 @@ export default function ResetPasswordForm({
   if (outcome === "spent") return <LinkFailed failure="spent" />;
 
   if (outcome === "saved") {
+    const isBack = isNew && returnTo !== "/";
     return (
       <ResultCard icon="ok" title="Password updated">
         <p>{`${user ? "You are signed in. " : ""}Use your new password the next time you sign in.`}</p>
-        <Link href="/portfolio" className={actionClass}>
-          Go to your portfolio
+        <Link href={isBack ? returnTo : "/portfolio"} className={actionClass}>
+          {isBack ? "Go back to where you were" : "Go to your portfolio"}
         </Link>
       </ResultCard>
     );
@@ -129,12 +144,30 @@ export default function ResetPasswordForm({
   if (!user) return <LinkFailed failure="invalid" />;
   if (belongsOnAccount) return <LoadingCard text="Opening your account settings…" />;
 
+  if (isNew && user.id !== recoveryUserId) return <LinkFailed failure="late" />;
+
   return (
-    <FormCard title="Set new password">
+    <FormCard title={isNew ? "Choose your password" : "Set new password"}>
       {/* A link can belong to another account than the visitor expects. */}
       <p className="-mt-4 mb-6 text-center text-sm text-slate-500">
         For <strong className="text-slate-900 break-words">{user.email}</strong>
       </p>
+      {isNew && (
+        <div className="mb-6 space-y-3 text-sm text-slate-600">
+          <p>
+            Your email address is confirmed. Choose the password for this account now. We ask because
+            someone signed up with this address, or asked for its link, more than once. That may not
+            always have been you, so any earlier password stops working.
+          </p>
+          {profile && (
+            <p className="break-words">
+              {profile.username
+                ? `The username is ${profile.username}. You can change it in Account Settings afterwards.`
+                : "This account has no username yet. You can choose one in Account Settings afterwards."}
+            </p>
+          )}
+        </div>
+      )}
       <form onSubmit={handleSubmit} className="space-y-4">
         <input
           type="email"

@@ -9,6 +9,7 @@ import {
 jest.mock("server-only", () => ({}));
 
 const mockExchange = jest.fn();
+const mockUpdateUser = jest.fn();
 let mockCookieMethods: {
   setAll: (c: Array<{ name: string; value: string; options: object }>, h: Record<string, string>) => void;
 } | null = null;
@@ -20,6 +21,7 @@ jest.mock("@supabase/ssr", () => ({
       auth: {
         exchangeCodeForSession: (code: string, options?: { flowId?: string }) =>
           mockExchange(code, options),
+        updateUser: (args: unknown) => mockUpdateUser(args),
       },
     };
   },
@@ -116,4 +118,22 @@ it("tells the landing page that an address was confirmed, but not after a reset 
   });
   mockExchange.mockResolvedValue(ok("recovery"));
   expect((await get("?code=abc")).cookies.get("pf-confirmed")).toBeUndefined();
+});
+
+it("asks for a password when more than one confirmation email was sent", async () => {
+  mockUpdateUser.mockResolvedValue({ data: {}, error: null });
+  const user = {
+    id: "u1",
+    created_at: "2026-12-18T12:00:00Z",
+    confirmation_sent_at: "2026-12-27T12:00:00Z",
+    email_confirmed_at: "2026-12-27T12:05:00Z",
+    last_sign_in_at: "2026-12-27T12:05:01Z",
+  };
+  mockExchange.mockResolvedValue({ ...ok(), data: { user, redirectType: null } });
+  const res = await get("?code=abc&next=/");
+  expect(res.headers.get("location")).toBe("https://pokefin.ca/auth/reset-password");
+  expect(mockUpdateUser).toHaveBeenCalledWith({ password: expect.stringMatching(/^.{40,72}$/) });
+  expect(res.cookies.get("pf-recovery")?.value).toBe("u1");
+  expect(res.cookies.get("pf-choose-password")?.value).toBe("u1");
+  expect(res.cookies.get("pf-confirmed")).toBeUndefined();
 });

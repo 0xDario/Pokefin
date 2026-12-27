@@ -31,7 +31,7 @@ const DELETE_FAILED_MESSAGE = "We couldn't delete your account. Please try again
 const DELETE_UNCONFIRMED_MESSAGE =
   "We couldn't confirm that your account was deleted. Try to sign in: if your account still exists, delete it again.";
 
-/** After a deletion without an answer. Only asks, and only believes proof. */
+/** After a deletion without a clear answer. Only asks, and only believes proof. */
 async function isDeleted(headers: Record<string, string>): Promise<boolean> {
   try {
     return await withTimeLimit(SESSION_CHECK_LIMIT_MS, async (signal) => {
@@ -99,7 +99,7 @@ function AccountSettings({ user }: { user: User }) {
   const username = usernameDraft ?? profile?.username ?? "";
   const [profileRetrying, setProfileRetrying] = useState(false);
   const [usernameLoading, setUsernameLoading] = useState(false);
-  const [usernameSuccess, setUsernameSuccess] = useState(false);
+  const [usernameNews, setUsernameNews] = useState<string | null>(null);
   const [usernameError, setUsernameError] = useState<FormProblem | null>(null);
 
   // Password update
@@ -139,7 +139,7 @@ function AccountSettings({ user }: { user: User }) {
   const handleUsernameUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setUsernameError(null);
-    setUsernameSuccess(false);
+    setUsernameNews(null);
 
     const candidate = username.trim();
     if (!USERNAME_RE.test(candidate)) {
@@ -148,6 +148,7 @@ function AccountSettings({ user }: { user: User }) {
     }
     if (candidate === profile?.username) {
       setUsernameDraft(null);
+      setUsernameNews("This is already your username.");
       return;
     }
 
@@ -161,7 +162,7 @@ function AccountSettings({ user }: { user: User }) {
     }
     // Keep anything typed while the save was running.
     setUsernameDraft((draft) => (draft?.trim() === candidate ? null : draft));
-    setUsernameSuccess(true);
+    setUsernameNews("Username updated.");
   };
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
@@ -270,6 +271,14 @@ function AccountSettings({ user }: { user: User }) {
       return;
     }
     if (!response.ok) {
+      // Between our server and the database an answer can get lost as well.
+      if (response.status >= 500) {
+        if (await isDeleted(headers)) {
+          accountDeleted();
+          return;
+        }
+        deleteAnswerLost.current = true;
+      }
       // No session proves nothing: it may have ended before the deletion ran.
       const unconfirmed = response.status === 401 && deleteAnswerLost.current;
       setDeleteError(
@@ -319,6 +328,12 @@ function AccountSettings({ user }: { user: User }) {
             </div>
           ) : (
             <form onSubmit={handleUsernameUpdate} className="space-y-4">
+              {profile && !profile.username && (
+                <p className="text-sm text-slate-700">
+                  You have no username yet. If you chose one when you signed up, somebody else has it
+                  now.
+                </p>
+              )}
               <div>
                 <label
                   htmlFor="username"
@@ -335,7 +350,7 @@ function AccountSettings({ user }: { user: User }) {
                   value={username}
                   onChange={(e) => {
                     setUsernameDraft(e.target.value);
-                    setUsernameSuccess(false);
+                    setUsernameNews(null);
                   }}
                   {...problemProps(usernameError, "username", { errorId: "username-error", hintId: "username-hint" })}
                   className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
@@ -347,9 +362,9 @@ function AccountSettings({ user }: { user: User }) {
 
               <FormError id="username-error" error={usernameError} />
 
-              {usernameSuccess && (
+              {usernameNews && (
                 <div role="status" className="text-emerald-700 text-sm">
-                  Username updated.
+                  {usernameNews}
                 </div>
               )}
 

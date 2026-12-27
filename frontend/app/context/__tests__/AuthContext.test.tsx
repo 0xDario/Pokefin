@@ -494,6 +494,28 @@ describe("signOut", () => {
     expect(auth().sessionNotice).toBe("session_ended");
   });
 
+  // The focus check and the refused save arrive together, in either order.
+  it("tells more exactly what became of a change when that is known a moment later", async () => {
+    const auth = await renderAuth();
+    route("/none", () => null, { user: null, profile: null, hadSession: false });
+    await act(async () => { await auth().refreshSession(); });
+    expect(auth().sessionNotice).toBe("session_ended");
+    await act(async () => { auth().sessionEnded(); });
+    await flush();
+    expect(auth().sessionNotice).toBe("nothing_changed");
+    await act(async () => { await auth().refreshSession(); });
+    expect(auth().sessionNotice).toBe("nothing_changed");
+  });
+
+  it("never explains a sign-out here as an ended session, whatever was refused then", async () => {
+    const auth = await renderAuth();
+    route("/api/auth/sign-out", () => jsonResponse(200, { ok: true }), { user: null, profile: null, hadSession: false });
+    await act(async () => { await auth().signOut(); });
+    await act(async () => { auth().sessionEnded(); });
+    await flush();
+    expect(auth().sessionNotice).toBeNull();
+  });
+
   it("is not what happened when the browser lost the cookie either", async () => {
     const auth = await renderAuth();
     route("/none", () => null, { user: null, profile: null, hadSession: false });
@@ -1165,6 +1187,16 @@ describe("an address that was just confirmed", () => {
     await renderAuth();
     expect(screen.getByRole("status")).toHaveTextContent(
       "Your email address is confirmed, and you are signed in."
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent("username");
+  });
+
+  it("comes with a word about the username that somebody else has by now", async () => {
+    const profile = { ...ME_SIGNED_IN.profile, username: null };
+    fetchMock.mockImplementation(async () => jsonResponse(200, { ...ME_SIGNED_IN, profile, emailConfirmed: true }));
+    await renderAuth();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Your email address is confirmed, and you are signed in. You have no username yet: choose one in Account Settings."
     );
   });
 });
