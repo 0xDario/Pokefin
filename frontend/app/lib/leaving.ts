@@ -1,7 +1,7 @@
 /**
  * The page that the visitor has asked for and does not see yet: Next changes
  * the address only when the answer is there. Told by instrumentation-client.ts,
- * read by FreshFigures.tsx. And how far down the visitor was on the pages before.
+ * read by FreshFigures.tsx.
  */
 
 /** A page that takes longer does not come any more. */
