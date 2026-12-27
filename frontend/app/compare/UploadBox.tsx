@@ -15,6 +15,8 @@ export default function UploadBox({ upload, picks }: Pick<SellerSession, "upload
   const [dragging, setDragging] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
   const choices = Object.keys(picks).length;
+  // Signed out in another tab: the file went without an answer.
+  if (isRemoving && !upload) setIsRemoving(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const read = async (file: File) => {
@@ -119,7 +121,7 @@ export default function UploadBox({ upload, picks }: Pick<SellerSession, "upload
           </>
         )}
       </p>
-      {upload && isRemoving && (
+      {isRemoving && (
         <ConfirmDialog
           title="Remove the file?"
           confirmLabel="Remove the file"

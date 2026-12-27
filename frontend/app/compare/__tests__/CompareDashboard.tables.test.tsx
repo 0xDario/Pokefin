@@ -518,6 +518,24 @@ describe("the uploaded file", () => {
     expect(screen.getByLabelText(/^Upload Shopify CSV/)).toHaveFocus();
   });
 
+  it("takes the question along when a sign-out removes it, so that the next file does not bring it back", async () => {
+    mockAuth = { user: { id: "seller" }, sessionStatus: "authenticated" };
+    const view = await upload(CSV);
+    const leaveOut = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Change the product for Beta Bundle" }));
+      fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    };
+    leaveOut();
+    removeFile();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    mockAuth = { user: null, sessionStatus: "anonymous" };
+    view.rerender(<Site />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await choose(CSV);
+    leaveOut();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("stays with its choices when the seller thinks again", async () => {
     await upload(CSV);
     fireEvent.click(screen.getByRole("button", { name: "Change the product for Beta Bundle" }));
