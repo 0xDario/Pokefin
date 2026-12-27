@@ -9,6 +9,7 @@ import {
   type SavedVersion,
   type TypedAmount,
 } from "./recipeForm";
+import { DRAFT_PREFIX } from "./keptRecipes";
 import type { PackEntry } from "./types";
 
 /**
@@ -40,7 +41,7 @@ export interface RecipeDraft {
 export const isCopy = ({ unchanged, form }: RecipeDraft): boolean =>
   unchanged === true && !isUnconfirmed(form);
 
-export const DRAFT_PREFIX = "pokefin.boxDraft.";
+export { DRAFT_PREFIX };
 export const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** With one more, the oldest goes. */
 export const DRAFTS_MAX = 10;

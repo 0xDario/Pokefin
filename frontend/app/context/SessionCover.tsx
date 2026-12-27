@@ -1,18 +1,28 @@
 "use client";
 
 import type { ReactNode, SyntheticEvent } from "react";
+import { holdsUpload } from "../compare/sellerSession";
+import { keepsRecipeOf } from "../components/BoxCalculator/keptRecipes";
 
 const ACCOUNT_PAGES = /^\/(portfolio|account|auth)(\/|$)/;
-const TOOL_PAGES = /^\/(compare|box-calculator)(\/|$)/;
+/** The tools, and whether one has something of this account to show when it is opened. */
+const TOOLS = { "/compare": holdsUpload, "/box-calculator": keepsRecipeOf };
 
-/** The tool at this address, if it holds nobody's file or recipe now (`data-personal`). */
-export function emptyToolAt(path: string): string | null {
-  return TOOL_PAGES.test(path) && !document.querySelector("[data-personal]") ? path : null;
+/**
+ * The tools with somebody's file or recipe. Asked when the page is left and when
+ * it comes back: what is added later is the visitor's own. `data-personal`: the
+ * tool on the screen also has the saved recipes.
+ */
+export function toolsInUse(userId: string): string[] {
+  const shown = document.querySelector("[data-personal]") && window.location.pathname;
+  return Object.entries(TOOLS)
+    .filter(([path, isInUse]) => path === shown || isInUse(userId))
+    .map(([path]) => path);
 }
 
 /** Whether the page itself shows what belongs to an account. Elsewhere only the header does. */
-export function showsAccountData(path: string, emptyTool: string | null): boolean {
-  return ACCOUNT_PAGES.test(path) || (TOOL_PAGES.test(path) && path !== emptyTool);
+export function showsAccountData(path: string, toolsInUse: readonly string[]): boolean {
+  return ACCOUNT_PAGES.test(path) || toolsInUse.includes(path);
 }
 
 /**
