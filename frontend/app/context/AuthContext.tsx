@@ -20,7 +20,7 @@ import { withTimeLimit } from "../lib/requests";
 import type { SessionNotice } from "../lib/sessionNotice";
 import { NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
 import AuthNotice, { type AuthNoticeContent } from "./AuthNotice";
-import SessionCover, { emptyToolAt, holdBack, showsAccountData } from "./SessionCover";
+import SessionCover, { holdBack, showsAccountData, toolsInUse } from "./SessionCover";
 import SessionProblem from "./SessionProblem";
 
 /**
@@ -275,14 +275,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // when it comes back ("returned") until a check has an answer. Otherwise null.
   const absence = useRef<"left" | "returned" | null>(null);
   // The same for the screen. A new object each time, so that every return ends
-  // with a render. `emptyTool`: see SessionCover.
+  // with a render. `tools`: see toolsInUse.
   const [page, setPage] = useState<{
     isUnconfirmed: boolean;
     checkFailed?: boolean;
-    emptyTool?: string | null;
+    tools?: readonly string[];
   }>({ isUnconfirmed: false });
   const pathname = usePathname() ?? "";
-  const isCovered = page.isUnconfirmed && showsAccountData(pathname, page.emptyTool ?? null);
+  const isCovered = page.isUnconfirmed && showsAccountData(pathname, page.tools ?? []);
   useLayoutEffect(() => {
     holdBack(isCovered ? "page" : page.isUnconfirmed ? "header" : null);
   }, [page, isCovered]);
@@ -493,19 +493,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // have signed out, and another person be sitting there. Hidden when it is
     // left, or it would show for a moment first.
     const onPageHide = ({ persisted }: PageTransitionEvent) => {
-      if (!persisted || shown.current.user === null) return;
+      const { user } = shown.current;
+      if (!persisted || user === null) return;
       absence.current = "left";
-      const path = window.location.pathname;
-      const emptyTool = emptyToolAt(path);
-      holdBack(showsAccountData(path, emptyTool) ? "page" : "header");
-      setPage({ isUnconfirmed: true, emptyTool });
+      const tools = toolsInUse(user.id);
+      holdBack(showsAccountData(window.location.pathname, tools) ? "page" : "header");
+      setPage({ isUnconfirmed: true, tools });
     };
     const onPageShow = ({ persisted }: PageTransitionEvent) => {
       if (!persisted) return;
       if (absence.current) {
         absence.current = "returned";
+        const { user } = shown.current;
+        // Another tab can have kept a recipe meanwhile.
+        const tools = user ? toolsInUse(user.id) : [];
         // Leaving can break off a check. That is no failure to tell of.
-        setPage((page) => ({ ...page, checkFailed: false }));
+        setPage({ isUnconfirmed: true, tools });
       }
       // A check from before the page was left may never get its answer.
       if (inFlight.current) replaceCheck.current();

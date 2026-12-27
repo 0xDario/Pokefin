@@ -178,13 +178,14 @@ it("serves a range already viewed from cache until the holdings change", async (
 });
 
 it("loads the chart once after several changes in a row", async () => {
-  fetchPortfolioMock.mockResolvedValue(payload(...[51, 52, 53, 54].map((id) => holding(id))));
+  // Ids of its own: this tab remembers what it deleted.
+  fetchPortfolioMock.mockResolvedValue(payload(...[61, 62, 63, 64].map((id) => holding(id))));
   const requests = manualHistory();
   const { result } = await ready();
   await act(async () => requests[0].resolve([point("a")]));
   jest.useFakeTimers();
   try {
-    for (const id of [51, 52, 53]) {
+    for (const id of [61, 62, 63]) {
       await remove(result, id);
       act(() => void jest.advanceTimersByTime(CHART_AFTER_CHANGE_MS - 100));
     }

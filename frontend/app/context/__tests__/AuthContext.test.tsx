@@ -9,6 +9,9 @@ import { AUTH_MESSAGES } from "../../lib/authErrors";
 import { ACCOUNT_REQUEST_LIMIT_MS, SESSION_CHECK_LIMIT_MS } from "../../lib/authLimits";
 import { NETWORK_ERROR_MESSAGE } from "../../lib/userMessages";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { resetSellerSessionForTests, updateSellerSession } from "../../compare/sellerSession";
+import { writeDraft } from "../../components/BoxCalculator/recipeDraft";
+import { EMPTY_FORM } from "../../components/BoxCalculator/recipeForm";
 import {
   AuthProvider,
   PASSWORD_ANSWER_LOST,
@@ -1400,6 +1403,88 @@ describe("a page that comes back from the browser's memory", () => {
     rerender(tree());
     expect(isHidden()).toBe(true);
     expect(cover()).toHaveTextContent("We couldn't confirm that you're signed in.");
+  });
+
+  describe("a tool that the visitor goes to before there is an answer", () => {
+    afterEach(() => {
+      resetSellerSessionForTests();
+      window.localStorage.clear();
+    });
+    const upload = { fileName: "store.csv", rows: [], pictureRows: 0 };
+    const keepRecipeOf = (ownerId: string | null) =>
+      writeDraft({ id: "r1", form: { ...EMPTY_FORM, name: "Holiday box" }, ownerId, sharedCode: null });
+    const noAnswer = () => fetchMock.mockImplementation(async () => jsonResponse(503, {}));
+
+    async function openPrices() {
+      openPath("/prices");
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      const tree = () => <AuthProvider><TestConsumer /></AuthProvider>;
+      const { rerender } = render(tree());
+      await flush();
+      noAnswer();
+      return (path: string) => {
+        openPath(path);
+        rerender(tree());
+      };
+    }
+    async function comeBackToPrices(whileAway = () => {}) {
+      const goTo = await openPrices();
+      await fire("pagehide");
+      whileAway();
+      await fire("pageshow");
+      await flush();
+      expect(isHidden()).toBe(false);
+      return goTo;
+    }
+
+    it("is open when it holds nothing", async () => {
+      const goTo = await comeBackToPrices();
+      for (const tool of ["/compare", "/box-calculator"]) {
+        goTo(tool);
+        expect(isHidden()).toBe(false);
+        expect(cover()).toBeNull();
+        expect(holdsBackTheHeader()).toBe(true);
+      }
+    });
+
+    it("is covered when it holds the file from before", async () => {
+      updateSellerSession({ upload });
+      const goTo = await comeBackToPrices();
+      goTo("/box-calculator");
+      expect(isHidden()).toBe(false);
+      goTo("/compare");
+      expect(isHidden()).toBe(true);
+      expect(cover()).toHaveTextContent("We couldn't confirm that you're signed in.");
+    });
+
+    it.each([
+      ["this account", "u1", true],
+      ["another account, which it does not show", "u2", false],
+      ["nobody, which it shows to everybody", null, false],
+    ])("with a kept recipe of %s", async (_whose, ownerId, isCovered) => {
+      keepRecipeOf(ownerId);
+      const goTo = await comeBackToPrices();
+      goTo("/compare");
+      expect(isHidden()).toBe(false);
+      goTo("/box-calculator");
+      expect(isHidden()).toBe(isCovered);
+    });
+
+    it("is covered when another tab kept a recipe there meanwhile", async () => {
+      const goTo = await comeBackToPrices(() => keepRecipeOf("u1"));
+      goTo("/box-calculator");
+      expect(isHidden()).toBe(true);
+    });
+
+    it("stays open with what the visitor adds after the return", async () => {
+      const goTo = await comeBackToPrices();
+      goTo("/compare");
+      act(() => updateSellerSession({ upload }));
+      expect(isHidden()).toBe(false);
+      goTo("/prices");
+      goTo("/compare");
+      expect(isHidden()).toBe(false);
+    });
   });
 
   it("does not wait for a check from before it was left", async () => {
