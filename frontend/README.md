@@ -140,8 +140,8 @@ To learn more about Next.js, take a look at the following resources:
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
 
-## Deploy on Vercel
+## Deployment
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Vercel builds and publishes `master`, and nothing else: `vercel.json` turns the previews of other branches off. A build costs 4 to 8 CPU minutes, also when it is only a preview, and in the last week of 2026 six of seven builds were previews. GitHub builds and tests every pull request anyway (`.github/workflows/ci.yml`), and a failed build on `master` leaves the running version in place.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+To see one branch on Vercel, add its name with `true` to `git.deploymentEnabled` on that branch, and take it out again before the merge.
