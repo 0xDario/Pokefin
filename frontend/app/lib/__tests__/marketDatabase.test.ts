@@ -197,6 +197,37 @@ describe("when the database does not answer", () => {
     expect((await read(database, 1, ["history 31"]))[0].end).toBe(200);
   });
 
+  // Vercel stops a server that has nothing left to answer, also in the middle of a request.
+  describe("on a server that is put to sleep between two visitors", () => {
+    it("has no check running once the read that asked for it is answered", async () => {
+      const database = freshDatabase();
+      answers = { summaries: { after: 1_200, status: 200 } };
+      checkAnswer = HANGS;
+      const given = database.limitedFetch("summaries");
+      await jest.advanceTimersByTimeAsync(1_200);
+      expect((await given).status).toBe(200);
+      const [, { signal }] = fetchMock.mock.calls.find(([url]) => isCheck(url))!;
+      expect(signal.aborted).toBe(true);
+      // Nobody has to wait for the end of it either.
+      expect(await database.isDatabasePaused()).toBe(false);
+    });
+
+    it("does not take the time it slept for a slow answer", async () => {
+      const database = freshDatabase();
+      answers = { sales: { after: 1_500, status: 500, code: "57014" }, volume: HANGS };
+      checkAnswer = HANGS;
+      const given = Promise.allSettled([database.limitedFetch("sales"), database.limitedFetch("volume")]);
+      await jest.advanceTimersByTimeAsync(1_600);
+      jest.setSystemTime(Date.now() + 10 * 60_000);
+      // Awake again: what was still open is given up at once.
+      await jest.advanceTimersByTimeAsync(8_000);
+      await given;
+      expect(await database.isDatabasePaused()).toBe(false);
+      answers = {};
+      expect(await read(database, 2, ["volume", "history 31"])).toEqual(Array(2).fill({ end: 200, ms: 80 }));
+    });
+  });
+
   it("tells whoever asks during a check how it ends", async () => {
     const database = freshDatabase();
     answer = CANCELLED;
