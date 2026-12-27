@@ -24,8 +24,12 @@ credentials live in). No secret is ever read from the repo:
                                    SES:   the SMTP username from IAM
     SMTP_PASS            required. The SMTP key/password.
 
-Exit codes: 0 sent, 1 send failed, 2 not configured. The wrapper treats a
-non-zero exit as a warning rather than a failed report — the PDF on disk is the
+A value with a space or a symbol needs single quotes there, because the shell
+reads that file.
+
+Exit codes: 0 sent, 1 send failed or some of the settings are missing, 2 not
+configured (none of the required ones is there). The wrapper treats a non-zero
+exit as a warning rather than a failed report — the PDF on disk is the
 deliverable, and email is delivery.
 """
 
@@ -176,11 +180,16 @@ def main(argv: list[str]) -> int:
         return 2
 
     missing = [k for k in REQUIRED if not os.environ.get(k)]
-    if missing:
+    if len(missing) == len(REQUIRED):
         # Not an error: email is opt-in. Someone who has not configured it
         # should keep getting reports on disk without a failing job every week.
         print(f"Email not configured (missing {', '.join(missing)}); skipping.")
         return 2
+    if missing:
+        # Somebody did configure it, and would wait for an email that never comes.
+        print(f"! Not sent: {', '.join(missing)} missing or empty in the settings file. "
+              "Put values with spaces or symbols in single quotes.", file=sys.stderr)
+        return 1
 
     summary = None
     if summary_path and os.path.isfile(summary_path):

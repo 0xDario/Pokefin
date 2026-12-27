@@ -22,11 +22,10 @@ echo "=== run $(date '+%Y-%m-%d %H:%M:%S') ===" >> "$LOG"
 # scraper uses. Without this the report authenticates only if the legacy
 # secretsFile.py is still present, and it breaks the day that file is removed
 # in favour of the env file (see secrets_loader.py, audit follow-up DB-1).
-ENV_FILE="${POKEFIN_ENV_FILE:-$HOME/.config/pokefin/env}"
-if [ -f "$ENV_FILE" ]; then
-  set -a
-  . "$ENV_FILE"
-  set +a
+. "$REPO/load_env.sh"
+if load_env_file; then
+  # Also to stderr: cron mails what a job prints, on a host that has mail set up.
+  [ -z "$ENV_PROBLEM" ] || echo "ERROR: $ENV_PROBLEM" | tee -a "$LOG" >&2
 else
   echo "WARN: $ENV_FILE not found; secrets_loader.py will fall back to secretsFile.py" >> "$LOG"
 fi
@@ -60,17 +59,18 @@ if [ $STATUS -eq 0 ] && [ -n "$PDF" ] && [ -f "$PDF" ]; then
   # Delivery, not generation: the PDF on disk is the deliverable and already
   # exists by now, so a mail failure is logged and the run still counts as a
   # success. Exit 2 means email was never configured, which is not a problem
-  # to report every week.
+  # to report every week. Exit 1 also covers settings that are only half there.
   MAIL_OUT=$("$PY" "$REPO/send_weekly_email.py" "$PDF" "$SUMMARY" 2>&1)
   MAIL_STATUS=$?
   echo "$MAIL_OUT" >> "$LOG"
   if [ $MAIL_STATUS -eq 1 ]; then
+    echo "Email failed: $(printf '%s\n' "$MAIL_OUT" | tail -n 1) (log: $LOG)" >&2
     notify "Report ready, email failed" "$NAME is in reports/ — see the log" "Basso"
   else
     notify "New investment report generated" "$NAME is ready in reports/" "Glass"
   fi
 else
-  # Also to stderr: cron mails what a job prints, on a host that has mail set up.
+  # Also to stderr, for cron.
   echo "FAILED (status $STATUS, pdf='${PDF:-none}'), see $LOG" | tee -a "$LOG" >&2
   notify "Error" "Generation failed — see reports/weekly_report.log" "Basso"
   [ $STATUS -ne 0 ] || STATUS=1

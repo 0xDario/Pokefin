@@ -618,118 +618,105 @@ class TestExchangeRateParsing:
         assert rate_date.day == 15
 
 
-class TestNoScrapeTimeDrift:
-    """The price gate must not let a product's scrape time drift.
+class Clock(datetime):
+    """datetime with a now() that the test sets."""
+    moment = None
 
-    A flat 24h window meant a product scraped at 08:03 was not *strictly*
-    older than 24h at the next day's 08:00 run, so it slipped to 12:00, then
-    16:00, 20:00, 00:00 ... +4h every day. Every ~6 days that wrapped past
-    midnight and the product skipped a calendar day, which cost 3,053
-    product-days of price history before it was noticed.
+    @classmethod
+    def now(cls, tz=None):
+        return cls.moment
+
+
+class TestOneVisitPerDay:
+    """
+    Every product is visited exactly once per UTC day, whenever cron runs.
+
+    A limit in hours cannot do that. With 24 hours a visit slipped to a later run
+    every day until a day was skipped (3,053 product-days of price history were
+    lost), and with 23 a visit after 21:00 UTC left out the whole next day.
     """
 
-    # run_scraper.sh calls --run-now, so cadence comes from the host's cron
-    # and the code cannot observe it. README documents hourly; the observed
-    # production drift showed 4-hourly. The gate must hold for BOTH.
-    CANDIDATE_RUN_INTERVALS_HOURS = (1, 2, 3, 4)
+    PRODUCTS = 3
 
-    def _qualifies(self, last_updated, now, interval_hours):
-        """Mirror of the gate: last_updated < now - interval."""
-        return last_updated < now - timedelta(hours=interval_hours)
-
-    def _simulate(self, gate_hours, run_interval_hours, start, days=10):
-        """Run the gate over `days` of runs, returning the dates scraped.
-
-        The seed scrape at `start` counts: the double-scrape a too-small gate
-        causes happens between that initial write and the first re-qualifying
-        run later the SAME day, so omitting it hides the bug.
+    def _visits(self, monkeypatch, last_visit, runs, takes=timedelta(seconds=30)):
         """
-        last_updated = start
-        scraped = [start.date()]
-        cursor = start.replace(minute=0) + timedelta(hours=run_interval_hours)
-        end = start + timedelta(days=days)
-        while cursor <= end:
-            if self._qualifies(last_updated, cursor, gate_hours):
-                last_updated = cursor
-                scraped.append(cursor.date())
-            cursor += timedelta(hours=run_interval_hours)
-        return scraped
-
-    def test_interval_is_safe_for_every_plausible_cadence(self):
-        """Must be >= 24 - run_interval for the FASTEST cadence we might run
-        (never twice a day) and < 24 (always qualifies the next day)."""
-        from main import update_prices  # noqa: F401  (import guard)
+        update_prices at each of `runs`, for products last visited at last_visit
+        and `takes` spent on each. Returns the days of the visits per product.
+        """
         import main
-        import inspect
+        monkeypatch.setattr(main, "datetime", Clock)
+        monkeypatch.setattr(main.time, "sleep", lambda seconds: None)
+        rows = {i: {"id": i, "url": "u", "usd_price": 1.0, "image_url": None, "variant": None,
+                    "set_id": 1, "product_type_id": 1, "last_updated": last_visit.isoformat(),
+                    "last_image_update": "2099-01-01T00:00:00+00:00"} for i in range(self.PRODUCTS)}
+        days = {i: [] for i in rows}
 
-        src = inspect.getsource(main.update_prices)
-        # The constant lives inside update_prices; read it back from source.
-        interval = None
-        for line in src.splitlines():
-            if "price_update_interval_hours" in line and "=" in line:
-                interval = int(line.split("=")[1].strip())
-                break
+        def due(due_before):  # what the query asks of the database
+            return [dict(r) for r in rows.values() if main.parse_timestamp(r["last_updated"]) < due_before]
 
-        assert interval is not None, "price_update_interval_hours not found"
-        fastest = min(self.CANDIDATE_RUN_INTERVALS_HOURS)
-        assert 24 - fastest <= interval < 24, (
-            f"price_update_interval_hours={interval} is unsafe: it must be in "
-            f"[{24 - fastest}, 24) to hold for every cadence in "
-            f"{self.CANDIDATE_RUN_INTERVALS_HOURS}. Below that bound an hourly "
-            f"cron double-scrapes the same calendar day."
-        )
+        def visit(product, session, pending, history, now):
+            days[product["id"]].append(now.date().isoformat())
+            rows[product["id"]]["last_updated"] = now.isoformat()
+            Clock.moment += takes
+            return "priced"
 
-    def test_no_double_scrape_or_skip_at_any_cadence(self):
-        """The configured gate must give exactly one scrape per calendar day
-        whether cron fires hourly, 2-, 3- or 4-hourly."""
-        import main
-        import inspect
+        free_from = last_visit
+        with patch.object(main, "fetch_products_needing_update", side_effect=due), \
+             patch.object(main, "load_pending_prices", return_value={}), \
+             patch.object(main, "oldest_recent_price", return_value=last_visit - timedelta(days=99)), \
+             patch.object(main, "_visit_price", side_effect=visit):
+            for start in runs:
+                if start < free_from:
+                    continue  # the run before still holds the lock
+                Clock.moment = Clock.fromisoformat(start.isoformat())
+                main.update_prices()
+                free_from = Clock.moment
+        return list(days.values())
 
-        interval = None
-        for line in inspect.getsource(main.update_prices).splitlines():
-            if "price_update_interval_hours" in line and "=" in line:
-                interval = int(line.split("=")[1].strip())
-                break
+    @staticmethod
+    def _cron(first, last, minute=0, every=4, offset=0):
+        """Runs from day `first` to day `last` of December, every `every` hours."""
+        return [datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
+                for day in range(first, last + 1) for hour in range(offset, 24, every)]
 
-        # 00:30 start is the case that breaks a 22h gate on hourly cron.
-        for start in (datetime(2026, 8, 1, 0, 30, tzinfo=timezone.utc),
-                      datetime(2026, 8, 1, 8, 3, tzinfo=timezone.utc)):
-            for run_every in self.CANDIDATE_RUN_INTERVALS_HOURS:
-                scraped = self._simulate(interval, run_every, start)
-                assert len(scraped) == len(set(scraped)), (
-                    f"gate={interval}h with {run_every}h cron scraped twice in "
-                    f"one day starting {start:%H:%M}: {scraped}"
-                )
-                gaps = [(b - a).days for a, b in zip(scraped, scraped[1:])]
-                assert all(g == 1 for g in gaps), (
-                    f"gate={interval}h with {run_every}h cron skipped a day "
-                    f"starting {start:%H:%M}: {scraped}"
-                )
+    @staticmethod
+    def _december(*days):
+        return [f"2026-12-{day:02}" for day in days]
 
-    def test_22h_gate_would_double_scrape_on_hourly_cron(self):
-        """Witness for why the gate is 23 and not 22: 22 is safe on the live
-        4-hourly cron but breaks on the hourly cadence the README documents."""
-        start = datetime(2026, 8, 1, 0, 30, tzinfo=timezone.utc)
+    @pytest.mark.parametrize("every, offset, minute", [
+        (1, 0, 0), (1, 0, 58), (2, 1, 0), (3, 2, 30), (4, 0, 0), (4, 1, 0), (4, 3, 58), (6, 2, 30), (12, 0, 0), (24, 3, 58)])
+    def test_whatever_the_schedule(self, monkeypatch, every, offset, minute):
+        last = datetime(2026, 12, 9, 8, 3, tzinfo=timezone.utc)
+        visits = self._visits(monkeypatch, last, self._cron(10, 20, minute, every, offset))
+        assert visits == [self._december(*range(10, 21))] * self.PRODUCTS
 
-        four_hourly = self._simulate(22, 4, start)
-        assert len(four_hourly) == len(set(four_hourly)), "22h is fine at 4h cadence"
+    @pytest.mark.parametrize("hour, minute", [(18, 0), (21, 1), (22, 20), (23, 58)])
+    def test_a_late_run_by_hand_does_not_cost_the_next_day(self, monkeypatch, hour, minute):
+        off_since = datetime(2026, 12, 25, 4, 0, tzinfo=timezone.utc)
+        by_hand = datetime(2026, 12, 27, hour, minute, tzinfo=timezone.utc)
+        visits = self._visits(monkeypatch, off_since, [by_hand] + self._cron(28, 30))
+        assert visits == [self._december(27, 28, 29, 30)] * self.PRODUCTS
 
-        hourly = self._simulate(22, 1, start)
-        assert len(hourly) != len(set(hourly)), (
-            "expected 22h to double-scrape on hourly cron; if this fails the "
-            "cadence-safety argument for choosing 23 needs revisiting"
-        )
+    def test_a_run_over_midnight(self, monkeypatch):
+        """The run at 00:00 finds the lock taken. The one at 04:00 visits what was visited before midnight."""
+        off_since = datetime(2026, 12, 25, 4, 0, tzinfo=timezone.utc)
+        late = datetime(2026, 12, 27, 23, 58, tzinfo=timezone.utc)
+        visits = self._visits(monkeypatch, off_since, [late] + self._cron(28, 30), takes=timedelta(minutes=2))
+        assert visits == [self._december(27, 28, 29, 30)] + [self._december(28, 29, 30)] * 2
 
-    def test_24h_window_reproduces_the_original_drift(self):
-        """Regression witness: the old value skips calendar days."""
-        start = datetime(2026, 8, 1, 8, 3, tzinfo=timezone.utc)
-        scrape_days = self._simulate(24, 4, start)
+    @pytest.mark.parametrize("back_on", [22, 26])
+    def test_after_the_laptop_was_off(self, monkeypatch, back_on):
+        """For one day, and for five; it comes back in the evening."""
+        last = datetime(2026, 12, 20, 20, 5, tzinfo=timezone.utc)
+        runs = [datetime(2026, 12, back_on, 20, 0, tzinfo=timezone.utc)] + self._cron(back_on + 1, 29)
+        assert self._visits(monkeypatch, last, runs) == [self._december(*range(back_on, 30))] * self.PRODUCTS
 
-        gaps = [(b - a).days for a, b in zip(scrape_days, scrape_days[1:])]
-        assert any(g > 1 for g in gaps), (
-            "expected the 24h window to skip a calendar day — if this fails "
-            "the drift model itself is wrong and the fix needs rethinking"
-        )
+    @pytest.mark.parametrize("before, after", [(4, 5), (3, 4), (1, 0), (0, 3)])
+    def test_the_clocks_change(self, monkeypatch, before, after):
+        """Cron runs in local time, so the slots move by an hour in UTC."""
+        last = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+        runs = self._cron(10, 12, offset=before % 4) + self._cron(13, 15, offset=after % 4)
+        assert self._visits(monkeypatch, last, runs) == [self._december(*range(10, 16))] * self.PRODUCTS
 
 
 if __name__ == "__main__":
