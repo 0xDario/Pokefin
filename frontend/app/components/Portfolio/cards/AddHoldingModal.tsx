@@ -8,41 +8,56 @@ import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import { maxPurchaseDateKey } from "../../../lib/validation";
 import type { Currency } from "../../../lib/currency";
+import type { LeftChange } from "../../../lib/portfolioMemory";
 import { currentPriceIn, toPurchasePriceInput, type MoneyView } from "../../../lib/purchaseCurrency";
 import HoldingFields from "./HoldingFields";
-import { parseHoldingForm, withoutCorrected, type HoldingFormError, type HoldingFormValues } from "./holdingForm";
+import {
+  addSignature,
+  parseHoldingForm,
+  withoutCorrected,
+  type AddDraft,
+  type HoldingFormError,
+  type HoldingFormValues,
+} from "./holdingForm";
 import type { WriteResult } from "../hooks/usePortfolioData";
 import type { NewHoldingInput, ProductSearchResult } from "../types";
 
 interface AddHoldingModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAdd: (holding: NewHoldingInput) => WriteResult;
+  /** `left` gives what to keep for the visitor when this dialog is gone, and null while it can show a failure itself. */
+  onAdd: (holding: NewHoldingInput, left: () => LeftChange | null) => WriteResult;
   view: MoneyView;
+  /** An earlier attempt that failed after its dialog was closed. */
+  unsaved?: AddDraft & { message: string };
 }
 
-export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHoldingModalProps) {
-  const [selectedProduct, setSelectedProduct] = useState<ProductSearchResult | null>(null);
-  const [values, setValues] = useState<HoldingFormValues>(() => ({
-    quantity: "1",
-    price: "",
-    currency: view.currency,
-    date: maxPurchaseDateKey(),
-    notes: "",
-  }));
+export default function AddHoldingModal({ isOpen, onClose, onAdd, view, unsaved }: AddHoldingModalProps) {
+  const [selectedProduct, setSelectedProduct] = useState<ProductSearchResult | null>(unsaved?.product ?? null);
+  const [values, setValues] = useState<HoldingFormValues>(
+    () =>
+      unsaved?.values ?? {
+        quantity: "1",
+        price: "",
+        currency: view.currency,
+        date: maxPurchaseDateKey(),
+        notes: "",
+      }
+  );
   // A price somebody typed is what they paid, and stays. Until then the form suggests the market price.
-  const [isPriceTyped, setIsPriceTyped] = useState(false);
+  const [isPriceTyped, setIsPriceTyped] = useState(unsaved?.isPriceTyped ?? false);
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
-  const [error, setError] = useState<HoldingFormError | null>(null);
+  const [error, setError] = useState<HoldingFormError | null>(unsaved ? { field: null, message: unsaved.message } : null);
   const errorId = useId();
   // One idempotency key per distinct submission (F033). A retry with the same
   // values reuses it, so a request that reached the database before its
   // response was lost dedupes on portfolio_holdings_idem_uidx instead of
   // inserting a second row. Changing any field mints a new key, so edited
   // values are never swallowed as a "duplicate" of an earlier attempt. The
-  // modal unmounts on close, so the next holding never inherits this key.
-  const attemptRef = useRef<{ signature: string; key: string } | null>(null);
+  // modal unmounts on close, so the next holding never inherits this key. Only
+  // the same attempt, opened again after it failed, does.
+  const attemptRef = useRef<AddDraft["attempt"] | null>(unsaved?.attempt ?? null);
   const productInputId = useId();
   const productLabelId = useId();
   const productInputRef = useRef<HTMLInputElement>(null);
@@ -111,13 +126,16 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
       purchase_date: date,
       notes,
     };
-    const signature = JSON.stringify(holding);
+    const signature = addSignature(holding);
     if (attemptRef.current?.signature !== signature) {
       attemptRef.current = { signature, key: crypto.randomUUID() };
     }
 
     setLoading(true);
-    const problem = await onAdd({ ...holding, client_idempotency_key: attemptRef.current.key });
+    const attempt = attemptRef.current;
+    const problem = await onAdd({ ...holding, client_idempotency_key: attempt.key }, () =>
+      mountedRef.current ? null : { kind: "add", product: selectedProduct, values, isPriceTyped, attempt }
+    );
     setLoading(false);
     if (problem) setError({ field: null, message: problem });
     else if (mountedRef.current) onClose();
@@ -126,7 +144,14 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
   if (!isOpen) return null;
 
   return (
-    <Dialog open={isOpen} onClose={onClose} title="Add Holding" initialFocusRef={productInputRef}>
+    <Dialog
+      open={isOpen}
+      onClose={onClose}
+      title="Add Holding"
+      initialFocusRef={productInputRef}
+      // Then it was opened from a notice, maybe far below the Add Holding button that gets the focus.
+      keepScroll={unsaved !== undefined}
+    >
       <form onSubmit={handleSubmit} className="p-4 space-y-4">
         <div>
           <label id={productLabelId} htmlFor={productInputId} className="block text-sm font-medium text-slate-700 mb-1">
@@ -156,7 +181,8 @@ export default function AddHoldingModal({ isOpen, onClose, onAdd, view }: AddHol
             onClick={onClose}
             className="px-4 py-2 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
           >
-            Cancel
+            {/* Closing does not stop a save that is on its way. */}
+            {loading ? "Close" : "Cancel"}
           </button>
           <button
             type="submit"

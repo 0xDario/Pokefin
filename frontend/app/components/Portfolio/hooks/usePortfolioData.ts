@@ -5,7 +5,17 @@ import { useAuth } from "../../../context/AuthContext";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
 import { startImportRun, useImportEndings, useImportRun, type ImportRun } from "../../../lib/importRun";
-import { getKeptPortfolio, keepPortfolio, type HistoryCache } from "../../../lib/portfolioMemory";
+import {
+  getKeptPortfolio,
+  keepPortfolio,
+  openPortfolio,
+  portfolioOf,
+  useUnsavedChanges,
+  type HistoryCache,
+  type HoldingsChange,
+  type LeftChange,
+  type UnsavedChange,
+} from "../../../lib/portfolioMemory";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
   addHolding as sendNewHolding,
@@ -18,6 +28,7 @@ import {
 } from "../../../lib/portfolioApi";
 import { NO_DAILY_RATES, toMoneyView, type MoneyView } from "../../../lib/purchaseCurrency";
 import { logCaughtError } from "../../../lib/logger";
+import { addSignature, isReplacedBy } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import type { SessionNotice } from "../../../lib/sessionNotice";
 import type {
@@ -33,7 +44,11 @@ import type {
   UpdateHolding,
 } from "../types";
 
-/** What to tell the visitor when a change was not made, or null when it was. */
+/**
+ * What to tell the visitor when a change was not made, or null when it was. The
+ * dialog that asked for it says so, or `unsaved` does when `left` gives
+ * something to keep: that dialog is gone, and maybe the page as well.
+ */
 export type WriteResult = Promise<string | null>;
 
 interface UsePortfolioDataReturn {
@@ -65,9 +80,11 @@ interface UsePortfolioDataReturn {
   setSort: (sort: HoldingSort) => void;
   /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
   refresh: () => void;
-  addHolding: (input: NewHoldingInput) => WriteResult;
-  updateHolding: (holdingId: number, updates: UpdateHolding) => WriteResult;
-  deleteHolding: (holdingId: number) => WriteResult;
+  addHolding: (input: NewHoldingInput, left?: () => LeftChange | null) => WriteResult;
+  updateHolding: (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => WriteResult;
+  deleteHolding: (holdingId: number, left?: () => LeftChange | null) => WriteResult;
+  /** Changes that failed after their dialog was closed or the page was left. */
+  unsaved: readonly UnsavedChange[];
   /**
    * Save the rows of an import. `onAnswer` gets the results as they arrive. A
    * failure can leave a part of the rows saved, so the holdings are loaded again
@@ -100,6 +117,16 @@ const IMPORT_STOPPED: StopTexts = {
   account:
     "You signed in to another account in this browser, so your import stopped. Any rows saved before that are in the account you started with. This page now shows the other account.",
 };
+type WriteOptions = {
+  left?: () => LeftChange | null;
+  stopped?: StopTexts;
+  /** Instead of the failure's own text. */
+  unclearText?: string;
+  /** What a holding that turned out to be deleted changes. */
+  ifGone?: HoldingsChange;
+  /** Whether this save, once it worked, settles one that had failed. */
+  repeats?: (failed: UnsavedChange) => boolean;
+};
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
 /** Coming back to the tab loads the portfolio again when the last good load is older than this. */
@@ -125,6 +152,29 @@ const NO_HOLDINGS: HoldingWithProduct[] = [];
 const NO_HISTORY: PortfolioHistoryPoint[] = [];
 const NEWEST_FIRST: HoldingSort = { by: "purchase_date", direction: "desc" };
 
+/** The answers to two changes can arrive in the wrong order. */
+const withNewer = (list: HoldingWithProduct[], saved: HoldingWithProduct) =>
+  list.map((h) => (h.id === saved.id && !(Date.parse(h.updated_at) > Date.parse(saved.updated_at)) ? saved : h));
+/** Holdings that this tab asked to delete. Database ids are never used again. */
+const deletedHere = new Set<number>();
+/**
+ * A repeated request answers with the holding that it added before. The answer
+ * can also come after the visitor saw the holding on a later load and deleted it.
+ */
+const withAdded =
+  (added: HoldingWithProduct): HoldingsChange =>
+  (list) =>
+    list.some(({ id }) => id === added.id) ? withNewer(list, added) : deletedHere.has(added.id) ? list : [added, ...list];
+/** Not added when it is missing: then it was deleted before this answer arrived. */
+const withEdited =
+  (edited: HoldingWithProduct): HoldingsChange =>
+  (list) =>
+    withNewer(list, edited);
+const without =
+  (holdingId: number): HoldingsChange =>
+  (list) =>
+    list.filter(({ id }) => id !== holdingId);
+
 /** Fixed strings only: never show a thrown error's own text to the user. */
 function loadErrorMessage(err: unknown): string {
   if (err instanceof PortfolioApiError && err.status === 401) return AUTH_MESSAGES.sessionExpired;
@@ -148,9 +198,10 @@ function loadErrorMessage(err: unknown): string {
  * a timeframe change never unmounts the dashboard (the table keeps its sort),
  * and a refresh that fails keeps what is shown and sets `outdated`.
  *
- * Every write goes through write(): it says which account the page shows, puts
- * the answer into state, and lets the rest of the site know when the session
- * ended or another account signed in.
+ * Every write goes through write(): it says which account the page shows, gives
+ * the answer to the portfolio on screen, which may be another page than the one
+ * that sent it (portfolioMemory), and lets the rest of the site know when the
+ * session ended or another account signed in.
  * No setState runs synchronously in an effect body
  * (react-hooks/set-state-in-effect is an error in this repo).
  */
@@ -179,6 +230,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const isQuietLoad = useRef(kept !== null);
   const importRun = useImportRun(userId);
   const importEndings = useImportEndings();
+  const unsaved = useUnsavedChanges(userId);
 
   useEffect(() => {
     if (userId === null) return;
@@ -342,7 +394,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   }, []);
 
   const changeHoldings = useCallback(
-    (change: (holdings: HoldingWithProduct[]) => HoldingWithProduct[]) => {
+    (change: HoldingsChange) => {
       setCore((prev) =>
         prev?.status === "ready"
           ? { ...prev, isQuiet: false, data: { ...prev.data, holdings: change(prev.data.holdings) } }
@@ -352,65 +404,75 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     },
     [restartPendingLoad]
   );
-  const applySaved = useCallback(
-    (saved: HoldingWithProduct) =>
-      changeHoldings((list) =>
-        list.some((h) => h.id === saved.id)
-          ? list.map((h) => (h.id === saved.id ? saved : h))
-          : [saved, ...list]
-      ),
-    [changeHoldings]
-  );
-  const applyDeleted = useCallback(
-    (holdingId: number) => changeHoldings((list) => list.filter((h) => h.id !== holdingId)),
-    [changeHoldings]
-  );
+  useEffect(() => {
+    if (userId === null) return;
+    return openPortfolio({ userId, change: changeHoldings, reload: refresh });
+  }, [userId, changeHoldings, refresh]);
 
   const write = useCallback(
     async <T,>(
       send: (account: Record<string, string>) => Promise<T>,
-      apply: (answer: T) => void,
-      stopped: StopTexts = {}
+      /** What the answer changes. */
+      change: ((answer: T) => HoldingsChange) | null,
+      { left, stopped = {}, unclearText, ifGone, repeats }: WriteOptions
     ): Promise<PortfolioApiError | null> => {
+      if (userId === null) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, 401, "signedOut");
+      const account = portfolioOf(userId);
+      const fail = (failure: PortfolioApiError) => {
+        const change = left?.();
+        if (change) account.leaveUnsaved(change, failure);
+        return failure;
+      };
       try {
-        apply(await send(accountHeaders()));
+        const answer = await send(accountHeaders());
+        if (change) account.change(change(answer));
+        if (repeats) account.dropUnsaved(repeats);
         return null;
       } catch (err) {
         if (!(err instanceof PortfolioApiError)) {
           logCaughtError("portfolio_write_failed", err);
-          return new PortfolioApiError(WRITE_FAILED_MESSAGE, 0);
+          return fail(new PortfolioApiError(WRITE_FAILED_MESSAGE, 0));
         }
         if (err.reason === "signedOut") sessionEnded(stopped.session);
         if (err.reason === "accountChanged") accountChanged(stopped.account);
         // It may have been saved all the same: show what the server has.
-        if (err.reason === "unclear") refresh();
-        return err;
+        if (err.reason === "unclear") account.reload();
+        if (err.reason === "gone" && ifGone) account.change(ifGone);
+        return fail(
+          err.reason === "unclear" && unclearText ? new PortfolioApiError(unclearText, err.status, "unclear") : err
+        );
       }
     },
-    [accountHeaders, accountChanged, sessionEnded, refresh]
+    [userId, accountHeaders, accountChanged, sessionEnded]
   );
 
   const addHolding = useCallback(
-    async (input: NewHoldingInput) => {
-      const failure = await write((account) => sendNewHolding(input, account), applySaved);
-      return failure && (failure.reason === "unclear" ? UNCLEAR_ADD_MESSAGE : failure.message);
+    async (input: NewHoldingInput, left?: () => LeftChange | null) => {
+      const signature = addSignature(input);
+      const repeats = (failed: UnsavedChange) => failed.kind === "add" && failed.attempt.signature === signature;
+      const options = { left, unclearText: UNCLEAR_ADD_MESSAGE, repeats };
+      const failure = await write((account) => sendNewHolding(input, account), withAdded, options);
+      return failure && failure.message;
     },
-    [write, applySaved]
+    [write]
   );
   const updateHolding = useCallback(
-    async (holdingId: number, updates: UpdateHolding) => {
-      const failure = await write((account) => sendUpdate(holdingId, updates, account), applySaved);
-      if (failure?.reason === "gone") applyDeleted(holdingId);
+    async (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => {
+      const repeats = (failed: UnsavedChange) =>
+        failed.kind === "edit" && failed.holding.id === holdingId && isReplacedBy(failed, updates);
+      const options = { left, ifGone: without(holdingId), repeats };
+      const failure = await write((account) => sendUpdate(holdingId, updates, account), withEdited, options);
       return failure && failure.message;
     },
-    [write, applySaved, applyDeleted]
+    [write]
   );
   const deleteHolding = useCallback(
-    async (holdingId: number) => {
-      const failure = await write((account) => sendDeletion(holdingId, account), () => applyDeleted(holdingId));
+    async (holdingId: number, left?: () => LeftChange | null) => {
+      deletedHere.add(holdingId);
+      const failure = await write((account) => sendDeletion(holdingId, account), () => without(holdingId), { left });
       return failure && failure.message;
     },
-    [write, applyDeleted]
+    [write]
   );
   const importHoldings = useCallback(
     async (rows: NewHoldingInput[], onAnswer: (results: ImportRowResult[]) => void) => {
@@ -420,7 +482,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         run.answered(results);
         onAnswer(results);
       };
-      const failure = await write((account) => importHoldingRows(rows, account, report), () => {}, IMPORT_STOPPED);
+      const failure = await write((account) => importHoldingRows(rows, account, report), null, { stopped: IMPORT_STOPPED });
       run.ended(failure);
       return failure;
     },
@@ -452,6 +514,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     addHolding,
     updateHolding,
     deleteHolding,
+    unsaved,
     importHoldings,
     importRun,
   };

@@ -91,16 +91,31 @@ describe("AddHoldingModal", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Please select a product");
   });
 
-  it("closed while saving: the answer closes nothing", async () => {
+  it("closed while saving: the answer closes nothing, and the form can be opened again as it was", async () => {
     const save = deferred();
     const { onClose, onAdd, unmount } = renderAdd();
     onAdd.mockReturnValue(save.promise);
     pick(1);
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Notes (optional)"), { target: { value: "shelf 3" } });
     fireEvent.click(screen.getByRole("button", { name: "Add Holding" }));
+    const [sent, left] = onAdd.mock.calls[0];
+    // It says so itself while it is open.
+    expect(left()).toBeNull();
     unmount();
     expect(onAdd).toHaveBeenCalledTimes(1);
     await act(async () => save.resolve(null));
     expect(onClose).not.toHaveBeenCalled();
+
+    const change = left();
+    expect(change).toMatchObject({ kind: "add", product: mockResults[0] });
+    onAdd.mockResolvedValue(null);
+    render(<AddHoldingModal isOpen onClose={onClose} onAdd={onAdd} view={USD_VIEW} unsaved={{ ...change, message: "No answer" }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("No answer");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Holding" })));
+    // The same key: a holding that did arrive is not added twice.
+    expect(onAdd.mock.calls[1][0]).toEqual(sent);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -142,10 +157,39 @@ describe("EditHoldingModal", () => {
     onSave.mockReturnValue(save.promise);
     fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    const left = onSave.mock.calls[0][2];
+    expect(left()).toBeNull();
     unmount();
-    expect(onSave).toHaveBeenCalledWith(7, { quantity: 3 });
+    expect(onSave.mock.calls).toEqual([[7, { quantity: 3 }, left]]);
     await act(async () => save.resolve(null));
     expect(onClose).not.toHaveBeenCalled();
+
+    // Opened again, it still knows what the lost attempt may have saved.
+    const change = left();
+    expect(change).toMatchObject({ kind: "edit", holding });
+    onSave.mockResolvedValue(null);
+    render(
+      <EditHoldingModal holding={holding} isOpen onClose={onClose} onSave={onSave} view={USD_VIEW} unsaved={{ ...change, message: "No answer" }} />
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("No answer");
+    expect(screen.getByLabelText<HTMLInputElement>("Quantity").value).toBe("3");
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "2" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Changes" })));
+    expect(onSave).toHaveBeenLastCalledWith(7, { quantity: 2 }, expect.any(Function));
+  });
+
+  it("does not promise that closing it stops a save", async () => {
+    const save = deferred();
+    const { onClose, onSave } = renderEdit();
+    onSave.mockReturnValue(save.promise);
+    expect(screen.getByText("Cancel")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(screen.queryByText("Cancel")).toBeNull();
+    fireEvent.click(screen.getByText("Close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => save.resolve("No answer"));
+    expect(screen.getByText("Cancel")).toBeInTheDocument();
   });
 });
 

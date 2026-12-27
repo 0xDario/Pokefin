@@ -43,6 +43,8 @@ export interface DialogProps {
   /** Default true. False when a stray click outside would lose something. */
   closeOnBackdrop?: boolean;
   closeLabel?: string;
+  /** Set when the focus goes back to a control that is out of sight, and the page must stay where it is. */
+  keepScroll?: boolean;
 }
 
 /**
@@ -64,6 +66,7 @@ export default function Dialog({
   size = "md",
   closeOnBackdrop = true,
   closeLabel = "Close",
+  keepScroll = false,
 }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -91,9 +94,10 @@ export default function Dialog({
         closingFromPropRef.current = true;
         dialog.close();
       }
-      if (opener && opener.isConnected) opener.focus();
+      // Scrolls to the opener when it has moved, e.g. because a list is sorted anew.
+      if (opener && opener.isConnected) opener.focus({ preventScroll: keepScroll });
     };
-  }, [open, initialFocusRef]);
+  }, [open, initialFocusRef, keepScroll]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;

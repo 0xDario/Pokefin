@@ -326,8 +326,8 @@ describe("HoldingCard", () => {
         />
       );
 
-      expect(screen.getByRole("button", { name: /^Edit Prismatic Evolutions/ })).toBe(screen.getByTitle("Edit"));
-      expect(screen.getByRole("button", { name: /^Delete Prismatic Evolutions/ })).toBe(screen.getByTitle("Delete"));
+      expect(screen.getByRole("button", { name: /^Edit 2 × Prismatic Evolutions .*, bought Jan 15, 2024$/ })).toBe(screen.getByTitle("Edit"));
+      expect(screen.getByRole("button", { name: /^Delete 2 × Prismatic Evolutions .*, bought Jan 15, 2024$/ })).toBe(screen.getByTitle("Delete"));
     });
 
     it("should call onEdit with holding when edit button is clicked", () => {
