@@ -324,10 +324,13 @@ test("account deletion needs the word DELETE, and letting go outside the dialog 
   const confirm = dialog.getByRole("button", { name: "Delete account" });
   await waitForFocus(page, word, "the confirmation field");
 
-  await page.keyboard.type("delete");
+  await page.keyboard.type("delet");
   assert.equal(await confirm.isDisabled(), true);
-  await word.fill("DELETE");
-  assert.equal(await confirm.isEnabled(), true);
+  // In capitals or not.
+  for (const text of ["delete", "DELETE"]) {
+    await word.fill(text);
+    assert.equal(await confirm.isEnabled(), true, text);
+  }
 
   const field = await word.boundingBox();
   await page.mouse.move(field.x + 60, field.y + 12);
