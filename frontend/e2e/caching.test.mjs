@@ -203,9 +203,13 @@ test("scrolling the catalog loads no product page; pointing at one loads just th
   assert.deepEqual(fetched.filter((path) => path === href), []);
 });
 
-test("one slow query leaves the product pages complete that nobody opened before", async () => {
+test("slow heavy queries leave the product pages complete that nobody opened before", async () => {
   await fetch(`${BASE_URL}/product/1`);
-  app.stack.breakRest((method, url) => (url.includes("rpc/get_market_product_volume_metrics") ? "cancel" : null));
+  // Everything that reads all products is too slow, and one answer never comes.
+  app.stack.breakRest((method, url) => {
+    if (url.includes("rpc/get_market_product_volume_metrics")) return "hang";
+    return /\/rpc\/|\/products\?/.test(url) ? "cancel" : null;
+  });
   assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
   assert.equal((await fetch(`${BASE_URL}/market`)).status, 200);
   for (const id of [30, 31, 32]) {

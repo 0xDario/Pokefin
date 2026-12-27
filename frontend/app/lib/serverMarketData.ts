@@ -163,7 +163,7 @@ async function readForPage<T>(readCache: () => Promise<T>): Promise<T> {
 const tablesFirst = new Set<string>();
 
 /**
- * Reads the tables when the database function fails. Not when that started a
+ * Reads the tables when the database function fails. Not during a
  * pause: nothing is asked then for a while (PAUSE_MS), and the older copy is
  * shown at once. The next time the tables go first, or a function that is
  * always too slow would leave the site with old figures for good.
@@ -174,11 +174,11 @@ async function withFallback<T>(
   readTables: () => Promise<T>
 ): Promise<T> {
   // During the pause the tables cannot be read either, so they keep their turn.
-  if (isDatabasePaused() || !tablesFirst.delete(key)) {
+  if ((await isDatabasePaused()) || !tablesFirst.delete(key)) {
     try {
       return await callFunction();
     } catch (error) {
-      if (isDatabasePaused()) {
+      if (await isDatabasePaused()) {
         tablesFirst.add(key);
         throw error;
       }
