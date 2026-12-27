@@ -66,7 +66,7 @@ let lastSave = 0;
 type WorkedSave = { id: number; isSameChange: (failed: LeftChange) => boolean };
 /** In the order of their answers. */
 let worked: WorkedSave[] = [];
-/** Goes up when everything is forgotten: a save from before that may leave nothing here. */
+/** Goes up when everything is forgotten: a save from before that may change nothing here. */
 let forgotten = 0;
 const listeners = new Set<() => void>();
 
@@ -132,6 +132,7 @@ export function portfolioOf(userId: string) {
     },
     /** This save worked. It settles the same change in another save, which failed before or fails later. */
     settle(isSameChange: WorkedSave["isSameChange"]) {
+      if (forgotten !== startedAt) return;
       const save = { id, isSameChange };
       worked.push(save);
       showUnsaved(unsaved.filter((change) => !isSettledBy(change, change.id, save)));

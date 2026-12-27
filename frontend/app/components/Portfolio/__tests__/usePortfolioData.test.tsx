@@ -812,6 +812,15 @@ describe("a save that outlives its page", () => {
       expect(result.current.unsaved).toEqual([]);
     });
 
+    it("does not take what the account before saved for a save of this one", async () => {
+      const { result, ends } = await overlapping(addMock, add("a"), () => {});
+      forgetPortfolio(); // another account signs in
+      act(() => void add("b")(result.current));
+      await act(async () => ends[1].fail(lost));
+      await act(async () => ends[0].answer(holding(2)));
+      expect(result.current.unsaved).toHaveLength(1);
+    });
+
     it.each<[string, UpdateHolding, UpdateHolding, [number, number], number]>([
       ["a newer edit replaced it", { quantity: 33 }, { quantity: 13 }, [1, 0], 0],
       ["a newer edit of something else worked", { quantity: 33 }, { notes: "Gift" }, [1, 0], 1],
