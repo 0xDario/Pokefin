@@ -174,4 +174,30 @@ describe("decodeCsvBytes", () => {
     const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Pokémon", "utf16le")]);
     expect(decodeCsvBytes(Uint8Array.from(utf16))).toBe("Pokémon");
   });
+
+  const TITLES = `${HEADER}\r\na,Pokémon Center ETB,A,1,\r\nb,POKÉMON Box,B,2,\r\nc,X,C,3,`;
+  const utf8 = Buffer.from(TITLES, "utf8");
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  const stray = Buffer.concat([utf8.subarray(0, -4), Buffer.from([0xc3]), utf8.subarray(-4)]);
+  /** What Excel shows, and then saves, when it takes UTF-8 for an older encoding. */
+  const shownBy = (encoding: string) => new TextDecoder(encoding).decode(utf8);
+  it.each([
+    ["as Shopify writes it", utf8],
+    ["with one damaged letter elsewhere", stray],
+    ["the same, with a byte order mark", Buffer.concat([bom, stray])],
+    ["that Excel read as Windows-1252 and saved as UTF-8", Buffer.concat([bom, Buffer.from(shownBy("windows-1252"), "utf8")])],
+    ["that Excel on a Mac read as Mac Roman and saved as UTF-8", Buffer.from(shownBy("macintosh"), "utf8")],
+    ["that Excel saved as CSV with a new é typed into it", Buffer.concat([utf8, Buffer.from([0xe9])])],
+    ["in real Windows-1252", Buffer.from(TITLES, "latin1")],
+  ])("reads the titles of a file %s", (_, bytes) => {
+    const { rows, error } = parseShopifyCsv(decodeCsvBytes(Uint8Array.from(bytes)));
+    expect(error).toBeUndefined();
+    expect(rows.slice(0, 2).map(({ title }) => title)).toEqual(["Pokémon Center ETB", "POKÉMON Box"]);
+  });
+
+  it("leaves the other letters of a real Windows-1252 file alone", () => {
+    const text = "Boîte Élite ©, São Paulo, Ã, 5 ‰";
+    const bytes = [...text].map((char) => (char === "‰" ? 0x89 : char.charCodeAt(0)));
+    expect(decodeCsvBytes(Uint8Array.from(bytes))).toBe(text);
+  });
 });

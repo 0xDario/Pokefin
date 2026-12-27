@@ -61,6 +61,8 @@ interface UsePortfolioDataReturn {
   history: PortfolioHistoryPoint[];
   /** True only until there is a portfolio to show: from the first load, or from the last visit to this page. */
   loading: boolean;
+  /** True while the holdings are from before an import, until they are loaded again or that fails. */
+  loadingImported: boolean;
   /** True while the chart's history for the current timeframe and holdings is loading. */
   historyLoading: boolean;
   /** Why the chart for the current timeframe could not be loaded, or null. */
@@ -143,7 +145,16 @@ const RETURN_RETRY_GAP_MS = 30_000;
 export const CHART_AFTER_CHANGE_MS = 1_000;
 
 type CoreState =
-  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean; busy: boolean; isQuiet: boolean }
+  | {
+      userId: string;
+      status: "ready";
+      data: PortfolioPayload;
+      outdated: boolean;
+      busy: boolean;
+      isQuiet: boolean;
+      /** The useImportEndings() of the last load that ended. Null: loaded before an import that this page missed. */
+      endings: number | null;
+    }
   | { userId: string; status: "error"; errorText: string };
 
 /** The most recent settled history request, success or failure. */
@@ -221,11 +232,21 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const { user, accountHeaders, accountChanged, sessionEnded, refreshSession } = useAuth();
   const { currency, exchangeRate, exchangeRateDate } = useCurrency();
   const userId = user?.id ?? null;
+  const importRun = useImportRun(userId);
+  const importEndings = useImportEndings();
 
   // From the last visit to this page, while the holdings load again.
   const [kept] = useState(() => getKeptPortfolio(userId));
   const [core, setCore] = useState<CoreState | null>(
-    kept && { userId: kept.userId, status: "ready", data: kept.data, outdated: false, busy: false, isQuiet: true }
+    kept && {
+      userId: kept.userId,
+      status: "ready",
+      data: kept.data,
+      outdated: false,
+      busy: false,
+      isQuiet: true,
+      endings: importRun?.end ? null : importEndings,
+    }
   );
   const [reloadToken, setReloadToken] = useState(0);
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
@@ -244,8 +265,6 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const changedAt = useRef(0);
   /** The running load was started by a return to the tab or the page, so the page must not show it. */
   const isQuietLoad = useRef(kept !== null);
-  const importRun = useImportRun(userId);
-  const importEndings = useImportEndings();
   const unsaved = useUnsavedChanges(userId);
 
   useEffect(() => {
@@ -261,7 +280,15 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         loadInFlight.current = false;
         setRefreshing(false);
         loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
-        setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
+        setCore({
+          userId,
+          status: "ready",
+          data,
+          outdated: false,
+          busy: false,
+          isQuiet: isQuietLoad.current,
+          endings: importEndings,
+        });
         isQuietLoad.current = false;
         answerWaiting(data.holdings);
       },
@@ -278,7 +305,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         }
         setCore((prev) =>
           prev?.status === "ready" && prev.userId === userId
-            ? { ...prev, outdated: true, busy: isBusy(err) }
+            ? { ...prev, outdated: true, busy: isBusy(err), endings: importEndings }
             : { userId, status: "error", errorText: loadErrorMessage(err) }
         );
         answerWaiting(null);
@@ -533,6 +560,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       ? (cachedPoints ?? previousPoints ?? lastForPortfolio?.points ?? NO_HISTORY)
       : NO_HISTORY,
     loading: userId !== null && current === null,
+    loadingImported: current?.status === "ready" && current.endings !== importEndings,
     historyLoading,
     historyError: hasHoldings && !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
     retryHistory,

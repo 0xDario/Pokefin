@@ -431,6 +431,40 @@ describe("an import", () => {
     expect(mockAuth.accountChanged).toHaveBeenCalledWith(expect.stringMatching(/rows saved before that are in the account you started with/));
   });
 
+  it("says that the holdings are on their way until the load after it has ended", async () => {
+    fetchPortfolioMock.mockResolvedValue(payload());
+    const result = await ready();
+    expect(result.current.loadingImported).toBe(false);
+    importMock.mockResolvedValue([]);
+    const run = async () => {
+      const load = Promise.withResolvers<unknown>();
+      fetchPortfolioMock.mockReturnValueOnce(load.promise);
+      await act(async () => { await result.current.importHoldings(rows, jest.fn()); });
+      expect(result.current).toMatchObject({ loading: false, loadingImported: true });
+      return load;
+    };
+    const failed = await run();
+    await act(async () => failed.reject(new PortfolioApiError("x", 0, "unclear")));
+    expect(result.current).toMatchObject({ loadingImported: false, outdated: true });
+    const worked = await run();
+    await act(async () => worked.resolve(payload(holding(1))));
+    expect(result.current).toMatchObject({ loadingImported: false, holdings: [{ id: 1 }] });
+  });
+
+  it("that ended while the page was away is not missing from the kept, empty portfolio", async () => {
+    fetchPortfolioMock.mockResolvedValue(payload());
+    const first = renderHook(() => usePortfolioData());
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    first.unmount();
+    fetchPortfolioMock.mockReturnValue(new Promise(() => {}));
+    const before = renderHook(() => usePortfolioData());
+    expect(before.result.current).toMatchObject({ loading: false, loadingImported: false });
+    importMock.mockResolvedValue([]);
+    await act(async () => { await before.result.current.importHoldings(rows, jest.fn()); });
+    before.unmount();
+    expect(renderHook(() => usePortfolioData()).result.current).toMatchObject({ loading: false, loadingImported: true });
+  });
+
   it("goes on after the page is left, and is known to the next one", async () => {
     historyMock.mockResolvedValue([]);
     const first = renderHook(() => usePortfolioData());

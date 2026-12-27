@@ -38,6 +38,8 @@ export type PreviewRow = {
   values: RowValues;
   problems: string[];
   inPortfolio: InPortfolio | null;
+  /** The holding with another product of the set, when that is what `inPortfolio` says. */
+  otherProduct: HoldingWithProduct | null;
   /** How many the portfolio holds, all from another day. Null when the row says something else about it. */
   held: number | null;
   outcome: RowOutcome | null;
@@ -63,6 +65,9 @@ export type LoadHoldings = () => Promise<HoldingWithProduct[] | null>;
 /** What to save as the cost of a row that has none: today's market price, or nothing paid. */
 export type MissingCost = "market" | "zero";
 
+/** `seenAs`: what the list said about the row when the visitor ticked or unticked it. */
+type Tick = { isTicked: boolean; seenAs: InPortfolio | null };
+
 const NO_ITEMS: ImportItem[] = [];
 const NO_DECISIONS = {
   currency: DEFAULT_CURRENCY as Currency,
@@ -70,7 +75,7 @@ const NO_DECISIONS = {
   missingCost: null as MissingCost | null,
   portfoliosOff: new Set() as ReadonlySet<string>,
   edits: new Map() as ReadonlyMap<number, RowEdit>,
-  ticks: new Map() as ReadonlyMap<number, boolean>,
+  ticks: new Map() as ReadonlyMap<number, Tick>,
   outcomes: new Map() as ReadonlyMap<number, RowOutcome>,
 };
 const without = <T,>(map: ReadonlyMap<number, T>, ids: number[]) =>
@@ -139,15 +144,13 @@ export function useImportPreview(
         return price === null ? "price" : Math.round(price * 100) / 100;
       },
     };
-    const used = items
-      // A row that was sent keeps its holding, also when its portfolio is switched off.
-      .filter((item) => !portfoliosOff.has(item.portfolio) || outcomes.has(item.id))
-      .map((item) => ({
-        item,
-        edit: edits.get(item.id),
-        values: rowValues(item, edits.get(item.id), choices),
-        outcome: outcomes.get(item.id) ?? null,
-      }));
+    // All of them, also of the portfolios that are switched off: their holdings are taken.
+    const used = items.map((item) => ({
+      item,
+      edit: edits.get(item.id),
+      values: rowValues(item, edits.get(item.id), choices),
+      outcome: outcomes.get(item.id) ?? null,
+    }));
     const findings = findInPortfolio(
       used.map(({ item, values, outcome }) => ({
         id: item.id,
@@ -156,6 +159,7 @@ export function useImportPreview(
           outcome && outcome.status !== "failed"
             ? { before: outcome.before, isAnswered: outcome.status === "imported" }
             : null,
+        isOff: portfoliosOff.has(item.portfolio),
       })),
       current
     );
@@ -164,7 +168,10 @@ export function useImportPreview(
       const isSaved = inPortfolio === "saved";
       const canTick = isReady(values) && !isSaved;
       const isTickedAtFirst = inPortfolio === null && !isUnitUnclear(item, edit);
-      const isTicked = canTick && (ticks.get(item.id) ?? isTickedAtFirst);
+      const tick = ticks.get(item.id);
+      // Not a tick from before the list said that the row is in the portfolio.
+      const isTickValid = tick !== undefined && (!tick.isTicked || tick.seenAs === inPortfolio);
+      const isTicked = canTick && (isTickValid ? tick.isTicked : isTickedAtFirst);
       const isLocked = outcome?.status === "imported" || outcome?.status === "unclear";
       return {
         item,
@@ -172,6 +179,7 @@ export function useImportPreview(
         values,
         problems: rowProblems(item, values, edit, currency),
         inPortfolio,
+        otherProduct: findings.otherProduct.get(item.id) ?? null,
         held: findings.held.get(item.id) ?? null,
         outcome,
         isSaved,
@@ -195,8 +203,13 @@ export function useImportPreview(
     setDecisions((current) => ({ ...current, ...change(current) }));
   };
 
-  const tick = (ids: number[], isTicked: boolean) =>
-    decide((current) => ({ ticks: new Map([...current.ticks, ...ids.map((id) => [id, isTicked] as const)]) }));
+  const tick = (changed: readonly PreviewRow[], isTicked: boolean) =>
+    decide((current) => ({
+      ticks: new Map([
+        ...current.ticks,
+        ...changed.map(({ item, inPortfolio }) => [item.id, { isTicked, seenAs: inPortfolio }] as const),
+      ]),
+    }));
 
   /** A corrected row is ticked again as soon as nothing is missing. */
   const editRow = ({ id, unitDoubt, product }: ImportItem, change: RowEdit) => {
@@ -213,7 +226,7 @@ export function useImportPreview(
       edits: new Map(current.edits).set(id, { ...current.edits.get(id), ...change }),
       // Such a row does not tick itself, so correcting it must not untick it.
       ticks:
-        unitDoubt !== null && change.product === undefined && current.ticks.get(id)
+        unitDoubt !== null && change.product === undefined && current.ticks.get(id)?.isTicked
           ? current.ticks
           : without(current.ticks, [id]),
       // The reason it failed may be gone. A row that is saved cannot be edited.
@@ -248,7 +261,6 @@ export function useImportPreview(
     );
     const toSend = rowsNow.filter(({ item, isTicked }) => isTicked && !arrived.includes(item.id));
     if (arrived.length > 0) {
-      setDecisions((current) => ({ ...current, ticks: without(current.ticks, arrived) }));
       setFailure({ notice: arrivedText(arrived.length, toSend.length) });
       return false;
     }

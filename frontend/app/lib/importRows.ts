@@ -145,9 +145,11 @@ export const isUnitUnclear = (item: Pick<ImportItem, "unitDoubt">, edit: RowEdit
  * already. "changed": the product is there with another quantity or cost, bought
  * on the same day or, when the file has no date, on any day. "otherDate": it is
  * there, bought on another day. Both happen when a newer export of the same
- * collection is imported, or when the holding was corrected.
+ * collection is imported, or when the holding was corrected. "otherProduct":
+ * another product of the set is there with the same date, quantity and cost, as
+ * when the product was corrected at an earlier import.
  */
-export type InPortfolio = "saved" | "same" | "changed" | "otherDate";
+export type InPortfolio = "saved" | "same" | "changed" | "otherDate" | "otherProduct";
 
 export type Findings = {
   found: ReadonlyMap<number, InPortfolio>;
@@ -156,12 +158,20 @@ export type Findings = {
    * another day: how many it holds.
    */
   held: ReadonlyMap<number, number>;
+  /** For an "otherProduct" row: the holding with that product. */
+  otherProduct: ReadonlyMap<number, HoldingWithProduct>;
 };
 
 /** A row this import has sent, with the holdings there were before that. */
 export type SentRow = { before: ReadonlySet<number>; isAnswered: boolean };
 
-type FileRow = { id: number; values: RowValues; sent: SentRow | null };
+type FileRow = {
+  id: number;
+  values: RowValues;
+  sent: SentRow | null;
+  /** Its Collectr portfolio is switched off. */
+  isOff: boolean;
+};
 type RowOfProduct = FileRow & { values: { product: ProductSearchResult } };
 
 const hasCostOf = (holding: HoldingWithProduct, cost: number | null) =>
@@ -170,6 +180,9 @@ const distance = (a: number | null, b: number) => (a === null ? Number.POSITIVE_
 
 /** The date the file gives the row. Null: none, or one that cannot be read. */
 const dateInFile = ({ values }: FileRow) => (values.isToday ? null : values.date);
+
+const isSameSet = (row: RowOfProduct, { products }: HoldingWithProduct) =>
+  row.values.product.sets != null && row.values.product.sets.name === products?.sets?.name;
 
 const isSameDay = (row: FileRow, holding: HoldingWithProduct) => dateInFile(row) === holding.purchase_date;
 const hasValuesOf = ({ values }: FileRow, holding: HoldingWithProduct) =>
@@ -183,6 +196,7 @@ const hasValuesOf = ({ values }: FileRow, holding: HoldingWithProduct) =>
  * lot changes its average cost too. Yet it can be the holding, with a cost that
  * was typed at the first import, so a new purchase does not go before it. The
  * rest only decides between equals, so that the order of the file never does.
+ * There a row that can be imported goes first: taken for new, it is added twice.
  */
 function misfit(row: FileRow, holding: HoldingWithProduct): number[] {
   const { values } = row;
@@ -194,6 +208,7 @@ function misfit(row: FileRow, holding: HoldingWithProduct): number[] {
     date === null ? 0 : 1,
     isReady(values) ? 0 : 1,
     quantity === holding.quantity ? 0 : 1,
+    row.isOff ? 1 : 0,
     distance(date === null ? null : Date.parse(date), Date.parse(holding.purchase_date)),
     distance(cost, paidPrice(holding).amount),
     distance(quantity, holding.quantity),
@@ -277,6 +292,7 @@ function findChangedAmongMany(rows: readonly RowOfProduct[], holdings: readonly 
     const date = dateInFile(row);
     return [
       isReady(row.values) ? 0 : 1,
+      row.isOff ? 1 : 0,
       date === null ? Number.NEGATIVE_INFINITY : Date.parse(date),
       -(quantity ?? 0),
       -(cost ?? 0),
@@ -319,27 +335,27 @@ function groupBy<K, T>(list: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
  * one row, so a file with two equal rows needs two equal holdings. The currency
  * of the cost is not compared: 400 is the same row whether it was read as CAD
  * or as USD the first time. The order of the rows makes no difference.
+ *
+ * Rows of a portfolio that is switched off take part, because the holdings that
+ * came from them are not those of the other rows.
  */
 export function findInPortfolio(
   rows: ReadonlyArray<FileRow>,
   holdings: readonly HoldingWithProduct[]
 ): Findings {
   const unused = groupBy(holdings, (holding) => holding.product_id);
-  const take = (productId: number, fits: (holding: HoldingWithProduct) => boolean): boolean => {
-    const list = unused.get(productId) ?? [];
-    const at = list.findIndex(fits);
+  const take = (row: RowOfProduct, fits: (holding: HoldingWithProduct) => boolean): boolean => {
+    const list = unused.get(row.values.product.id) ?? [];
+    const at = list.findIndex((holding) => hasValuesOf(row, holding) && fits(holding));
     if (at >= 0) list.splice(at, 1);
     return at >= 0;
   };
-  /** Takes a holding with the values of the row. Without a date in the file, today's first and then any. */
-  const takeSame = (row: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) => {
-    const { values } = row;
-    const isSame = (holding: HoldingWithProduct) => isAllowed(holding) && hasValuesOf(row, holding);
-    return (
-      take(values.product.id, (holding) => isSame(holding) && holding.purchase_date === values.date) ||
-      (values.isToday && take(values.product.id, isSame))
-    );
-  };
+  /** Of the row's day, which is today when the file has no date. */
+  const takeOfDay = (row: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) =>
+    take(row, (holding) => isAllowed(holding) && holding.purchase_date === row.values.date);
+  /** Without a date in the file, any day will do. */
+  const takeOfAnyDay = (row: RowOfProduct, isAllowed: (holding: HoldingWithProduct) => boolean) =>
+    row.values.isToday && take(row, isAllowed);
 
   const found = new Map<number, InPortfolio>();
   let open = rows.filter((row): row is RowOfProduct => row.values.product !== null);
@@ -350,16 +366,24 @@ export function findInPortfolio(
   open.sort((a, b) => rank(a) - rank(b) || byDate(a, b));
   open = open.filter((row) => {
     const { id, sent } = row;
-    if (sent === null || !takeSame(row, (holding) => !sent.before.has(holding.id))) return true;
+    if (sent === null) return true;
+    const isNew = (holding: HoldingWithProduct) => !sent.before.has(holding.id);
+    if (!takeOfDay(row, isNew) && !takeOfAnyDay(row, isNew)) return true;
     found.set(id, "saved");
     return false;
   });
-  open.sort((a, b) => byDate(a, b) || rank(a) - rank(b));
-  open = open.filter((row) => {
-    const isThere = takeSame(row, () => true);
-    if (row.sent?.isAnswered) found.set(row.id, "saved");
-    else if (isThere) found.set(row.id, "same");
-    return !found.has(row.id);
+  // Of equal rows, one that can be imported goes first: the other one is not on screen.
+  open.sort((a, b) => Number(a.isOff) - Number(b.isOff) || byDate(a, b) || rank(a) - rank(b));
+  for (const takeSame of [takeOfDay, takeOfAnyDay]) {
+    open = open.filter((row) => {
+      if (!takeSame(row, () => true)) return true;
+      found.set(row.id, row.sent?.isAnswered ? "saved" : "same");
+      return false;
+    });
+  }
+  open = open.filter(({ id, sent }) => {
+    if (sent?.isAnswered) found.set(id, "saved");
+    return !sent?.isAnswered;
   });
 
   // What is left has changed, or is new.
@@ -367,6 +391,8 @@ export function findInPortfolio(
   for (const [productId, productRows] of groupBy(open, (row) => row.values.product.id)) {
     const unusedOnes = unused.get(productId) ?? [];
     const changed = findChanged(productRows, unusedOnes);
+    const claimed = new Set(changed.values());
+    unused.set(productId, unusedOnes.filter((holding) => !claimed.has(holding)));
     for (const [row, holding] of changed) {
       found.set(row.id, dateInFile(row) === null || isSameDay(row, holding) ? "changed" : "otherDate");
     }
@@ -374,7 +400,21 @@ export function findInPortfolio(
     const quantity = holdings.reduce((sum, h) => (h.product_id === productId ? sum + h.quantity : sum), 0);
     for (const row of productRows) if (!changed.has(row)) held.set(row.id, quantity);
   }
-  return { found, held };
+
+  // Now nobody else can be a holding that is left: maybe its product was corrected.
+  const otherProduct = new Map<number, HoldingWithProduct>();
+  const left = groupBy([...unused.values()].flat(), (holding) => holding.purchase_date);
+  for (const row of open) {
+    const date = dateInFile(row);
+    if (found.has(row.id) || date === null) continue;
+    const ofDay = left.get(date) ?? [];
+    const at = ofDay.findIndex((holding) => hasValuesOf(row, holding) && isSameSet(row, holding));
+    if (at < 0) continue;
+    otherProduct.set(row.id, ofDay.splice(at, 1)[0]);
+    found.set(row.id, "otherProduct");
+    held.delete(row.id);
+  }
+  return { found, held, otherProduct };
 }
 
 /** The note a row is saved with, before it is cut to the limit. */

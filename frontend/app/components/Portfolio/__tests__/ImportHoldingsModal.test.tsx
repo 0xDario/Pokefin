@@ -437,6 +437,16 @@ describe("the preview", () => {
     expect(screen.getByText(/^Not listed: 2 single cards and 1 product of another game\./)).toBeInTheDocument();
   });
 
+  it("counts Pokémon products in another language apart from other games", async () => {
+    open();
+    await preview(SPARKS, { ...SPARKS, category: "Pokemon Japan" }, { name: "Mew", number: "1", category: "Pokemon Japan" }, { category: "Lorcana" });
+    expect(
+      screen.getByText(
+        "Not listed: 1 single card, 1 Pokémon product in another language and 1 product of another game. Pokéfin only tracks sealed Pokémon products in English."
+      )
+    ).toBeInTheDocument();
+  });
+
   it("unticks and ticks all rows, and shows a long list in parts", async () => {
     open();
     await preview(...Array.from({ length: 60 }, (_, i) => ({ ...SPARKS, cost: String(i + 1) })));
@@ -530,6 +540,42 @@ describe("a file that was imported before", () => {
     expect(screen.queryByText(/not ticked/)).not.toBeInTheDocument();
   });
 
+  it("ticks the rows of the other portfolio once the imported one is switched off", async () => {
+    const main = { ...SPARKS, portfolio: "Main" };
+    const vault = { ...SPARKS, cost: "310", quantity: "6", date: "2025-08-01", portfolio: "Vault" };
+    const imported = typedByHand({ quantity: 1, purchase_price_native: 400, notes: "Imported from Collectr" });
+    const { onImport } = open({ holdings: [imported] });
+    await preview(main, vault);
+    expect(button("Import 1 row")).toBeEnabled();
+    fireEvent.click(box("Main (1)"));
+    expect(screen.queryByText(/in your portfolio already/)).toBeNull();
+    await press("Import 1 row");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ quantity: 6, purchase_price_native: 310 }]);
+  });
+
+  it("names the product that is there when it was corrected at the first import", async () => {
+    const etb = { ...SPARKS, name: "Surging Sparks Elite Trainer Box", quantity: "1234", cost: "250" };
+    const center = REAL_CATALOGUE.find((p) => p.sets?.code === "SSP" && p.product_types?.name === "pokemon_center_etb")!;
+    open({ holdings: [{ ...typedByHand({ product_id: center.id }), products: center as unknown as HoldingWithProduct["products"] }] });
+    await preview(etb, RIVALS);
+    expect(box("Surging Sparks Elite Trainer Box")).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "You already have 1,234 × Surging Sparks Pokemon Center Exclusive Elite Trainer Box, bought on the same day at the same cost. Tick this row only if it is another purchase."
+      )
+    ).toBeInTheDocument();
+    expect(button("Import 1 row")).toBeEnabled();
+    fireEvent.click(box("Surging Sparks Elite Trainer Box"));
+    expect(button("Import 2 rows")).toBeEnabled();
+  });
+
+  it("does not say that a row is not ticked when it is", async () => {
+    open({ holdings: [typedByHand({ quantity: 1 })] });
+    await preview({ ...SPARKS, cost: "250" }, { ...SPARKS, cost: "300", quantity: "2" });
+    fireEvent.click(screen.getAllByRole("checkbox", { name: "Surging Sparks Booster Box" })[0]);
+    expect(screen.queryByText(/not ticked/)).toBeNull();
+  });
+
   it("says so when the holdings could not be checked", async () => {
     open({ outdated: true });
     await preview(SPARKS);
@@ -562,6 +608,22 @@ describe("rows that were saved elsewhere since the file was loaded", () => {
     // The second press sends the rest.
     await press("Import 1 row");
     expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 100 }]);
+  });
+
+  it("lose a tick from before the list knew of them, but not one from after", async () => {
+    const { onImport, setHoldings } = open();
+    await preview(SPARKS, RIVALS);
+    await press("Untick all");
+    await press("Tick all");
+    fireEvent.click(box("Destined Rivals Booster Box"));
+    // The visitor comes back to this tab, and the page loads the holdings again.
+    setHoldings([holdingOf(SPARKS, 1)]);
+    expect(screen.getByText("1 row seems to be in your portfolio already, so it is not ticked.")).toBeInTheDocument();
+    expect(button("Import 0 rows")).toBeDisabled();
+    fireEvent.click(box("Surging Sparks Booster Box"));
+    setHoldings([holdingOf(SPARKS, 1), { ...holdingOf(RIVALS, 2), quantity: 9 }]);
+    await press("Import 1 row");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 400 }]);
   });
 
   it("can be all of them", async () => {
@@ -695,6 +757,17 @@ describe("leaving the list", () => {
     fireEvent.click(box("Surging Sparks Booster Box"));
     await press("Back");
     expect(question()).toBeInTheDocument();
+  });
+
+  it("asks about a correction in a portfolio that was switched off since", async () => {
+    const { onClose } = open();
+    await preview({ ...SPARKS, cost: "0", portfolio: "Main" }, { ...RIVALS, portfolio: "Vault" });
+    await press(/^Change \(Surging/);
+    fireEvent.change(screen.getByLabelText("Cost Each (CAD)"), { target: { value: "250" } });
+    fireEvent.click(box("Main (1)"));
+    await press("Back");
+    expect(question()).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("does not ask about rows that are imported", async () => {

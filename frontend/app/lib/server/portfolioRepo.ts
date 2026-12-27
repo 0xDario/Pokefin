@@ -46,15 +46,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE_SIZE = 1000; // PostgREST returns no more rows than this
 const KEY_LOOKUP_BATCH = 100; // 100 uuids keep the ?in=() URL around 4 KB
 const INSERT_BATCH = 50;
+/** What was saved is confirmed soon, if need be with an older price. */
+export const PRICE_WAIT_AFTER_WRITE_MS = 1_000;
 
 /**
  * Guarded market prices, or null when the summaries are unavailable (fail
  * closed: null withholds every price, see pickGuardedPrice). Never rejects, so
  * callers may start it early and drop it on an error path.
  */
-async function loadGuardedProducts(): Promise<Map<number, ProductWithPrice> | null> {
+async function loadGuardedProducts(waitMs?: number): Promise<Map<number, ProductWithPrice> | null> {
   try {
-    const products = await getCurrentMarketProductSummaries();
+    const products = await getCurrentMarketProductSummaries(waitMs);
     return new Map(products.map((p) => [p.id, p]));
   } catch (error) {
     logCaughtError("portfolio_fresh_prices_failed", error);
@@ -62,21 +64,36 @@ async function loadGuardedProducts(): Promise<Map<number, ProductWithPrice> | nu
   }
 }
 
+/** Null when it could not be read, or not in time. */
+async function loadNewestPricedAt(
+  productIds: number[],
+  waitMs?: number
+): Promise<Map<number, NewestPricedAt> | null> {
+  const read = fetchNewestPricedAtForProducts(productIds).catch(() => null);
+  if (waitMs === undefined) return read;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  return Promise.race([read, limit]).finally(() => clearTimeout(timer));
+}
+
 async function guardHoldings(
   holdings: HoldingWithProduct[],
-  productsById: Map<number, ProductWithPrice> | null
+  productsById: Map<number, ProductWithPrice> | null,
+  waitMs?: number
 ): Promise<HoldingWithProduct[]> {
   if (holdings.length === 0) return holdings;
   const missing = missingProductIds(productsById, holdings.map((h) => h.product_id));
-  const missingRecordedAt: Map<number, NewestPricedAt> | null =
-    missing.length > 0 ? await fetchNewestPricedAtForProducts(missing).catch(() => null) : new Map();
+  const missingRecordedAt = missing.length > 0 ? await loadNewestPricedAt(missing, waitMs) : new Map();
   return applyGuardedPricesToHoldings(holdings, productsById, missingRecordedAt);
 }
 
 async function guardOne(row: unknown): Promise<HoldingWithProduct> {
   const [holding] = await guardHoldings(
     [row as HoldingWithProduct],
-    await loadGuardedProducts()
+    await loadGuardedProducts(PRICE_WAIT_AFTER_WRITE_MS),
+    PRICE_WAIT_AFTER_WRITE_MS
   );
   return holding;
 }

@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CURRENCIES } from "../../../../lib/currency";
 import { formatInteger } from "../../../../lib/format";
 import type { ProcessedImport } from "../../../../lib/import";
+import { listOf } from "../../../../lib/importFile";
 import ImportRow from "./ImportRow";
 import type { ImportPreviewState, PreviewRow } from "./useImportPreview";
 
@@ -49,14 +50,15 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
   const { rows, portfolios, portfoliosOff, dateOrder } = preview;
   const groups: Record<Group, PreviewRow[]> = { check: [], ready: [], other: [] };
   for (const row of rows) groups[groupOf(row)].push(row);
-  const saved = rows.filter(({ inPortfolio, isSaved }) => inPortfolio !== null && !isSaved).length;
+  const saved = rows.filter(({ inPortfolio, isSaved, isTicked }) => inPortfolio !== null && !isSaved && !isTicked).length;
   const unclearDate = data.items.find(({ dateReadings }) => dateReadings !== null)?.dateText;
   const withoutCost = rows.filter(({ item }) => item.isCostMissing && item.match !== "other").length;
-  const { cards, otherGames } = data.leftOut;
+  const { cards, otherLanguages, otherGames } = data.leftOut;
   const leftOut = [
     cards > 0 && count(cards, "single card", "single cards"),
+    otherLanguages > 0 && count(otherLanguages, "Pokémon product", "Pokémon products") + " in another language",
     otherGames > 0 && count(otherGames, "product of another game", "products of other games"),
-  ].filter(Boolean);
+  ].filter((text) => text !== false);
 
   return (
     <div className="space-y-5">
@@ -140,7 +142,9 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
           )}
           {leftOut.length > 0 && (
             <p>
-              {`Not listed: ${leftOut.join(" and ")}. Pokéfin only tracks sealed Pokémon products.`}
+              {`Not listed: ${listOf(leftOut)}. Pokéfin only tracks sealed Pokémon products${
+                otherLanguages > 0 ? " in English" : ""
+              }.`}
             </p>
           )}
         </div>
@@ -221,7 +225,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
             type="button"
             onClick={() =>
               preview.tick(
-                (isAllTicked ? rows.filter(({ isTicked }) => isTicked) : tickable).map(({ item }) => item.id),
+                isAllTicked ? rows.filter(({ isTicked }) => isTicked) : tickable,
                 !isAllTicked
               )
             }
@@ -239,7 +243,7 @@ function RowGroup({ title, rows, preview, withTickAll, children }: {
             row={row}
             currency={preview.currency}
             hasPrices={preview.hasPrices}
-            onTick={(isTicked) => preview.tick([row.item.id], isTicked)}
+            onTick={(isTicked) => preview.tick([row], isTicked)}
             onEdit={(change) => preview.editRow(row.item, change)}
           />
         ))}

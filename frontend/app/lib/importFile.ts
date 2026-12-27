@@ -125,8 +125,8 @@ const bareNumber = (text: string) =>
 
 /** What a number says about its own decimal sign: "352,07" and "1.234,5" have a comma. */
 function decimalSign(bare: string): "," | "." | null {
-  if (/^\d+,(?:\d{1,2}|\d{4,})$|\d\.\d{3},\d/.test(bare)) return ",";
-  if (/^\d*\.(?:\d{1,2}|\d{4,})$|\d,\d{3}\.\d/.test(bare)) return ".";
+  if (/^\d+,(?:\d{1,2}|\d{4,})$|^0,\d+$|\d\.\d{3},\d/.test(bare)) return ",";
+  if (/^\d*\.(?:\d{1,2}|\d{4,})$|^0\.\d+$|\d,\d{3}\.\d/.test(bare)) return ".";
   return null; // "1,234" and "1.234" can be either
 }
 
@@ -137,7 +137,7 @@ function parseAmount(text: string, comma: boolean): number | null {
   const decimal = own ?? (comma ? "," : ".");
   // Now "1,234.56" and "1.234,56" are written the same way.
   const plain = decimal === "," ? bare.replace(/[.,]/g, (sign) => (sign === "," ? "." : ",")) : bare;
-  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$|^\.\d+$/.test(plain)) return null;
+  if (!/^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?$|^\.\d+$/.test(plain)) return null;
   return Number(plain.replaceAll(",", ""));
 }
 
@@ -193,7 +193,8 @@ function dateOrderOf(dates: ReturnType<typeof parseDate>[]): DateOrder | null {
 /** Collectr writes "; ; ; ;" for empty notes. */
 const cleanNotes = (text: string) => (/^[\s;,.|/-]*$/.test(text) ? "" : text);
 
-const listOf = (labels: string[]) =>
+/** "a, b and c". */
+export const listOf = (labels: string[]) =>
   labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
 
 export function readCollectrFile(text: string): ReadResult {

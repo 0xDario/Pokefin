@@ -55,6 +55,12 @@ describe("PortfolioSummaryCard", () => {
       expect(screen.getByText("10 holdings")).toBeInTheDocument();
     });
 
+    it("should separate the thousands of a full portfolio", () => {
+      render(<PortfolioSummaryCard summary={createMockSummary({ holdings_count: 1000, unpriced_holdings_count: 0 })} />);
+
+      expect(screen.getByText("1,000 holdings")).toBeInTheDocument();
+    });
+
     it("should display unique products count", () => {
       render(<PortfolioSummaryCard summary={createMockSummary({ unique_products_count: 7 })} />);
 

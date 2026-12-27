@@ -36,6 +36,15 @@ function asOfNow(change: UnsavedChange, holdings: HoldingWithProduct[]): Unsaved
   return holding !== change.holding && isAlreadySaved(edit) ? null : edit;
 }
 
+const LOADING = (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <div className="text-center">
+      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[var(--pf-pokeball)] mx-auto mb-4"></div>
+      <p className="text-slate-500">Loading portfolio…</p>
+    </div>
+  </div>
+);
+
 export default function PortfolioDashboard() {
   const {
     portfolio,
@@ -44,6 +53,7 @@ export default function PortfolioDashboard() {
     summary,
     history,
     loading,
+    loadingImported,
     historyLoading,
     historyError,
     retryHistory,
@@ -162,16 +172,7 @@ export default function PortfolioDashboard() {
     if (moved !== 0) window.scrollBy(0, moved);
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-[60vh] flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[var(--pf-pokeball)] mx-auto mb-4"></div>
-          <p className="text-slate-500">Loading portfolio…</p>
-        </div>
-      </div>
-    );
-  }
+  if (loading) return LOADING;
 
   if (error) {
     return (
@@ -286,39 +287,46 @@ export default function PortfolioDashboard() {
         />
       )}
 
-      {/* Summary + Allocation Row */}
-      <div className="flex flex-col lg:flex-row gap-6">
-        <div className="lg:w-2/3">
-          <PortfolioSummaryCard summary={summary} />
-        </div>
-        <div className="lg:w-1/3 print:break-inside-avoid">
-          <AllocationChart holdings={holdings} view={view} groupBy="set" />
-        </div>
-      </div>
+      {/* Without the holdings that were just imported, an empty portfolio would be a lie. */}
+      {loadingImported && holdings.length === 0 ? (
+        LOADING
+      ) : (
+        <>
+          {/* Summary + Allocation Row */}
+          <div className="flex flex-col lg:flex-row gap-6">
+            <div className="lg:w-2/3">
+              <PortfolioSummaryCard summary={summary} />
+            </div>
+            <div className="lg:w-1/3 print:break-inside-avoid">
+              <AllocationChart holdings={holdings} view={view} groupBy="set" />
+            </div>
+          </div>
 
-      {/* Portfolio Chart */}
-      <PortfolioChart
-        data={history}
-        timeframe={timeframe}
-        onTimeframeChange={setTimeframe}
-        loading={historyLoading}
-        view={view}
-        summary={summary}
-        error={historyError}
-        onRetry={retryHistory}
-      />
+          {/* Portfolio Chart */}
+          <PortfolioChart
+            data={history}
+            timeframe={timeframe}
+            onTimeframeChange={setTimeframe}
+            loading={historyLoading}
+            view={view}
+            summary={summary}
+            error={historyError}
+            onRetry={retryHistory}
+          />
 
-      {/* Holdings Table */}
-      <div ref={listRef}>
-        <HoldingsTable
-          holdings={holdings}
-          view={view}
-          sort={sort}
-          onSortChange={setSort}
-          onEdit={(holding) => setEditing({ holding })}
-          onDelete={handleDelete}
-        />
-      </div>
+          {/* Holdings Table */}
+          <div ref={listRef}>
+            <HoldingsTable
+              holdings={holdings}
+              view={view}
+              sort={sort}
+              onSortChange={setSort}
+              onEdit={(holding) => setEditing({ holding })}
+              onDelete={handleDelete}
+            />
+          </div>
+        </>
+      )}
 
       {/* Add Modal: mounted only while open, so every open starts with a
           fresh form, a fresh idempotency key and today's date computed in

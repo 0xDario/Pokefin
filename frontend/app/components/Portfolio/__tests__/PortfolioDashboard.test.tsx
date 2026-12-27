@@ -25,6 +25,7 @@ const mockHookState = {
   },
   history: [],
   loading: false,
+  loadingImported: false,
   historyLoading: false,
   error: null,
   outdated: false,
@@ -94,6 +95,8 @@ beforeEach(() => {
   mockHookState.holdings = [mockHolding];
   mockHookState.outdated = false;
   mockHookState.refreshing = false;
+  mockHookState.loadingImported = false;
+  mockMounts = 0;
   mockHookState.summary.unavailable_prices_count = 0;
   mockHookState.importRun = null;
   mockHookState.unsaved = [];
@@ -169,6 +172,23 @@ it("keeps the page and offers a retry when a refresh failed", () => {
   expect(screen.getByRole("alert")).toHaveTextContent("this page may be out of date");
   fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(mockHookState.refresh).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Delete row 1" })).toBeInTheDocument();
+});
+
+it("does not call a portfolio empty while what was just imported is loading, and keeps the dialog", () => {
+  mockHookState.holdings = [];
+  const { rerender } = render(<PortfolioDashboard />);
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  mockHookState.loadingImported = true;
+  rerender(<PortfolioDashboard />);
+  expect(screen.getByText("Loading portfolio…")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Delete row 1" })).toBeNull();
+  // The same dialog, which says how the import ended.
+  expect(screen.getByTestId("import")).toHaveTextContent("open 1");
+  // With holdings on screen, they stay.
+  mockHookState.holdings = [mockHolding];
+  rerender(<PortfolioDashboard />);
+  expect(screen.queryByText("Loading portfolio…")).toBeNull();
   expect(screen.getByRole("button", { name: "Delete row 1" })).toBeInTheDocument();
 });
 

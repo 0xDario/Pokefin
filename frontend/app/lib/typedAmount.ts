@@ -18,8 +18,9 @@ export const namesOtherCurrency = (text: string, currency: Currency): boolean =>
 export function amountDigits(text: string, currency: Currency): string | null {
   if (namesOtherCurrency(text, currency)) return null;
   let value = text.replace(/\s/g, "").replace(/^(?:US|CA?)?\$|\$$/i, "");
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(value)) value = value.replace(/,/g, "");
-  else if (/^\d*,\d{0,2}$/.test(value)) value = value.replace(",", ".");
+  // No thousand starts with 0, so "0,125" has a decimal comma.
+  if (/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?$/.test(value)) value = value.replace(/,/g, "");
+  else if (/^(?:\d*,\d{0,2}|0,\d*)$/.test(value)) value = value.replace(",", ".");
   if (value === "" || value === ".") return "";
   return /^\d*\.?\d*$/.test(value) ? value : null;
 }

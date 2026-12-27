@@ -8,8 +8,8 @@ import { PASSWORD, startApp, visible } from "./app.mjs";
 
 const HEADER =
   "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes";
-const line = ({ portfolio = "Main", name = "Destined Rivals Booster Box", cost = "400", quantity = "1", notes = "; ; ; ;" } = {}) =>
-  `${portfolio},Pokemon,Destined Rivals,${name},,,Normal,Ungraded,Near Mint,${cost},${quantity},538.64,0,false,2025-06-08,${notes}`;
+const line = ({ portfolio = "Main", name = "Destined Rivals Booster Box", cost = "400", quantity = "1", date = "2025-06-08", notes = "; ; ; ;" } = {}) =>
+  `${portfolio},Pokemon,Destined Rivals,${name},,,Normal,Ungraded,Near Mint,${cost},${quantity},538.64,0,false,${date},${notes}`;
 const csv = (...rows) => [HEADER, ...rows.map(line)].join("\n");
 
 let app;
@@ -97,6 +97,35 @@ test("the same file a second time adds nothing unless it is asked for", async ()
   await dialog.getByRole("button", { name: "Import 1 row" }).click();
   await visible(dialog.getByRole("heading", { name: "Import complete" }));
   assert.equal(holdings(user, "product_id"), "1\n2\n1");
+});
+
+test("two portfolios of a file, imported one after the other, are both there in full", async () => {
+  const { page, user, dialog, start } = await openImport();
+  const text = csv({}, { portfolio: "Vault", cost: "310", quantity: "6", date: "2025-08-02" });
+  await start(text);
+  await dialog.getByRole("checkbox", { name: "Vault (1)" }).uncheck();
+  // The first load after the import takes a while. The one before it did not.
+  let isSaved = false;
+  await page.route("**/api/portfolio", async (route) => {
+    if (isSaved) await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await route.continue();
+  });
+  await page.route("**/api/portfolio/import", (route) => ((isSaved = true), route.continue()));
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  await visible(page.getByText("Loading portfolio…"));
+  assert.equal(await page.getByText("No holdings yet").count(), 0);
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await visible(page.getByText("Holdings (1)"));
+  isSaved = false;
+
+  await start(text);
+  await visible(dialog.getByText("1 row seems to be in your portfolio already, so it is not ticked."));
+  await dialog.getByRole("checkbox", { name: "Main (1)" }).uncheck();
+  assert.equal(await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).isChecked(), true);
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.equal(holdings(user, "concat_ws(' ', quantity, purchase_price_native)"), "1 400\n6 310");
 });
 
 test("a file that is open on two devices is imported once", async () => {

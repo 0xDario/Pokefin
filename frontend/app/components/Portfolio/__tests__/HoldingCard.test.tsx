@@ -177,14 +177,14 @@ describe("HoldingCard", () => {
       render(
         <HoldingCard
           view={USD_VIEW}
-          holding={createMockHolding({ quantity: 5 })}
+          holding={createMockHolding({ quantity: 1200 })}
           onEdit={mockOnEdit}
           onDelete={mockOnDelete}
         />
       );
 
       expect(screen.getByText("Qty:")).toBeInTheDocument();
-      expect(screen.getByText("5")).toBeInTheDocument();
+      expect(screen.getByText("1,200")).toBeInTheDocument();
     });
 
     it("should display the purchase price in USD", () => {

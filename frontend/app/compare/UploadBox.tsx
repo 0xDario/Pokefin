@@ -10,7 +10,7 @@ import { MAX_FILE_BYTES, decodeCsvBytes, parseShopifyCsv } from "./shopifyCsv";
 import { PAGE_ROWS, clearUpload, updateSellerSession, type SellerSession } from "./sellerSession";
 
 /** Chooses or receives the Shopify export and reads it. A file that cannot be read changes nothing. */
-export default function UploadBox({ upload, picks }: Pick<SellerSession, "upload" | "picks">) {
+export default function UploadBox({ upload, wasSignedOut, picks }: Pick<SellerSession, "upload" | "wasSignedOut" | "picks">) {
   const [error, setError] = useState<{ fileName: string; message: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
@@ -46,6 +46,7 @@ export default function UploadBox({ upload, picks }: Pick<SellerSession, "upload
     setError(null);
     updateSellerSession({
       upload: { fileName: file.name, rows, pictureRows },
+      wasSignedOut: false,
       acceptedTogether: null,
       search: "",
       shownRows: PAGE_ROWS,
@@ -99,6 +100,12 @@ export default function UploadBox({ upload, picks }: Pick<SellerSession, "upload
           onChange={readChosen}
         />
       </label>
+      {wasSignedOut && (
+        <FormAlert
+          message="Your session ended, so we removed your file and the choices you made. Choose the file again to go on."
+          className="text-sm font-medium text-amber-800"
+        />
+      )}
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           <p className="break-all font-semibold">{`Could not use ${error.fileName}`}</p>
