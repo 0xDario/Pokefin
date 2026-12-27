@@ -73,8 +73,8 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
     align: "left",
     isKey: true,
     // The product cell names the set as well. A tablet needs the room for the price.
-    className: "md:hidden lg:table-cell",
-    headerClassName: "md:hidden lg:table-cell",
+    className: "md:hidden lg:table-cell print:table-cell",
+    headerClassName: "md:hidden lg:table-cell print:table-cell",
     render: ({ product: { sets } }) => (
       <div className="space-y-1">
         <div className="text-sm font-medium text-slate-800">{sets?.name || "Unknown Set"}</div>
@@ -95,7 +95,7 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
     // Wide enough for "US$1,234.56": the column keeps its width when the
     // shared CAD page switches to USD.
     render: (row, { formatPrice }) => (
-      <span translate="no" className="inline-block min-w-[5.5rem] font-semibold tabular-nums text-slate-900">
+      <span translate="no" className="inline-block min-w-[5.5rem] print:min-w-0 font-semibold tabular-nums text-slate-900">
         {formatPrice(row.product.usd_price)}
       </span>
     ),
@@ -198,6 +198,9 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
     id: "last_7d",
     label: "Last 7D",
     align: "right",
+    // Too wide for a sheet of paper that has to hold all columns.
+    className: "print:hidden!",
+    headerClassName: "print:hidden!",
     render: ({ product }) =>
       (product.historyMetrics?.last7Days.length ?? 0) > 1 ? (
         <MiniSparkline prices={product.historyMetrics!.last7Days} className="ml-auto" />

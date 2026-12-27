@@ -137,12 +137,12 @@ export default function HoldingsTable({
   return (
     <div className="bg-white rounded-lg shadow-lg">
       {/* Header */}
-      <div className="p-4 border-b border-slate-200">
+      <div className="p-4 border-b border-slate-200 print:mb-4 print:break-after-avoid">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">
             {`Holdings (${holdings.length})`}
           </h2>
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-wrap gap-1 print:hidden">
             {SORT_FIELDS.map(({ field, label }) => (
               <SortButton
                 key={field}
@@ -158,7 +158,7 @@ export default function HoldingsTable({
       </div>
 
       {/* Holdings List */}
-      <div className="p-4 grid gap-4 md:grid-cols-2">
+      <div className="p-4 grid gap-4 md:grid-cols-2 print:pt-0">
         {sortedHoldings.map((holding) => (
           <HoldingCard
             key={holding.id}

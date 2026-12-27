@@ -59,7 +59,7 @@ export default function ProductDetailChart({
       <EarlyClickRecorder />
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-3">
         <h2 className="text-sm font-semibold text-slate-900">Price History</h2>
-        <TimeframeRadios selected={timeframe} onChange={setTimeframe} />
+        <TimeframeRadios selected={timeframe} onChange={setTimeframe} className="print:hidden" />
       </div>
 
       {history !== null && history.length > 1 ? (

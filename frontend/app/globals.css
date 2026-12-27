@@ -328,3 +328,76 @@ html[data-pf-scroll-lock="gutter"] {
   outline: 2px solid var(--pf-pokeblue);
   outline-offset: -2px;
 }
+
+/*
+ * Paper. It does not scroll: what is pinned on the screen would lie on top of the
+ * text, and a "fixed" box is repeated on every page. No colours are printed
+ * behind text, except where the colour itself says something.
+ */
+@media print {
+  .sticky,
+  .md\:sticky {
+    position: static;
+  }
+  .fixed {
+    display: none;
+  }
+  .forced-color-adjust-none {
+    print-color-adjust: exact;
+  }
+
+  /* Every column has to fit, so each is as wide as its content. A table with
+     many of them gives a --print-text that follows the width of the paper (cqw). */
+  .pf-sticky-table {
+    container-type: inline-size;
+    overflow: visible;
+    & table {
+      min-width: 0;
+      table-layout: auto;
+      font-size: min(12px, var(--print-text, 12px));
+    }
+    & table * {
+      font-size: inherit;
+      text-transform: none;
+      letter-spacing: normal;
+    }
+    & :is(td, th) {
+      position: static;
+      width: auto;
+      min-width: 0;
+      max-width: none;
+      padding: 0.5em 0.25em;
+      transform: none !important; /* StickyHeaderTable sets it on the element. */
+    }
+    & tr {
+      break-inside: avoid;
+    }
+  }
+
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  .pf-card-flat,
+  .pf-card-grouped {
+    break-inside: avoid;
+  }
+
+  /* Recharts gives a chart the width it had on the screen, in pixels, inside a
+     box without any size. A wider one shrinks to the paper. */
+  :has(> .recharts-responsive-container) {
+    break-inside: avoid;
+  }
+  :has(> .recharts-responsive-container),
+  .recharts-responsive-container,
+  .recharts-responsive-container > div {
+    width: 100% !important;
+    height: auto !important;
+  }
+  .recharts-wrapper,
+  .recharts-surface {
+    max-width: 100% !important;
+    height: auto !important;
+    margin-inline: auto;
+  }
+}

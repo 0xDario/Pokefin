@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { inflateSync } from "node:zlib";
 import { PASSWORD, startApp, visible } from "./app.mjs";
+import { letterPages } from "./pdf.mjs";
 
 const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
 -- As generate_skus.py writes them: LOT and KOR are not words of a title.
@@ -243,36 +243,6 @@ test("every column of each table fits on a printed page", async () => {
   assert.equal(await page.getByText(/^Swipe the table/).isVisible(), false);
 });
 
-/** What is painted on each page of a PDF that Chromium made, without spaces and arrows. */
-function pdfPages(pdf) {
-  const objects = new Map();
-  for (const [, id, dictionary, data] of pdf.toString("latin1").matchAll(/(\d+) 0 obj\n([\s\S]*?)(?:stream\n([\s\S]*?)\nendstream\s*)?endobj/g)) {
-    const packed = data !== undefined && /\/Filter \/FlateDecode/.test(dictionary);
-    objects.set(id, { dictionary, data: packed ? inflateSync(Buffer.from(data, "latin1")).toString("latin1") : data });
-  }
-  const target = ({ dictionary }, name) => objects.get(new RegExp(`/${name} (\\d+) 0 R`).exec(dictionary)?.[1]);
-  /** The letter of each glyph of a font, by the glyph's code in hexadecimal. */
-  const lettersOf = (font) => {
-    const letters = new Map();
-    for (const [, from, to, first] of target(font, "ToUnicode").data.matchAll(/<(\w+)> (?:<(\w+)> )?<(\w{4,})>/g)) {
-      if (to === undefined) letters.set(from, Buffer.from(first, "hex").swap16().toString("utf16le"));
-      else for (let i = 0; i <= parseInt(to, 16) - parseInt(from, 16); i += 1) {
-        letters.set((parseInt(from, 16) + i).toString(16).toUpperCase().padStart(from.length, "0"), String.fromCharCode(parseInt(first, 16) + i));
-      }
-    }
-    return letters;
-  };
-  return [...objects.values()].filter(({ dictionary }) => /\/Type \/Page\b/.test(dictionary)).map((page) => {
-    let letters;
-    let text = "";
-    for (const [, font, glyphs] of target(page, "Contents").data.matchAll(/\/F(\d+) \S+ Tf|<(\w+)> Tj/g)) {
-      if (font) letters = lettersOf(objects.get(font));
-      else for (const glyph of glyphs.match(new RegExp(`.{${[...letters.keys()][0].length}}`, "g"))) text += letters.get(glyph) ?? "?";
-    }
-    return text.replace(/[\s\u25B2\u25BC\u2195]/g, "");
-  });
-}
-
 test("each printed page names its columns and cuts no row in half", async () => {
   const page = await app.newPage();
   await page.goto("/compare");
@@ -291,9 +261,7 @@ test("each printed page names its columns and cuts no row in half", async () => 
   ]) {
     await page.getByRole("tab", { name: tab }).click();
     await visible(page.getByRole("tab", { name: tab, selected: true }));
-    const margin = "0.4in";
-    const pdf = await page.pdf({ format: "Letter", margin: { top: margin, right: margin, bottom: margin, left: margin } });
-    const printed = pdfPages(pdf).filter((text) => start.test(text) || end.test(text));
+    const printed = (await letterPages(page)).filter((text) => start.test(text) || end.test(text));
     assert.ok(printed.length > 1, `${tab}: ${printed.length} pages`);
     for (const text of printed) {
       assert.ok(text.includes(headings.replaceAll(" ", "")), `${tab}: ${text.slice(0, 300)}`);

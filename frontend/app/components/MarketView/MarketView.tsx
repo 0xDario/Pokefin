@@ -299,7 +299,7 @@ export default function MarketView({
   const showNoResults = !loading && products.length > 0 && rows.length === 0;
 
   return (
-    <div ref={rootRef} className="min-h-screen bg-[var(--pf-bg)] md:p-6">
+    <div ref={rootRef} className="min-h-screen bg-[var(--pf-bg)] md:p-6 print:px-0">
       <EarlyClickRecorder />
       {/* In its own boundary: it must not keep the table out of the static HTML. */}
       <Suspense fallback={null}>
@@ -378,7 +378,7 @@ export default function MarketView({
                 {sortDirection === "asc" ? "▲" : "▼"}
               </button>
             </div>
-            <div className="hidden items-center gap-3 md:flex">
+            <div className="hidden items-center gap-3 md:flex print:hidden">
               <button
                 type="button"
                 onClick={() => updateUrlState({ cols: showAllColumns ? "key" : "all" })}
@@ -406,8 +406,10 @@ export default function MarketView({
           {!loading && !showNoResults && (
             <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
               <StickyHeaderTable className="@container rounded-xl">
-                <table className={`${showAllColumns ? "md:min-w-[1440px]" : "lg:min-w-[900px]"} w-full table-fixed text-sm md:table-auto`}>
-                  <thead className="hidden bg-slate-50 text-xs uppercase tracking-wide text-slate-500 md:table-header-group">
+                <table
+                  className={`${showAllColumns ? "md:min-w-[1440px] [--print-text:1.1cqw] print:[&_a>span[aria-hidden]]:hidden" : "lg:min-w-[900px]"} w-full table-fixed text-sm md:table-auto`}
+                >
+                  <thead className="hidden bg-slate-50 text-xs uppercase tracking-wide text-slate-500 md:table-header-group print:table-header-group">
                     {/* Of the headers clicked early, only the last one counts. */}
                     <tr data-click-group>
                       <th className="sticky left-0 z-20 w-14 min-w-14 bg-slate-50 px-3 py-3 text-left">#</th>
@@ -432,7 +434,7 @@ export default function MarketView({
                               type="button"
                               onClick={() => (sortId === column.id ? flipSort() : sortBy(column.id))}
                               title={column.title}
-                              className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700"
+                              className="font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-700 print:contents"
                             >
                               {column.label}
                               {sortId === column.id && (
@@ -444,7 +446,7 @@ export default function MarketView({
                           )}
                         </th>
                       ))}
-                      <th className="px-3 py-3 text-right">Chart</th>
+                      <th className="px-3 py-3 text-right print:hidden">Chart</th>
                     </tr>
                   </thead>
                   {tableBody}
