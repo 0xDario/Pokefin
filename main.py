@@ -1998,8 +1998,8 @@ def update_prices(history=None):
             time.sleep(WRITE_FAILURE_PAUSE_SECONDS if outcome == "write_failed" else 1)
 
     finally:
-        # Runs on every exit path: normal completion, an exception, Ctrl-C,
-        # and SIGTERM (install_sigterm_handler turns it into SystemExit).
+        # Runs on every exit path: normal completion, an exception, Ctrl-C
+        # and SIGTERM (see install_stop_handlers).
         history.close(tries=1 if unstored_in_a_row >= MAX_CONSECUTIVE_WRITE_FAILURES else 2)
         browser.close()
         try:
@@ -2285,20 +2285,25 @@ def run_jobs_once():
     return ok
 
 
-def _exit_on_sigterm(signum, frame):
+def _stop_run(signum, frame):
     # A second signal must not cut off the clean-up that the first one started.
+    # Ctrl-C under run_scraper.sh always comes twice: from the terminal, and
+    # from `timeout`, which passes on its own copy.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    raise SystemExit(128 + signum)
+    raise KeyboardInterrupt if signum == signal.SIGINT else SystemExit(128 + signum)
 
 
-def install_sigterm_handler():
+def install_stop_handlers():
     """
     Turn SIGTERM (cron or systemd stop, `timeout`, `kill`) into SystemExit so
     update_prices' finally block flushes buffered history rows and closes
     Chrome (review F084). Python's default SIGTERM action ends the process
-    without running finally blocks.
+    without running finally blocks. Ctrl-C stays a KeyboardInterrupt.
     """
-    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    signal.signal(signal.SIGTERM, _stop_run)
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:  # ignored: started with & by a script
+        signal.signal(signal.SIGINT, _stop_run)
 
 
 # === Run Script ===
@@ -2317,7 +2322,7 @@ if __name__ == "__main__":
         help="Enable debug logging"
     )
     args = parser.parse_args()
-    install_sigterm_handler()
+    install_stop_handlers()
 
     # Set logging level based on debug flag (only affects this module's logger)
     if args.debug:
