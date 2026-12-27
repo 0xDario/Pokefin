@@ -1,5 +1,5 @@
 import { getVolumeTrendPercent } from "../../lib/marketPulse";
-import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
+import { derivedFromPrice, hasCurrentPrice, historyUpToPrice } from "../../lib/priceGuard";
 import type {
   PriceHistoryEntry,
   Product,
@@ -42,10 +42,13 @@ export interface MarketRow {
   volumeTrend: number | null;
 }
 
-/** One table row's derived stats. Pure: `todayUtcMs` is passed in. */
+/**
+ * One table row's derived stats, and its history up to the price it shows.
+ * Pure: `todayUtcMs` is passed in.
+ */
 export function buildMarketRow(
   product: Product,
-  history: PriceHistoryEntry[] | undefined,
+  loadedHistory: PriceHistoryEntry[] | undefined,
   volume: VolumeMetricsSummary | undefined,
   convertPrice: (usdPrice: number) => number | null,
   todayUtcMs: number
@@ -62,6 +65,7 @@ export function buildMarketRow(
   // window), and measuring it here once the chart loads the history would
   // turn "--" into a figure covering a different period.
   const priced = hasCurrentPrice(product);
+  const history = loadedHistory && historyUpToPrice(loadedHistory, product);
   const measured = product.returns;
   const returns: ReturnMap = !priced
     ? { "7D": null, "1M": null, "3M": null, "6M": null, "1Y": null }

@@ -30,6 +30,7 @@ it("drops what the catalog pages never read and keeps the rest", () => {
     id: 1,
     usd_price: 449.95,
     url: "https://example.com/1",
+    price_recorded_at: "2026-09-25",
     last_updated: "2026-09-25T04:00:01",
     variant: "Pokemon Center",
     image_url: "https://example.com/1.jpg",
@@ -45,7 +46,6 @@ it("drops what the catalog pages never read and keeps the rest", () => {
     returns: { "1D": 5.86, "7D": 0, "1M": null, "3M": 12.35, "6M": -7.1, "1Y": 100 },
   });
   expect(slim).not.toHaveProperty("sku");
-  expect(slim).not.toHaveProperty("price_recorded_at");
   expect(slim.sets).not.toHaveProperty("id");
   expect(slim.sets).not.toHaveProperty("generation_id");
   expect(slim.sets?.generations).not.toHaveProperty("id");
@@ -64,6 +64,11 @@ it.each(["2026-08-01T04:00:00", null, undefined])(
     expect("price_recorded_at" in slim).toBe(price_recorded_at !== undefined);
   }
 );
+
+it.each([null, undefined])("claims no day for a price without one (%s)", (price_recorded_at) => {
+  // null would say that the product was never priced.
+  expect(toCatalogProduct({ ...FULL, price_recorded_at })).not.toHaveProperty("price_recorded_at");
+});
 
 it("passes missing parts through", () => {
   const [slim] = toCatalogProducts([{ ...FULL, sets: null, returns: null }]);

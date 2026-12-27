@@ -300,8 +300,9 @@ const PriceChart = memo(function PriceChart({
   salesHistory?: SalesHistoryEntry[];
   /**
    * The figures printed beside the chart. The chart repeats them instead of
-   * measuring again, because its history can be newer than they are. Left out,
-   * it measures them itself by the same rules.
+   * measuring again, because its history can be older than they are. (Never
+   * newer: see historyUpToPrice.) Left out, it measures them itself by the same
+   * rules.
    */
   returns?: ProductReturnMetrics | null;
   maxDrawdown1Y?: number | null;

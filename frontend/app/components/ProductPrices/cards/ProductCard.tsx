@@ -22,10 +22,10 @@ import {
   useHasHistoryFailed,
   useIsHistoryLoading,
 } from "../hooks/historyLoadingStore";
-import { formatDateOnly, formatInteger, formatRecordedDate, formatTimestamp } from "../../../lib/format";
+import { formatDateOnly, formatInteger, formatTimestamp } from "../../../lib/format";
 import { getDaysForTimeframe } from "../../../lib/marketData";
 import { rangePoints, releaseDateUtcMs, toDailyPoints } from "../../../lib/marketMath";
-import { hasCurrentPrice } from "../../../lib/priceGuard";
+import { hasCurrentPrice, historyUpToPrice, missingPriceNote } from "../../../lib/priceGuard";
 import type { CardHeights } from "../utils/cardHeights";
 import { type CardPage, isChartOpen, rememberChart } from "../utils/openCharts";
 
@@ -34,6 +34,7 @@ interface ProductCardProps {
   viewMode: ViewMode;
   showSetAsPrimary?: boolean;
   chartTimeframe: ChartTimeframe;
+  /** As loaded. The card uses it up to the price it shows. */
   history?: PriceHistoryEntry[];
   /**
    * How many days `history` was loaded for. Fewer than the picked range while
@@ -90,18 +91,12 @@ function VolumeChip({ unitsSold30d }: { unitsSold30d: number | null }) {
 }
 
 // A withheld price renders as a bare "--", which reads as a rendering fault.
-// Say why and when it was last priced, as /product/[id] does. An undefined date
-// means the lookup could not tell, so the note then claims nothing about it.
+// Say why and when it was last priced, as /product/[id] does.
 function StalePriceNote({ product }: { product: Product }) {
   if (hasCurrentPrice(product)) return null;
-  const recordedAt = product.price_recorded_at;
   return (
     <p className="mt-1 text-[11px] text-slate-500">
-      {recordedAt
-        ? `No current price, last recorded ${formatRecordedDate(recordedAt)}`
-        : recordedAt === null
-        ? "No current price yet"
-        : "No current price"}
+      {missingPriceNote(product.price_recorded_at, { short: true })}
     </p>
   );
 }
@@ -215,7 +210,7 @@ function CardSparkline({
   if (prices?.length === 1) {
     text = "Only one price in this range";
   } else if (prices) {
-    // null: it never had a price. A priced product leaves the date out.
+    // null: it never had a price.
     text = product.price_recorded_at === null ? "No chart yet" : "No prices in this range";
   }
   return (
@@ -232,7 +227,7 @@ const ProductCard = memo(function ProductCard({
   viewMode,
   showSetAsPrimary = false,
   chartTimeframe,
-  history,
+  history: loadedHistory,
   historyDays = Infinity,
   historyLoadingStore,
   unitsSold30d = null,
@@ -246,6 +241,10 @@ const ProductCard = memo(function ProductCard({
     setShowFullChart(!showFullChart);
     if (page) rememberChart(page, product.id, !showFullChart);
   };
+  const history = useMemo(
+    () => loadedHistory && historyUpToPrice(loadedHistory, product),
+    [loadedHistory, product]
+  );
   const cardRef = useRef<HTMLDivElement>(null);
   // Latest timeframe for the observer callback, so the observer is created
   // once per card instead of being rebuilt on every timeframe change (F015).

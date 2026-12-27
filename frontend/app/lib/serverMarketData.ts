@@ -55,7 +55,7 @@ import {
   NOT_ASKED,
   type MarketDataSupabaseClient,
 } from "./marketDatabase";
-import { derivedFromPrice, resolvePrice } from "./priceGuard";
+import { derivedFromPrice, historyUpToPrice, resolvePrice } from "./priceGuard";
 import { logCaughtError, logSupabaseError } from "./logger";
 import { currentRead } from "./server/currentRead";
 
@@ -76,7 +76,7 @@ const RETRY_AFTER_PAUSE_SECONDS = 60;
  * getCachedProductDetail, so every product-page cache miss re-ran
  * get_market_product_summaries: about 300 extra RPC calls an hour in
  * production (review F143, F151). Compose cached reads in plain async
- * functions instead, as getCachedProductDetail and getCachedSetAnalytics do.
+ * functions instead, as getCachedProductDetail does.
  *
  * A function passed to unstable_cache throws on a failed read rather than
  * returning a stand-in: Next does not store a rejected result, keeps serving
@@ -583,7 +583,7 @@ export type ProductListingsSnapshot = {
 
 export type ProductDetail = {
   product: Product;
-  /** A 1Y range, oldest first. Null when it could not be read, which is not the same as empty. */
+  /** A 1Y range up to the product's price, oldest first. Null when it could not be read, which is not the same as empty. */
   history: PriceHistoryEntry[] | null;
   /** The first price ever recorded. */
   firstPrice: PriceHistoryEntry | null;
@@ -726,6 +726,8 @@ async function loadProductDetail(
   // migration 0023: post-0023 the RPC has already made it. The timestamp check
   // below is safe across the skew: a fresher recorded_at only makes it more
   // permissive, and a price a few hours old is well inside a 14-day tolerance.
+  // What the page draws and measures from the history is cut instead, so that
+  // it ends with the price it stands beside (historyUpToPrice).
   const guardedDetail = resolvePrice(summary.usd_price, {
     kind: "timestamp",
     recordedAt: priceRecordedAt,
@@ -733,7 +735,9 @@ async function loadProductDetail(
   const product: Product = {
     ...summary,
     usd_price: guardedDetail.usdPrice,
-    price_recorded_at: priceRecordedAt,
+    // A price goes with its own date, not with the one of a newer reading.
+    price_recorded_at:
+      (guardedDetail.hasCurrentPrice ? summary.price_recorded_at : null) ?? priceRecordedAt,
     // The verdict reached here is stricter than the RPC's, so the returns
     // that came with the summary have to be re-judged against it too.
     // Otherwise this page prints "No current price" above six numeric
@@ -760,7 +764,7 @@ async function loadProductDetail(
 
   return {
     product,
-    history,
+    history: history && historyUpToPrice(history, product),
     firstPrice: prices?.firstPrice ?? null,
     salesHistory: market?.salesHistory ?? null,
     listings: market?.listings ?? null,
@@ -908,8 +912,10 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
 }
 
 /**
- * The catalog with returns. Falls back inside the cached function, unlike the
- * other reads: the fallback gives the same numbers, so it is safe to keep.
+ * The catalog with returns. Falls back inside the cached function: when a
+ * refresh fails there, Next hands out the previous entry without an error, and
+ * a fallback around the cached function would never run. The tables give the
+ * same numbers, so they are safe to keep.
  */
 async function fetchMarketProductSummaries(): Promise<Product[]> {
   return sharedRead("summaries", "server_market_products_failed", () =>
@@ -961,16 +967,29 @@ async function fetchVolumeMetrics(): Promise<
 }
 
 /**
+ * A product's history figures up to its newest price, and up to the one before
+ * it: during a run the catalog still has that one (see historyUpToPrice). A
+ * product gets one price a day, so the two are never more than that apart,
+ * unless the catalog could not be read for days.
+ */
+type HistoryMetricsRecord = {
+  /** Of the newest price. */
+  recorded_at: string;
+  metrics: MarketHistoryMetrics;
+  before: MarketHistoryMetrics;
+};
+
+/**
  * product_id -> CAGR, max drawdown, volatility and the prices of the last 7
  * days, from the same rows the product page reads. No SQL function returns
  * them. Reads a year of daily prices, SERIES_PRODUCTS_PER_REQUEST products at a
  * time, one request after the other: seven requests per scrape, and only
- * /market asks.
+ * /market asks. A product without prices is left out.
  */
-async function fetchHistoryMetrics(): Promise<Record<number, MarketHistoryMetrics>> {
+async function fetchHistoryMetrics(): Promise<Record<number, HistoryMetricsRecord>> {
   return sharedRead("history-metrics", "server_history_metrics_failed", async () => {
     const supabase = createMarketDataSupabaseClient();
-    const metrics: Record<number, MarketHistoryMetrics> = {};
+    const records: Record<number, HistoryMetricsRecord> = {};
     for (let from = 0; ; from += SERIES_PRODUCTS_PER_REQUEST) {
       const { data, error } = await supabase
         .from("products")
@@ -988,24 +1007,45 @@ async function fetchHistoryMetrics(): Promise<Record<number, MarketHistoryMetric
       const page = data ?? [];
       for (const row of page) {
         const year = row.year as RecordedPrice[];
-        metrics[row.id as number] = {
-          ...getHistoryMetrics(year, (row.first as RecordedPrice[])[0]),
-          last7Days: getRangePrices(year, RETURN_WINDOW_DAYS["7D"]),
+        const newest = year.at(-1);
+        if (!newest) continue;
+        const measure = (history: RecordedPrice[]): MarketHistoryMetrics => ({
+          ...getHistoryMetrics(history, (row.first as RecordedPrice[])[0]),
+          last7Days: getRangePrices(history, RETURN_WINDOW_DAYS["7D"]),
+        });
+        records[row.id as number] = {
+          recorded_at: newest.recorded_at,
+          metrics: measure(year),
+          before: measure(year.slice(0, -1)),
         };
       }
-      if (page.length < SERIES_PRODUCTS_PER_REQUEST) return metrics;
+      if (page.length < SERIES_PRODUCTS_PER_REQUEST) return records;
     }
   });
 }
 
-/** get_set_analytics mapped to SetAnalyticsRow. Rejects on error (not cached). */
-async function fetchSetAnalyticsFromRpc(): Promise<SetAnalyticsRow[]> {
-  return sharedRead("set-analytics", "server_set_analytics_failed", async () => {
-    const supabase = createMarketDataSupabaseClient();
-    const { data, error } = await supabase.rpc("get_set_analytics");
-    if (error) throw error;
+/**
+ * The set figures. Falls back inside the cached function, like the catalog. The
+ * tables need the catalog too, and read it anew: a cached one would be nested.
+ */
+async function fetchSetAnalytics(): Promise<SetAnalyticsRow[]> {
+  return sharedRead("set-analytics", "server_set_analytics_failed", () =>
+    withFallback("set-analytics", fetchSetAnalyticsFromRpc, async () =>
+      fetchSetAnalyticsFallback(await fetchMarketProductSummaries())
+    )
+  );
+}
 
-    return ((data || []) as any[]).map((row) => ({
+/** get_set_analytics mapped to SetAnalyticsRow. Rejects on error. */
+async function fetchSetAnalyticsFromRpc(): Promise<SetAnalyticsRow[]> {
+  const supabase = createMarketDataSupabaseClient();
+  const { data, error } = await supabase.rpc("get_set_analytics");
+  if (error) {
+    logSupabaseError("server_set_analytics_rpc_failed", error);
+    throw error;
+  }
+
+  return ((data || []) as any[]).map((row) => ({
     key: row.key,
     name: row.name,
     code: row.code,
@@ -1029,8 +1069,7 @@ async function fetchSetAnalyticsFromRpc(): Promise<SetAnalyticsRow[]> {
     momentumScore: row.momentum_score ?? null,
     investScore: row.invest_score ?? null,
     rank: row.rank ?? null,
-    }));
-  });
+  }));
 }
 
 const getCachedExchangeRateSnapshot = unstable_cache(
@@ -1100,26 +1139,38 @@ export async function getCachedVolumeMetrics(): Promise<
 // previous code must never be read as the new shape.
 const getCachedHistoryMetricsRecord = unstable_cache(
   fetchHistoryMetrics,
-  ["market-history-metrics-2"],
+  ["market-history-metrics-3"],
   {
     revalidate: MARKET_CACHE_SECONDS,
     tags: [CACHE_TAGS.marketProducts],
   }
 );
 
-/** CAGR, max drawdown, volatility and the last 7 days' prices keyed by product_id; {} (uncached) when the read fails and nothing is cached. */
-export async function getCachedHistoryMetrics(): Promise<
-  Record<number, MarketHistoryMetrics>
-> {
+/**
+ * CAGR, max drawdown, volatility and the last 7 days' prices keyed by
+ * product_id, each up to the price that `products` has; {} (uncached) when the
+ * read fails and nothing is cached.
+ */
+export async function getCachedHistoryMetrics(
+  products: Product[]
+): Promise<Record<number, MarketHistoryMetrics>> {
+  const byProduct: Record<number, MarketHistoryMetrics> = {};
   try {
-    return await readForPage(getCachedHistoryMetricsRecord);
+    const records = await readForPage(getCachedHistoryMetricsRecord);
+    for (const product of products) {
+      const record = records[product.id];
+      if (!record) continue;
+      const isShown = historyUpToPrice([record], product).length > 0;
+      byProduct[product.id] = isShown ? record.metrics : record.before;
+    }
   } catch {
-    return {};
+    // No figures, and the page tries again soon.
   }
+  return byProduct;
 }
 
-const getCachedSetAnalyticsFromRpc = unstable_cache(
-  fetchSetAnalyticsFromRpc,
+const getCachedSetAnalyticsRows = unstable_cache(
+  fetchSetAnalytics,
   ["set-analytics"],
   {
     revalidate: MARKET_CACHE_SECONDS,
@@ -1127,26 +1178,9 @@ const getCachedSetAnalyticsFromRpc = unstable_cache(
   }
 );
 
-/**
- * Set analytics from the RPC; on an RPC error with nothing cached, computed
- * here from the cached summaries. That runs outside any unstable_cache
- * callback, so its getCachedMarketProductSummaries read is a real cache read.
- * It is not cached itself: it only runs while the RPC is failing, and then
- * only when /stats or /analytics regenerates.
- */
+/** The figures of every set. Rejects when neither the RPC nor the tables could be read and nothing is cached. */
 export async function getCachedSetAnalytics(): Promise<SetAnalyticsRow[]> {
-  return withFallback(
-    "set-analytics",
-    () => readForPage(getCachedSetAnalyticsFromRpc),
-    async () => {
-      const products = await getCachedMarketProductSummaries();
-      return sharedRead(
-        "set-analytics-fallback",
-        "server_set_analytics_fallback_failed",
-        () => fetchSetAnalyticsFallback(products)
-      );
-    }
-  );
+  return readForPage(getCachedSetAnalyticsRows);
 }
 
 const getCachedProductPriceHistoryRows = unstable_cache(
