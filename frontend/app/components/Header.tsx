@@ -124,6 +124,7 @@ export default function Header() {
   };
 
   const handleSignOut = async () => {
+    const from = window.location.pathname;
     const { error } = await signOut();
     setDropdownOpen(false);
     setMobileMenuOpen(false);
@@ -133,7 +134,8 @@ export default function Header() {
     // page goes home by itself, too (useSessionGate): two times replace is one
     // step in the history, whichever comes first.
     if (needsSession(window.location.pathname)) router.replace("/");
-    else router.push("/");
+    // Whoever went on to another page while it took its time stays there.
+    else if (window.location.pathname === from) router.push("/");
   };
 
   const displayName = profile?.username || user?.email?.split("@")[0] || "User";
@@ -167,7 +169,7 @@ export default function Header() {
 
             {/* Desktop Navigation. Below lg the five links do not fit beside the
                 currency switch and the account, so they are in the menu. */}
-            <nav className="hidden lg:flex items-center xl:gap-1">
+            <nav className="hidden lg:flex items-center xl:gap-1 print:hidden">
               {NAV_LINKS.map((link) => {
                 const active = isActive(link.href);
                 return (
@@ -191,7 +193,7 @@ export default function Header() {
             </nav>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 lg:gap-3">
+          <div className="flex shrink-0 items-center gap-2 lg:gap-3 print:hidden">
             {/* The box calculator has its own, which also converts what the
                 visitor typed. */}
             {!pathname?.startsWith("/box-calculator") && <CurrencySwitch compact />}
@@ -324,7 +326,7 @@ export default function Header() {
       {mobileMenuOpen && (
         <div
           id="mobile-nav"
-          className="lg:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain scroll-pt-4"
+          className="lg:hidden print:hidden border-t border-slate-200 bg-white shadow-lg absolute w-full left-0 z-40 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain scroll-pt-4"
           ref={mobileMenuRef}
         >
           <div className="pt-2 pb-3 space-y-1 px-4">

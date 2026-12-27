@@ -5,7 +5,7 @@ const mockSignOut = jest.fn();
 const mockSet = jest.fn();
 jest.mock("next/headers", () => ({
   cookies: async () => ({
-    getAll: () => ["sb-x-auth-token", "sb-x-auth-token-flow-1-code-verifier", "pf-recovery", "theme"].map((name) => ({ name })),
+    getAll: () => ["sb-x-auth-token", "sb-x-auth-token-flow-1-code-verifier", "pf-recovery", "pf-choose-password", "theme"].map((name) => ({ name })),
     set: (...a: unknown[]) => mockSet(...a),
   }),
 }));
@@ -38,6 +38,7 @@ it.each([
   expect(mockSet.mock.calls.map(([name, value, o]) => [name, value, o.maxAge])).toEqual([
     ["sb-x-auth-token", "", 0],
     ["pf-recovery", "", 0],
+    ["pf-choose-password", "", 0],
   ]);
 });
 

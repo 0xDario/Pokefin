@@ -7,6 +7,7 @@ import {
   RECOVERY_MAX_AGE_SECONDS,
   RETURN_COOKIE,
 } from "../../lib/authCookies";
+import { askForPassword, isPasswordInDoubt, replacePassword } from "../../lib/authPassword";
 import {
   RESET_PASSWORD_PATH,
   failedLinkPath,
@@ -57,6 +58,12 @@ export async function GET(request: NextRequest) {
   // the recovery-email request) but does not declare it in the type.
   const redirectType: unknown = "redirectType" in data ? data.redirectType : undefined;
   if (type !== "recovery" && redirectType !== "recovery") {
+    if (data.user && isPasswordInDoubt(data.user, request)) {
+      await replacePassword(supabase);
+      const response = go(RESET_PASSWORD_PATH);
+      askForPassword(response, data.user);
+      return applyTo(response);
+    }
     const response = go(next === "/" ? safeReturnToPath(request.cookies.get(RETURN_COOKIE)?.value) : next);
     response.cookies.set(RETURN_COOKIE, "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
     response.cookies.set(CONFIRMED_COOKIE, data.user?.id ?? "", {

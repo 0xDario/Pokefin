@@ -431,7 +431,7 @@ export default async function ProductPage({
       </section>
 
       {/* Price chart */}
-      <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 md:p-5 shadow-sm">
+      <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 md:p-5 shadow-sm print:break-inside-avoid">
         <ProductDetailChart
           productId={product.id}
           history={detail.history}
@@ -454,7 +454,7 @@ export default async function ProductPage({
               <IntentLink
                 key={sib.id}
                 href={`/product/${sib.id}`}
-                className="group rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all"
+                className="group rounded-lg border border-slate-200 bg-white p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all print:break-inside-avoid"
               >
                 <ProductImage
                   imageUrl={sib.image_url}

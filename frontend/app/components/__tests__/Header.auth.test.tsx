@@ -3,7 +3,7 @@
  * users while the first session check is pending.
  */
 import type { AnchorHTMLAttributes, MouseEvent as ReactMouseEvent, ReactNode } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import Header from "../Header";
 
 const mockPush = jest.fn();
@@ -99,11 +99,18 @@ it.each([false, true])("shows the username when signed in (loading: %s)", (loadi
 });
 
 describe("signing out", () => {
-  const signOutOn = async (path: string, error: string | null = null) => {
+  const signOutOn = async (path: string, error: string | null = null, movesTo = path) => {
+    cleanup();
     mockPush.mockReset();
     mockReplace.mockReset();
     window.history.replaceState(null, "", path);
-    mockAuth = { ...SIGNED_IN, signOut: jest.fn().mockResolvedValue({ error }) };
+    mockAuth = {
+      ...SIGNED_IN,
+      signOut: jest.fn(async () => {
+        window.history.replaceState(null, "", movesTo);
+        return { error };
+      }),
+    };
     render(<Header />);
     fireEvent.click(avatar()!);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign Out" })); });
@@ -120,6 +127,15 @@ describe("signing out", () => {
     await signOutOn(path);
     expect(mockReplace.mock.calls).toEqual([["/"]]);
     expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("leaves a visitor on the page opened while it took its time", async () => {
+    await signOutOn("/prices", null, "/market?q=box");
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+    // Unless that page is only for signed-in visitors.
+    await signOutOn("/prices", null, "/portfolio");
+    expect(mockReplace.mock.calls).toEqual([["/"]]);
   });
 
   it("stays on the page when it failed", async () => {

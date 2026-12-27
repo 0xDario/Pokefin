@@ -8,8 +8,13 @@ jest.mock("../../../lib/portfolio", () => ({
   getAllProducts: jest.fn(),
   searchProducts: jest.fn(),
 }));
+jest.mock("../../../lib/exchangeRate", () => ({
+  fetchLatestExchangeRateClient: jest.fn().mockResolvedValue(null),
+}));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 
+import { CURRENCY_STORAGE_KEY } from "../../../context/CurrencyContext";
+import { fetchLatestExchangeRateClient } from "../../../lib/exchangeRate";
 import { getAllProducts, searchProducts } from "../../../lib/portfolio";
 import { PortfolioApiError } from "../../../lib/portfolioApi";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
@@ -242,6 +247,27 @@ describe("the preview", () => {
     expect(costs.getByLabelText("Canadian dollars (CAD)")).toBeChecked();
     fireEvent.click(costs.getByLabelText("US dollars (USD)"));
     expect(screen.getByText("1 × US$400.00, bought Jun 8, 2025")).toBeInTheDocument();
+  });
+
+  it("starts with the currency the visitor chose while there is no rate, and keeps it when the rate comes", async () => {
+    let rateArrives!: (rate: { rate: number; date: string }) => void;
+    (fetchLatestExchangeRateClient as jest.Mock).mockReturnValueOnce(new Promise((resolve) => { rateArrives = resolve; }));
+    const { onImport } = open({ rate: null });
+    await preview(SPARKS);
+    expect(screen.getByLabelText("Canadian dollars (CAD)")).toBeChecked();
+    expect(screen.getByText("1 × C$400.00, bought Jun 8, 2025")).toBeInTheDocument();
+    await act(async () => rateArrives({ rate: 1.4, date: "2025-06-08" }));
+    expect(screen.getByLabelText("Canadian dollars (CAD)")).toBeChecked();
+    await press("Import 1 row");
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_currency: "CAD", purchase_price_native: 400 }]);
+  });
+
+  it("does not change its currency when another tab switches the site's", async () => {
+    open();
+    await preview(SPARKS);
+    window.localStorage.setItem(CURRENCY_STORAGE_KEY, "USD");
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: CURRENCY_STORAGE_KEY })));
+    expect(screen.getByLabelText("Canadian dollars (CAD)")).toBeChecked();
   });
 
   it("offers every portfolio of the file", async () => {

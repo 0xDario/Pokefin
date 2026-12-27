@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { RETURN_COOKIE, RETURN_MAX_AGE_SECONDS } from "../../../lib/authCookies";
+import {
+  RETURN_COOKIE,
+  RETURN_MAX_AGE_SECONDS,
+  SIGN_UP_COOKIE,
+  SIGN_UP_MAX_AGE_SECONDS,
+} from "../../../lib/authCookies";
 import { PROFILE_READ_LIMIT_MS } from "../../../lib/authLimits";
+import { signUpNote } from "../../../lib/authPassword";
 import { hardenCookieOptions } from "../../../lib/cookieOptions";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
@@ -19,7 +25,10 @@ import { isValidUsername } from "../../../lib/validation";
 /**
  * Server-side sign-up. The profile row is created by the
  * on_auth_user_created trigger reading raw_user_meta_data. Answers the same
- * whether or not the address has an account.
+ * whether or not the address has an account, with one exception: when the email
+ * cannot be sent, only an address with a confirmed account gets an "ok". Hiding
+ * that would send every new visitor to a mailbox where nothing arrives, and
+ * without an account there is nothing to send again.
  */
 export async function POST(req: NextRequest) {
   const csrf = rejectIfCsrfFails(req);
@@ -86,6 +95,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(m.body, { status: m.status });
   }
 
+  const signedUpAt = Date.now();
   const { error } = await supabase.auth.signUp({
     email,
     password,
@@ -116,6 +126,10 @@ export async function POST(req: NextRequest) {
   res.cookies.set(RETURN_COOKIE, returnTo === "/" ? "" : returnTo, {
     ...hardenCookieOptions({ path: "/auth" }),
     maxAge: returnTo === "/" ? 0 : RETURN_MAX_AGE_SECONDS,
+  });
+  res.cookies.set(SIGN_UP_COOKIE, signUpNote(email, signedUpAt), {
+    ...hardenCookieOptions({ path: "/auth" }),
+    maxAge: SIGN_UP_MAX_AGE_SECONDS,
   });
   return res;
 }

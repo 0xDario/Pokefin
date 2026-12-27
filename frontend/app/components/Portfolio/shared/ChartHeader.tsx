@@ -12,7 +12,7 @@ export default function ChartHeader({ timeframe, onTimeframeChange }: ChartHeade
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
       <h2 className="text-lg font-semibold text-slate-900">Portfolio Value</h2>
-      <div role="group" aria-label="Chart range" className="flex flex-wrap gap-1">
+      <div role="group" aria-label="Chart range" className="flex flex-wrap gap-1 print:hidden">
         {TIMEFRAMES.map((option) => (
           <button
             key={option}

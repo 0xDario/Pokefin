@@ -107,16 +107,16 @@ export default function SignUpPage() {
           Already have an account?{" "}
           <AuthLink href="/auth/login">Sign in</AuthLink> or{" "}
           <AuthLink href="/auth/forgot-password">reset your password</AuthLink>
-          . If you signed up before and never confirmed, the username and password you chose first
-          still count.
+          . If you signed up with this address before and never confirmed it, the account keeps its
+          first username, and you choose its password after you open the link.
         </p>
         <div>
           <p className="text-sm">No email after a few minutes? Check your spam folder first.</p>
           <ResendConfirmation email={email} label="Send the link again" />
         </div>
         <p className="text-sm">
-          When many people sign up at once, an email can be refused. If nothing arrives within an
-          hour,{" "}
+          When many people sign up at once, or our email service has trouble, an email can be
+          refused. If nothing arrives within an hour,{" "}
           <button type="button" onClick={backToForm} className={linkClass}>
             sign up again
           </button>

@@ -265,6 +265,45 @@ class TestRenderPdf:
         assert not pdf.exists()
 
 
+class TestEmailSettings:
+    SETTINGS = {
+        "REPORT_EMAIL_TO": "a@example.com, b@example.com",
+        "REPORT_EMAIL_FROM": "Pokefin Weekly <weekly@example.com>",
+        "SMTP_HOST": "smtp.example.com", "SMTP_USER": "login", "SMTP_PASS": "abcd efgh",
+    }
+
+    def _send(self, tmp_path, monkeypatch, settings):
+        import send_weekly_email
+        for name in (*send_weekly_email.REQUIRED, "SMTP_PORT"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+        pdf = tmp_path / "edition.pdf"
+        pdf.write_bytes(b"%PDF-1.4")
+        with patch.object(send_weekly_email.smtplib, "SMTP") as smtp:
+            server = smtp.return_value.__enter__.return_value
+            server.send_message.return_value = {}
+            return send_weekly_email.main(["send_weekly_email.py", str(pdf)]), server
+
+    def test_the_readme_example_is_sent_to_both(self, tmp_path, monkeypatch):
+        code, server = self._send(tmp_path, monkeypatch, self.SETTINGS)
+        assert code == 0
+        server.login.assert_called_once_with("login", "abcd efgh")
+        message = server.send_message.call_args.args[0]
+        assert [a.addr_spec for a in message["To"].addresses] == ["a@example.com", "b@example.com"]
+        assert message["From"].addresses[0].addr_spec == "weekly@example.com"
+
+    def test_nothing_set_up_is_normal(self, tmp_path, monkeypatch):
+        assert self._send(tmp_path, monkeypatch, {})[0] == 2
+
+    @pytest.mark.parametrize("lost", SETTINGS)
+    def test_a_setting_that_got_lost_is_an_error(self, tmp_path, monkeypatch, capsys, lost):
+        """The shell empties a value with an unquoted space; nobody noticed that the emails stopped."""
+        code, server = self._send(tmp_path, monkeypatch, {**self.SETTINGS, lost: ""})
+        assert code == 1 and not server.send_message.called
+        assert f"{lost} missing or empty" in capsys.readouterr().err
+
+
 def test_the_windows_reach_back_as_far_as_the_site_does():
     # After a hole in the history the paper otherwise prints a return for
     # which the product's page says that there is no price to compare with.

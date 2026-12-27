@@ -69,7 +69,8 @@ function ArrivalNotice() {
   const text = failure
     ? LINK_FAILED[failure]
     : confirmed
-      ? "Your email address is confirmed. Sign in below."
+      ? // The password can be somebody else's, and here is no session to replace it (lib/authPassword.ts).
+        "Your email address is confirmed. Sign in below. If your password is refused, choose \"Forgot your password?\" to set a new one."
       : ended && SESSION_NOTICES[ended];
   if (!text) return null;
   return (

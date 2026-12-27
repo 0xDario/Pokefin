@@ -67,8 +67,9 @@ export function isAccountGone(error: unknown): boolean {
 }
 
 // GoTrue's names for a session that began with an email link: "recovery" for a
-// PKCE reset link, "otp" for a token_hash link.
-const EMAIL_LINK_METHODS = new Set(["recovery", "otp"]);
+// PKCE reset link, "email/signup" for a PKCE confirmation link, "otp" for a
+// token_hash link.
+const EMAIL_LINK_METHODS = new Set(["recovery", "email/signup", "otp"]);
 
 /**
  * Whether this access token belongs to a session that began with an email link

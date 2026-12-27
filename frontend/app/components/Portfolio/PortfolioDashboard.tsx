@@ -205,7 +205,7 @@ export default function PortfolioDashboard() {
   return (
     <div className="space-y-6">
       {/* Actions. app/portfolio/page.tsx owns the page's only <h1> and tagline. */}
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex items-center justify-end gap-2 print:hidden">
         <button
           ref={importButtonRef}
           onClick={showImport}
@@ -291,7 +291,7 @@ export default function PortfolioDashboard() {
         <div className="lg:w-2/3">
           <PortfolioSummaryCard summary={summary} />
         </div>
-        <div className="lg:w-1/3">
+        <div className="lg:w-1/3 print:break-inside-avoid">
           <AllocationChart holdings={holdings} view={view} groupBy="set" />
         </div>
       </div>

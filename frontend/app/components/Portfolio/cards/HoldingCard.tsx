@@ -40,7 +40,7 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
     // The id is for PortfolioDashboard, which gives the focus to the buttons of a card.
     <div
       id={`holding-${holding.id}`}
-      className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden"
+      className="@container flex flex-col bg-white rounded-lg shadow border border-slate-200 overflow-hidden print:break-inside-avoid"
     >
       {/* On a phone the details go below the picture, over the full width: next
           to it there is no room for a large amount. */}
@@ -70,7 +70,7 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
         {/* Actions: 32 px targets, 8 px apart, so Delete is hard to hit by
             accident; named for screen readers (title alone is not shown on
             touch or keyboard focus). */}
-        <div className="flex flex-col gap-2 @sm:row-span-2">
+        <div className="flex flex-col gap-2 @sm:row-span-2 print:hidden">
           <button
             type="button"
             onClick={() => onEdit(holding)}
@@ -161,7 +161,7 @@ function HoldingNote({ text }: { text: string }) {
   const isLong = text.length > FOLD_FROM_LENGTH || text.split("\n").length > FOLD_FROM_LINES;
   return (
     <div className="mt-2 text-sm text-slate-600">
-      <p className={`whitespace-pre-line break-words ${isLong && !isOpen ? "line-clamp-2" : ""}`}>
+      <p className={`whitespace-pre-line break-words ${isLong && !isOpen ? "line-clamp-2 print:line-clamp-none" : ""}`}>
         {text}
       </p>
       {isLong && (
@@ -169,7 +169,7 @@ function HoldingNote({ text }: { text: string }) {
           type="button"
           onClick={() => setIsOpen((open) => !open)}
           aria-expanded={isOpen}
-          className="min-h-6 text-left font-medium text-[var(--pf-pokeblue-strong)] hover:underline"
+          className="min-h-6 text-left font-medium text-[var(--pf-pokeblue-strong)] hover:underline print:hidden"
         >
           {isOpen ? "Show less" : "Show the whole note"}
         </button>

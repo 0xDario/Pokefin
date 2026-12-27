@@ -248,7 +248,7 @@ All probes should return the expected 401/403/429/redirect results.
 
 ## 7. Round-2 follow-ups
 
-- **Migration 0057_usernames_of_unconfirmed_accounts: not applied yet.** An
+- **Migration 0057_usernames_of_unconfirmed_accounts: applied (2026-12-27, via Supabase MCP).** An
   account that was never confirmed no longer keeps a username: whoever signs up
   with it, or chooses it on `/account`, gets it. When the first account is
   confirmed after all, it gets the name back, unless a confirmed account has it
@@ -256,9 +256,8 @@ All probes should return the expected 401/403/429/redirect results.
   because of a name any more, so a sign-up with a taken name no longer tells
   whether an address has an account. `is_username_free(text)` is SECURITY DEFINER
   and may be called by anon on purpose (`/api/auth/sign-up` asks it first); it
-  says only whether a confirmed account has the name. The site works before and
-  after: until it is applied, a taken name gives the older text ("The username
-  may be taken..."). Tested in `frontend/e2e/usernames.test.mjs`.
+  says only whether a confirmed account has the name. The check in its header
+  returned t t t f f. Tested in `frontend/e2e/usernames.test.mjs`.
 - **Migration 0048_delete_auth_audit_log: applied (2026-12-24, via Supabase MCP).** `delete_my_account()`
   also deletes the account's rows in `auth.audit_log_entries`, which hold the
   email address, and the file removes the rows of accounts that are already gone.

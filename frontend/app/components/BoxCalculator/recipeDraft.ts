@@ -156,8 +156,7 @@ function read(id: string): StoredDraft | null {
 
 // ---- One page at a time works on a recipe ----
 
-const held = new Set<string>();
-const releasing = new Set<Promise<unknown>>();
+const held = new Map<string, () => void>();
 const locks = () => (typeof navigator === "undefined" ? undefined : navigator.locks);
 
 /**
@@ -168,39 +167,44 @@ const locks = () => (typeof navigator === "undefined" ? undefined : navigator.lo
 export function holdDraft(id: string): () => void {
   const manager = locks();
   if (!manager || id === "") return () => {};
+  // A page can hear that it is back without having been left (CancelledLoadRescue).
+  held.get(id)?.();
   const waiting = new AbortController();
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
-  held.add(id);
-  const lock = manager
+  manager
     .request(DRAFT_PREFIX + id, { signal: waiting.signal }, () => finished)
     .catch(() => {}); // Released before it was granted.
-  return () => {
-    held.delete(id);
+  const release = () => {
+    if (held.get(id) === release) held.delete(id);
     waiting.abort();
     finish();
-    releasing.add(lock);
-    void lock.finally(() => releasing.delete(lock));
   };
+  held.set(id, release);
+  return release;
 }
 
 /** Calls back with the recipes that other tabs show; at once when the browser cannot tell. */
 export function draftsInOtherTabs(callback: (ids: ReadonlySet<string>) => void): void {
   const manager = locks();
   if (!manager) return callback(new Set());
-  void Promise.all(releasing)
-    .then(() => manager.query())
-    .then(
-      ({ held: all = [] }) =>
-        new Set(
-          all
-            .flatMap(({ name }) =>
-              name?.startsWith(DRAFT_PREFIX) ? [name.slice(DRAFT_PREFIX.length)] : []
-            )
-            .filter((id) => !held.has(id))
-        ),
-      () => new Set<string>()
-    )
+  // The list names the page behind each lock, and this page finds its own name
+  // by one more lock. What it holds is no guide: a recipe that it let go before
+  // the lock was granted is listed a moment longer, as if another tab had it.
+  const own = `pokefin.page.${crypto.randomUUID()}`;
+  void manager
+    .request(own, async () => {
+      const { held: all = [] } = await manager.query();
+      const page = all.find(({ name }) => name === own)?.clientId;
+      return new Set(
+        all.flatMap(({ name, clientId }) =>
+          clientId !== page && name?.startsWith(DRAFT_PREFIX)
+            ? [name.slice(DRAFT_PREFIX.length)]
+            : []
+        )
+      );
+    })
+    .catch(() => new Set<string>())
     .then(callback);
 }
 

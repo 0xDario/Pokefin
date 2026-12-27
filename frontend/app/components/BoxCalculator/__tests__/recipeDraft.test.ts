@@ -106,34 +106,74 @@ it("forgets a recipe once it is saved, and keeps what was changed after that", (
 });
 
 describe("with web locks", () => {
-  /** What the browser does with a lock: grant it once, until its promise ends. */
-  const names = new Set<string>();
+  type Listed = { name: string; clientId: string };
+  let listed: Listed[];
+  const moment = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const drop = (lock: Listed) => {
+    listed = listed.filter((other) => other !== lock);
+  };
+  /**
+   * As in a browser: a page hears a moment later that a lock was granted, and
+   * one that it gave up before that is listed a moment longer.
+   */
+  const request = async (name: string, ...rest: unknown[]) => {
+    const run = rest.pop() as () => Promise<unknown>;
+    const { signal } = (rest[0] ?? {}) as { signal?: AbortSignal };
+    const lock = { name, clientId: "this page" };
+    listed.push(lock);
+    await moment();
+    if (signal?.aborted) {
+      void moment().then(() => drop(lock));
+      throw signal.reason;
+    }
+    return run().finally(() => drop(lock));
+  };
   beforeEach(() => {
-    names.clear();
+    listed = [];
     Object.defineProperty(navigator, "locks", {
       configurable: true,
-      value: {
-        async request(name: string, _options: unknown, run: () => Promise<void>) {
-          names.add(name);
-          await run();
-          names.delete(name);
-        },
-        query: async () => ({ held: [...names].map((name) => ({ name })) }),
-      },
+      value: { request, query: async () => ({ held: [...listed] }) },
     });
   });
   afterEach(() => Reflect.deleteProperty(navigator, "locks"));
+  const names = () => listed.map(({ name }) => name);
   const elsewhere = () =>
     new Promise<string[]>((resolve) => draftsInOtherTabs((ids) => resolve([...ids])));
 
   it("tells the recipes of other tabs from the ones of this page", async () => {
-    names.add(`${DRAFT_PREFIX}theirs`).add("another lock");
+    listed.push(
+      { name: `${DRAFT_PREFIX}theirs`, clientId: "another tab" },
+      { name: "another lock", clientId: "another tab" }
+    );
     const release = holdDraft("mine");
     expect(await elsewhere()).toEqual(["theirs"]);
     // Left, and asked again at once.
     release();
     expect(await elsewhere()).toEqual(["theirs"]);
-    expect(names.has(`${DRAFT_PREFIX}mine`)).toBe(false);
+    expect(names()).not.toContain(`${DRAFT_PREFIX}mine`);
+  });
+
+  it("does not take a recipe that was let go at once for one of another tab", async () => {
+    holdDraft("mine")();
+    expect(names()).toContain(`${DRAFT_PREFIX}mine`);
+    expect(await elsewhere()).toEqual([]);
+  });
+
+  it("knows that another tab has the recipe that this page waits for", async () => {
+    listed.push({ name: `${DRAFT_PREFIX}both`, clientId: "another tab" });
+    holdDraft("both");
+    expect(await elsewhere()).toEqual(["both"]);
+  });
+
+  it("lets a recipe go at once, also when the page came back twice", async () => {
+    holdDraft("mine");
+    const release = holdDraft("mine");
+    expect(await elsewhere()).toEqual([]);
+    await moment();
+    expect(names()).toEqual([`${DRAFT_PREFIX}mine`]);
+    release();
+    expect(await elsewhere()).toEqual([]);
+    expect(names()).toEqual([]);
   });
 
   it("goes on when the browser refuses", async () => {

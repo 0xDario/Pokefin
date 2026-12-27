@@ -2,7 +2,6 @@ import type { Currency } from "../lib/currency";
 import { formatDateOnly, formatMoney } from "../lib/format";
 import type { SortValue } from "../lib/sorting";
 import type { SortableColumn } from "../components/SortableTable/SortableTable";
-import IntentLink from "../components/IntentLink";
 import { calculateProfit, getPriceStatus, roundPercent, type ComparisonRow, type MatchedBy, type PriceStatus, type RowStatus } from "./compareMath";
 
 // Page convention: missing values render as an em dash character.
@@ -150,9 +149,17 @@ function titleColumn<K extends AnySortKey>(onChoose: ChooseProduct): Column<K> {
         <span className="text-slate-900">{row.title}</span>
         {row.product && row.matchedBy && row.status !== "check" && (
           <span className="mt-1 block text-xs text-slate-600">
-            <IntentLink href={`/product/${row.product.id}`} className="underline underline-offset-2 hover:no-underline">
+            {/* A new tab, so that nothing that happens to the product's page can
+                cost the seller the file and the choices made for it. */}
+            <a
+              href={`/product/${row.product.id}`}
+              target="_blank"
+              rel="noopener"
+              aria-label={`${row.productName} (opens in a new tab)`}
+              className="underline underline-offset-2 hover:no-underline"
+            >
               {row.productName}
-            </IntentLink>
+            </a>
             <span>{`, ${MATCHED_BY[row.matchedBy]}.`}</span>{" "}
             <button
               type="button"

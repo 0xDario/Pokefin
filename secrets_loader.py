@@ -13,6 +13,17 @@ from typing import Optional
 
 
 def _from_env_or_file(env_name: str, file_attr: str) -> Optional[str]:
+    value = (_read(env_name, file_attr) or "").strip()
+    # The HTTP client refuses such a value with a message that quotes it.
+    if not (value.isascii() and value.isprintable()):
+        raise RuntimeError(
+            f"{env_name} contains a line break or another character that does "
+            "not belong in it. Paste it again, on one line."
+        )
+    return value or None
+
+
+def _read(env_name: str, file_attr: str) -> Optional[str]:
     value = os.environ.get(env_name)
     if value:
         return value

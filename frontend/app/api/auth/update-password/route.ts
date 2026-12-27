@@ -9,7 +9,11 @@ import {
   passwordRefusal,
   type MappedAuthError,
 } from "../../../lib/authErrors";
-import { RECOVERY_COOKIE, RECOVERY_MAX_AGE_SECONDS } from "../../../lib/authCookies";
+import {
+  CHOOSE_PASSWORD_COOKIE,
+  RECOVERY_COOKIE,
+  RECOVERY_MAX_AGE_SECONDS,
+} from "../../../lib/authCookies";
 import { createAuthFetch } from "../../../lib/authFetch";
 import { startedWithEmailLink } from "../../../lib/authSession";
 import { hardenCookieOptions } from "../../../lib/cookieOptions";
@@ -50,8 +54,9 @@ async function currentPasswordRefusal(
 
 /**
  * Server-side password update. Requires an active session cookie, and either
- * the current password (/account) or a session that a password reset link has
- * just opened (/auth/reset-password). Supabase rotates the refresh token on
+ * the current password (/account) or a session that an email link has just
+ * opened (/auth/reset-password): a reset link, or a confirmation link that asks
+ * for a password (authPassword.ts). Supabase rotates the refresh token on
  * success and the new HttpOnly cookie lands via the hardened setAll path.
  */
 export async function POST(req: NextRequest) {
@@ -105,7 +110,13 @@ export async function POST(req: NextRequest) {
   const { error } = await supabase.auth.updateUser(
     currentPassword ? { password, current_password: currentPassword } : { password }
   );
-  if (error) {
+  // The account's old password is the visitor's own, and it was not replaced
+  // when the address was confirmed: then it may stay.
+  const isOwnChoice =
+    fromResetLink &&
+    error?.code === "same_password" &&
+    req.cookies.get(CHOOSE_PASSWORD_COOKIE)?.value === user.id;
+  if (error && !isOwnChoice) {
     logSupabaseError("update_password_failed", error);
     return send(mapAuthError(error, "update_password"));
   }
@@ -113,5 +124,8 @@ export async function POST(req: NextRequest) {
   const res = NextResponse.json({ ok: true });
   // A reset link changes the password once.
   if (fromResetLink) res.cookies.set(RECOVERY_COOKIE, "", { ...hardenCookieOptions(), maxAge: 0 });
+  if (req.cookies.has(CHOOSE_PASSWORD_COOKIE)) {
+    res.cookies.set(CHOOSE_PASSWORD_COOKIE, "", { ...hardenCookieOptions(), maxAge: 0 });
+  }
   return res;
 }
