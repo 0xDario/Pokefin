@@ -169,8 +169,8 @@ for (const [what, answer, times, reported] of [
     const outline = page.locator("[data-product-loading]");
     await outline.waitFor({ state: "detached" });
     const message = page.getByRole("main");
-    await visible(message.getByRole("heading", { level: 1, name: "This page did not load" }));
-    assert.equal(await page.title(), "This page did not load · Pokéfin");
+    await visible(message.getByRole("heading", { level: 1, name: "This page has not loaded" }));
+    assert.equal(await page.title(), "This page has not loaded · Pokéfin");
     assert.equal(new URL(page.url()).pathname, "/product/3");
     // Try again would lose the choices too, so it asks too.
     await Promise.all([page.waitForEvent("dialog"), message.getByRole("button", { name: "Try again" }).click()]);
@@ -186,7 +186,7 @@ for (const [what, answer, times, reported] of [
     await page.unroute(PRODUCT_DATA, slowly);
     await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
     await page.waitForURL("**/prices");
-    await message.getByRole("heading", { name: "This page did not load" }).waitFor({ state: "detached" });
+    await message.getByRole("heading", { name: "This page has not loaded" }).waitFor({ state: "detached" });
     await productLink(page, 2).click();
     await shows(page, 2);
     await outline.waitFor({ state: "detached" });

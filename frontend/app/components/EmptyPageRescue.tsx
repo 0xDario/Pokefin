@@ -54,16 +54,18 @@ export default function EmptyPageRescue({ reload = reloadPage }: { reload?: () =
 
 /**
  * The visitor chose to stay, perhaps because Seller Tools still holds a file.
- * Another try here would lose it, a new tab does not.
+ * Another try here would lose it, a new tab does not. After "Leave" on a slow
+ * connection the page can still be on its way (giveBackUnlessLeft), so the
+ * words are true for both.
  */
 function StoppedPage({ onRetry }: { onRetry: () => void }) {
   return (
     <main className="min-h-screen flex items-center justify-center p-8">
-      <title>{`This page did not load · ${SITE_NAME}`}</title>
+      <title>{`This page has not loaded · ${SITE_NAME}`}</title>
       <div className="max-w-md text-center space-y-4">
-        <h1 className="text-2xl font-semibold text-slate-900">This page did not load</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">This page has not loaded</h1>
         <p role="alert" className="text-sm text-slate-600">
-          Open it in a new tab to keep what you have entered on this site, or try again here.
+          If it does not appear in a moment, open it in a new tab to keep what you have entered on this site, or try again here.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <a
