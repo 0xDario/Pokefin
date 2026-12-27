@@ -1212,7 +1212,7 @@ describe("Back brings the page from the browser's memory (monday-4)", () => {
       configurable: true,
       value: id === null ? undefined : {
         request,
-        query: async () => ({ held: [{ name: PREFIX + id }] }),
+        query: async () => ({ held: [{ name: PREFIX + id, clientId: "another tab" }] }),
       },
     });
   afterEach(() => openInOtherTab(null));

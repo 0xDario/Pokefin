@@ -210,7 +210,7 @@ function ChartKey({ average, hasVolume }: { average: string; hasVolume: boolean 
       <span className="flex items-center gap-1.5">{line("#f59e0b", "4 2")}<span>{average}</span></span>
       {hasVolume && (
         <span className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 bg-slate-400/50" />
+          <span className="h-2.5 w-2.5 bg-slate-400/50 forced-color-adjust-none" />
           Units sold
         </span>
       )}

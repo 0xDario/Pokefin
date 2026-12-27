@@ -143,7 +143,7 @@ function FullChartToggle({
       disabled={hidden}
       aria-disabled={loading || undefined}
       aria-label={`${label}: ${productName}`}
-      className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold transition-colors ${
+      className={`rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold transition-colors print:hidden ${
         loading ? "cursor-default text-slate-400" : "text-slate-700 hover:bg-slate-50 hover:border-slate-300"
       } ${hidden ? "invisible" : ""}`}
     >

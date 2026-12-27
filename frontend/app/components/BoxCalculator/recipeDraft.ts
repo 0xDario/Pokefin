@@ -156,7 +156,7 @@ function read(id: string): StoredDraft | null {
 
 // ---- One page at a time works on a recipe ----
 
-const held = new Set<string>();
+const held = new Map<string, () => void>();
 const locks = () => (typeof navigator === "undefined" ? undefined : navigator.locks);
 
 /**
@@ -167,46 +167,44 @@ const locks = () => (typeof navigator === "undefined" ? undefined : navigator.lo
 export function holdDraft(id: string): () => void {
   const manager = locks();
   if (!manager || id === "") return () => {};
+  // A page can hear that it is back without having been left (CancelledLoadRescue).
+  held.get(id)?.();
   const waiting = new AbortController();
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
-  held.add(id);
   manager
     .request(DRAFT_PREFIX + id, { signal: waiting.signal }, () => finished)
     .catch(() => {}); // Released before it was granted.
-  return () => {
-    held.delete(id);
+  const release = () => {
+    if (held.get(id) === release) held.delete(id);
     waiting.abort();
     finish();
   };
+  held.set(id, release);
+  return release;
 }
 
-/**
- * Calls back with the recipes that other tabs show; at once when the browser
- * cannot tell. The browser can still list a lock for a moment after this page
- * has released it, so it asks with a lock of its own name, which shows which
- * ones are of this page.
- */
+/** Calls back with the recipes that other tabs show; at once when the browser cannot tell. */
 export function draftsInOtherTabs(callback: (ids: ReadonlySet<string>) => void): void {
   const manager = locks();
   if (!manager) return callback(new Set());
-  const own = `pokefin.boxPage.${crypto.randomUUID()}`;
+  // The list names the page behind each lock, and this page finds its own name
+  // by one more lock. What it holds is no guide: a recipe that it let go before
+  // the lock was granted is listed a moment longer, as if another tab had it.
+  const own = `pokefin.page.${crypto.randomUUID()}`;
   void manager
-    .request(own, () => manager.query())
-    .then(
-      ({ held: all = [] }) => {
-        const page = all.find(({ name }) => name === own)?.clientId;
-        return new Set(
-          all
-            .filter(({ clientId }) => page === undefined || clientId !== page)
-            .flatMap(({ name }) =>
-              name?.startsWith(DRAFT_PREFIX) ? [name.slice(DRAFT_PREFIX.length)] : []
-            )
-            .filter((id) => !held.has(id))
-        );
-      },
-      () => new Set<string>()
-    )
+    .request(own, async () => {
+      const { held: all = [] } = await manager.query();
+      const page = all.find(({ name }) => name === own)?.clientId;
+      return new Set(
+        all.flatMap(({ name, clientId }) =>
+          clientId !== page && name?.startsWith(DRAFT_PREFIX)
+            ? [name.slice(DRAFT_PREFIX.length)]
+            : []
+        )
+      );
+    })
+    .catch(() => new Set<string>())
     .then(callback);
 }
 

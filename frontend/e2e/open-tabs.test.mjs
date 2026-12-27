@@ -151,13 +151,21 @@ test("a tab that is older than the release keeps the uploaded file too, and othe
   for (const page of [seller, product]) {
     page.on("dialog", (dialog) => dialogs.push(dialog.type()));
     await page.context().route("**/build-id", (route) => route.fulfill({ contentType: "text/plain", body: "a-newer-release" }));
+    // The page looks by itself: a return on top of it could meet the reload.
     await page.clock.fastForward(2 * HOUR);
-    await comeBack(page);
   }
   await visible(seller.getByRole("row").filter({ hasText: "SKU-1" }).getByText("C$1,620.00").first());
   assert.equal(await isSameDocument(seller), true);
   await visible(product.locator("main").getByText("C$1,620.00").first());
   assert.equal(await isSameDocument(product), false);
+  // On another page the file is still in memory, and stays.
+  await seller.getByRole("banner").getByRole("link", { name: "Market View" }).click();
+  await seller.waitForURL("**/market");
+  await seller.clock.fastForward(2 * HOUR);
+  await seller.waitForTimeout(1000);
+  assert.equal(await isSameDocument(seller), true);
+  await seller.goBack();
+  await visible(seller.getByRole("row").filter({ hasText: "SKU-1" }).first());
   assert.deepEqual(dialogs, []);
 });
 

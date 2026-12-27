@@ -7,7 +7,8 @@ const positions = new Map<string, number>();
 
 /**
  * A row of cards that scrolls sideways. Back from a product finds it where it
- * was, so the card that was tapped is on screen.
+ * was, so the card that was tapped is on screen. Paper does not scroll: there
+ * the cards go on in the next line.
  */
 export default function ScrollRow({
   name,
@@ -28,7 +29,7 @@ export default function ScrollRow({
     return () => void positions.set(name, row.scrollLeft);
   }, [name]);
   return (
-    <div ref={ref} className={className}>
+    <div ref={ref} className={`${className} print:flex-wrap print:overflow-visible`}>
       {children}
     </div>
   );

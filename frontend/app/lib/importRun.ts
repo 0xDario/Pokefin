@@ -62,6 +62,9 @@ export function clearImportRun(userId: string): void {
   if (runs.delete(userId)) notify();
 }
 
+/** Whether an import still runs here, or ended without the visitor having seen how. */
+export const holdsImportRun = (): boolean => runs.size > 0;
+
 /** The last import of this account in this tab, or null. */
 export function useImportRun(userId: string | null): ImportRun | null {
   const read = () => (userId === null ? null : (runs.get(userId) ?? null));

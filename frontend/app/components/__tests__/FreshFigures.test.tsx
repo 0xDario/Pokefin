@@ -4,6 +4,9 @@ import { FIGURES_MAX_AGE_MS, figuresLoadedAt, figuresRenewed, retryGapMs } from 
 import { showNewestProducts, useWithNewestPrices } from "../../lib/newestProducts";
 import type { Product } from "../ProductPrices/types";
 import { ScriptNotLoadedError } from "../../lib/scriptNotLoaded";
+import { resetSellerSessionForTests, updateSellerSession } from "../../compare/sellerSession";
+import { clearImportRun, startImportRun } from "../../lib/importRun";
+import { forgetPortfolio, portfolioOf, type LeftChange } from "../../lib/portfolioMemory";
 import FreshFigures from "../FreshFigures";
 
 const mockRefresh = jest.fn();
@@ -213,6 +216,23 @@ describe("in a tab that is older than the release", () => {
     await comeBack();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => void, () => void]>([
+    ["the shop's file", () => updateSellerSession({ upload: { fileName: "a.csv", rows: [], pictureRows: 0 } }), resetSellerSessionForTests],
+    ["an import that runs", () => void startImportRun("u1", 3), () => clearImportRun("u1")],
+    ["a change that was not saved", () => portfolioOf("u1").leaveUnsaved({ kind: "delete" } as LeftChange, { message: "", reason: "unclear" }), forgetPortfolio],
+  ])("does not lose %s, which another page of the site has", async (_what, hold, letGo) => {
+    mockPathname = "/product/3";
+    act(hold);
+    render(site());
+    sleep(HOUR);
+    await comeBack();
+    expect(reload).not.toHaveBeenCalled();
+    act(letGo);
+    sleep(RETRY_GAP_MS);
+    await comeBack();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it.each([["/compare", 1], ["/portfolio", 0]])("never reloads %s when the visitor has gone there meanwhile", async (path, reads) => {

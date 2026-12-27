@@ -11,7 +11,7 @@ import { getRevalidateSecret } from "./revalidateSecret";
  * reports its runs. main.py calls POST /api/revalidate after every run that
  * wrote data, so this is only the backstop for a run that never reported
  * (scraper host down, hook misconfigured). One day, not an hour: a product is
- * re-priced at most once per 23 hours, so an hourly clock re-ran the heaviest
+ * re-priced once per UTC day, so an hourly clock re-ran the heaviest
  * queries many times a day for identical output (review F151, F123).
  *
  * Never raise this above a day, and never replace it with `revalidate: false`:

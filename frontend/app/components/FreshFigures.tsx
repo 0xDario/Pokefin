@@ -3,10 +3,13 @@
 import { usePathname, useRouter, useSelectedLayoutSegments } from "next/navigation";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useTransition } from "react";
 import { flushSync } from "react-dom";
+import { holdsUpload } from "../compare/sellerSession";
 import { useCurrency } from "../context/CurrencyContext";
+import { holdsImportRun } from "../lib/importRun";
 import { logCaughtError } from "../lib/logger";
 import { showNewestProducts } from "../lib/newestProducts";
 import { figuresLoadedAt, figuresRenewed, isOld, retryGapMs, watchPage } from "../lib/pageAge";
+import { holdsUnsavedChanges } from "../lib/portfolioMemory";
 import { withTimeLimit } from "../lib/requests";
 import { isReloadNeeded } from "../lib/scriptNotLoaded";
 
@@ -34,7 +37,15 @@ async function liveRelease(): Promise<string | null> {
   }
 }
 
+/**
+ * Whether a reload would take something from the visitor. A shop's file, an
+ * import and the changes that were not saved are kept in memory, whichever page
+ * of the site is on screen.
+ */
 const isInUse = () =>
+  holdsUpload() ||
+  holdsImportRun() ||
+  holdsUnsavedChanges() ||
   document.querySelector("dialog[open]") !== null ||
   (document.activeElement?.matches("input, select, textarea") ?? false);
 const reloadPage = () => window.location.reload();
@@ -81,7 +92,7 @@ function useKeepPlace(isRenewing: boolean) {
  * page, or take the visitor's file away. So it is asked for only when
  * /build-id shows that neither is the case. A tab that is older than the
  * release reads the prices and the rate itself where there is something to
- * lose, and loads the page anew elsewhere.
+ * lose, and loads the page anew elsewhere, unless that would lose something too.
  */
 export default function FreshFigures({ reload = reloadPage }: { reload?: () => void }) {
   const router = useRouter();

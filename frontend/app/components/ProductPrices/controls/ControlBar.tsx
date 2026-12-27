@@ -105,7 +105,7 @@ export default function ControlBar({
         onClick={() => setDrawerOpen((open) => !open)}
         aria-expanded={drawerOpen}
         aria-controls={panelId}
-        className="md:hidden flex w-full items-center justify-between gap-2 text-sm font-semibold text-slate-700"
+        className="md:hidden print:hidden flex w-full items-center justify-between gap-2 text-sm font-semibold text-slate-700"
       >
         <span className="flex items-center gap-2">
           <FunnelIcon />
@@ -136,10 +136,10 @@ export default function ControlBar({
           visibility is in the transition list so it flips only after the
           close animation. Clipped, not overflow-hidden: that box can still be
           scrolled, so a press on "Done" during the opening moved the button
-          from under the finger and was lost. */}
+          from under the finger and was lost. Paper shows what was chosen. */}
       <div
         id={panelId}
-        className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out md:visible md:grid-rows-[1fr] md:opacity-100 md:transition-none ${
+        className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out md:visible md:grid-rows-[1fr] md:opacity-100 md:transition-none print:visible print:grid-rows-[1fr] print:opacity-100 print:transition-none ${
           drawerOpen
             ? "visible grid-rows-[1fr] opacity-100"
             : "invisible grid-rows-[0fr] opacity-0"
@@ -147,7 +147,7 @@ export default function ControlBar({
       >
         <div className="min-h-0 min-w-0 overflow-clip md:overflow-visible">
           <div className="pt-3 md:pt-0">
-            <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:gap-x-5 md:gap-y-3">
+            <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:gap-x-5 md:gap-y-3 print:flex-row print:flex-wrap print:items-end">
               <GenerationFilter
                 selectedGeneration={selectedGeneration}
                 availableGenerations={availableGenerations}
@@ -194,7 +194,7 @@ export default function ControlBar({
                 setDrawerOpen(false);
                 triggerRef.current?.focus();
               }}
-              className="md:hidden mt-3 w-full rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white py-2 text-sm font-semibold transition-colors"
+              className="md:hidden print:hidden mt-3 w-full rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white py-2 text-sm font-semibold transition-colors"
             >
               Done
             </button>
