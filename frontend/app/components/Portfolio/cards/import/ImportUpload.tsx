@@ -6,6 +6,8 @@ import FormAlert from "../../../ui/FormAlert";
 interface ImportUploadProps {
   loading: boolean;
   error: string | null;
+  /** The error is one that only a reload helps against. */
+  reloadNeeded: boolean;
   text: string;
   onTextChange: (text: string) => void;
   onFile: (file: File) => void;
@@ -17,6 +19,7 @@ interface ImportUploadProps {
 export default function ImportUpload({
   loading,
   error,
+  reloadNeeded,
   text,
   onTextChange,
   onFile,
@@ -60,6 +63,15 @@ export default function ImportUpload({
           <span className="text-slate-600">{loading ? "Processing…" : "Click to upload CSV file"}</span>
         </button>
         {error && <FormAlert message={error} className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700" />}
+        {error && reloadNeeded && (
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            Reload the page
+          </button>
+        )}
       </div>
 
       <div className="flex items-center gap-4">

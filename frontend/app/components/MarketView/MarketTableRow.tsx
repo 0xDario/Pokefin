@@ -5,6 +5,7 @@ import { hasCurrentPrice } from "../../lib/priceGuard";
 import {
   useHasHistoryFailed,
   useIsHistoryLoading,
+  useIsReloadNeeded,
   type HistoryLoadingStore,
 } from "../ProductPrices/hooks/historyLoadingStore";
 import LazyChart from "../charts/LazyChart";
@@ -172,19 +173,22 @@ function MarketRowChart({
 }: Pick<MarketTableRowProps, "row" | "historyLoadingStore" | "onLoadHistory">) {
   const loading = useIsHistoryLoading(historyLoadingStore, product.id);
   const failed = useHasHistoryFailed(historyLoadingStore, product.id);
+  const reloadNeeded = useIsReloadNeeded(historyLoadingStore, product.id);
   // Also for a chart that is still open from the last visit to the page.
   useEffect(() => onLoadHistory(product.id), [onLoadHistory, product.id]);
 
   if (history === undefined && failed) {
     return (
       <Notice>
-        <span role="alert">Could not load the price history.</span>{" "}
+        <span role="alert">
+          {reloadNeeded ? "The price history still could not be loaded." : "Could not load the price history."}
+        </span>{" "}
         <button
           type="button"
-          onClick={() => onLoadHistory(product.id)}
+          onClick={() => (reloadNeeded ? window.location.reload() : onLoadHistory(product.id))}
           className="font-semibold text-[var(--pf-pokeblue)] underline"
         >
-          Try again
+          {reloadNeeded ? "Reload the page" : "Try again"}
         </button>
       </Notice>
     );

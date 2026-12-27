@@ -24,14 +24,14 @@ const PHONE = { viewport: { width: 390, height: 844 } };
 const again = (page) => page.getByRole("button", { name: "Try again", exact: true });
 const chart = (page) => page.locator(".recharts-surface");
 
-/** The site's chart script does not load while `script.answer` is set. */
-async function breakChartScript(page, answer) {
+/** The site's script with `text` in it does not load while `script.answer` is set. By default the one of the charts. */
+async function breakScript(page, answer, text = "recharts-surface") {
   const script = { answer, requests: 0 };
   await page.route("**/_next/static/chunks/*.js", async (route) => {
-    const response = await route.fetch();
-    const isChartScript = (await response.text()).includes("recharts-surface");
-    if (isChartScript) script.requests += 1;
-    if (!isChartScript || !script.answer) return route.fulfill({ response });
+    // Not route.fetch(): its answer is thrown away when the page is reloaded meanwhile.
+    const isBroken = (await (await fetch(route.request().url())).text()).includes(text);
+    if (isBroken) script.requests += 1;
+    if (!isBroken || !script.answer) return route.fallback();
     return script.answer === 404 ? route.fulfill({ status: 404, body: "" }) : route.abort(script.answer);
   });
   return script;
@@ -64,7 +64,7 @@ for (const [path, open, stays] of [
 ]) {
   test(`${path} keeps everything but the chart when the chart script does not load`, async () => {
     const page = await app.newPage(PHONE);
-    const script = await breakChartScript(page, "connectionreset");
+    const script = await breakScript(page, "connectionreset");
     await page.goto(path);
     if (open) await page.getByRole("button", { name: open }).first().click();
     await visible(page.getByText("The chart could not be loaded."));
@@ -88,7 +88,7 @@ test("a first holding is there when the chart script is not, and a reload brings
   await page.goto("/portfolio");
   await visible(page.getByText("Add a holding").first());
   // As in a tab from before a release: the server no longer has the script.
-  const script = await breakChartScript(page, 404);
+  const script = await breakScript(page, 404);
   await page.getByRole("button", { name: "Add Holding" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add Holding" });
   await dialog.getByRole("combobox").fill("destined rivals booster box");
@@ -121,4 +121,57 @@ test("a page whose script is gone after a release opens at the first Try again",
   gone = false;
   await again(page).click();
   await visible(page.getByRole("heading", { name: "Return Metrics" }));
+});
+
+// The script that asks the database, in a tab from before a release.
+const DATABASE_SCRIPT = "GoTrueClient";
+const COLLECTR_FILE = `Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes
+Main,Pokemon,Destined Rivals,Destined Rivals Booster Box,,,Normal,Ungraded,Near Mint,400,1,538.64,0,false,2025-06-08,`;
+const reload = (page) => page.getByRole("button", { name: "Reload the page" });
+
+test("a chart in Market View offers a reload when its script is gone, after one more try", async () => {
+  const page = await app.newPage(PHONE);
+  await page.goto("/market");
+  const script = await breakScript(page, 404, DATABASE_SCRIPT);
+  await page.getByRole("button", { name: /^Show price chart/ }).first().click();
+  await visible(page.getByText("Could not load the price history."));
+  await again(page.getByRole("table")).click();
+  await visible(page.getByText("The price history still could not be loaded."));
+  script.answer = null;
+  await reload(page).click();
+  await page.getByRole("button", { name: /^Show price chart/ }).first().click();
+  await visible(chart(page).first());
+});
+
+test("Add Holding and the import offer a reload when their script is gone, after one more try", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage(PHONE);
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await page.goto("/portfolio");
+  await visible(page.getByText("Add a holding").first());
+  const script = await breakScript(page, 404, DATABASE_SCRIPT);
+  await page.getByRole("button", { name: "Add Holding" }).first().click();
+  const search = page.getByRole("dialog", { name: "Add Holding" }).getByRole("combobox");
+  await search.fill("destined");
+  await visible(page.getByText("Search failed. Please try again.", { exact: true }));
+  await again(page).click();
+  await visible(page.getByText("The search still could not be loaded.").first());
+  script.answer = null;
+  await search.press("Enter");
+  await visible(page.getByText("Add a holding").first());
+  await page.getByRole("button", { name: "Add Holding" }).first().click();
+  await search.fill("destined");
+  await visible(page.getByRole("option").first());
+
+  script.answer = 404;
+  await page.reload();
+  await page.getByRole("button", { name: /^Import/ }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Import from Collectr" });
+  await dialog.getByRole("textbox").fill(COLLECTR_FILE);
+  await dialog.getByRole("button", { name: "Process CSV" }).click();
+  await visible(dialog.getByText(/Please try again\.$/));
+  await dialog.getByRole("button", { name: "Process CSV" }).click();
+  await reload(dialog).click();
+  await dialog.waitFor({ state: "hidden" });
 });

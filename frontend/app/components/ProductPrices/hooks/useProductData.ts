@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchMarketProductsClient, fetchProductHistoryClient } from "../../../lib/clientMarketData";
 import { getDaysForTimeframe } from "../../../lib/marketData";
 import { logCaughtError } from "../../../lib/logger";
+import { isReloadNeeded } from "../../../lib/scriptNotLoaded";
 import { Product, PriceHistoryEntry, ChartTimeframe } from "../types";
 import { createHistoryLoadingStore } from "./historyLoadingStore";
 
@@ -163,7 +164,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
           // nothing is missing on screen.
           const loaded = historyRangesRef.current[productId] ?? 0;
           if (requestedDays === wantedDaysRef.current.get(productId) && loaded < requestedDays) {
-            historyLoadingStore.fail(productId);
+            historyLoadingStore.fail(productId, isReloadNeeded(error));
           }
           return EMPTY_HISTORY;
         } finally {

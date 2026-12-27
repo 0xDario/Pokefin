@@ -13,6 +13,7 @@ jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
 import { getAllProducts, searchProducts } from "../../../lib/portfolio";
 import { PortfolioApiError } from "../../../lib/portfolioApi";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
+import { ScriptNotLoadedError } from "../../../lib/scriptNotLoaded";
 import { collectrCsv } from "../../../lib/testing/collectr";
 import { currencyWrapper } from "../../../lib/testing/currency";
 import { REAL_CATALOGUE } from "../../../lib/testing/realCatalogue";
@@ -94,6 +95,16 @@ describe("the upload step", () => {
     open();
     await preview({});
     expect(screen.getByRole("alert")).toHaveTextContent("We couldn't load the product list to match your file. Please try again.");
+  });
+
+  it("offers a reload when the script for the product list is gone, and only for that", async () => {
+    (getAllProducts as jest.Mock).mockRejectedValue(new ScriptNotLoadedError(new Error("ChunkLoadError"), true));
+    open();
+    await preview({});
+    expect(screen.getByRole("alert")).toHaveTextContent("Reload the page, then add your file again.");
+    expect(button("Reload the page")).toBeInTheDocument();
+    await paste("a,b\nc,d");
+    expect(screen.queryByRole("button", { name: "Reload the page" })).toBeNull();
   });
 
   const upload = async (file: File, bytes: Uint8Array) => {

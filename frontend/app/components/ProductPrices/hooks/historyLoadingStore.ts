@@ -19,8 +19,10 @@ export type HistoryLoadingStore = {
   start: (productId: number) => void;
   finish: (productId: number) => void;
   /** The picked range did not load, so an empty history says nothing about the product. */
-  fail: (productId: number) => void;
+  fail: (productId: number, reloadNeeded?: boolean) => void;
   hasFailed: (productId: number) => boolean;
+  /** It failed, and only loading the page again helps. */
+  needsReload: (productId: number) => boolean;
   /** What was asked for is here after all, from another request. */
   clearFailure: (productId: number) => void;
   getFailedIds: () => number[];
@@ -30,7 +32,8 @@ const NO_IDS: readonly number[] = Object.freeze([]);
 
 export function createHistoryLoadingStore(): HistoryLoadingStore {
   const loading = new Set<number>();
-  const failed = new Set<number>();
+  /** With whether a reload is needed. */
+  const failed = new Map<number, boolean>();
   const listeners = new Set<() => void>();
   let snapshot: readonly number[] = NO_IDS;
 
@@ -58,17 +61,18 @@ export function createHistoryLoadingStore(): HistoryLoadingStore {
       if (!loading.delete(productId)) return;
       emit();
     },
-    fail(productId) {
-      if (failed.has(productId)) return;
-      failed.add(productId);
+    fail(productId, reloadNeeded = false) {
+      if (failed.get(productId) === reloadNeeded) return;
+      failed.set(productId, reloadNeeded);
       emit();
     },
     hasFailed: (productId) => failed.has(productId),
+    needsReload: (productId) => failed.get(productId) === true,
     clearFailure(productId) {
       if (!failed.delete(productId)) return;
       emit();
     },
-    getFailedIds: () => Array.from(failed),
+    getFailedIds: () => Array.from(failed.keys()),
   };
 }
 
@@ -97,4 +101,9 @@ export function useHasHistoryFailed(
     store ? () => store.hasFailed(productId) : alwaysFalse,
     alwaysFalse
   );
+}
+
+/** True when `productId` failed and only loading the page again helps. Server render: false. */
+export function useIsReloadNeeded(store: HistoryLoadingStore, productId: number): boolean {
+  return useSyncExternalStore(store.subscribe, () => store.needsReload(productId), alwaysFalse);
 }

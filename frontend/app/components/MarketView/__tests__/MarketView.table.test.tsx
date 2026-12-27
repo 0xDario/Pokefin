@@ -31,6 +31,7 @@ jest.mock("../MarketProductCell", () => {
 import { fetchProductHistoryClient, fetchVolumeMetrics } from "../../../lib/clientMarketData";
 import type { Product } from "../../ProductPrices/types";
 import { resetLocationSearchForTests } from "../../../lib/locationSearch";
+import { ScriptNotLoadedError } from "../../../lib/scriptNotLoaded";
 import MarketView from "../MarketView";
 import { resetOpenChartsForTests } from "../openCharts";
 
@@ -137,6 +138,15 @@ it("says that a history failed to load, and loads it on another try", async () =
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(await screen.findByTestId("chart")).toBeInTheDocument();
+});
+
+it("offers a reload when the script behind the history is gone", async () => {
+  fetchHistory.mockRejectedValue(new ScriptNotLoadedError(new Error("ChunkLoadError"), true));
+  view();
+  await act(async () => fireEvent.click(chartButton(2)));
+  expect(screen.getByRole("alert")).toHaveTextContent("The price history still could not be loaded.");
+  expect(screen.getByRole("button", { name: "Reload the page" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 it("does not call a product without prices a failure", async () => {

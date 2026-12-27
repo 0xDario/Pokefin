@@ -229,9 +229,10 @@ table {
 }
 
 /*
- * /prices is prerendered without filters. When the link has some, a script in
- * the page sets data-url-pending, and the unfiltered results stay hidden until
- * React has applied them.
+ * /prices and /market are prerendered without filters. When the link has some, a
+ * script in the page sets data-url-pending, and the unfiltered results stay
+ * hidden until React has applied them. "late" is when React did not come
+ * (HideUnfilteredResults.tsx).
  */
 [data-url-pending] > * {
   display: none;
@@ -240,6 +241,12 @@ table {
   content: "Loading results…";
   color: var(--color-slate-600);
   font-size: var(--text-sm);
+}
+[data-url-pending="late"]::before {
+  content: none;
+}
+[data-url-pending="late"] > [data-url-late] {
+  display: block;
 }
 
 /* ProductLoadingScreen: a page that is there at once shows no skeleton. */

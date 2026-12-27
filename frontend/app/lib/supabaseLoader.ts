@@ -1,4 +1,5 @@
 import { logCaughtError } from "./logger";
+import { ScriptNotLoadedError } from "./scriptNotLoaded";
 
 /**
  * Lazy access to the anonymous browser Supabase client in ./supabase.
@@ -19,22 +20,35 @@ import { logCaughtError } from "./logger";
  */
 export type BrowserSupabaseClient = (typeof import("./supabase"))["supabase"];
 
+/** On a connection that went dead, import() neither arrives nor fails for minutes. */
+const GIVE_UP_AFTER_MS = 20_000;
+
 let clientPromise: Promise<BrowserSupabaseClient> | null = null;
+let failedBefore = false;
 
 /**
  * The browser client, loading its chunk on first use. Concurrent and later
- * callers share one load and one client. A failed load (offline, or a tab
- * that outlived its deployment's chunks) is not cached: the next call retries.
+ * callers share one load and one client. A failed load (offline, no answer, or
+ * a tab that outlived its deployment's chunks) rejects with a ScriptNotLoadedError
+ * and is not cached: the next call retries.
  */
 export function getSupabase(): Promise<BrowserSupabaseClient> {
   if (!clientPromise) {
-    clientPromise = import("./supabase").then(
-      (mod) => mod.supabase,
-      (error: unknown) => {
-        clientPromise = null;
-        throw error;
-      }
-    );
+    let timer: ReturnType<typeof setTimeout>;
+    const silence = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("no answer in time")), GIVE_UP_AFTER_MS);
+    });
+    clientPromise = Promise.race([import("./supabase"), silence])
+      .finally(() => clearTimeout(timer))
+      .then(
+        (mod) => mod.supabase,
+        (error: unknown) => {
+          clientPromise = null;
+          const isSecondFailure = failedBefore;
+          failedBefore = true;
+          throw new ScriptNotLoadedError(error, isSecondFailure);
+        }
+      );
   }
   return clientPromise;
 }

@@ -515,3 +515,63 @@ test("a filtered link never shows the unfiltered catalog", async () => {
   assert.ok(history.length > 0);
   for (const url of history) assert.match(url, /product_id=(eq\.[56]&|in\.\([56](,[56])?\))/);
 });
+
+// A script gets lost on the way, once: the page has its results, but the part
+// that applies the filters never starts.
+for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
+  test(`${path} offers a reload when one of its scripts is lost`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    let lost = false;
+    await page.route("**/_next/static/chunks/*.js", async (route) => {
+      if (lost || !(await (await fetch(route.request().url())).text()).includes("data-url-pending")) return route.fallback();
+      lost = true;
+      return route.abort("connectionreset");
+    });
+    await page.goto(path);
+    assert.ok(lost);
+    const notice = page.getByText("The results could not be loaded.");
+    await page.locator("[data-url-pending]").waitFor();
+    await notice.waitFor({ state: "hidden" }); // not at once: some scripts come after all
+    await visible(notice);
+    await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
+    await page.getByRole("link", { name: "Reload the page" }).click();
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    await urlStays(page, path);
+    assert.equal(await notice.count(), 0);
+  });
+
+  test(`${path} offers a reload when one of its scripts gets no answer at all`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    let stalled = false;
+    await page.route("**/_next/static/chunks/*.js", async (route) => {
+      if (stalled || !(await (await fetch(route.request().url())).text()).includes("data-url-pending")) return route.fallback();
+      stalled = true; // and nothing more: the page's "load" never comes
+    });
+    await page.clock.install();
+    await page.goto(path, { waitUntil: "commit" });
+    await page.locator("[data-url-pending]").waitFor();
+    const notice = page.getByText("The results could not be loaded.");
+    await page.clock.fastForward(10_000);
+    assert.equal(await notice.isVisible(), false); // a slow connection still brings it
+    await page.clock.fastForward(10_000);
+    await visible(notice);
+    assert.ok(stalled);
+    assert.equal(await page.evaluate(() => document.readyState), "interactive");
+    await page.getByRole("link", { name: "Reload the page" }).click();
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    await urlStays(page, path);
+  });
+
+  test(`${path} shows its results when the scripts come after that offer`, async () => {
+    const page = await app.newPage();
+    const release = await holdScripts(page);
+    await page.goto(path, { waitUntil: "commit" });
+    await page.locator("[data-url-pending]").waitFor();
+    await page.evaluate(() => document.querySelector("[data-url-pending]").setAttribute("data-url-pending", "late"));
+    const notice = page.getByText("The results could not be loaded.");
+    await visible(notice);
+    release();
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    assert.equal(await notice.count(), 0);
+  });
+}

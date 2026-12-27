@@ -6,8 +6,8 @@ import { CACHE_TAGS } from "../cacheTags";
 
 /**
  * How long a request waits for the database when there is an older answer to
- * show. A read that is cancelled after the 3 s limit of the anon role, and its
- * fallback, fit in; the browser gives up after 30 s.
+ * show. As long as one read may take (marketDatabase.ts); the browser gives up
+ * after 30 s.
  */
 export const CURRENT_READ_WAIT_MS = 8_000;
 
