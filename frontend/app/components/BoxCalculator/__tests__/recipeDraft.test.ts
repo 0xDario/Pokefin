@@ -106,19 +106,19 @@ it("forgets a recipe once it is saved, and keeps what was changed after that", (
 });
 
 describe("with web locks", () => {
-  /** What the browser does with a lock: grant it once, until its promise ends. */
-  const names = new Set<string>();
+  /** The locks that somebody holds or waits for, each until its promise ends. */
+  let names: string[];
   beforeEach(() => {
-    names.clear();
+    names = [];
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
         async request(name: string, _options: unknown, run: () => Promise<void>) {
-          names.add(name);
+          names.push(name);
           await run();
-          names.delete(name);
+          names.splice(names.indexOf(name), 1);
         },
-        query: async () => ({ held: [...names].map((name) => ({ name })) }),
+        query: async () => ({ held: names.map((name) => ({ name })) }),
       },
     });
   });
@@ -127,13 +127,23 @@ describe("with web locks", () => {
     new Promise<string[]>((resolve) => draftsInOtherTabs((ids) => resolve([...ids])));
 
   it("tells the recipes of other tabs from the ones of this page", async () => {
-    names.add(`${DRAFT_PREFIX}theirs`).add("another lock");
+    names.push(`${DRAFT_PREFIX}theirs`, "another lock");
     const release = holdDraft("mine");
     expect(await elsewhere()).toEqual(["theirs"]);
     // Left, and asked again at once.
     release();
     expect(await elsewhere()).toEqual(["theirs"]);
-    expect(names.has(`${DRAFT_PREFIX}mine`)).toBe(false);
+    expect(names).not.toContain(`${DRAFT_PREFIX}mine`);
+  });
+
+  it("lets a recipe go at once, also when the page came back twice", async () => {
+    holdDraft("mine");
+    const release = holdDraft("mine");
+    expect(await elsewhere()).toEqual([]);
+    expect(names).toEqual([`${DRAFT_PREFIX}mine`]);
+    release();
+    expect(await elsewhere()).toEqual([]);
+    expect(names).toEqual([]);
   });
 
   it("goes on when the browser refuses", async () => {

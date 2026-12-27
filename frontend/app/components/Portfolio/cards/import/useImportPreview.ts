@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { convertUsd, type Currency } from "../../../../lib/currency";
+import { DEFAULT_CURRENCY, convertUsd, type Currency } from "../../../../lib/currency";
 import { formatInteger } from "../../../../lib/format";
 import type { ImportItem, ProcessedImport } from "../../../../lib/import";
 import type { DateOrder } from "../../../../lib/importFile";
@@ -59,7 +59,7 @@ export type MissingCost = "market" | "zero";
 
 const NO_ITEMS: ImportItem[] = [];
 const NO_DECISIONS = {
-  currency: null as Currency | null,
+  currency: DEFAULT_CURRENCY as Currency,
   dateOrder: null as DateOrder | null,
   missingCost: null as MissingCost | null,
   portfoliosOff: new Set() as ReadonlySet<string>,
@@ -90,16 +90,15 @@ function failureText(failure: PortfolioApiError, saved: number, sent: number): s
 export function useImportPreview(
   data: ProcessedImport | null,
   holdings: readonly HoldingWithProduct[],
-  { currency: siteCurrency, exchangeRate }: { currency: Currency; exchangeRate: number | null },
+  exchangeRate: number | null,
   send: SendRows
 ) {
   const items = data?.items ?? NO_ITEMS;
   const [decisions, setDecisions] = useState(NO_DECISIONS);
-  const { dateOrder, missingCost, portfoliosOff, edits, ticks, outcomes } = decisions;
+  const { currency, dateOrder, missingCost, portfoliosOff, edits, ticks, outcomes } = decisions;
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
 
-  const currency = decisions.currency ?? data?.currency?.value ?? siteCurrency;
   const hasPrices = data?.hasPrices ?? true;
   /** Today's market prices cannot be given in the currency of the file. */
   const isRateMissing = currency !== "USD" && exchangeRate === null;
@@ -305,8 +304,8 @@ export function useImportPreview(
       failure === null ? null
       : "notice" in failure ? failure.notice
       : failureText(failure.problem, sentAndSaved, failure.sent.length),
-    /** For a new file. */
-    reset: () => decide(() => NO_DECISIONS),
+    /** For a new file, with the currency its costs seem to be in. */
+    reset: (preset: Currency) => decide(() => ({ ...NO_DECISIONS, currency: preset })),
     result: {
       imported: savedIds.size,
       failed: rows.flatMap(({ item, outcome }) =>

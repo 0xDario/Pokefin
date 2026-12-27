@@ -27,7 +27,7 @@ export type SellerSession = {
   thresholdPct: number;
   usdColumnOn: boolean;
   tab: CompareTabId;
-  /** Rows drawn. Kept, so that Back from a product finds the row that led there. */
+  /** Rows drawn. Kept, so that Back from another page finds the same rows. */
   shownRows: number;
   sorts: {
     comparison: SortState<CompareSortKey>;
@@ -57,6 +57,9 @@ const INITIAL: SellerSession = {
   },
 };
 
+/** A reload or a closed tab forgets every choice, whichever page of the site it shows. */
+const askBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault();
+
 let session = INITIAL;
 const listeners = new Set<() => void>();
 
@@ -71,6 +74,9 @@ export const holdsUpload = (): boolean => session.upload !== null;
 /** For event handlers only: the server renders every visitor's page from INITIAL. */
 export function updateSellerSession(patch: Partial<SellerSession>): void {
   session = { ...session, ...patch };
+  // Only while there is something to lose. Adding it twice adds it once.
+  if (Object.keys(session.picks).length > 0) window.addEventListener("beforeunload", askBeforeLeaving);
+  else window.removeEventListener("beforeunload", askBeforeLeaving);
   listeners.forEach((listener) => listener());
 }
 

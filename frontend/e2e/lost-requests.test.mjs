@@ -100,3 +100,31 @@ test("a page of the menu opens when the request for its content is lost", async 
   await page.waitForURL("**/market");
   await visible(page.getByRole("heading", { level: 1, name: "Market View" }));
 });
+
+for (const [what, answer] of [["a release", otherRelease], ["a lost request", lost]]) {
+  test(`a seller who stays, when ${what} would load the page in full, can go on, and leave later`, async () => {
+    const page = await app.newPage(DESKTOP);
+    await page.goto("/compare");
+    const csv = "Title,Variant SKU,Variant Price\nDestined Rivals Booster Box dented,D-1,700";
+    await page.locator('input[type="file"]').setInputFiles({ name: "shop.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+    await page.getByRole("tab", { name: "Not compared (1)" }).click();
+    await page.getByRole("button", { name: /^Yes, compare it/ }).click();
+    await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
+    await page.waitForURL("**/prices");
+
+    let decision = "dismiss";
+    page.on("dialog", (dialog) => dialog[decision]());
+    await page.route(PRODUCT_DATA, answer);
+    const link = productLink(page, 1);
+    // The second time it is the same address again.
+    for (let i = 0; i < 2; i++) {
+      await Promise.all([page.waitForEvent("dialog"), link.click({ noWaitAfter: true })]);
+      await page.locator("[data-product-loading]").waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.querySelector("main").inert), false);
+      assert.equal(new URL(page.url()).pathname, "/prices");
+    }
+    decision = "accept";
+    await link.click({ noWaitAfter: true });
+    await shows(page, 1);
+  });
+}

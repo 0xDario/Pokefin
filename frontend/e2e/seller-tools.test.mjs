@@ -289,15 +289,19 @@ test("a file from Excel for Mac is read, and a reload asks once there are choice
   await page.getByRole("button", { name: "Choose product for Destined Rivals Premium Collection" }).click();
   await page.getByRole("dialog").getByRole("button", { name: /Cynthia/ }).click();
   await visible(page.getByRole("tab", { name: "Not compared (0)" }));
+  // Another page of the site can lose them as well.
+  await page.getByRole("banner").getByRole("link", { name: "Market View" }).click();
+  await page.waitForURL("**/market");
   await page.reload();
   assert.deepEqual(questions, ["beforeunload"]);
+  await page.goto("/compare");
   await visible(page.getByText("Choose products_export.csv"));
   // Nothing is left to lose.
   await page.reload();
   assert.equal(questions.length, 1);
 });
 
-test("Back from a product finds the row that led there, behind Show 200 more", async () => {
+test("a product opens beside the file, and Back from another page finds the same rows, behind Show 200 more", async () => {
   const page = await app.newPage();
   await page.goto("/compare");
   const lines = Array.from({ length: 450 }, (_, i) => `Destined Rivals Booster Box,S-${i},${1000 + i}`);
@@ -310,8 +314,15 @@ test("Back from a product finds the row that led there, behind Show 200 more", a
   const row = page.getByRole("row").filter({ hasText: "S-400" });
   assert.ok(await row.evaluate((element) => element === document.activeElement));
   await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
-  await page.waitForURL("**/product/*");
+  const [product] = await Promise.all([page.waitForEvent("popup"), page.keyboard.press("Enter")]);
+  await product.waitForURL("**/product/1");
+  await visible(product.getByRole("heading", { name: "Return Metrics" }));
+  await product.close();
+  assert.equal(new URL(page.url()).pathname, "/compare");
+  assert.match(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), /\(opens in a new tab\)$/);
+
+  await page.getByRole("banner").getByRole("link", { name: "Market View" }).click();
+  await page.waitForURL("**/market");
   await page.goBack();
   await visible(row);
   await page.waitForFunction((element) => {
