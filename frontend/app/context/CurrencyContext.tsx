@@ -82,14 +82,18 @@ export type CurrencyContextValue = {
 let memoryCurrency: Currency | null = null;
 const listeners = new Set<() => void>();
 
+function readStored(): string | null {
+  try {
+    return window.localStorage.getItem(CURRENCY_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 function readPreference(): Currency {
   if (memoryCurrency) return memoryCurrency;
-  try {
-    const stored = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
-    return isCurrency(stored) ? stored : DEFAULT_CURRENCY;
-  } catch {
-    return DEFAULT_CURRENCY;
-  }
+  const stored = readStored();
+  return isCurrency(stored) ? stored : DEFAULT_CURRENCY;
 }
 
 function writePreference(currency: Currency): void {
@@ -110,10 +114,19 @@ function subscribePreference(listener: () => void): () => void {
     memoryCurrency = null;
     listener();
   };
+  // A page that waits in the browser's memory for Back is told nothing. Without
+  // a stored choice there is only the one in memory.
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (!event.persisted || !isCurrency(readStored())) return;
+    memoryCurrency = null;
+    listener();
+  };
   window.addEventListener("storage", onStorage);
+  window.addEventListener("pageshow", onPageShow);
   return () => {
     listeners.delete(listener);
     window.removeEventListener("storage", onStorage);
+    window.removeEventListener("pageshow", onPageShow);
   };
 }
 

@@ -21,9 +21,10 @@ jest.mock("../../../../lib/routeSupabase", () => ({
 
 const mockSetCookie = jest.fn();
 let mockConfirmedCookie: string | undefined;
+let mockCookies: string[] = [];
 jest.mock("next/headers", () => ({
   cookies: async () => ({
-    getAll: () => [{ name: "sb-x-auth-token" }],
+    getAll: () => mockCookies.map((name) => ({ name })),
     get: (name: string) =>
       name === "pf-confirmed" && mockConfirmedCookie ? { name, value: mockConfirmedCookie } : undefined,
     set: (...a: unknown[]) => mockSetCookie(...a),
@@ -39,6 +40,7 @@ const USER = { id: "u1", email: "ash@example.com" };
 beforeEach(() => {
   jest.clearAllMocks();
   mockConfirmedCookie = undefined;
+  mockCookies = ["sb-x-auth-token"];
   jest.spyOn(console, "error").mockImplementation(() => {});
   mockFrom.mockReturnValue({ select: mockSelect });
   mockSelect.mockReturnValue({ eq: mockEq });
@@ -48,12 +50,20 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks());
 
-it("returns an authoritative anonymous answer when there is no session", async () => {
-  mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthSessionMissingError() });
+// Whoever signed out has no cookie left, and needs no explanation.
+it.each([
+  ["there is no session", ["sb-x-auth-token-code-verifier"], false],
+  ["the session has ended, which removes its cookie", ["sb-x-auth-token.0"], true],
+])("returns an authoritative anonymous answer when %s", async (_name, names, hadSession) => {
+  mockCookies = names;
+  mockGetUser.mockImplementation(async () => {
+    mockCookies = [];
+    return { data: { user: null }, error: new AuthSessionMissingError() };
+  });
   const res = await GET();
   expect(res.status).toBe(200);
   expect(res.headers.get("cache-control")).toBe("no-store");
-  expect(await res.json()).toEqual({ user: null, profile: null });
+  expect(await res.json()).toEqual({ user: null, profile: null, hadSession });
   expect(mockFrom).not.toHaveBeenCalled();
 });
 
@@ -70,6 +80,7 @@ it("treats a rejected refresh token (4xx) as signed out", async () => {
 it.each([
   ["network failure", new AuthRetryableFetchError("fetch failed", 0)],
   ["GoTrue 503", new AuthRetryableFetchError("Service Unavailable", 503)],
+  ["a project over its quota (402)", new AuthApiError("exceed_egress_quota", 402, undefined)],
   ["GoTrue 429", new AuthApiError("Too many requests", 429, "over_request_rate_limit")],
 ])("returns 503 (not signed out) on %s", async (_label, error) => {
   mockGetUser.mockResolvedValue({ data: { user: null }, error });

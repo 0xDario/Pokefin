@@ -3,10 +3,11 @@ import { NextRequest } from "next/server";
 import { AUTH_MESSAGES } from "../authErrors";
 import { RATE_LIMITS, _resetRateLimitStoreForTests } from "../rateLimit";
 
+jest.mock("server-only", () => ({}));
+const mockGetUser = jest.fn(async () => ({ data: { user: null }, error: null }));
 jest.mock("@supabase/ssr", () => ({
-  createServerClient: () => ({
-    auth: { getUser: async () => ({ data: { user: null }, error: null }) },
-  }),
+  ...jest.requireActual("@supabase/ssr"),
+  createServerClient: () => ({ auth: { getUser: () => mockGetUser() } }),
 }));
 
 import { proxy } from "../../../proxy";
@@ -62,4 +63,64 @@ it("never refuses a sign-out, however busy the address was", async () => {
   for (let i = 0; i <= RATE_LIMITS.general.limit; i++) await proxy(req("/api/portfolio"));
   expect((await proxy(req("/api/portfolio"))).status).toBe(429);
   expect((await proxy(req("/api/auth/sign-out", "POST"))).status).not.toBe(429);
+});
+
+// The auth service counts renewals and sign-ins of all visitors together.
+describe("requests that renew an expired session", () => {
+  const COOKIE = "sb-stub-auth-token";
+  const withSession = (path: string, expiresInSeconds: number, { ip = "203.0.113.7", method = "GET" } = {}) => {
+    const request = req(path, method, ip);
+    const session = { access_token: "a", refresh_token: "r", expires_at: Math.floor(Date.now() / 1000) + expiresInSeconds };
+    request.cookies.set(COOKIE, `base64-${Buffer.from(JSON.stringify(session)).toString("base64url")}`);
+    return proxy(request);
+  };
+  const useUp = async (path: string) => {
+    for (let i = 0; i < RATE_LIMITS.renewal.limit; i++) {
+      expect((await withSession(path, -10)).status).not.toBe(429);
+    }
+  };
+  const savedUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const savedKey = process.env.NEXT_PUBLIC_SUPABASE_KEY;
+  beforeEach(() => {
+    mockGetUser.mockClear();
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://stub.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_KEY = "stub-key";
+  });
+  afterAll(() => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = savedUrl;
+    process.env.NEXT_PUBLIC_SUPABASE_KEY = savedKey;
+  });
+
+  it("have a limit of their own, for the protected pages and /api/* together", async () => {
+    await useUp("/portfolio");
+    expect(mockGetUser).toHaveBeenCalledTimes(RATE_LIMITS.renewal.limit);
+    const refused = await withSession("/api/auth/me", -10);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBeTruthy();
+    // Nobody else is held up: not with a session that lasts, not without one, not elsewhere.
+    expect((await withSession("/api/auth/me", 3600)).status).toBe(200);
+    expect((await proxy(req("/api/auth/me"))).status).toBe(200);
+    expect((await withSession("/api/auth/me", -10, { ip: "198.51.100.9" })).status).toBe(200);
+  });
+
+  it("never cost anybody the page, which then asks for itself", async () => {
+    await useUp("/api/auth/me");
+    const res = await withSession("/portfolio", -10);
+    expect(res.headers.get("x-middleware-next")).toBe("1");
+    expect(mockGetUser).not.toHaveBeenCalled();
+  });
+
+  it("never cost anybody the sign-out, which then does without the auth service", async () => {
+    await useUp("/api/auth/me");
+    const res = await withSession("/api/auth/sign-out", -10, { method: "POST" });
+    expect(res.headers.get("x-middleware-next")).toBe("1");
+    // The route still sees which cookies to remove, but no session to renew.
+    expect(res.headers.get("x-middleware-request-cookie")).toBe(`${COOKIE}=-`);
+  });
+});
+
+it("counts the email links apart from everything else", async () => {
+  for (let i = 0; i < RATE_LIMITS.emailLink.limit; i++) await proxy(req("/auth/confirm"));
+  expect((await proxy(req("/auth/confirm"))).status).toBe(429);
+  expect((await proxy(req("/api/portfolio"))).status).not.toBe(429);
 });

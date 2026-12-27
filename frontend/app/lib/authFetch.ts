@@ -5,14 +5,16 @@
  * Two things auth-js does on its own are wrong for visitors:
  * - It waits for the auth service without a time limit, and retries a failed
  *   token refresh for up to 30 seconds. A page then never loads.
- * - It deletes the session when a token refresh is answered with 429, although
- *   the session is still valid. The visitor is signed out for good.
+ * - It deletes the session when a token refresh is answered with 429, or by
+ *   something in front of the auth service, although the session is still valid.
+ *   The visitor is signed out for good.
  *
  * So every auth request gets a time limit, a refresh is retried once at most,
  * and a refresh that got no real answer is remembered: the session cookies are
  * then left alone (`keepsSession`). Reads and writes of data get a limit too,
  * shorter than the browser's own (portfolioApi.ts), so that it hears from us.
  */
+import { saysSignedOut } from "./authSession";
 import { isAbort } from "./requests";
 
 export const CHECK_TIMEOUT_MS = 4_000;
@@ -30,8 +32,8 @@ export function createAuthFetch(checkTimeoutMs = CHECK_TIMEOUT_MS) {
     for (let attempt = 0; ; attempt += 1) {
       try {
         const res = await fetchWithin(checkTimeoutMs, input, init);
-        if (res.status !== 429 && res.status < 500) return res;
-        if (res.status === 429 || attempt > 0) break;
+        if (res.ok || (await saysSignedOut(res.clone()))) return res;
+        if (res.status < 500 || attempt > 0) break;
       } catch (err) {
         if (attempt > 0 || isAbort(err)) break;
       }

@@ -139,7 +139,8 @@ export default function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<FormProblem | null>(null);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string>();
   const captcha = useRef<CaptchaHandle>(null);
   const [linkOutcome, setLinkOutcome] = useState<LinkOutcome | null>(null);
@@ -147,6 +148,13 @@ export default function LoginForm() {
   const router = useRouter();
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  // After a sign-in that worked, this form is left. It is still there, or there
+  // again, when the browser did not keep the session: AuthContext says why.
+  const isRefused = accepted && sessionStatus === "anonymous";
+  const loading = submitting || (accepted && !isRefused);
+  useEffect(() => {
+    if (isRefused) captcha.current?.reset();
+  }, [isRefused]);
   useEarlyInput(emailRef, setEmail);
   useEarlyInput(passwordRef, setPassword);
 
@@ -158,16 +166,17 @@ export default function LoginForm() {
     const target = safeReturnToPath(typeof rawNext === "string" ? rawNext : null);
     setError(null);
     setUnconfirmedEmail(null);
-    setLoading(true);
+    setSubmitting(true);
+    setAccepted(false);
 
     const { error } = await signIn(email, password, captchaToken);
-
+    setSubmitting(false);
     if (error) {
       setError(error);
       if (error.code === "emailNotConfirmed") setUnconfirmedEmail(email);
-      setLoading(false);
       captcha.current?.reset();
     } else {
+      setAccepted(true);
       // replace, not push: Back after signing in must not return to the form.
       router.replace(target);
     }

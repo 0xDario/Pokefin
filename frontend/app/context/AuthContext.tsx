@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -51,6 +52,8 @@ interface AuthContextType {
   sessionNotice: SessionNotice | null;
   /** True only until the first /api/auth/me attempt settles (answer or failure). */
   loading: boolean;
+  /** The last check got no answer because too many requests came from this address: waiting helps. */
+  tooManyRequests: boolean;
   /** Re-check the session now (not debounced). Never signs out on a transient failure. Resolves to whether the server answered. */
   refreshSession: () => Promise<boolean>;
   /** `returnTo`: the page that the link in the confirmation email leads to. */
@@ -101,6 +104,8 @@ const AFTER_LOST_PASSWORD_ANSWER: Record<string, string> = {
   samePassword:
     "This is already your password. Your earlier change was probably saved before the connection was lost, so you can sign in with it.",
 };
+const COOKIES_BLOCKED =
+  "You are not signed in, because your browser blocks cookies. Allow cookies for this site, then sign in again.";
 const EMAIL_CONFIRMED = "Your email address is confirmed, and you are signed in.";
 /** True only for the account that was on screen when they were said. */
 const SAYS_SIGNED_IN = [EMAIL_CONFIRMED, SIGN_OUT_FAILED];
@@ -148,6 +153,8 @@ type MeResponse = {
   profile?: UserProfile | null;
   profileError?: boolean;
   accountGone?: boolean;
+  /** With `user: null`: the browser still had a session cookie. */
+  hadSession?: boolean;
   emailConfirmed?: boolean;
 };
 
@@ -182,6 +189,15 @@ async function readFailure(res: Response, fallback: string): Promise<Failure> {
     return { message: data.error, code: typeof data.code === "string" ? data.code : undefined };
   }
   return { message: res.status === 429 ? AUTH_MESSAGES.rateLimited : fallback };
+}
+
+/** null when the browser has none, or denies it: Firefox throws when all cookies are blocked. */
+function openChannel(): BroadcastChannel | null {
+  try {
+    return new BroadcastChannel(CHANNEL_NAME);
+  } catch {
+    return null;
+  }
 }
 
 /** Structural equality for the small JSON payloads /api/auth/me returns. */
@@ -238,6 +254,7 @@ function nextSnapshot(prev: AuthSnapshot, incoming: IncomingAuth): AuthSnapshot 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<AuthSnapshot>(INITIAL_SNAPSHOT);
   const [initialCheckDone, setInitialCheckDone] = useState(false);
+  const [tooManyRequests, setTooManyRequests] = useState(false);
 
   const lastRefreshStartedAt = useRef(0);
   // True when the last /api/auth/me attempt ended without an answer
@@ -249,6 +266,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // What another tab reported since the last check here that got an answer
   // (`id: null` means none; `signedOut` that the visitor signed out there).
   const heard = useRef<{ id: string | null; signedOut: boolean } | undefined>(undefined);
+  // The visitor just signed in, and no check has got an answer since.
+  const justSignedIn = useRef(false);
+  // The page was left with an account on it, and stays hidden until a check has
+  // settled. A new object each time, so that every return ends with a render.
+  const isReturning = useRef(false);
+  const [page, setPage] = useState({ isHidden: false });
+  useLayoutEffect(() => {
+    if (!page.isHidden) document.documentElement.style.visibility = "";
+  }, [page]);
   // Bumped by sign-in / sign-up / sign-out so an older in-flight
   // /api/auth/me answer cannot overwrite the new state.
   const generation = useRef(0);
@@ -284,11 +310,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const invalidatePending = useCallback(() => {
     generation.current += 1;
     inFlight.current = null;
+    justSignedIn.current = false;
   }, []);
 
   // Always issues a new request. Use refreshSession() to share an in-flight one.
-  // `notice`: what to say if the session turns out to have ended.
-  const startRefresh = useCallback(function start(notice: SessionNotice = "session_ended"): Promise<void> {
+  // `notice`: what to say if the session turns out to have ended. Without one, only
+  // whoever did not sign out is told that it has.
+  const startRefresh = useCallback(function start(notice?: SessionNotice): Promise<void> {
     const gen = generation.current;
     lastRefreshStartedAt.current = Date.now();
     clearTimeout(retryTimer.current);
@@ -300,11 +328,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lastRefreshFailed.current = false;
       failedChecks.current = 0;
       heard.current = undefined;
+      justSignedIn.current = false;
+      setTooManyRequests(false);
     };
-    const showSignedOut = () => {
-      const signedOut = heard.current?.signedOut ?? false;
+    const showSignedOut = (hadSession: boolean) => {
+      const reported = heard.current?.id === null ? heard.current : undefined;
+      const cookieRefused = justSignedIn.current && !hadSession && !reported;
+      // Signing out takes the cookie away. This tab may not have been told.
+      const signedOut = reported ? reported.signedOut : !notice && !hadSession;
       answered();
-      apply({ user: null, profile: null, sessionNotice: signedOut ? null : notice });
+      apply({ user: null, profile: null, sessionNotice: signedOut ? null : (notice ?? "session_ended") });
+      if (cookieRefused) setNotice({ tone: "alert", text: COOKIES_BLOCKED });
     };
     const failed = () => {
       lastRefreshFailed.current = true;
@@ -322,6 +356,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // A hidden tab checks again when it gets the focus.
         if (document.visibilityState === "visible") void (inFlight.current ?? start(notice));
       }, delay);
+    };
+    // `status`: of an answer that says nothing about the session.
+    const unanswered = (status?: number) => {
+      setTooManyRequests(status === 429);
+      // Nobody knows who uses the browser by now.
+      if (isReturning.current) {
+        shown.current = INITIAL_SNAPSHOT;
+        setSnapshot(INITIAL_SNAPSHOT);
+      }
+      failed();
     };
     const replaced = new AbortController();
     replaceCheck.current = () => replaced.abort();
@@ -347,17 +391,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (gen !== generation.current) return;
         // Whoever waits for this check gets the answer to the new one.
         if (replaced.signal.aborted) return start(notice);
-        failed();
+        unanswered();
         return;
       }
       if (gen !== generation.current) return;
-      if (res.status === 401 || res.status === 403) {
-        if (isOutdated(null)) return start(notice);
-        showSignedOut();
-        return;
-      }
-      if (!body) {
-        failed(); // 429, 5xx, 503 "unavailable": transient, keep state.
+      // Our route says "not signed in" with 200 and `user: null` only. A 401 or
+      // 403 comes from something in between, such as a firewall.
+      if (body?.user === undefined) {
+        unanswered(res.status);
         return;
       }
       if (isOutdated(body.user?.id ?? null)) return start(notice);
@@ -369,17 +410,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         apply({ user: body.user, profileUnavailable: true });
         sayIfConfirmed();
         heard.current = undefined;
+        justSignedIn.current = false;
+        setTooManyRequests(false);
         if (shown.current.profile === undefined) failed();
         else answered();
         return;
       }
       if (!body.user && !body.accountGone) {
-        showSignedOut();
+        showSignedOut(body.hadSession !== false);
         return;
       }
       answered();
       if (body.accountGone) showAccountDeleted();
-      else apply({ user: body.user ?? null, profile: body.profile ?? null });
+      else apply({ user: body.user, profile: body.profile ?? null });
       sayIfConfirmed();
     })();
     inFlight.current = request;
@@ -402,8 +445,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     // Focus catches "my session expired while the tab was in the background"
-    // and "I signed out in another tab". Debounced: /api/* shares a 60/min
-    // per-IP bucket (app/lib/rateLimit.ts), and a focus burst must not use it up.
+    // and "I signed out in another tab". Debounced: /api/* shares one limit per
+    // address (app/lib/rateLimit.ts), and a focus burst must not use it up.
     const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
     const onFocus = () => {
       if (document.visibilityState !== "visible") return;
@@ -427,14 +470,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (inFlight.current) replaceCheck.current();
       else void refreshSession();
     };
+    // A browser can keep a page that is left in memory, and show it on Back as it
+    // was (Safari does by default). It hears of nothing meanwhile: somebody can
+    // have signed out, and another person be sitting there. Hidden when it is
+    // left, or it would show for a moment first. It stays laid out: the visitor
+    // keeps the place on the page and what was typed.
+    const onPageHide = ({ persisted }: PageTransitionEvent) => {
+      if (!persisted || shown.current.user === null) return;
+      isReturning.current = true;
+      document.documentElement.style.visibility = "hidden";
+    };
+    const onPageShow = ({ persisted }: PageTransitionEvent) => {
+      if (!persisted) return;
+      if (isReturning.current) setPage({ isHidden: true });
+      // A check from before the page was left may never get its answer.
+      const running = inFlight.current;
+      if (running) replaceCheck.current();
+      void (running ?? startRefresh()).then(() => {
+        isReturning.current = false;
+        setPage({ isHidden: false });
+      });
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("focus", onFocus);
     // A phone that comes back from another app does not always report a focus.
     document.addEventListener("visibilitychange", onFocus);
     window.addEventListener("online", onOnline);
     // Another tab signed in, signed out or switched accounts: show the same
     // here at once, instead of acting for an account that is no longer signed in.
-    if (typeof BroadcastChannel !== "undefined") {
-      channel.current = new BroadcastChannel(CHANNEL_NAME);
+    channel.current = openChannel();
+    if (channel.current) {
       channel.current.onmessage = ({ data }: MessageEvent<string | null>) => {
         // Never restart a check that is on its way: with a dozen tabs, each
         // one's answer would restart all the others, and use up the rate limit.
@@ -452,6 +518,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearTimeout(retryTimer.current);
       channel.current?.close();
       channel.current = null;
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
       window.removeEventListener("online", onOnline);
@@ -532,6 +600,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Without one, the answer got lost on the way; the check below finds the session.
       const signedInUser = body?.user ?? null;
       invalidatePending();
+      justSignedIn.current = true;
       setNotice(null);
       if (signedInUser) apply({ user: signedInUser, profile: undefined });
       const check = startRefresh(); // loads the profile; the caller does not wait for it
@@ -661,8 +730,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { error: NETWORK_ERROR_MESSAGE };
       }
       if (res.status === 401) {
-        invalidatePending();
-        apply({ user: null, profile: null, sessionNotice: "nothing_changed" });
+        sessionEnded();
         return { error: AUTH_MESSAGES.sessionExpired };
       }
       if (failure) {
@@ -681,7 +749,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return { error: null };
     },
-    [apply, accountHeaders, accountChanged, invalidatePending, startRefresh]
+    [apply, accountHeaders, accountChanged, sessionEnded, invalidatePending, startRefresh]
   );
 
   const value = useMemo<AuthContextType>(
@@ -693,6 +761,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signedOutHere: snapshot.signedOutHere,
       sessionNotice: snapshot.sessionNotice,
       loading: !initialCheckDone,
+      tooManyRequests,
       refreshSession,
       signUp,
       signIn,
@@ -709,6 +778,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       snapshot,
       initialCheckDone,
+      tooManyRequests,
       refreshSession,
       signUp,
       signIn,
@@ -727,6 +797,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider value={value}>
       {children}
+      {page.isHidden && (
+        <div className="visible fixed inset-0 z-[60] flex items-center justify-center bg-white">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]" />
+        </div>
+      )}
       {/* Keyed: a new text is announced only as a new element. */}
       {notice && <AuthNotice key={notice.text} {...notice} onDismiss={() => setNotice(null)} />}
     </AuthContext.Provider>

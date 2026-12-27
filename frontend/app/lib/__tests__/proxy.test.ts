@@ -15,6 +15,7 @@ let mockError: unknown = null;
 jest.mock("server-only", () => ({}));
 
 jest.mock("@supabase/ssr", () => ({
+  ...jest.requireActual("@supabase/ssr"),
   createServerClient: (
     _url: string,
     _key: string,
@@ -86,6 +87,8 @@ describe("route protection", () => {
     ["a 503", new AuthRetryableFetchError("x", 503)],
     ["a dropped connection", new AuthRetryableFetchError("x", 0)],
     ["a 429", new AuthApiError("x", 429, "over_request_rate_limit")],
+    ["a project over its quota", new AuthApiError("exceed_egress_quota", 402, undefined)],
+    ["a gateway's 401", new AuthApiError("Invalid API key", 401, undefined)],
   ])("does not send anyone to the login form because of %s", async (_name, error) => {
     mockError = error;
     expect(passedThrough(await proxy(req("/portfolio")))).toBe(true);

@@ -35,7 +35,8 @@ async function expireSession(page) {
   await page.context().addCookies([{ ...cookie, value }]);
 }
 
-for (const fault of [503, 429, "drop", "hang"]) {
+// 402: the project is over its quota.
+for (const fault of [503, 402, 429, "drop", "hang"]) {
   test(`a signed-in visitor is not sent to the login form when the auth service answers with ${fault}`, async () => {
     const { page } = await signedInPage();
     app.stack.breakAuth(() => fault);
@@ -50,13 +51,15 @@ for (const fault of [503, 429, "drop", "hang"]) {
   });
 }
 
-test("a session survives a renewal that is refused with 429, and is renewed once per page", async () => {
+test("a session survives a renewal that is refused, and is renewed once per page", async () => {
   const { page } = await signedInPage();
   await expireSession(page);
-  app.stack.breakAuth((_method, path) => (path.includes("refresh_token") ? 429 : null));
-  await page.goto("/portfolio");
-  await visible(unavailable(page));
-  assert.equal((await sessionCookies(page)).length, 1);
+  for (const fault of [429, 402]) {
+    app.stack.breakAuth((_method, path) => (path.includes("refresh_token") ? fault : null));
+    await page.goto("/portfolio");
+    await visible(unavailable(page));
+    assert.equal((await sessionCookies(page)).length, 1);
+  }
 
   app.stack.breakAuth();
   const before = app.stack.requests.length;
@@ -506,7 +509,7 @@ test("a visitor who is signed in does not get the login or sign-up form", async 
   await page.waitForURL("/");
 });
 
-// All tabs share one limit of 60 requests a minute. Every tab that hears of a
+// All tabs share one limit of requests a minute. Every tab that hears of a
 // change asks the server once, and its own report must not restart the others.
 test("a dozen open tabs follow a sign-in and a sign-out with one check each", async () => {
   const user = await app.createUser();
@@ -546,6 +549,31 @@ test("a dozen open tabs follow a sign-in and a sign-out with one check each", as
   }, signedOutHeader);
   // The tab that signed out knows it already.
   assert.equal(signOut, 11);
+});
+
+test("a browser that does not keep the session is told so, and the form works again", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage();
+  // As with blocked cookies: the answer arrives, the session cookie does not.
+  await page.route("**/api/auth/sign-in", (route) =>
+    route.fulfill({ json: { user: { id: user.id, email: user.email } } })
+  );
+  const notice = page.getByRole("alert").filter({ hasText: "your browser blocks cookies" });
+  await page.goto("/portfolio");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  const button = page.getByRole("button", { name: "Sign In", exact: true });
+  for (let i = 0; i < 2; i++) {
+    await button.click();
+    await visible(notice);
+    await visible(button.and(page.locator(":enabled")));
+    assert.equal(new URL(page.url()).pathname, "/auth/login");
+    assert.equal(await page.getByText("Your session has ended").count(), 0);
+  }
+  // The usual way in, without a page to return to, leaves the form.
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await visible(notice);
 });
 
 test("a session check that is never answered ends, and a new one starts when the connection is back", async () => {

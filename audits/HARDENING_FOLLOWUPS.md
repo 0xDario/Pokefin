@@ -143,8 +143,8 @@ All six headers should appear.
 ## 4. Rate limiting (shipped: in-memory limiter)
 
 Implemented in `frontend/app/lib/rateLimit.ts` and wired into
-`frontend/proxy.ts`. 60 req/min per IP for `/api/*`, `/auth/callback` and
-`/auth/confirm`; 10 req/min per IP per endpoint for `/api/auth/sign-in`,
+`frontend/proxy.ts`. 180 req/min per IP for `/api/*` (a family or a shop
+shares one address); 60 for `/auth/callback` and `/auth/confirm`; 10 req/min per IP per endpoint for `/api/auth/sign-in`,
 `/api/auth/sign-up`, `/api/auth/update-password`, `/api/auth/forgot-password`,
 `/api/auth/resend-confirmation` and `/api/account/*`. `/api/auth/sign-out` is
 never limited: a refused sign-out would leave the account open.
@@ -153,6 +153,19 @@ The static auth pages (`/auth/login`, `/auth/signup`, `/auth/forgot-password`,
 link prefetches must never lock a visitor out (review finding F077). Limit
 state is per-instance (not durable across serverless cold starts), which is
 the known tradeoff for shipping without an external account.
+
+Requests that carry an expired session cookie have a limit of their own, 20
+per minute and IP for `/api/*`, `/account` and `/portfolio` together, because
+each makes our server ask Supabase for a new session. Supabase counts those
+requests per calling address, which is our server's, for all visitors together,
+along with sign-ins: 30 at once, then 30 a minute by default. Above our limit
+`/account` and `/portfolio` still open and ask for the session themselves, and
+signing out works in the browser without Supabase.
+
+**Owner action (optional):** in Supabase under Authentication, Rate Limits,
+raise "token refreshes" and "sign-ups and sign-ins" well above the defaults, so
+that a rush or somebody with several addresses cannot use them up. Our own
+limits and the captcha stand in front of them.
 
 Upgrade path: when scale or attacker volume justifies it, swap to
 Upstash Redis:
