@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { holdsUpload } from "../compare/sellerSession";
 import { useCurrency } from "../context/CurrencyContext";
 import { holdsImportRun } from "../lib/importRun";
-import { atAskedAddress, endLeaving, isLeaving, placeMissed, rememberPlace, startLeaving } from "../lib/leaving";
+import { atAskedAddress, endLeaving, isLeaving, keepPlaces, placeMissed, rememberPlace, startLeaving } from "../lib/leaving";
 import { holdAddressWrites, releaseAddressWrites } from "../lib/locationSearch";
 import { logCaughtError } from "../lib/logger";
 import { showNewestProducts } from "../lib/newestProducts";
@@ -101,7 +101,11 @@ function useKeepPlace(isRenewing: boolean, pathname: string) {
   });
   useEffect(() => {
     window.addEventListener("scroll", rememberPlace, { passive: true });
-    return () => window.removeEventListener("scroll", rememberPlace);
+    window.addEventListener("pagehide", keepPlaces);
+    return () => {
+      window.removeEventListener("scroll", rememberPlace);
+      window.removeEventListener("pagehide", keepPlaces);
+    };
   }, []);
   useEffect(() => {
     if (!isRenewing) return;

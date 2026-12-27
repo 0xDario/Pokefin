@@ -37,8 +37,23 @@ export const askedAddress = (): string | null => asked?.address ?? null;
 /** What was asked for, once the page has that address. Also a link to the same page with other filters, or none. */
 export const atAskedAddress = (): Asked | null => (asked?.address === window.location.href ? asked : null);
 
-/** By address. Lives as long as the document: after that the browser finds the place. */
-const places = new Map<string, number>();
+/** By address. Handed to the next document, for Back from a page that loaded itself anew. */
+const PLACES_KEY = "pokefin.places";
+const places = readPlaces();
+function readPlaces(): Map<string, number> {
+  try {
+    return new Map<string, number>(JSON.parse(window.sessionStorage.getItem(PLACES_KEY) ?? "[]"));
+  } catch {
+    return new Map();
+  }
+}
+export function keepPlaces(): void {
+  try {
+    window.sessionStorage.setItem(PLACES_KEY, JSON.stringify([...places]));
+  } catch {
+    // Without storage the places are known as long as the document lives.
+  }
+}
 export function rememberPlace(): void {
   if (asked?.isBack && isLeaving()) asked.isCutOff ||= window.scrollY >= asked.end;
   else places.set(window.location.href, window.scrollY);

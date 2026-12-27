@@ -1,4 +1,4 @@
-import { atAskedAddress, endLeaving, isLeaving, placeMissed, rememberPlace, startLeaving } from "../leaving";
+import { atAskedAddress, endLeaving, isLeaving, keepPlaces, placeMissed, rememberPlace, startLeaving } from "../leaving";
 import { onRouterTransitionStart } from "../../../instrumentation-client";
 
 const goTo = (address: string) => window.history.replaceState(null, "", address);
@@ -85,6 +85,35 @@ describe("the place on a page that was left", () => {
     onRouterTransitionStart("/market", "push");
     scrollTo(END);
     expect(placeMissed()).toBe(0);
+  });
+
+  it("is known to the next document, and forgotten where the browser stores nothing", () => {
+    const openedAnew = (): number => {
+      let missed = -1;
+      jest.isolateModules(() => {
+        const next = jest.requireActual<typeof import("../leaving")>("../leaving");
+        page("/product/3", PRODUCT);
+        goTo("/prices");
+        next.startLeaving("/prices", true);
+        Object.defineProperty(window, "scrollY", { value: END, configurable: true });
+        missed = next.placeMissed();
+      });
+      return missed;
+    };
+    goAndComeBack(9000);
+    keepPlaces();
+    expect(openedAnew()).toBe(9000);
+    const refused = () => {
+      throw new DOMException("The operation is insecure.", "SecurityError");
+    };
+    const spies = [jest.spyOn(Storage.prototype, "getItem"), jest.spyOn(Storage.prototype, "setItem")];
+    for (const spy of spies) spy.mockImplementation(refused);
+    expect(keepPlaces).not.toThrow();
+    expect(openedAnew()).toBe(0);
+    for (const spy of spies) spy.mockRestore();
+    window.sessionStorage.setItem("pokefin.places", "5");
+    expect(openedAnew()).toBe(0);
+    window.sessionStorage.clear();
   });
 
   it("is known under new filters too, which change the address and scroll nothing", () => {

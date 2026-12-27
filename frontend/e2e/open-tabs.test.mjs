@@ -222,8 +222,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
     await page.waitForFunction(() => document.querySelector("thead[data-stuck]"));
     await page.waitForTimeout(300);
     await answerAs(page, "a-newer-release");
+    // The page looks by itself: a return on top of it could meet the reload.
     await page.clock.fastForward(2 * HOUR);
-    await comeBack(page);
     await page.waitForFunction(() => window.sameDocument !== true && document.readyState === "complete");
     await page.waitForTimeout(500);
     assert.equal(await page.evaluate(() => window.scrollY), 900);
@@ -297,6 +297,37 @@ for (const [when, viewport] of [["after", { width: 390, height: 844 }], ["during
       await page.waitForTimeout(500);
       assert.deepEqual(await place(), before, way);
       assert.equal(await isSameDocument(page), true);
+      await page.context().close();
+    }
+  });
+}
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  test(`Back opens the list at the same card when the product loaded itself anew for a release (${viewport.width} px)`, async () => {
+    const id = app.stack.sql("select id from public.products where variant = 'Variant 90'").trim();
+    // On a phone this product's page is longer than Market View.
+    for (const path of viewport.width < 768 ? ["/prices?q=variant"] : ["/prices?q=variant", "/market?q=variant"]) {
+      const page = await open(path, { viewport });
+      const link = page.locator(`main a[href="/product/${id}"]:visible`).first();
+      await link.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(500);
+      const before = await page.evaluate(() => window.scrollY);
+      await link.click();
+      await page.waitForURL("**/product/*");
+      await page.waitForTimeout(500);
+      const bottom = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+      assert.ok(before > bottom + 300, `${path}: ${before} is further down than the product goes, ${bottom}`);
+      await scrape(2, 1.5);
+      await answerAs(page, "a-newer-release");
+      await page.clock.fastForward(2 * HOUR);
+      await page.waitForFunction(() => window.sameDocument !== true && document.readyState === "complete");
+      await visible(page.locator("main").getByText("C$570.00").first());
+      await page.goBack();
+      await visible(link);
+      await page.waitForTimeout(500);
+      // The new document estimates the heights of the cards above.
+      const after = await page.evaluate(() => window.scrollY);
+      assert.ok(Math.abs(after - before) < 100, `${path}: ${before} -> ${after}`);
       await page.context().close();
     }
   });
