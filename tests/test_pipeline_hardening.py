@@ -258,6 +258,38 @@ class TestListings:
 # --------------------------------------------------------------------------- #
 # Hold and confirm large moves (F083)
 # --------------------------------------------------------------------------- #
+    @staticmethod
+    def _shop(languages, filter_works=True):
+        """A listings endpoint with {language: listings}. Returns (session, filters it was sent)."""
+        asked = []
+
+        def post(url, json, **_):
+            wanted = json["filters"]["term"].get("language")
+            asked.append(wanted)
+            here = {k: v for k, v in languages.items() if wanted is None or (filter_works and k in wanted)}
+            total = sum(here.values())
+            return MagicMock(status_code=200, json=lambda: {"results": [{
+                "totalResults": total, "results": [{"price": 9.5}] if total else [], "aggregations": {
+                    "quantity": [{"value": 1, "count": total}] if total else [],
+                    "language": [{"value": k, "count": v} for k, v in here.items()]}}]})
+
+        return MagicMock(post=post), asked
+
+    @pytest.mark.parametrize("pinned, languages, filter_works, listings, units", [
+        ("English|Japanese", {"English": 40, "Japanese": 3}, True, 43, 43),
+        ("English,Japanese", {"English": 40, "Japanese": 3, "German": 5}, True, 43, 43),
+        ("English|Japanese", {"German": 5}, True, 0, 0),
+        # The answer ignores the filter: count what the unfiltered one names.
+        ("English|Japanese", {"English": 40, "Japanese": 3}, False, 43, 43),
+        ("English|Japanese", {"English": 40, "Japanese": 3, "German": 5}, False, 43, None),
+        ("English", {"English": 40, "Japanese": 3}, True, 40, 40),
+    ])
+    def test_an_address_with_two_languages_counts_both(self, pinned, languages, filter_works, listings, units):
+        session, asked = self._shop(languages, filter_works)
+        found = main.fetch_listings_snapshot(session, "1", preferred_language=pinned)
+        assert (found["active_listings"], found["total_quantity_available"]) == (listings, units)
+        assert asked[0] == main.pinned_languages(pinned) and "|" not in "".join(asked[0])
+
     @pytest.mark.parametrize("answered, refusal", [
         (dict(status_code=500), "HTTP 500"),
         (dict(status_code=403), "HTTP 403"),
@@ -457,6 +489,20 @@ class TestUpdatePrices:
         assert names == [("product_price_history", "insert"), ("products", "update")]
         assert db.did("products", "update")[0]["usd_price"] == 110.0
         assert result == 1
+
+    def test_a_visit_over_midnight_belongs_to_the_day_it_started(self):
+        """Dated by the database, that day had no price and the next one a second visit."""
+        now = datetime(2026, 12, 27, 23, 59, 58, tzinfo=timezone.utc)
+        db, history = FakeDb(), main.HistoryWriter()
+        listings = {"active_listings": 3, "total_quantity_available": 5, "lowest_listing_price": 9.0}
+        with patch.object(main, "supabase", db), \
+             patch.object(main, "fetch_product_market_data", return_value=priced(110.0, tcgplayer_product_id="1")), \
+             patch.object(main, "fetch_listings_snapshot", return_value=listings):
+            assert main._visit_price(product(1), MagicMock(), {}, history, now) == "priced"
+            history.close()
+        assert db.did("product_price_history", "insert")[0]["recorded_at"] == now.isoformat()
+        assert db.did("products", "update")[0]["last_updated"] == now.isoformat()
+        assert db.did("product_listings_history", "upsert")[0][0]["snapshot_date"] == "2026-12-27"
 
     def test_large_move_is_held_not_written(self):
         result, db, _ = run([product(1)], [priced(1000.0)])
@@ -768,6 +814,13 @@ class TestDatabaseOutage:
             sb.table.return_value.upsert.side_effect = upsert
             assert main._flush_sales_history_batch(rows) == (2, 1)
 
+    def test_the_next_run_of_the_loop_asks_for_a_missing_table_again(self):
+        """In `python main.py` one such answer used to end the sales and listings figures for good."""
+        main._volume_tables_missing = True  # what the run before was told
+        sales = [{**self.SOLD, "product_id": 1, "bucket_date": "2026-12-01"}]
+        _, db, _ = run([product(1)], [priced(110.0, sales_buckets=sales)])
+        assert db.did("product_sales_history", "upsert") == [sales]
+
     def test_the_client_gives_up_after_30_seconds(self):
         client = database.connect("https://test.supabase.co", "test-key")
         assert client.postgrest.session.timeout == httpx.Timeout(30)
@@ -837,6 +890,39 @@ class TestExitPaths:
         with pytest.raises(SystemExit) as info:
             os.kill(os.getpid(), signal.SIGTERM)
         assert info.value.code == 128 + signal.SIGTERM
+
+    @pytest.mark.parametrize("first, exc", [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)])
+    @pytest.mark.parametrize("sold, new_rate, refreshed", [(True, False, True), (False, True, True), (False, False, False)])
+    def test_a_stopped_run_shows_what_it_has_stored(self, stop_handlers, first, exc, sold, new_rate, refreshed):
+        visits = iter([lambda: priced(110.0, sales_buckets=self.SALES if sold else []),
+                       lambda: os.kill(os.getpid(), first)])
+        with patch.object(main, "supabase", FakeDb()), \
+             patch.object(main, "fetch_and_store_exchange_rate", return_value=main.RateResult(new_rate, False)), \
+             patch.object(main, "fetch_products_needing_update", return_value=[product(1), product(2)]), \
+             patch.object(main, "fetch_product_market_data", side_effect=lambda *_a, **_k: next(visits)()), \
+             patch.object(main, "trigger_site_revalidation") as hook, pytest.raises(exc) as info:
+            main.run_jobs_once()
+        assert hook.called is refreshed
+        assert exc is KeyboardInterrupt or info.value.code == 128 + first
+
+    @pytest.mark.parametrize("first, exc", [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)])
+    def test_a_second_ctrl_c_ends_the_refresh(self, stop_handlers, first, exc, monkeypatch):
+        reached = []
+        # The copy of the first signal that `timeout` passes on, before the call: it does not count.
+        monkeypatch.setattr(main.time, "sleep", lambda seconds: os.kill(os.getpid(), signal.SIGINT))
+
+        def refresh():
+            reached.append("called")
+            os.kill(os.getpid(), signal.SIGINT)
+            reached.append("still waiting for the website")
+
+        with patch.object(main, "fetch_and_store_exchange_rate", return_value=main.RateResult(True, False)), \
+             patch.object(main, "update_prices", side_effect=lambda history: os.kill(os.getpid(), first)), \
+             patch.object(main, "trigger_site_revalidation", side_effect=refresh), pytest.raises(exc) as info:
+            main.run_jobs_once()
+        assert reached == ["called"]
+        assert exc is KeyboardInterrupt or info.value.code == 128 + first
+        os.kill(os.getpid(), signal.SIGINT)  # the copy of the second one
 
     def test_a_run_started_with_ctrl_c_ignored_keeps_ignoring_it(self):
         """A script's `python main.py &`: Ctrl-C is meant for what runs in front."""
@@ -984,7 +1070,7 @@ class TestPictures:
         for slot in range(1, 61):
             now = start.replace(minute=0, second=0, microsecond=0) + timedelta(hours=4 * slot)
             for row in rows:
-                if main.parse_timestamp(row["last_updated"]) < now - timedelta(hours=23):
+                if main.parse_timestamp(row["last_updated"]) < main.start_of_utc_day(now):
                     visits.append((row["id"], now.date()))
                     if main.picture_is_due(row, now):
                         checks.append(row["id"])

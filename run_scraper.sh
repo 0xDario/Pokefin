@@ -12,11 +12,18 @@ log_message() {
     echo "$message" | tee -a "$LOG_FILE"
 }
 
+# An error also goes to stderr. A crontab line that ends in >/dev/null then
+# mails the failed runs only.
+log_error() {
+    log_message "ERROR: $1"
+    echo "Pokefin scraper: $1 (log: $LOG_FILE)" >&2
+}
+
 echo "Starting Pokefin..."
 
 # Navigate to project directory
 cd "$PROJECT_DIR" || {
-    log_message "ERROR: Cannot change to directory $PROJECT_DIR"
+    log_error "Cannot change to directory $PROJECT_DIR"
     exit 1
 }
 
@@ -31,7 +38,7 @@ log_message "Changed to directory: $PROJECT_DIR"
 LOCK_FILE="$PROJECT_DIR/.scraper.lock"
 if command -v flock >/dev/null 2>&1; then
     if ! exec 9>"$LOCK_FILE"; then
-        log_message "ERROR: cannot open lock file $LOCK_FILE"
+        log_error "cannot open lock file $LOCK_FILE"
         exit 1
     fi
     if ! flock -n 9; then
@@ -43,19 +50,10 @@ else
     log_message "WARN: flock not found; running without a run lock (install util-linux)"
 fi
 
-# Load secrets from out-of-tree env file. Expected contents (KEY=VALUE,
-# no 'export', chmod 600):
-#   SUPABASE_URL=https://<ref>.supabase.co
-#   SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
-#   REVALIDATE_URL=https://www.pokefin.ca/api/revalidate  (no redirect)
-#   REVALIDATE_SECRET=<same value as the Vercel env var>
-# Override the path via POKEFIN_ENV_FILE if your secrets live elsewhere.
-ENV_FILE="${POKEFIN_ENV_FILE:-$HOME/.config/pokefin/env}"
-if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
+# Load secrets from the out-of-tree env file, described in load_env.sh.
+. "$PROJECT_DIR/load_env.sh"
+if load_env_file; then
+    [ -z "$ENV_PROBLEM" ] || log_error "$ENV_PROBLEM"
     log_message "Loaded env from $ENV_FILE"
 else
     log_message "WARN: $ENV_FILE not found; secrets_loader.py will fall back to secretsFile.py"
@@ -63,7 +61,7 @@ fi
 
 # Check if virtual environment exists
 if [ ! -d "venv" ]; then
-    log_message "ERROR: Virtual environment 'venv' not found"
+    log_error "Virtual environment 'venv' not found"
     exit 1
 fi
 
@@ -72,7 +70,7 @@ log_message "Virtual environment found"
 # Activate virtual environment
 # shellcheck disable=SC1091
 source venv/bin/activate || {
-    log_message "ERROR: Failed to activate virtual environment"
+    log_error "Failed to activate virtual environment"
     exit 1
 }
 
@@ -80,7 +78,7 @@ log_message "Virtual environment activated"
 
 # Check if main.py exists
 if [ ! -f "main.py" ]; then
-    log_message "ERROR: main.py not found"
+    log_error "main.py not found"
     deactivate
     exit 1
 fi
@@ -100,6 +98,7 @@ fi
 
 # Run the Python script
 log_message "Starting TCG Player scraper execution"
+log_size=$(wc -c < "$LOG_FILE")
 
 # Capture both stdout and stderr, display on console and log to file
 # 9>&- : main.py and the Chrome it starts do not inherit the lock descriptor.
@@ -114,9 +113,17 @@ exit_code=${PIPESTATUS[0]}
 if [ "$exit_code" -eq 0 ]; then
     log_message "TCG Player scraper completed successfully"
 elif [ "$exit_code" -eq 124 ]; then
-    log_message "ERROR: TCG Player scraper was still running after 3 hours and was stopped (exit code 124)"
+    log_error "TCG Player scraper was still running after 3 hours and was stopped (exit code 124)"
+elif [ "$exit_code" -eq 130 ] || [ "$exit_code" -eq 143 ]; then
+    log_error "TCG Player scraper was stopped before it finished (exit code $exit_code)"
 else
-    log_message "ERROR: TCG Player scraper failed with exit code $exit_code"
+    # The reason: the last error that main.py logged in this run, or else the last
+    # line without a log level, which is the exception it ended with. Errors about
+    # one product are indented, and "Immediate run finished" only points at the others.
+    output=$(tail -c "+$((log_size + 1))" "$LOG_FILE" | sed -n 's/^SCRAPER: \(.*[^ ].*\)$/\1/p')
+    reason=$(printf '%s\n' "$output" | sed -n '/ - ERROR - Immediate run finished/d; s/^.* - ERROR - \([^ ]\)/\1/p' | tail -n 1)
+    [ -n "$reason" ] || reason=$(printf '%s\n' "$output" | sed '/ - [A-Z]* - /d' | tail -n 1)
+    log_error "TCG Player scraper failed with exit code $exit_code${reason:+: $reason}"
 fi
 
 # Deactivate virtual environment
