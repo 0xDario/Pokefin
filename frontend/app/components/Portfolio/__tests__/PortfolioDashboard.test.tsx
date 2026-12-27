@@ -85,6 +85,7 @@ import { dropUnsavedChange, type UnsavedChange } from "../../../lib/portfolioMem
 import PortfolioDashboard from "../PortfolioDashboard";
 
 global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+CSS.supports = () => true;
 
 const deleteHoldingMock = mockHookState.deleteHolding;
 
