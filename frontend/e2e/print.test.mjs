@@ -1,4 +1,4 @@
-// What Market View, Set Analytics, a product and the portfolio look like on paper.
+// What Market View, Set Analytics, a product, the portfolio and the home page look like on paper.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { letterPages } from "./pdf.mjs";
 const TODAY = "(now() AT TIME ZONE 'utc')::date";
 const SETS = 30;
 const PRODUCTS = SETS * 4;
+const IMAGES = "https://images.supabase.co/storage/v1/object/public/products";
 // Enough sets and products for several pages, with long names and wide figures.
 const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
 DELETE FROM public.product_price_history;
@@ -22,6 +23,7 @@ INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
   FROM public.products p, generate_series(0, 420) d;
 INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
   SELECT p.id, ${TODAY} - d, 'day', CASE WHEN d < 31 THEN 90 ELSE 7 END FROM public.products p, generate_series(0, 70) d;
+UPDATE public.products SET image_url = '${IMAGES}/' || id || '.png' WHERE set_id = ${SETS};
 `;
 
 let app;
@@ -174,4 +176,21 @@ test("a printed portfolio keeps each holding whole, its heading with the first, 
   const [ring, value] = await chartsOnPaper(page);
   assert.ok(ring.width >= 110 && !ring.cut && ring.paper, JSON.stringify(ring));
   assert.ok(value.width > 500 && value.height > 100 && !value.cut && value.paper, JSON.stringify(value));
+});
+
+test("the home page's rows of products go on in the next line, and a picture still on its way leaves no word", async () => {
+  const page = await app.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.route(`${IMAGES}/**`, () => {});
+  await page.goto("/");
+  await visible(page.getByRole("heading", { name: "Recently Released" }));
+  await visible(page.getByText("Loading…").first());
+  assert.doesNotMatch((await letterPages(page)).join(""), /Loading|Showfullchart/);
+
+  await page.emulateMedia({ media: "print" });
+  for (const { name, width } of ORIENTATIONS) {
+    await page.setViewportSize({ width, height: 900 });
+    const cards = await page.locator('main a[href^="/product/"]').evaluateAll((all) => all.map((card) => card.getBoundingClientRect().right));
+    assert.ok(cards.length > 10, `${name}: ${cards.length}`);
+    assert.deepEqual(cards.filter((right) => right > width), [], name);
+  }
 });

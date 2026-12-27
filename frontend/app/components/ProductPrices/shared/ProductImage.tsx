@@ -116,7 +116,7 @@ export default function ProductImage({
   return (
     <div className={`relative overflow-hidden bg-white ${className}`}>
       {isLoading && !priority && (
-        <div className="@container absolute inset-0 bg-slate-200 animate-pulse flex items-center justify-center">
+        <div className="@container absolute inset-0 bg-slate-200 animate-pulse flex items-center justify-center print:hidden">
           <div className="hidden text-slate-600 @min-[6rem]:block">Loading…</div>
         </div>
       )}
