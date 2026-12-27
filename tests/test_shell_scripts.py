@@ -170,19 +170,48 @@ class TestSettingsFile:
         assert f"got <1> <{given}> <3>" in text
         assert "single quotes" not in text + done.stderr
 
+    def problem(self, host, log, done):
+        """What the run says about the file, which is the same in the log and in cron's mail."""
+        text = (host.root / log).read_text()
+        said = [line.partition("cannot be read as it is written, ")[2] for line in (text + done.stderr).splitlines()
+                if "cannot be read as it is written, " in line]
+        said = [line.partition(" (log: ")[0] for line in said]
+        assert len(said) == 2 and said[0] == said[1] and "single quotes" in said[0]
+        # The value may be a password: it is in neither place.
+        assert "efgh" not in text + done.stdout + done.stderr
+        return text, said[0]
+
     @pytest.mark.parametrize("typed", [
-        "a@example.com, b@example.com", "abcd efgh ijkl", "Pokefin Weekly <weekly@example.com>",
-        "ab&efgh", "ab;efgh", "ab$efgh", "ab$9", "ab(efgh", "it's"])
+        "a@example.com, b@example.com", "abcd efgh ijkl", "ab&efgh", "ab;efgh", "ab$efgh", "ab$9"])
     def test_a_line_that_the_shell_cannot_take_is_named(self, tmp_path, name, log, typed):
         host = Host(tmp_path, self.PYTHON)
         host.settings(f"A=1\nB={typed}\nC=3\n")
-        done = host.run(name)
-        text = (tmp_path / log).read_text()
-        assert "got <1>" in text  # the run goes on with what is there
-        for said in (text, done.stderr):
-            assert "cannot be read as it is written, see line" in said and "single quotes" in said
-        # The value may be a password: it is in neither place.
-        assert "efgh" not in text + done.stdout + done.stderr
+        text, said = self.problem(host, log, host.run(name))
+        assert "got <1>" in text and "<3>" in text  # the run goes on with the others
+        assert said.startswith("see line 2. ")
+
+    @pytest.mark.parametrize("typed", [
+        "Pokefin Weekly <weekly@example.com>", "ab(efgh", "ab)efgh", "it's", 'ab"efgh', "ab`efgh", "ab<<efgh"])
+    def test_a_line_that_ends_the_reading_says_so(self, tmp_path, name, log, typed):
+        """The shell takes nothing below it. For a lone quote it would blame line 5, where nothing is wrong."""
+        host = Host(tmp_path, self.PYTHON)
+        host.settings(f"A=1\nB={typed}\nC=3\nD='4 5'\nE='6 7'\n")
+        text, said = self.problem(host, log, host.run(name))
+        assert "got <1>" in text and "<3>" not in text
+        assert said.startswith("see line 2; line 2 and the lines below it were not loaded. ")
+
+    def test_both_kinds_in_one_file(self, tmp_path, name, log):
+        host = Host(tmp_path, self.PYTHON)
+        host.settings("A=1\nX=ab$efgh\nB=Pokefin Weekly <weekly@example.com>\nC=3")
+        text, said = self.problem(host, log, host.run(name))
+        assert "got <1> <> <>" in text
+        assert said.startswith("see line 2 3; line 3 and the lines below it were not loaded. ")
+
+    def test_a_bad_last_line_without_a_line_break(self, tmp_path, name, log):
+        host = Host(tmp_path, self.PYTHON)
+        host.settings("A=1\nC=3\nB=it's")
+        text, said = self.problem(host, log, host.run(name))
+        assert "got <1> <> <3>" in text and said.startswith("see line 3; ")
 
     def test_no_file(self, tmp_path, name, log):
         done = Host(tmp_path, self.PYTHON).run(name)
