@@ -69,6 +69,13 @@ def trigger_site_revalidation(session=None) -> str:
         if not url or not secret:
             logger.info("Site revalidation skipped: REVALIDATE_URL or REVALIDATE_SECRET is not set.")
             return SKIPPED
+        # requests refuses such a value with a message that quotes it.
+        if not (secret.isascii() and secret.isprintable()):
+            logger.error(
+                "Site revalidation refused: REVALIDATE_SECRET contains a line break or another "
+                "character that does not belong in it. Paste it again, on one line."
+            )
+            return REFUSED
         if not _url_is_acceptable(url):
             logger.error("Site revalidation refused: REVALIDATE_URL must be an https URL.")
             return REFUSED

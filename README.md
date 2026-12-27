@@ -128,9 +128,9 @@ cp secretsFileTemplate.py secretsFile.py   # then edit it
 `&`, `$`, `;`, `#` or `<` needs single quotes, `NAME='a value & more'`, or part of
 it is lost. (A single quote inside such a value is written `'\''`.) Both wrapper
 scripts log an error with the number of a line that the shell cannot take, and
-carry on with the others. At an unquoted `Name <address>`, a bracket or a lone quote
-the shell stops reading, so the lines below are not loaded either. The error then
-says so. Correct the line soon: with the `REVALIDATE_*` lines below it, the website
+carry on with the others. An unquoted `Name <address>`, a bracket or a lone quote
+also costs some or all of the lines below it. The error then says so. Correct the
+line soon: with the `REVALIDATE_*` lines below it, the website
 is not told about new prices.
 
 After each run that writes something the site shows (a price, picture, exchange
