@@ -32,7 +32,8 @@ function asOfNow(change: UnsavedChange, holdings: HoldingWithProduct[]): Unsaved
   if (!holding) return null;
   if (change.kind === "delete") return { ...change, holding };
   const edit = { ...change, ...onTopOf(change, holding) };
-  return isAlreadySaved(edit) ? null : edit;
+  // The very object that was edited has not been loaded since, and says nothing.
+  return holding !== change.holding && isAlreadySaved(edit) ? null : edit;
 }
 
 export default function PortfolioDashboard() {
