@@ -12,20 +12,24 @@
 --
 -- What:
 -- 1. Whoever takes a name, at sign-up or on /account, gets it from an account
---    that was never confirmed. That account keeps everything else, and can
---    choose a new name once it is confirmed. A confirmed account keeps its name.
+--    that was never confirmed. That account keeps everything else. A confirmed
+--    account keeps its name.
 -- 2. handle_new_user() never fails because of a name. If a confirmed account
---    holds it, or it breaks profiles_username_format, the new profile has none.
+--    holds it, or it breaks profiles_username_format, the profile has none.
+--    It runs again when the address is confirmed: an account whose name was
+--    taken in the meantime gets it back, unless a confirmed account has it.
 -- 3. is_username_free(text) answers whether a name can be had in that sense.
 --    /api/auth/sign-up asks before it signs anybody up. It runs as anon, so
 --    anon may call it. It says nothing about addresses.
 --
 -- The site works before and after this file. Idempotent.
 --
--- Verification (expect: t t f f):
+-- Verification (expect: t t t f f):
 --   SELECT has_function_privilege('anon', 'public.is_username_free(text)', 'EXECUTE'),
 --          EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'profiles_take_username_trg'
 --                     AND tgrelid = 'public.profiles'::regclass),
+--          EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'on_auth_user_confirmed'
+--                     AND tgrelid = 'auth.users'::regclass),
 --          has_function_privilege('anon', 'public.handle_new_user()', 'EXECUTE'),
 --          has_function_privilege('authenticated', 'public.take_unconfirmed_username()', 'EXECUTE');
 
@@ -60,7 +64,7 @@ FOR EACH ROW WHEN (NEW.username IS NOT NULL)
 EXECUTE FUNCTION public.take_unconfirmed_username();
 
 -- ============================================================
--- 2. A sign-up never fails because of a name
+-- 2. A sign-up never fails because of a name, and a confirmation brings it back
 -- ============================================================
 
 CREATE OR REPLACE FUNCTION public.handle_new_user()
@@ -76,7 +80,8 @@ BEGIN
     BEGIN
       INSERT INTO public.profiles (id, email, username)
       VALUES (NEW.id, NEW.email, NEW.raw_user_meta_data->>'username')
-      ON CONFLICT (id) DO NOTHING;
+      ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username
+       WHERE profiles.username IS NULL;
       RETURN NEW;
     EXCEPTION WHEN unique_violation OR check_violation THEN
       NULL;
@@ -92,6 +97,12 @@ $$;
 
 -- As in 0006. CREATE OR REPLACE keeps it; this is for a database without 0006.
 REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
+
+-- 0004 runs it at sign-up. This is the second time, at the confirmation.
+CREATE OR REPLACE TRIGGER on_auth_user_confirmed
+AFTER UPDATE OF email_confirmed_at ON auth.users
+FOR EACH ROW WHEN (OLD.email_confirmed_at IS NULL AND NEW.email_confirmed_at IS NOT NULL)
+EXECUTE FUNCTION public.handle_new_user();
 
 -- ============================================================
 -- 3. Can this name be had?

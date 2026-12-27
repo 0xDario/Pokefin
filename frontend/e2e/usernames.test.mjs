@@ -51,6 +51,26 @@ test("a name leaves an account that was never confirmed, and stays with a confir
   assert.equal(stack.sql(`select count(*) from portfolios where user_id in ('${mistyped.id}', '${late.id}')`), "2");
 });
 
+/** Opens the link in the email. */
+async function confirm({ id, email }) {
+  const res = await fetch((await stack.mailTo(email)).links[0], { redirect: "manual" });
+  assert.equal(res.status, 303);
+  assert.equal(stack.sql(`select email_confirmed_at is not null from auth.users where id = '${id}'`), "t");
+}
+
+test("whoever confirms gets the name they chose, unless a confirmed account has it", async () => {
+  const [first, second] = [await signUp("erika"), await signUp("erika")];
+  assert.deepEqual([nameOf(first), nameOf(second)], ["(none)", "erika"]);
+  await confirm(first);
+  assert.deepEqual([nameOf(first), nameOf(second)], ["erika", "(none)"]);
+  await confirm(second);
+  assert.deepEqual([nameOf(first), nameOf(second)], ["erika", "(none)"]);
+
+  const nameless = await signUp("a b");
+  await confirm(nameless);
+  assert.equal(nameOf(nameless), "(none)");
+});
+
 test("a sign-up without a usable name still makes an account", async () => {
   for (const name of ["a b", "x", null, undefined]) assert.equal(nameOf(await signUp(name)), "(none)", String(name));
 });
@@ -103,7 +123,8 @@ test("the functions are closed to everyone but the question, and the migration c
     }
   }
   const state = `select string_agg(pg_get_functiondef(p.oid) || coalesce(p.proacl::text, ''), '' order by p.proname) ||
-      (select string_agg(pg_get_triggerdef(oid), '' order by tgname) from pg_trigger where tgrelid = 'public.profiles'::regclass and not tgisinternal)
+      (select string_agg(pg_get_triggerdef(oid), '' order by tgname) from pg_trigger
+        where tgrelid in ('public.profiles'::regclass, 'auth.users'::regclass) and not tgisinternal)
     from pg_proc p where p.proname in ('handle_new_user', 'take_unconfirmed_username', 'is_username_free')`;
   const before = stack.sql(state);
   stack.runMigration("0057_usernames_of_unconfirmed_accounts.sql");
