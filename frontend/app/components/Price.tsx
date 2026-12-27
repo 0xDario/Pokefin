@@ -14,8 +14,9 @@ interface PriceProps {
 }
 
 /**
- * A price in the visitor's currency, as plain text. For server components;
- * client components can also call useCurrency().formatPrice.
+ * A price in the visitor's currency. For server components; client components
+ * can also call useCurrency().formatPrice. In its own element, and not for the
+ * browser to translate: see TranslationGuard.tsx.
  */
 export default function Price({ usd, showUsd = false }: PriceProps) {
   const { currency, formatPrice } = useCurrency();
@@ -23,5 +24,5 @@ export default function Price({ usd, showUsd = false }: PriceProps) {
     showUsd && currency !== "USD" && usd !== null && usd !== undefined
       ? ` (${formatMoney(usd, "USD")})`
       : "";
-  return <>{`${formatPrice(usd)}${original}`}</>;
+  return <span translate="no">{`${formatPrice(usd)}${original}`}</span>;
 }

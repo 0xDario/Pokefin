@@ -10,6 +10,7 @@ import {
   formatLocalTimestamp,
   formatMoney,
   formatMonthDay,
+  formatMonthYear,
   formatSignedPercent,
   parseRecordedAt,
 } from "../lib/format";
@@ -126,16 +127,17 @@ export function PriceTooltip({
   const sales = hasVolume && typeof point.volume === "number" ? describeSales(point.volume, point) : null;
 
   const announcement =
-    announceIn && createPortal(`${day}: ${[price ?? "no price", from, sales].filter(Boolean).join(", ")}`, announceIn);
+    announceIn &&
+    createPortal(<span>{`${day}: ${[price ?? "no price", from, sales].filter(Boolean).join(", ")}`}</span>, announceIn);
   if (!price && !sales) return announcement;
 
   return (
-    <div className="bg-slate-900 text-white px-3 py-2 rounded-lg shadow-xl border-2 border-blue-500">
+    <div translate="yes" className="bg-slate-900 text-white px-3 py-2 rounded-lg shadow-xl border-2 border-blue-500">
       {announcement}
       <p className="text-xs font-semibold text-slate-300">{day}</p>
       {price ? (
         <p className="font-bold">
-          <span className="text-blue-400">{price}</span>
+          <span translate="no" className="text-blue-400">{price}</span>
           {currency === "CAD" && (
             <span className="block text-xs font-normal text-slate-400">at today&apos;s rate</span>
           )}
@@ -205,7 +207,7 @@ function ChartKey({ average, hasVolume }: { average: string; hasVolume: boolean 
   return (
     <div aria-hidden="true" className="mb-2 flex flex-wrap gap-x-4 text-[11px] text-slate-600">
       <span className="flex items-center gap-1.5">{line("#3b82f6")}Price</span>
-      <span className="flex items-center gap-1.5">{line("#f59e0b", "4 2")}{average}</span>
+      <span className="flex items-center gap-1.5">{line("#f59e0b", "4 2")}<span>{average}</span></span>
       {hasVolume && (
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 bg-slate-400/50" />
@@ -309,6 +311,7 @@ const PriceChart = memo(function PriceChart({
   const { currency, exchangeRate } = useCurrency();
   const summaryId = useId();
   const [liveRegion, setLiveRegion] = useState<HTMLElement | null>(null);
+  const [isNarrow, setIsNarrow] = useState(false);
 
   const days = RETURN_WINDOW_DAYS[range];
 
@@ -484,10 +487,12 @@ const PriceChart = memo(function PriceChart({
   );
 
   // The newest price can have the same name as the day before it: named once.
-  const axisNames = useMemo(
-    () => new Map(chartData.map(({ day, name }, i) => [day, name === chartData[i + 1]?.name ? "" : formatMonthDay(name)])),
-    [chartData]
-  );
+  // A year ends on the date it started on, so its names have the year. A narrow
+  // chart has no room for the day as well; its labels are over a month apart.
+  const axisNames = useMemo(() => {
+    const nameOf = range !== "1Y" ? formatMonthDay : isNarrow ? formatMonthYear : formatDateOnly;
+    return new Map(chartData.map(({ day, name }, i) => [day, name === chartData[i + 1]?.name ? "" : nameOf(name)]));
+  }, [chartData, range, isNarrow]);
 
   // Show "Only Xd of data" badge only for newly released products whose data
   // starts partway through the visible range (i.e., the first entry is null).
@@ -583,7 +588,10 @@ const PriceChart = memo(function PriceChart({
     };
   }, [data, days, range, dailyRange, isStale, drawdown, returns, maxDrawdown1Y, priceWithheld]);
 
-  const showRelease = releaseDay !== null && chartData.some((point) => point.day === releaseDay);
+  const releaseIndex = releaseDay === null ? -1 : chartData.findIndex((point) => point.day === releaseDay);
+  const showRelease = releaseIndex !== -1;
+  // Near the right edge the centred label would be cut off, so it ends at the line.
+  const releaseAnchor = releaseIndex > (chartData.length - 1) * 0.85 ? "end" : "middle";
 
   // Nothing to plot in this window, so say so instead of drawing empty axes, as
   // PortfolioChartImpl does for an all-null series. Unless there are volume
@@ -607,7 +615,7 @@ const PriceChart = memo(function PriceChart({
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
           {investorStats?.change && investorStats.change.percent !== null && (
             <span className="rounded-full border border-slate-200 bg-white px-2 py-1">
-              {investorStats.change.label}: {formatSignedPercent(investorStats.change.percent)}
+              {`${investorStats.change.label}: ${formatSignedPercent(investorStats.change.percent)}`}
             </span>
           )}
           {investorStats?.drawdown && (
@@ -615,7 +623,7 @@ const PriceChart = memo(function PriceChart({
               title="Largest fall from a peak to a later low"
               className="rounded-full border border-slate-200 bg-white px-2 py-1"
             >
-              {investorStats.drawdown.label}: {formatSignedPercent(investorStats.drawdown.percent)}
+              {`${investorStats.drawdown.label}: ${formatSignedPercent(investorStats.drawdown.percent)}`}
             </span>
           )}
           {/* In the row, not on top of it: it must never cover a figure. */}
@@ -637,22 +645,28 @@ const PriceChart = memo(function PriceChart({
         </div>
         <ChartKey average={averageName} hasVolume={hasVolume} />
         <p id={summaryId} className="sr-only">
-          {describeValues(
-            slicedData.map(({ name, carriedFrom }) => ({ date: carriedFrom ?? name })),
-            slicedData.map(({ price }) => convertUsd(price, currency, exchangeRate)),
-            currency
-          )}{" "}
-          The dashed line is the {averageName.toLowerCase()}.
-          {hasVolume && ` The bars show the units sold each ${lastSales?.isWeekly ? "week" : "day"}.`}
-          {lastSales?.unfinished &&
-            ` The last bar: ${describeSales(lastSales.volume, {
-              volumeIsWeekly: lastSales.isWeekly,
-              volumeUnfinished: lastSales.unfinished,
-            })}.`}
+          {[
+            describeValues(
+              slicedData.map(({ name, carriedFrom }) => ({ date: carriedFrom ?? name })),
+              slicedData.map(({ price }) => convertUsd(price, currency, exchangeRate)),
+              currency
+            ),
+            `The dashed line is the ${averageName.toLowerCase()}.`,
+            hasVolume && `The bars show the units sold each ${lastSales?.isWeekly ? "week" : "day"}.`,
+            lastSales?.unfinished &&
+              `The last bar: ${describeSales(lastSales.volume, {
+                volumeIsWeekly: lastSales.isWeekly,
+                volumeUnfinished: lastSales.unfinished,
+              })}.`,
+          ]
+            .filter(Boolean)
+            .join(" ")}
         </p>
         <p ref={setLiveRegion} role="status" className="sr-only" />
-        <div className={heightClassName} style={heightClassName ? undefined : { height }}>
-          <ResponsiveContainer width="100%" height="100%">
+        {/* The browser's translation puts HTML elements into the labels, which an
+            SVG does not draw. The tooltip is HTML and allows it again. */}
+        <div translate="no" className={heightClassName} style={heightClassName ? undefined : { height }}>
+          <ResponsiveContainer width="100%" height="100%" onResize={(width) => setIsNarrow(width < 640)}>
             <ComposedChart
               data={displayData}
               margin={{ top: showRelease ? 25 : 10, right: 10, left: 0, bottom: 0 }}
@@ -724,7 +738,7 @@ const PriceChart = memo(function PriceChart({
               />
 
               {/* Release Date Reference Line */}
-              {showRelease && (
+              {releaseDay !== null && showRelease && (
                 <ReferenceLine
                   x={releaseDay}
                   stroke="#ef4444"
@@ -733,6 +747,7 @@ const PriceChart = memo(function PriceChart({
                   label={{
                     value: "Release Date",
                     position: "top",
+                    textAnchor: releaseAnchor,
                     fill: "#ef4444",
                     fontSize: 11,
                     fontWeight: 600,

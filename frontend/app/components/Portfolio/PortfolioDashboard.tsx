@@ -360,8 +360,7 @@ export default function PortfolioDashboard() {
           }}
         >
           <p>
-            {purchaseName(deleting)}, will be removed from your portfolio. This
-            cannot be undone.
+            {`${purchaseName(deleting)}, will be removed from your portfolio. This cannot be undone.`}
           </p>
         </ConfirmDialog>
       )}

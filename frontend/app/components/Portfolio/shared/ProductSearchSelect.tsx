@@ -166,7 +166,7 @@ export default function ProductSearchSelect({
       : null;
 
   const statusMessage =
-    !isOpen || searchQuery.length < 2
+    !isOpen || searchQuery.trim().length < 2
       ? ""
       : loading
         ? "Searching…"

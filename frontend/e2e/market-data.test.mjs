@@ -39,6 +39,14 @@ INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) V
   (3, 1, NULL, 'https://example.com/6', NULL), (3, 2, 70, 'https://example.com/7', NULL);
 INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
   SELECT 7, 70 + d % 9, ${TODAY} - d + interval '4 hours' FROM generate_series(60, 420) d;
+-- 8: released the day before yesterday, and sold by the thousand.
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (1, 'OUT', 'Just Out', ${TODAY} - 2, 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES (4, 1, 99, 'https://example.com/8', NULL);
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 8, 99 + d, ${TODAY} - d + interval '4 hours' FROM generate_series(0, 20) d;
+INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
+  SELECT 8, ${TODAY} - d, 'day', 1200 FROM generate_series(0, 35) d;
 `;
 
 let app;
@@ -120,6 +128,25 @@ test("a key names what the price chart draws, and changing the range does not mo
   }
 });
 
+test("a phone shows the whole name of a release two days ago, and the year of both ends of 1Y", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 800 } });
+  await page.goto("/product/8");
+  const name = page.locator(".recharts-surface").getByText("Release Date", { exact: true }).last();
+  for (const range of ["3M", "7D", "1M", "6M", "1Y"]) {
+    await page.getByRole("radio", { name: range }).click();
+    await visible(page.getByText(new RegExp(`^Max DD (${range}|since )`)));
+    await visible(name);
+    const [end, edge] = await name.evaluate((el) => [el, el.closest("svg")].map((box) => box.getBoundingClientRect().right));
+    assert.ok(end <= edge, `${range}: the name ends at ${end}, the chart at ${edge}`);
+  }
+  const labels = await page.locator(".recharts-xAxis-tick-labels text").allTextContents();
+  const [first, last] = [labels[0], labels.at(-1)].map((label) => label.match(/^[A-Z][a-z]{2} (\d{4})$/)?.[1]);
+  assert.equal(last - first, 1, labels.join(" "));
+
+  // 1,200 a day.
+  assert.match(await tileOf(page, "Units sold (30d)").innerText(), /36,000/);
+});
+
 test("a price that was recorded today but not confirmed is not called old", async () => {
   const page = await app.newPage();
   await page.goto("/product/1");
@@ -152,11 +179,11 @@ test("there is no 1D change until today has a price", async () => {
   await page.goto("/prices?chart=7D&view=flat");
   const lines = page.getByText(/^1D:/);
   await visible(lines.first());
-  // Products 2, 3 and 5 have a price from today. 4 used to show 0.00%.
+  // Products 2, 3, 5 and 8 have a price from today. 4 used to show 0.00%.
   const card = page.locator("[data-height-key]").filter({ has: page.locator('a[href="/product/4"]') });
   await visible(card.getByText(/^7D:/));
   assert.equal(await card.getByText(/^1D:/).count(), 0);
-  assert.equal(await lines.count(), 3);
+  assert.equal(await lines.count(), 4);
 });
 
 for (const width of [320, 390]) {
@@ -437,7 +464,7 @@ test("Back from a product, and a reload, keep Market View's search and sorting",
   assert.deepEqual(problems.filter((text) => /hydrat|#4(18|23|25)\b/i.test(text)), []);
 
   await page.getByRole("banner").getByRole("link", { name: "Market View" }).first().click();
-  await visible(page.getByText("Found 7 products"));
+  await visible(page.getByText("Found 8 products"));
   assert.equal(await search.inputValue(), "");
 });
 

@@ -65,7 +65,7 @@ function Notice({ text, isWarning, onShow, showLabel, onClose }: NoticeProps) {
       <div className="flex gap-2">
         {onShow && (
           <button type="button" onClick={onShow} className={BUTTON}>
-            {showLabel}
+            <span>{showLabel}</span>
             <span className="sr-only"> of the import</span>
           </button>
         )}

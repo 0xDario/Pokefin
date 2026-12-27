@@ -37,7 +37,7 @@ function AllocationCard({ groupBy, children }: { groupBy: "set" | "product_type"
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full flex flex-col">
       <h2 className="text-lg font-semibold text-slate-900 mb-4">
-        Allocation by {groupBy === "set" ? "Set" : "Product Type"}
+        {`Allocation by ${groupBy === "set" ? "Set" : "Product Type"}`}
       </h2>
       <div className="flex-1 flex items-center justify-center text-slate-500">{children}</div>
     </div>

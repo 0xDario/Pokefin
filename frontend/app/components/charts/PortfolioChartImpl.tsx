@@ -63,23 +63,22 @@ export function PortfolioTooltip({
   const point = payload[0].payload as
     | { rate?: DayRate | null; isPartial?: boolean; pricedProducts?: number; heldProducts?: number }
     | undefined;
-  const announce = (text: string) => announceIn && createPortal(`${label}: ${text}`, announceIn);
+  const announce = (text: string) => announceIn && createPortal(<span>{`${label}: ${text}`}</span>, announceIn);
   if (typeof value !== "number") return announce("no price");
   const coverage = point?.isPartial ? `, ${point.pricedProducts} of ${point.heldProducts} products priced` : "";
   return (
     // 11rem is what a 320 px phone has next to the value axis. Recharts never
     // starts a tooltip left of the axis, so a wider one ran off the screen.
-    <div className="max-w-44 sm:max-w-xs bg-slate-900 text-white px-3 py-2 sm:px-4 sm:py-3 rounded-lg shadow-xl border-2 border-emerald-500">
+    <div translate="yes" className="max-w-44 sm:max-w-xs bg-slate-900 text-white px-3 py-2 sm:px-4 sm:py-3 rounded-lg shadow-xl border-2 border-emerald-500">
       {announce(`${formatMoney(value, currency)}${coverage}`)}
       <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
       <p className="text-lg font-bold">
-        <span className="text-emerald-400">{formatMoney(value, currency)}</span>
+        <span translate="no" className="text-emerald-400">{formatMoney(value, currency)}</span>
       </p>
-      {point?.rate && <p className="text-xs text-slate-400">at {describeRate(point.rate)}</p>}
+      {point?.rate && <p className="text-xs text-slate-400">{`at ${describeRate(point.rate)}`}</p>}
       {point?.isPartial && (
         <p className="text-xs text-amber-300 mt-1">
-          {point.pricedProducts} of {point.heldProducts} products priced,
-          so this day does not compare with the others
+          {`${point.pricedProducts} of ${point.heldProducts} products priced, so this day does not compare with the others`}
         </p>
       )}
     </div>
@@ -172,75 +171,78 @@ export default function PortfolioChartImpl({
       </p>
       <p ref={setLiveRegion} role="status" className="sr-only" />
 
-      <ResponsiveContainer width="100%" height={height}>
-        <ComposedChart
-          data={chartData}
-          margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
-          aria-label={`Portfolio value, ${RANGE_NAMES[timeframe]}`}
-          aria-describedby={summaryId}
-        >
-          <defs>
-            <linearGradient id="portfolioArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#22c55e" stopOpacity={0.15} />
-              <stop offset="95%" stopColor="#22c55e" stopOpacity={0.01} />
-            </linearGradient>
-          </defs>
+      {/* See PriceChart for translate="no". */}
+      <div translate="no" style={{ height }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart
+            data={chartData}
+            margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+            aria-label={`Portfolio value, ${RANGE_NAMES[timeframe]}`}
+            aria-describedby={summaryId}
+          >
+            <defs>
+              <linearGradient id="portfolioArea" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor="#22c55e" stopOpacity={0.15} />
+                <stop offset="95%" stopColor="#22c55e" stopOpacity={0.01} />
+              </linearGradient>
+            </defs>
 
-          <CartesianGrid
-            strokeDasharray="3 3"
-            stroke="#e2e8f0"
-            strokeOpacity={0.5}
-            vertical={false}
-          />
+            <CartesianGrid
+              strokeDasharray="3 3"
+              stroke="#e2e8f0"
+              strokeOpacity={0.5}
+              vertical={false}
+            />
 
-          <XAxis
-            dataKey="date"
-            tick={{ fill: "#64748b", fontSize: 11 }}
-            tickLine={{ stroke: "#cbd5e1" }}
-            axisLine={{ stroke: "#cbd5e1" }}
-            interval="preserveStartEnd"
-            minTickGap={30}
-          />
+            <XAxis
+              dataKey="date"
+              tick={{ fill: "#64748b", fontSize: 11 }}
+              tickLine={{ stroke: "#cbd5e1" }}
+              axisLine={{ stroke: "#cbd5e1" }}
+              interval="preserveStartEnd"
+              minTickGap={30}
+            />
 
-          <YAxis
-            domain={axis.domain}
-            ticks={axis.ticks}
-            tick={{ fill: "#64748b", fontSize: 11 }}
-            tickLine={{ stroke: "#cbd5e1" }}
-            axisLine={{ stroke: "#cbd5e1" }}
-            tickFormatter={axis.format}
-            width={68}
-          />
+            <YAxis
+              domain={axis.domain}
+              ticks={axis.ticks}
+              tick={{ fill: "#64748b", fontSize: 11 }}
+              tickLine={{ stroke: "#cbd5e1" }}
+              axisLine={{ stroke: "#cbd5e1" }}
+              tickFormatter={axis.format}
+              width={68}
+            />
 
-          <Tooltip
-            // A day without a price is read out as one.
-            filterNull={false}
-            content={<PortfolioTooltip currency={view.currency} announceIn={liveRegion} />}
-            cursor={{
-              stroke: "#22c55e",
-              strokeWidth: 1,
-              strokeDasharray: "5 5",
-            }}
-          />
+            <Tooltip
+              // A day without a price is read out as one.
+              filterNull={false}
+              content={<PortfolioTooltip currency={view.currency} announceIn={liveRegion} />}
+              cursor={{
+                stroke: "#22c55e",
+                strokeWidth: 1,
+                strokeDasharray: "5 5",
+              }}
+            />
 
-          <Area
-            type="monotone"
-            dataKey="value"
-            stroke="none"
-            fillOpacity={1}
-            fill="url(#portfolioArea)"
-          />
+            <Area
+              type="monotone"
+              dataKey="value"
+              stroke="none"
+              fillOpacity={1}
+              fill="url(#portfolioArea)"
+            />
 
-          <Line
-            type="monotone"
-            dataKey="value"
-            stroke="#22c55e"
-            strokeWidth={2.5}
-            dot={LonelyPoint}
-            activeDot={{ r: 5, fill: "#22c55e", stroke: "#fff", strokeWidth: 2 }}
-          />
-        </ComposedChart>
-      </ResponsiveContainer>
+            <Line
+              type="monotone"
+              dataKey="value"
+              stroke="#22c55e"
+              strokeWidth={2.5}
+              dot={LonelyPoint}
+              activeDot={{ r: 5, fill: "#22c55e", stroke: "#fff", strokeWidth: 2 }}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
 
       {values.length === 1 && (
         <p className="mt-2 text-sm text-slate-600">
@@ -252,10 +254,9 @@ export default function PortfolioChartImpl({
 
       {partialDays > 0 && (
         <p className="mt-2 text-xs text-slate-500">
-          On {partialDays} {partialDays === 1 ? "day" : "days"}, only part of the
-          portfolio had a price. A jump there can come from the missing prices or from
-          something you bought that day, not only from the market. Tap or hover over
-          a day to see how much was priced.
+          {`On ${partialDays} ${
+            partialDays === 1 ? "day" : "days"
+          }, only part of the portfolio had a price. A jump there can come from the missing prices or from something you bought that day, not only from the market. Tap or hover over a day to see how much was priced.`}
         </p>
       )}
     </>

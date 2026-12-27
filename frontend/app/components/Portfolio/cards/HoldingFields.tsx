@@ -84,7 +84,7 @@ export default function HoldingFields({
         </div>
         <div>
           <label htmlFor={`${id}-price`} className={LABEL}>
-            Price Each ({values.currency})
+            {`Price Each (${values.currency})`}
           </label>
           <div className="relative">
             <span aria-hidden="true" className="absolute left-3 top-2.5 text-slate-500">
@@ -149,7 +149,7 @@ export default function HoldingFields({
             id={`${id}-count`}
             className={`text-right text-xs ${length > NOTES_MAX_LEN ? "font-medium text-rose-700" : "text-slate-600"}`}
           >
-            {formatInteger(length)} of {formatInteger(NOTES_MAX_LEN)} characters
+            {`${formatInteger(length)} of ${formatInteger(NOTES_MAX_LEN)} characters`}
           </p>
         )}
       </div>

@@ -40,9 +40,9 @@ export default function UnsavedNotice({ change, onOpen, onClose, focusNext }: Un
     <PageNotice text={unsavedText(change)} focusNext={focusNext}>
       {change.reason !== "gone" && (
         <button type="button" onClick={onOpen} className={NOTICE_BUTTON}>
-          {change.kind === "delete" ? "Try Again" : "Open the form"}
+          <span>{change.kind === "delete" ? "Try Again" : "Open the form"}</span>
           {/* There can be several of these notices. */}
-          <span className="sr-only"> for {nameOf(change)}</span>
+          <span className="sr-only">{` for ${nameOf(change)}`}</span>
         </button>
       )}
       <button type="button" onClick={onClose} className={NOTICE_BUTTON}>

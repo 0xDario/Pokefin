@@ -140,7 +140,7 @@ export default function HoldingsTable({
       <div className="p-4 border-b border-slate-200">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">
-            Holdings ({holdings.length})
+            {`Holdings (${holdings.length})`}
           </h2>
           <div className="flex flex-wrap gap-1">
             {SORT_FIELDS.map(({ field, label }) => (

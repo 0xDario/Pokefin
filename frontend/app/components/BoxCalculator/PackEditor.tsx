@@ -155,7 +155,7 @@ export default function PackEditor({
             const price = getPackPrice(s.id);
             return (
               <option key={s.id} value={s.id}>
-                {s.name} · {price === null ? "No price" : `${priceText(price)}/pack`}
+                {`${s.name} · ${price === null ? "No price" : `${priceText(price)}/pack`}`}
               </option>
             );
           })}
@@ -194,9 +194,9 @@ export default function PackEditor({
       )}
       {sets.length > 0 && (
         <p className="mt-2 text-xs text-slate-500">
-          Set not in the list? We have no booster pack price for it
-          {untracked.length > 0 && ` (${untracked.map((set) => set.name).join(", ")} and a few others)`}
-          . Add what its packs are worth to Promo / Extras.
+          {`Set not in the list? We have no booster pack price for it${
+            untracked.length > 0 ? ` (${untracked.map((set) => set.name).join(", ")} and a few others)` : ""
+          }. Add what its packs are worth to Promo / Extras.`}
         </p>
       )}
 
@@ -217,7 +217,7 @@ export default function PackEditor({
                 <div className="min-w-0 sm:flex-1">
                   <span className="text-sm font-medium text-slate-900">{pack.setName}</span>
                   {packPrice !== null ? (
-                    <span className="text-xs text-slate-500 ml-2">{priceText(packPrice)}/pack</span>
+                    <span className="text-xs text-slate-500 ml-2">{`${priceText(packPrice)}/pack`}</span>
                   ) : loading ? (
                     <span className="text-xs text-slate-500 ml-2">Loading the price…</span>
                   ) : (
@@ -250,7 +250,7 @@ export default function PackEditor({
                       +
                     </button>
                   </div>
-                  <span className="shrink-0 text-sm font-semibold text-slate-900 ml-auto text-right sm:min-w-20">
+                  <span translate="no" className="shrink-0 text-sm font-semibold text-slate-900 ml-auto text-right sm:min-w-20">
                     {/* "--", not 0: the row already says that there is no price. */}
                     {packPrice === null ? "--" : priceText(packPrice, pack.quantity)}
                   </span>

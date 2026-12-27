@@ -85,9 +85,11 @@ function MarketTableRow({
         {/* These two set the column widths of the phone's fixed table, so that
             the longest price and name still fit at 320 px. */}
         <td className="w-[6.25rem] px-1 py-3 text-right md:hidden">
-          <div className="text-sm font-semibold tabular-nums text-slate-900">{formatPrice(product.usd_price)}</div>
+          <div translate="no" className="text-sm font-semibold tabular-nums text-slate-900">
+            {formatPrice(product.usd_price)}
+          </div>
           <div className="mt-0.5 text-xs text-slate-500">
-            {phoneColumn.phoneLabel} {phoneColumn.render(row, money)}
+            <span>{phoneColumn.phoneLabel}</span> <span>{phoneColumn.render(row, money)}</span>
           </div>
         </td>
         <td className="w-16 py-3 pl-1 pr-2 text-right md:w-auto md:px-3 md:py-4">

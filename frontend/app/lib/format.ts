@@ -78,6 +78,12 @@ export function formatMonthDay(
   return `${MONTHS_SHORT[month - 1]} ${day}`;
 }
 
+/** "2026-09-26" -> "Sep 2026". For the axis of a narrow chart. */
+export function formatMonthYear(value: string): string {
+  const [year, month] = splitDateKey(value) ?? [];
+  return year && month ? `${MONTHS_SHORT[month - 1]} ${year}` : "";
+}
+
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const OFFSET_RE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
 const HOUR_ONLY_OFFSET_RE = /([+-]\d{2})$/;

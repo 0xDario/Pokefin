@@ -57,8 +57,8 @@ export function AllocationTooltip({
     // The border shows in a contrast theme only: there the fill is the page's colour.
     <div className="bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border border-slate-900">
       <p className="font-semibold mb-1">{data.name}</p>
-      <p className="text-sm">{formatMoney(data.value, currency)}</p>
-      <p className="text-xs text-slate-400">{data.percentage.toFixed(1)}%</p>
+      <p translate="no" className="text-sm">{formatMoney(data.value, currency)}</p>
+      <p translate="no" className="text-xs text-slate-400">{`${data.percentage.toFixed(1)}%`}</p>
     </div>
   );
 }
@@ -116,7 +116,7 @@ export default function AllocationChartImpl({
     return (
       <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full flex flex-col">
         <h2 className="text-lg font-semibold text-slate-900 mb-4">
-          Allocation by {groupBy === "set" ? "Set" : "Product Type"}
+          {`Allocation by ${groupBy === "set" ? "Set" : "Product Type"}`}
         </h2>
         <div className="flex-1 flex items-center justify-center text-slate-500">
           {holdings.length === 0
@@ -132,7 +132,7 @@ export default function AllocationChartImpl({
   return (
     <div className="bg-white rounded-lg shadow-lg p-4 md:p-6 h-full flex flex-col">
       <h2 className="text-lg font-semibold text-slate-900 mb-4">
-        Allocation by {groupBy === "set" ? "Set" : "Product Type"}
+        {`Allocation by ${groupBy === "set" ? "Set" : "Product Type"}`}
       </h2>
 
       <div className="flex-1 flex flex-col items-center justify-center gap-4">
@@ -173,8 +173,8 @@ export default function AllocationChartImpl({
                   {item.name}
                 </span>
               </div>
-              <span className="text-slate-500 ml-2 flex-shrink-0">
-                {item.percentage.toFixed(1)}%
+              <span translate="no" className="text-slate-500 ml-2 flex-shrink-0">
+                {`${item.percentage.toFixed(1)}%`}
               </span>
             </li>
           ))}
@@ -182,8 +182,9 @@ export default function AllocationChartImpl({
 
         {unpricedCount > 0 && (
           <p className="w-full text-xs text-slate-500">
-            {unpricedCount} holding{unpricedCount !== 1 ? "s" : ""} left out:{" "}
-            {unavailableCount > 0 ? "price not loaded" : "no current price"}
+            {`${unpricedCount} ${unpricedCount === 1 ? "holding" : "holdings"} left out: ${
+              unavailableCount > 0 ? "price not loaded" : "no current price"
+            }`}
           </p>
         )}
       </div>

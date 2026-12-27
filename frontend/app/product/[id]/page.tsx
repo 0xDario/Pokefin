@@ -87,7 +87,7 @@ function formatCount(value: number | null): React.ReactNode {
     return <span className="text-slate-500">--</span>;
   }
   return (
-    <span className="font-semibold text-slate-900 tabular-nums">{value}</span>
+    <span className="font-semibold text-slate-900 tabular-nums">{formatInteger(value)}</span>
   );
 }
 
@@ -354,7 +354,9 @@ export default async function ProductPage({
             {volatility30d === null ? (
               <span className="text-slate-500">--</span>
             ) : (
-              <span className="font-bold tabular-nums text-slate-900">{volatility30d.toFixed(2)}%</span>
+              <span translate="no" className="font-bold tabular-nums text-slate-900">
+                {`${volatility30d.toFixed(2)}%`}
+              </span>
             )}
           </MetricTile>
         </div>
@@ -364,10 +366,14 @@ export default async function ProductPage({
           </p>
         )}
         <p className="mt-3 text-xs text-slate-500">
-          {growth?.cagr != null && `CAGR is the yearly growth since ${formatDateOnly(growth.since)}, the first recorded price. `}
-          Volatility is annualised: the standard deviation of daily price
-          changes over the last 30 priced days, times the square root of 365.
-          Volatility on the Set Analytics page is the daily figure.{" "}
+          {growth?.cagr != null && (
+            <span>{`CAGR is the yearly growth since ${formatDateOnly(growth.since)}, the first recorded price. `}</span>
+          )}
+          <span>
+            Volatility is annualised: the standard deviation of daily price
+            changes over the last 30 priced days, times the square root of 365.
+            Volatility on the Set Analytics page is the daily figure.
+          </span>{" "}
           <ReturnsCurrencyNote />
         </p>
       </section>
@@ -415,8 +421,11 @@ export default async function ProductPage({
             <span className="font-semibold text-slate-700 tabular-nums">
               <Price usd={listingsOffer.lowPrice} showUsd />
             </span>{" "}
-            plus any shipping, across {formatInteger(listingsOffer.offerCount)}{" "}
-            {listingsOffer.offerCount === 1 ? "listing" : "listings"}.
+            <span>
+              {`plus any shipping, across ${formatInteger(listingsOffer.offerCount)} ${
+                listingsOffer.offerCount === 1 ? "listing" : "listings"
+              }.`}
+            </span>
           </p>
         )}
       </section>
@@ -438,7 +447,7 @@ export default async function ProductPage({
       {siblings.length > 0 && (
         <section className="mt-6">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">
-            Other products in {setName}
+            {`Other products in ${setName}`}
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {siblings.map((sib) => (
