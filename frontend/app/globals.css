@@ -288,3 +288,12 @@ html[data-pf-scroll-lock="gutter"] {
 .recharts-surface :focus:not(:focus-visible) {
   outline: none;
 }
+/* A box that grows from one day to the next is drawn too far to the right for a
+   moment, which made the page of a phone wider than its screen. The ring moves
+   inside, where it is not cut off. */
+.recharts-wrapper {
+  overflow-x: clip;
+}
+.recharts-surface {
+  outline-offset: -2px;
+}

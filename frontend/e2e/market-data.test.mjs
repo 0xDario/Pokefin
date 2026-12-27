@@ -507,6 +507,31 @@ for (const width of [280, 390]) {
   });
 }
 
+for (const width of [320, 390]) {
+  test(`pointing at the newest day never makes the page wider than the screen (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
+    await page.goto("/product/2", { waitUntil: "networkidle" });
+    const chart = page.locator(".recharts-surface[role=application]");
+    await chart.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const plot = await chart.boundingBox();
+    const box = page.locator(".recharts-tooltip-wrapper");
+    const pointAt = (left) => page.mouse.move(plot.x + left, plot.y + 60);
+    // The box of the newest day has the time as well. Recharts first draws it
+    // where the narrower box of the day before had room.
+    await pointAt(plot.width * 0.9);
+    await visible(box.getByText("at today's rate"));
+    await page.waitForTimeout(500); // It glides there.
+    const { width: narrow } = await box.boundingBox();
+    await pointAt(plot.width - 12);
+    await visible(box.getByText(/\d:\d\d [AP]M/));
+    assert.ok((await box.boundingBox()).width > narrow + 40);
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const { x, width: size } = await box.boundingBox();
+    assert.ok(x >= plot.x && x + size <= plot.x + plot.width + 1, `${x} to ${x + size}`);
+  });
+}
+
 for (const width of [390, 1280]) {
   test(`the set stays beside its numbers on Set Analytics (${width} px)`, async () => {
     const page = await app.newPage({ viewport: { width, height: 800 } });
