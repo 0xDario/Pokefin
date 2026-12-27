@@ -53,6 +53,19 @@ async function open(path, options) {
   return page;
 }
 const comeBack = (page) => page.evaluate(() => void window.dispatchEvent(new Event("focus")));
+const answerAs = (page, release, when) =>
+  page.context().route("**/build-id", async (route) => {
+    await when;
+    await route.fulfill({ contentType: "text/plain", body: release });
+  });
+/** The page's data takes longer, so that the visitor is quicker. */
+const slowData = (page, ms) =>
+  page.route(({ search }) => search.includes("_rsc="), async (route) => {
+    const headers = route.request().headers();
+    if (!headers["next-router-prefetch"] && !headers["next-router-segment-prefetch"]) await new Promise((resolve) => setTimeout(resolve, ms));
+    await route.continue().catch(() => {});
+  });
+const inHeader = (page, name) => page.getByRole("banner").getByRole("link", { name, exact: true });
 const isSameDocument = (page) => page.evaluate(() => window.sameDocument === true);
 const chartEnd = async (page) =>
   /to (\S+) on/.exec(await page.locator("p.sr-only", { hasText: /^From / }).first().textContent())?.[1];
@@ -121,6 +134,84 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
   });
 }
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  test(`a page opens at its top when its link is pressed during the renewal (${viewport.width} px)`, async () => {
+    const presses = [
+      ["/prices", (page) => page.locator("[data-height-key]").filter({ hasText: "Variant 20" }).locator('a[href^="/product/"]').first(), /\/product\/\d+$/],
+      ["/market", (page) => page.locator('main a[href^="/product/"]').last(), /\/product\/\d+$/],
+      // The same page, without the filter.
+      ["/prices?q=variant", (page) => page.getByRole("contentinfo").getByRole("link", { name: "Prices", exact: true }), /\/prices$/],
+    ];
+    for (const [path, find, target] of presses) {
+      const page = await open(path, { viewport });
+      await slowData(page, 400);
+      const link = find(page);
+      await link.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      assert.ok((await page.evaluate(() => window.scrollY)) > 300, path);
+      await scrape(2, 1.5);
+      await page.clock.fastForward(2 * HOUR);
+      const asked = page.waitForRequest((request) => request.headers().rsc && new URL(request.url()).pathname === path.split("?")[0]);
+      await comeBack(page);
+      await asked;
+      await link.click();
+      await page.waitForURL(target);
+      await page.waitForTimeout(1500);
+      assert.equal(await page.evaluate(() => window.scrollY), 0, path);
+      assert.equal(await isSameDocument(page), true);
+      await page.context().close();
+    }
+  });
+}
+
+for (const release of ["the same", "a newer"]) {
+  test(`Back never brings up the old price, with ${release} release live`, async () => {
+    const page = await open("/product/1");
+    const price = (text) => visible(page.locator("main").getByText(text).first());
+    await price("C$745.20");
+    await inHeader(page, "Prices").click();
+    await page.waitForURL("**/prices");
+    await price("C$745.20");
+    await scrape(2, 1.5);
+    if (release === "a newer") await answerAs(page, "a-newer-release");
+    await page.clock.fastForward(2 * HOUR);
+    await comeBack(page);
+    await price("C$1,620.00");
+    assert.equal(await isSameDocument(page), true);
+    await page.goBack();
+    await page.waitForURL("**/product/1");
+    await price("C$1,620.00");
+    assert.equal(await page.locator("main").getByText(/C\$(745\.20|810\.00)/).count(), 0);
+  });
+}
+
+test("a link that is pressed before the page loads anew for a release still works", async () => {
+  for (const [path, find, target] of [
+    ["/market?q=variant", (page) => page.locator('main a[href^="/product/"]').nth(2), /\/product\/\d+$/],
+    ["/product/1", (page) => inHeader(page, "Prices"), /\/prices$/],
+    ["/", (page) => page.locator("main").getByRole("button", { name: "Search" }), /\/prices\?q=/],
+  ]) {
+    const page = await open(path);
+    await slowData(page, 1000);
+    // The server is as slow for the page of the form.
+    await page.route("**/prices?q=*", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await route.continue().catch(() => {});
+    });
+    let answer;
+    const pressed = new Promise((resolve) => (answer = resolve));
+    await answerAs(page, "a-newer-release", pressed);
+    const asked = page.waitForRequest("**/build-id");
+    await page.clock.fastForward(2 * HOUR);
+    await comeBack(page);
+    await asked;
+    await find(page).click({ noWaitAfter: true });
+    answer();
+    await page.waitForURL(target, { timeout: 10_000 });
+    await page.context().close();
+  }
+});
+
 test("the recipe and the uploaded file stay, with today's prices around them", async () => {
   const [box, seller] = [await open("/box-calculator"), await open("/compare")];
   await box.getByLabel("Recipe name").fill("Christmas box");
@@ -150,7 +241,7 @@ test("a tab that is older than the release keeps the uploaded file too, and othe
   await scrape(2, 1.5);
   for (const page of [seller, product]) {
     page.on("dialog", (dialog) => dialogs.push(dialog.type()));
-    await page.context().route("**/build-id", (route) => route.fulfill({ contentType: "text/plain", body: "a-newer-release" }));
+    await answerAs(page, "a-newer-release");
     // The page looks by itself: a return on top of it could meet the reload.
     await page.clock.fastForward(2 * HOUR);
   }
@@ -159,7 +250,7 @@ test("a tab that is older than the release keeps the uploaded file too, and othe
   await visible(product.locator("main").getByText("C$1,620.00").first());
   assert.equal(await isSameDocument(product), false);
   // On another page the file is still in memory, and stays.
-  await seller.getByRole("banner").getByRole("link", { name: "Market View" }).click();
+  await inHeader(seller, "Market View").click();
   await seller.waitForURL("**/market");
   await seller.clock.fastForward(2 * HOUR);
   await seller.waitForTimeout(1000);

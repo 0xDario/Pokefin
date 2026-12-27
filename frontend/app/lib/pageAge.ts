@@ -14,10 +14,17 @@ const LOOK_EVERY_MS = 60_000;
 export const isOld = (loadedAt: number): boolean => Date.now() - loadedAt >= FIGURES_MAX_AGE_MS;
 
 let loadedAt = Date.now();
-/** When the figures of the server's pages were loaded: with the document, or since then. */
+let serverPagesAt = loadedAt;
+/** When the newest prices and the newest rate were loaded: with the document, or since then. */
 export const figuresLoadedAt = (): number => loadedAt;
-/** They are being loaded. What the browser fetched before goes with the old ones. */
-export function figuresRenewed(): void {
+/** The same for what the server made. Back brings up pages of that age. */
+export const serverPagesLoadedAt = (): number => serverPagesAt;
+/** The server's pages are being loaded. What the browser fetched before goes with the old ones. */
+export function serverPagesRenewed(): void {
+  loadedAt = serverPagesAt = Date.now();
+}
+/** The browser has read the prices and the rate itself. The server's pages stay as old as they are. */
+export function pricesRenewed(): void {
   loadedAt = Date.now();
 }
 

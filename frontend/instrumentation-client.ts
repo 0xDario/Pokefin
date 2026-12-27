@@ -6,6 +6,7 @@
  * The SDK is imported only when NEXT_PUBLIC_SENTRY_DSN was set at build time.
  * Errors thrown before that chunk arrives are not reported.
  */
+import { startLeaving } from "./app/lib/leaving";
 import { sentryPrivacyOptions } from "./app/lib/sentryScrub";
 
 type RouterTransitionHook = (href: string, navigationType: string) => void;
@@ -28,10 +29,11 @@ if (dsn) {
     .catch(() => undefined);
 }
 
-// Next calls this on every client-side navigation. It forwards to Sentry once
-// the SDK has loaded, and is a no-op before that or without a DSN. The name
+// Next calls this at the start of every client-side navigation. It forwards to
+// Sentry once the SDK has loaded, and not before that or without a DSN. The name
 // must appear in this file: withSentryConfig greps for it and prints an
 // "ACTION REQUIRED" warning at build time when it is missing.
 export function onRouterTransitionStart(href: string, navigationType: string) {
+  startLeaving(href);
   routerTransitionHook?.(href, navigationType);
 }
