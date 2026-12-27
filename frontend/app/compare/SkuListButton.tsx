@@ -17,6 +17,9 @@ export default function SkuListButton({ products }: { products: MarketProduct[] 
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
+  // A new product has none until generate_skus.py --apply has run.
+  const withoutSku = products?.filter((product) => !product.sku).length ?? 0;
+
   return (
     <div className="text-xs text-slate-600">
       <button
@@ -31,6 +34,13 @@ export default function SkuListButton({ products }: { products: MarketProduct[] 
         Every product we track, with its SKU. Use these SKUs in your store and no row depends on its
         title.
       </p>
+      {withoutSku > 0 && (
+        <p className="mt-1.5">
+          {withoutSku === 1
+            ? "1 new product has no SKU yet and is not in the list."
+            : `${withoutSku} new products have no SKU yet and are not in the list.`}
+        </p>
+      )}
     </div>
   );
 }

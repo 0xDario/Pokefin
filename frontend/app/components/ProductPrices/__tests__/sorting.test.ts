@@ -28,11 +28,11 @@ describe("getProductSortOrder", () => {
       product_types: { id: 1, name: "booster_box", label: "Booster Box" },
     });
     const pkcEtb = makeProduct({
-      product_types: { id: 2, name: "elite_trainer_box", label: "Elite Trainer Box" },
+      product_types: { id: 2, name: "etb", label: "Elite Trainer Box" },
       variant: "Pokemon Center Exclusive",
     });
     const etb = makeProduct({
-      product_types: { id: 3, name: "elite_trainer_box", label: "Elite Trainer Box" },
+      product_types: { id: 3, name: "etb", label: "Elite Trainer Box" },
     });
     const boosterBundle = makeProduct({
       product_types: { id: 4, name: "booster_bundle", label: "Booster Bundle" },
@@ -66,6 +66,22 @@ describe("getProductSortOrder", () => {
     expect(getProductSortOrder(boxSet)).toBeLessThan(getProductSortOrder(other));
     expect(getProductSortOrder(other)).toBeLessThan(getProductSortOrder(boosterPack));
   });
+
+  it("keeps every type in its place when its label is reworded", () => {
+    const types = [
+      ["booster_box", "Booster Box", "Display"],
+      ["pokemon_center_etb", "Pokemon Center Exclusive Elite Trainer Box", "PC ETB"],
+      ["etb", "Elite Trainer Box", "ETB"],
+      ["booster_bundle", "Booster Bundle", "Bundle"],
+      ["premium_collection", "Premium Collection", "Premium Box"],
+      ["three_pack_blister", "3-Pack Blister", "Blister (3 Booster Packs)"],
+      ["booster_pack", "Booster Pack", "Pack"],
+    ];
+    const orders = (label: 1 | 2) =>
+      types.map((type, id) => getProductSortOrder(makeProduct({ product_types: { id, name: type[0], label: type[label] } })));
+    expect(orders(2)).toEqual(orders(1));
+    expect(orders(1)).toEqual([1, 2, 3, 4, 5, 700, 999]);
+  });
 });
 
 describe("sortProducts", () => {
@@ -80,7 +96,7 @@ describe("sortProducts", () => {
       }),
       makeProduct({
         id: 2,
-        product_types: { id: 2, name: "elite_trainer_box", label: "Elite Trainer Box" },
+        product_types: { id: 2, name: "etb", label: "Elite Trainer Box" },
         sets: { name: "Set A", code: "A", release_date: setReleaseDate },
       }),
       makeProduct({
