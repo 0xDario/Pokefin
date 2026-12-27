@@ -251,16 +251,34 @@ table {
  * hidden until React has applied them. "late" is when React did not come
  * (HideUnfilteredResults.tsx).
  */
-[data-url-pending] > * {
-  display: none;
+/* Not display: none. When that ends and the page gets shorter in the same
+   moment, Safari's engine lays the page out without them first, and jumps up. */
+[data-url-pending=""] > * {
+  visibility: hidden;
+  height: 0;
+  overflow: clip;
 }
-[data-url-pending]::before {
+/* On a reload and on Back the browser goes to where the visitor was, which can
+   be the 300th card, while React is still on its way. A shorter page would cut
+   that position off. So it is far longer than the longest list (187,000 px, the
+   flat view on a phone). Not on paper, that would be a thousand empty pages. */
+@media screen {
+  [data-url-pending=""] {
+    min-height: 1000000px;
+  }
+}
+/* Stays in view below the site header, wherever that is. A page that is there
+   at once does not show it. */
+[data-url-pending=""]::before {
   content: "Loading results…";
+  position: sticky;
+  top: 5rem;
   color: var(--color-slate-600);
   font-size: var(--text-sm);
+  animation: pf-appear 0s 300ms backwards;
 }
-[data-url-pending="late"]::before {
-  content: none;
+[data-url-pending="late"] > :not([data-url-late]) {
+  display: none;
 }
 [data-url-pending="late"] > [data-url-late] {
   display: block;

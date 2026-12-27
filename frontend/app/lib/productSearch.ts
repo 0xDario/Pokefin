@@ -36,12 +36,13 @@ export const TYPE_ALIASES: Record<string, string> = {
 const TYPE_ORDER = Object.keys(TYPE_ALIASES);
 
 // Words people add that rarely appear in a product. They count when they
-// match and are ignored when they do not.
+// match and are ignored when they do not. On their own they fit every product.
 const OPTIONAL_WORDS = new Set([
-  "pokemon", "tcg", "trading", "card", "cards", "game", "sealed", "english", "set", "the", "a", "of", "and", "with",
+  "pokemon", "tcg", "trading", "card", "cards", "game", "sealed", "product", "products", "english",
+  "set", "sets", "the", "a", "of", "and", "with",
 ]);
 
-type Entry = { words: string[]; code: string; era: string };
+type Entry = { words: string[]; setName: string[]; eraName: string[]; code: string; era: string };
 const entries = new WeakMap<SearchableProduct, Entry>();
 
 /** Lower-case words without accents or punctuation; keeps the dot in "3.5". */
@@ -55,6 +56,10 @@ export function toWords(text: string): string[] {
     .split(" ")
     .filter(Boolean);
 }
+
+/** "Scarlet & Violet" is also "scarlet and violet", "Pokemon GO" is also "go". */
+const nameWords = (name: string | null | undefined) =>
+  toWords(name ?? "").filter((word) => !OPTIONAL_WORDS.has(word));
 
 function entryFor(product: SearchableProduct): Entry {
   let entry = entries.get(product);
@@ -71,6 +76,8 @@ function entryFor(product: SearchableProduct): Entry {
           /^[A-Z]+1$/.test(era) ? "base" : "",
         ].join(" ")
       ),
+      setName: nameWords(set?.name),
+      eraName: nameWords(set?.generations?.name),
       code: toWords(set?.code ?? "").join(""),
       era,
     };
@@ -140,6 +147,8 @@ function looseScore(token: string, entry: Entry): number {
   const near = entry.words.some(
     (word) =>
       word.length >= 4 &&
+      // Not a word of the product, see entryFor: a "case" is no first set.
+      word !== "base" &&
       (editDistance(token, word, allowed) <= allowed ||
         // Still typing: compare with the start of a longer word.
         editDistance(token, word.slice(0, token.length), allowed) <= allowed)
@@ -151,8 +160,9 @@ type Match<T> = { product: T; score: number };
 
 function match<T extends SearchableProduct>(products: T[], query: string): Match<T>[] {
   const tokens = toTokens(query);
-  if (tokens.length === 0) {
-    return query.trim() === "" ? products.map((product) => ({ product, score: 0 })) : [];
+  if (tokens.length === 0 && query.trim() !== "") return [];
+  if (tokens.every((token) => OPTIONAL_WORDS.has(token))) {
+    return products.map((product) => ({ product, score: 0 }));
   }
   const run = (scoreOf: typeof strictScore) =>
     products.flatMap((product): Match<T>[] => {
@@ -163,7 +173,7 @@ function match<T extends SearchableProduct>(products: T[], query: string): Match
         if (points === 0 && !OPTIONAL_WORDS.has(token)) return [];
         score += points;
       }
-      return score > 0 ? [{ product, score }] : [];
+      return [{ product, score }];
     });
   const strict = run(strictScore);
   return strict.length > 0 ? strict : run(looseScore);
@@ -174,15 +184,33 @@ export function filterBySearch<T extends SearchableProduct>(products: T[], query
   return match(products, query).map((m) => m.product);
 }
 
-/** The products that match, best first; ties go to newer sets and commoner types. */
+/**
+ * How long a name the query contains, for a product of the set or the era with
+ * that name. "Evolutions" is a set, but "mega evolutions" is an era, and
+ * "Scarlet & Violet" is both: then the set comes first.
+ */
+function nameLength(product: SearchableProduct, typed: ReadonlySet<string>): number {
+  const { setName, eraName } = entryFor(product);
+  const lengthOf = (name: string[]) => (name.every((word) => typed.has(word)) ? name.join("").length : 0);
+  const [set, era] = [lengthOf(setName), lengthOf(eraName)];
+  return set > 0 && set >= era ? set + 0.5 : era;
+}
+
+/**
+ * The products that match, best first: those of the set whose name was typed,
+ * then the better match. Ties go to newer sets and commoner types.
+ */
 export function rankBySearch<T extends SearchableProduct>(products: T[], query: string): T[] {
+  const typed = new Set(toTokens(query));
   const typeRank = (p: T) => {
     const index = TYPE_ORDER.indexOf(p.product_types?.name ?? "");
     return index < 0 ? TYPE_ORDER.length : index;
   };
   return match(products, query)
+    .map((m) => ({ ...m, name: nameLength(m.product, typed) }))
     .sort(
       (a, b) =>
+        b.name - a.name ||
         b.score - a.score ||
         (b.product.sets?.release_date ?? "").localeCompare(a.product.sets?.release_date ?? "") ||
         typeRank(a.product) - typeRank(b.product) ||

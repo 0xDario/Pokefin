@@ -70,6 +70,12 @@ it("reaches products past the first 1000", async () => {
   expect(await getAllProducts()).toHaveLength(1001);
 });
 
+it("lists the newest products for a word that fits all of them", async () => {
+  const { products, total } = await searchProducts("sealed");
+  expect(products.map((p) => p.id)).toEqual([4, 2, 3, 1]);
+  expect(total).toBe(4);
+});
+
 it("says how many matches there are when it returns only the best", async () => {
   catalog = Array.from({ length: 60 }, (_, i) => product(i + 1, GO, BOX));
   const { products, total } = await searchProducts("pokemon go");

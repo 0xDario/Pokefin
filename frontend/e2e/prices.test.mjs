@@ -618,6 +618,34 @@ test("a filtered link never shows the unfiltered catalog", async () => {
   for (const url of history) assert.match(url, /product_id=(eq\.[56]&|in\.\([56](,[56])?\))/);
 });
 
+// On a small screen, so that the six products reach far below the page without them.
+for (const [path, link] of [["/prices?view=flat&sort=price", '.pf-card-flat a[href="/product/6"]'], ["/market?sort=price", 'tbody a[href="/product/2"]']]) {
+  test(`a reload of ${path} keeps the visitor's place`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 320 } });
+    await page.goto(path, { waitUntil: "networkidle" });
+    const product = page.locator(link).first();
+    await product.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    const place = () => page.evaluate(() => Math.round(window.scrollY));
+    const before = await place();
+    const top = (await product.boundingBox()).y;
+    const release = await holdScripts(page);
+    await page.reload({ waitUntil: "commit" });
+    // There already while the scripts are on their way, and nothing of the wrong list is.
+    await page.waitForFunction((y) => Math.abs(window.scrollY - y) < 2, before);
+    assert.equal(await page.locator("[data-url-pending] a:visible").count(), 0);
+    const line = await page.evaluate(() => {
+      const pending = document.querySelector("[data-url-pending]");
+      const { position, top, content } = getComputedStyle(pending, "::before");
+      return { position, top, content, starts: pending.getBoundingClientRect().top < parseFloat(top) };
+    });
+    assert.deepEqual(line, { position: "sticky", top: "80px", content: '"Loading results…"', starts: true });
+    release();
+    await visible(product);
+    await page.waitForLoadState("networkidle");
+    assert.ok(Math.abs((await product.boundingBox()).y - top) <= 40, `${before} -> ${await place()}`);
+  });
+}
+
 // A script gets lost on the way, once: the page has its results, but the part
 // that applies the filters never starts.
 for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
@@ -638,6 +666,7 @@ for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
     await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
     // Asked for by the link: Safari would not ask for a script named in the page's <head> again.
     const askedAgain = page.waitForRequest((request) => request.url() === lost && request.resourceType() === "fetch");
+    assert.equal(await page.getByRole("link", { name: "Show all products" }).evaluate((a) => a.href), `${BASE_URL}${path.split("?")[0]}?`);
     await page.getByRole("link", { name: "Reload the page" }).click();
     await askedAgain;
     await visible(page.getByText("Found 2 products", { exact: true }));
@@ -665,6 +694,22 @@ for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
     await page.getByRole("link", { name: "Reload the page" }).click();
     await visible(page.getByText("Found 2 products", { exact: true }));
     await urlStays(page, path);
+  });
+
+  test(`${path} leads to every product on a phone that cannot run the scripts`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    await page.route("**/_next/static/**/*.js*", (route) => route.fulfill({ contentType: "text/javascript", body: "}{" }));
+    await page.goto(path);
+    await page.evaluate(() => scrollTo(0, 20_000)); // reading on, down where nothing is
+    const all = page.getByRole("link", { name: "Show all products" });
+    await visible(all);
+    await page.waitForFunction(() => {
+      const { top, bottom } = document.querySelector("[data-url-late]").getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    });
+    await all.click();
+    await visible(page.getByText("Found 6 products", { exact: true }));
+    await visible(page.locator('a[href="/product/1"]').first());
   });
 
   test(`${path} shows its results when the scripts come after that offer`, async () => {

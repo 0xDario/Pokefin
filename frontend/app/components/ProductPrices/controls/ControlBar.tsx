@@ -95,6 +95,13 @@ export default function ControlBar({
     selectedAgeFilter !== undefined && selectedAgeFilter !== "all",
   ].filter(Boolean).length;
 
+  // The control that was used disappears with the panel, so hand the focus back
+  // to the trigger. That also closes a phone's keyboard, which covers the results.
+  const closeDrawer = () => {
+    setDrawerOpen(false);
+    triggerRef.current?.focus();
+  };
+
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3 md:p-4 shadow-sm">
       {/* Mobile trigger bar */}
@@ -162,7 +169,7 @@ export default function ControlBar({
                 />
               )}
 
-              <SearchInput value={searchTerm} onChange={onSearchChange} />
+              <SearchInput value={searchTerm} onChange={onSearchChange} onEnter={closeDrawer} />
 
               {selectedAgeFilter !== undefined &&
                 ageFilterOptions &&
@@ -186,14 +193,10 @@ export default function ControlBar({
               </div>
             </div>
 
-            {/* Done button: mobile only. It disappears with the panel, so hand
-                keyboard and screen-reader focus back to the trigger. */}
+            {/* Mobile only. */}
             <button
               type="button"
-              onClick={() => {
-                setDrawerOpen(false);
-                triggerRef.current?.focus();
-              }}
+              onClick={closeDrawer}
               className="md:hidden print:hidden mt-3 w-full rounded-lg bg-[var(--pf-pokeblue)] hover:bg-[var(--pf-pokeblue-strong)] text-white py-2 text-sm font-semibold transition-colors"
             >
               Done
