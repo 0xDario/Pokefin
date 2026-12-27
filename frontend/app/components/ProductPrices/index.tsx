@@ -228,6 +228,20 @@ export default function ProductPrices({
       if (root) rememberCardHeights(root);
     };
   }, []);
+  // Firefox goes back to that position when the cards are there, but no longer
+  // once it has kept one of them in its place on screen while the first cards
+  // came to life. So it does not do that for the first moment.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || getCardHeights().size === 0) return;
+    const keepInPlace = () => root.style.removeProperty("overflow-anchor");
+    root.style.setProperty("overflow-anchor", "none");
+    const timer = setTimeout(keepInPlace, 1000);
+    return () => {
+      clearTimeout(timer);
+      keepInPlace();
+    };
+  }, []);
 
   // The search box renders `searchTerm` (urgent, every keystroke paints
   // immediately); filtering, grouping and the card lists key off the deferred
@@ -294,6 +308,7 @@ export default function ProductPrices({
               unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
               onLoadChart={ensureHistoryLoaded}
               cardHeights={cardHeights}
+              remembersChart
             />
           ))}
         </ProductGrid>
@@ -327,6 +342,7 @@ export default function ProductPrices({
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
                     cardHeights={cardHeights}
+                    remembersChart
                   />
                 ))}
               </ProductGrid>
@@ -361,6 +377,7 @@ export default function ProductPrices({
                     unitsSold30d={volumeMetrics[product.id]?.units_sold_30d ?? null}
                     onLoadChart={ensureHistoryLoaded}
                     cardHeights={cardHeights}
+                    remembersChart
                   />
                 ))}
               </ProductGrid>

@@ -152,7 +152,7 @@ export default function Dialog({
       onClose={handleNativeClose}
       onPointerDown={handlePointerDown}
       onClick={handleClick}
-      className={`m-auto w-[calc(100%-2rem)] ${SIZE_CLASS[size]} max-h-[calc(100dvh-2rem)] overflow-hidden rounded-lg bg-white p-0 text-slate-900 shadow-xl backdrop:bg-black/50`}
+      className={`m-auto w-[calc(100%-2rem)] ${SIZE_CLASS[size]} max-h-[calc(100dvh-2rem)] overflow-hidden rounded-lg bg-white p-0 text-slate-900 shadow-xl`}
     >
       <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
         <div className="flex items-center justify-between gap-4 border-b border-slate-200 p-4">

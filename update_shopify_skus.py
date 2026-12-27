@@ -28,6 +28,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # === Reading a title as words ===
+# The letters of sets.era_number, in lower case, and the names of the eras.
+# A new era has to be added here ("When a new era starts" in the README).
+ERA_PREFIXES = ("xy", "sm", "swsh", "sv", "me")
+ERA_PREFIX = "|".join(ERA_PREFIXES)
+ERA_NAME = "scarlet (?:and )?violet|sword (?:and )?shield|sun (?:and )?moon|mega evolutions?"
+
 # Shorthand, plurals and set numbers in listing titles, written out the way the
 # catalogue does. Applied in this order to lower-case text without punctuation.
 SPELLED_OUT = [
@@ -38,13 +44,14 @@ SPELLED_OUT = [
     # Set numbers: "SV10", "SV8a", "SV 3.5", "Scarlet & Violet 8 - Surging Sparks".
     # Kept as one word, "setno10", because judge() needs it for the base sets.
     # A loose number is a quantity when boxes or packs follow: "SV 2 Booster Boxes".
-    (r"\b(sv|swsh|sm|xy|me)(\d{1,3}(?:pt5|[a-z])?)\b", r"\1 setno\2"),
-    (r"\b(sv|swsh|sm|xy|me) (\d{1,3}(?:pt5)?)\b(?! x\b)(?!.*\b(?:boxes|bundles|collections|booster packs)\b)",
+    (rf"\b({ERA_PREFIX})(\d{{1,3}}(?:pt5|[a-z])?)\b", r"\1 setno\2"),
+    (rf"\b({ERA_PREFIX}) (\d{{1,3}}(?:pt5)?)\b(?! x\b)(?!.*\b(?:boxes|bundles|collections|booster packs)\b)",
      r"\1 setno\2"),
-    (r"\b(scarlet (?:and )?violet|sword (?:and )?shield|sun (?:and )?moon|mega evolutions?) (\d{1,2}(?:pt5)?)\b"
+    (rf"\b({ERA_NAME}) (\d{{1,2}}(?:pt5)?)\b"
      r"(?! (?:x|booster|elite|pokemon|ex|box|pack|bundle)\b)(?!.*\b(?:boxes|bundles|collections|booster packs)\b)",
      r"\1 setno\2"),
-    (r"\b(sv|s v|swsh|sm|me)\b", " "),
+    # "XY" stays: it is also the name of that era and of its first set.
+    (rf"\b(s v|{'|'.join(p for p in ERA_PREFIXES if p != 'xy')})\b", " "),
     (r"\bboxes\b", "box"),
     # "36 packs" can be what a box holds, "10 pack" is ten of them. The extra
     # word keeps the two apart once the plural is gone.

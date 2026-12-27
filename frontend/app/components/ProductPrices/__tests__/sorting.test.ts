@@ -52,6 +52,14 @@ describe("getProductSortOrder", () => {
 
     expect(getProductSortOrder(boosterBox)).toBeLessThan(getProductSortOrder(pkcEtb));
     expect(getProductSortOrder(pkcEtb)).toBeLessThan(getProductSortOrder(etb));
+    // Most of them are a type of their own, not a variant.
+    expect(
+      getProductSortOrder(
+        makeProduct({
+          product_types: { id: 9, name: "pokemon_center_etb", label: "Pokemon Center Exclusive Elite Trainer Box" },
+        })
+      )
+    ).toBe(getProductSortOrder(pkcEtb));
     expect(getProductSortOrder(etb)).toBeLessThan(getProductSortOrder(boosterBundle));
     expect(getProductSortOrder(boosterBundle)).toBeLessThan(getProductSortOrder(collection));
     expect(getProductSortOrder(collection)).toBeLessThan(getProductSortOrder(boxSet));
@@ -174,5 +182,63 @@ describe("sorting by change", () => {
     expect(ids(sortProducts(products, "change", "desc", {}, "7D"))).toEqual([3, 1, 2, 4]);
     expect(ids(sortProducts(products, "change", "asc", {}, "7D"))).toEqual([1, 3, 2, 4]);
     expect(ids(sortProducts(products, "change", "desc", {}, "3M"))).toEqual([1, 2, 3, 4]);
+  });
+});
+
+/** Every order the catalogue could come in is too many; this many different ones will do. */
+function shuffles<T>(list: T[], count = 40): T[][] {
+  let seed = 1;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  return Array.from({ length: count }, () =>
+    list.map((item) => ({ item, at: random() })).sort((a, b) => a.at - b.at).map(({ item }) => item)
+  );
+}
+
+describe("the order does not depend on the order of the last scrape", () => {
+  const BOX = { id: 1, name: "booster_box", label: "Booster Box" };
+  const ETB = { id: 2, name: "etb", label: "Elite Trainer Box" };
+  const UPC = { id: 4, name: "ultra_premium_collection", label: "Ultra-Premium Collection" };
+  const PACK = { id: 3, name: "booster_pack", label: "Booster Pack" };
+  const item = (id: number, name: string, release_date: string, type = BOX, variant: string | null = null) =>
+    makeProduct({ id, variant, product_types: type, sets: { name, code: name.slice(0, 3), release_date } });
+  // White Flare and Black Bolt came out on one day. A date that is not announced
+  // arrives as an empty text (lib/marketData.ts).
+  const products = [
+    item(21, "Black Bolt", "2025-07-18"),
+    item(23, "Black Bolt", "2025-07-18", ETB),
+    item(20, "Black Bolt", "2025-07-18", PACK),
+    item(11, "White Flare", "2025-07-18"),
+    item(10, "White Flare", "2025-07-18", PACK),
+    item(31, "Scarlet & Violet", "2023-03-31", ETB, "Koraidon"),
+    item(30, "Scarlet & Violet", "2023-03-31", ETB, "Miraidon"),
+    item(61, "30th Celebration", "2016-11-02", UPC, "Day"),
+    item(60, "30th Celebration", "2016-11-02", { id: 5, name: "premium_collection", label: "Premium Collection" }, "Ditto"),
+    item(62, "30th Celebration", "2016-11-02", UPC, "Night"),
+    item(40, "Evolutions", "2016-11-02"),
+    item(41, "Evolutions", "2016-11-02"),
+    item(51, "Not announced", ""),
+    item(50, "Not announced", "", PACK),
+  ];
+  const NEWEST_FIRST = [21, 23, 20, 11, 10, 31, 30, 60, 61, 62, 40, 41, 51, 50];
+
+  it.each([
+    ["desc", NEWEST_FIRST],
+    // The products of a set stay in their order, and no date still goes last.
+    ["asc", [60, 61, 62, 40, 41, 31, 30, 21, 23, 20, 11, 10, 51, 50]],
+  ] as const)("by release date, %s", (direction, expected) => {
+    for (const given of shuffles(products)) {
+      expect(sortProducts(given, "release_date", direction).map((p) => p.id)).toEqual(expected);
+    }
+  });
+
+  it.each(["price", "change", "volume"] as const)("by %s, when it is the same or not known", (key) => {
+    const some = products.map((p) => (p.id === 40 ? p : { ...p, usd_price: null }));
+    // Only the price of 40 is known; the changes and the sales of none are.
+    const expected = key === "price" ? [40, ...NEWEST_FIRST.filter((id) => id !== 40)] : NEWEST_FIRST;
+    for (const given of shuffles(some)) {
+      for (const direction of ["asc", "desc"] as const) {
+        expect(sortProducts(given, key, direction).map((p) => p.id)).toEqual(expected);
+      }
+    }
   });
 });

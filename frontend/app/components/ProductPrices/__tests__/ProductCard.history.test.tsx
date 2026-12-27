@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import ProductCard from "../cards/ProductCard";
 import { createHistoryLoadingStore } from "../hooks/historyLoadingStore";
+import { resetOpenChartsForTests } from "../utils/openCharts";
 import type { ChartTimeframe, PriceHistoryEntry, Product } from "../types";
 
 jest.mock("next/navigation", () => ({
@@ -114,6 +115,37 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
     fireEvent.click(button);
     expect(screen.getByTestId("full-chart")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Hide chart: Test Set 1 Booster Box$/ }));
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+  });
+
+  it("is open again when the visitor comes back to /prices, until it is closed", () => {
+    resetOpenChartsForTests();
+    const card = <ProductCard {...props} product={makeProduct()} history={HISTORY} remembersChart />;
+    const first = render(card);
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart/ }));
+    first.unmount();
+
+    // Back: the history is not there yet, and neither is the chart. The card has
+    // the height it had, so the cards below it do not move twice.
+    const cardHeights = new Map([[`${viewMode === "flat" ? "flat" : "set"}:1`, 640]]);
+    const back = render(
+      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} remembersChart />
+    );
+    expect(back.container.firstChild).toHaveStyle({ minHeight: "640px" });
+    back.rerender(
+      <ProductCard {...props} product={makeProduct()} cardHeights={cardHeights} history={HISTORY} remembersChart />
+    );
+    expect(screen.getByTestId("full-chart")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Hide chart/ }));
+    expect((back.container.firstChild as HTMLElement).style.minHeight).toBe("");
+    back.unmount();
+
+    const again = render(card);
+    expect(screen.queryByTestId("full-chart")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart/ }));
+    again.unmount();
+    // The cards on the home page have charts of their own.
+    render(<ProductCard {...props} product={makeProduct()} history={HISTORY} />);
     expect(screen.queryByTestId("full-chart")).toBeNull();
   });
 

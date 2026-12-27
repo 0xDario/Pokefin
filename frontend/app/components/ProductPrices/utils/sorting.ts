@@ -5,8 +5,9 @@ import {
   SortDirection,
   VolumeMetricsSummary,
 } from "../types";
+import { releaseDateUtcMs } from "../../../lib/marketMath";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
-import { compareSortValues } from "../../../lib/sorting";
+import { compareSortValues, type SortValue } from "../../../lib/sorting";
 
 function normalize(value?: string | null): string {
   return (value || "").toLowerCase().replace(/[_-]/g, " ");
@@ -31,13 +32,11 @@ export function getProductSortOrder(product: Product): number {
     return 1;
   }
 
-  // Pokemon Center / PKC exclusive ETB
+  // Pokemon Center / PKC exclusive ETB: a type of its own, or a variant
   if (
     (productTypeName.includes("elite trainer box") ||
       productTypeLabel.includes("elite trainer box")) &&
-    (variant.includes("pokemon center") ||
-      variant.includes("pkc") ||
-      variant.includes("exclusive"))
+    /pokemon center|pkc|exclusive/.test(`${productTypeLabel} ${variant}`)
   ) {
     return 2;
   }
@@ -90,8 +89,17 @@ export function getProductSortOrder(product: Product): number {
   return 700;
 }
 
+// Not localeCompare: the server and the browser can have different languages,
+// and have to arrive at the same order.
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+const typeOf = (product: Product) => product.product_types?.label || product.product_types?.name || "";
+
 /**
- * Sort products based on sort key and direction
+ * Sort products based on sort key and direction. What is not known (a price, a
+ * return, a release date) goes last in either direction. Equal products are in
+ * a fixed order: newest set first, then set name, product type, variant and id.
+ * The catalogue itself comes in the order of the last scrape.
  *
  * @param products - Array of products to sort
  * @param sortKey - Sort by release_date, price, change or volume
@@ -108,65 +116,37 @@ export function sortProducts(
   volumeMetrics: Record<number, VolumeMetricsSummary> = {},
   timeframe: ChartTimeframe = "7D"
 ): Product[] {
-  if (sortKey === "release_date") {
-    // Decorate once, then sort: new Date() and getProductSortOrder() run once
-    // per product instead of twice per comparison (F016).
-    const decorated = products.map((product) => ({
+  const valueOf = (product: Product): SortValue => {
+    switch (sortKey) {
+      case "price":
+        return hasCurrentPrice(product) ? product.usd_price : null;
+      case "change":
+        return product.returns?.[timeframe] ?? null;
+      case "volume":
+        return volumeMetrics[product.id]?.units_sold_30d ?? null;
+      case "release_date":
+        return releaseDateUtcMs(product.sets?.release_date);
+    }
+  };
+
+  // Decorate once, then sort: dates and type names are read once per product
+  // instead of twice per comparison (F016).
+  return products
+    .map((product) => ({
       product,
-      releaseMs: new Date(product.sets?.release_date ?? 0).getTime(),
-      order: getProductSortOrder(product),
-    }));
-    decorated.sort((a, b) => {
-      // Sort by release date
-      if (a.releaseMs !== b.releaseMs) {
-        return sortDirection === "asc"
-          ? a.releaseMs - b.releaseMs
-          : b.releaseMs - a.releaseMs;
-      }
-      // If same release date, use product type order as secondary sort
-      return a.order - b.order;
-    });
-    return decorated.map((entry) => entry.product);
-  }
-
-  return [...products].sort((a, b) => {
-    if (sortKey === "change") {
-      // A product without a return sorts last in either direction.
-      return compareSortValues(
-        a.returns?.[timeframe] ?? null,
-        b.returns?.[timeframe] ?? null,
-        sortDirection
-      );
-    }
-    if (sortKey === "price") {
-      // Unknown prices sort last in either direction, matching HoldingsTable.
-      // Coercing them to 0 would file every stale and never-priced product in
-      // among the genuinely cheap ones at the top of an ascending sort.
-      const hasA = hasCurrentPrice(a);
-      const hasB = hasCurrentPrice(b);
-      if (!hasA && !hasB) return 0;
-      if (!hasA) return 1;
-      if (!hasB) return -1;
-      const priceA = a.usd_price as number;
-      const priceB = b.usd_price as number;
-      return sortDirection === "asc" ? priceA - priceB : priceB - priceA;
-    } else if (sortKey === "volume") {
-      // Trailing 30-day units sold. Unknown volume (metrics not loaded, or
-      // withheld by the staleness guards) sorts last in either direction, same
-      // reasoning as price: null is "we don't know", not "zero sales".
-      const volA = volumeMetrics[a.id]?.units_sold_30d ?? null;
-      const volB = volumeMetrics[b.id]?.units_sold_30d ?? null;
-      if (volA === null && volB === null) {
-        return getProductSortOrder(a) - getProductSortOrder(b);
-      }
-      if (volA === null) return 1;
-      if (volB === null) return -1;
-      if (volA !== volB) {
-        return sortDirection === "asc" ? volA - volB : volB - volA;
-      }
-      return getProductSortOrder(a) - getProductSortOrder(b);
-    }
-
-    return 0;
-  });
+      value: valueOf(product),
+      releaseMs: releaseDateUtcMs(product.sets?.release_date),
+      typeOrder: getProductSortOrder(product),
+    }))
+    .sort(
+      (a, b) =>
+        compareSortValues(a.value, b.value, sortDirection) ||
+        compareSortValues(a.releaseMs, b.releaseMs, "desc") ||
+        compareText(a.product.sets?.name ?? "", b.product.sets?.name ?? "") ||
+        a.typeOrder - b.typeOrder ||
+        compareText(typeOf(a.product), typeOf(b.product)) ||
+        compareText(a.product.variant ?? "", b.product.variant ?? "") ||
+        a.product.id - b.product.id
+    )
+    .map((entry) => entry.product);
 }

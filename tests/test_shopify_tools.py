@@ -8,6 +8,7 @@ Run with: python -m pytest tests/test_shopify_tools.py -v
 import csv
 import os
 import random
+import re
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -150,6 +151,11 @@ def variant_first(generation, set_name, product_type, variant):
 
 
 class TestUpdateShopifySkus:
+    def test_the_letters_of_the_set_numbers_are_those_of_the_website(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "frontend", "app", "lib", "eraNumber.ts")) as file:
+            listed = re.search(r"const ERA_PREFIXES = \[(.*?)\];", file.read(), re.DOTALL).group(1)
+        assert set(re.findall(r'"(\w+)"', listed)) == set(update_shopify_skus.ERA_PREFIXES)
+
     def test_languages_never_mix(self):
         english, japanese = mapping("BLK-BB"), mapping("BLK-BB-JP", "Japanese")
         assert match("Japanese - Black Bolt Booster Box", english) is None

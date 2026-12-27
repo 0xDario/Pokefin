@@ -40,9 +40,10 @@ describe("GroupHeader release date", () => {
     }
   });
 
-  it("says Unknown when the set has no release date", () => {
-    renderHeader("");
+  it("says nothing about a release that has no date yet", () => {
+    const { container } = renderHeader("");
 
-    expect(screen.getByText("Unknown")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "30th Celebration" })).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/Release|Unknown/);
   });
 });

@@ -200,6 +200,21 @@ order does not matter: apply 0030 before or after the update.
 If anything goes wrong, `git checkout <previous commit>` brings the old scraper
 back; it works with 0030 applied.
 
+### When a new era starts
+
+The first set of a new era ("Scarlet & Violet" was one) needs more than its row
+in `sets`. Its sets get a number in `sets.era_number`: two to four capital
+letters and the number, such as `SV1`. Until those letters are in these lists,
+a search for "SV 1" finds nothing, and listings and imported rows that name the
+number have to be checked by hand:
+
+1. `ERA_PREFIXES` in `frontend/app/lib/eraNumber.ts`: the letters.
+2. `ERA_PREFIXES` and `ERA_NAME` in `update_shopify_skus.py`: the same letters,
+   and the name of the era. `pytest tests/test_shopify_tools.py` fails while the
+   two lists of letters differ.
+3. `GENERATION_CODES` in `generate_skus.py`: the letters its SKUs start with.
+   Without an entry they are the first letters of the name's words, "&" included.
+
 ### One-time backfills
 
 Same environment requirement as above — `set -a && source ~/.config/pokefin/env && set +a` first.

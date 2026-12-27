@@ -10,6 +10,7 @@ import {
   ProductVolumeMetrics,
   SalesHistoryEntry,
 } from "../components/ProductPrices/types";
+import { sortProducts } from "../components/ProductPrices/utils/sorting";
 import {
   groupHistoryRowsByProduct,
   mapMarketSummaryRowToProduct,
@@ -589,6 +590,7 @@ export type ProductDetail = {
   /** Null when the sales and listings could not be read. */
   salesHistory: SalesHistoryEntry[] | null;
   listings: ProductListingsSnapshot | null;
+  /** The other products of the set, in the order of /prices. */
   siblings: Product[];
 };
 
@@ -746,10 +748,14 @@ async function loadProductDetail(
   const siblings =
     setKey === undefined || setKey === null
       ? []
-      : allProducts.filter(
-          (p) =>
-            p.id !== productId &&
-            (p.sets?.id ?? p.sets?.code) === setKey
+      : sortProducts(
+          allProducts.filter(
+            (p) =>
+              p.id !== productId &&
+              (p.sets?.id ?? p.sets?.code) === setKey
+          ),
+          "release_date",
+          "desc"
         );
 
   return {
