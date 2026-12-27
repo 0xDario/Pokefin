@@ -155,7 +155,7 @@ function read(id: string): StoredDraft | null {
 
 // ---- One page at a time works on a recipe ----
 
-const held = new Set<string>();
+const held = new Map<string, () => void>();
 const releasing = new Set<Promise<unknown>>();
 const locks = () => (typeof navigator === "undefined" ? undefined : navigator.locks);
 
@@ -167,20 +167,23 @@ const locks = () => (typeof navigator === "undefined" ? undefined : navigator.lo
 export function holdDraft(id: string): () => void {
   const manager = locks();
   if (!manager || id === "") return () => {};
+  // A page can hear that it is back without having been left (CancelledLoadRescue).
+  held.get(id)?.();
   const waiting = new AbortController();
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
-  held.add(id);
   const lock = manager
     .request(DRAFT_PREFIX + id, { signal: waiting.signal }, () => finished)
     .catch(() => {}); // Released before it was granted.
-  return () => {
-    held.delete(id);
+  const release = () => {
+    if (held.get(id) === release) held.delete(id);
     waiting.abort();
     finish();
     releasing.add(lock);
     void lock.finally(() => releasing.delete(lock));
   };
+  held.set(id, release);
+  return release;
 }
 
 /** Calls back with the recipes that other tabs show; at once when the browser cannot tell. */
