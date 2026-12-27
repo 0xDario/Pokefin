@@ -53,14 +53,15 @@ export type PreviewRow = {
   isLocked: boolean;
 };
 
-/** Sends the rows, reports the answers as they come, and says what went wrong if anything did. */
+/**
+ * Loads the holdings, has `choose` say which rows to send or why none, sends them
+ * and reports the answers as they come. Resolves to what went wrong, if anything did.
+ */
 export type SendRows = (
-  rows: NewHoldingInput[],
+  total: number,
+  choose: (latest: HoldingWithProduct[]) => NewHoldingInput[] | string,
   onAnswer: (results: ImportRowResult[]) => void
 ) => Promise<PortfolioApiError | null>;
-
-/** Loads the holdings again. Null: that failed. */
-export type LoadHoldings = () => Promise<HoldingWithProduct[] | null>;
 
 /** What to save as the cost of a row that has none: today's market price, or nothing paid. */
 export type MissingCost = "market" | "zero";
@@ -112,7 +113,6 @@ export function useImportPreview(
   data: ProcessedImport | null,
   holdings: readonly HoldingWithProduct[],
   exchangeRate: number | null,
-  loadHoldings: LoadHoldings,
   send: SendRows
 ) {
   const items = data?.items ?? NO_ITEMS;
@@ -241,53 +241,16 @@ export function useImportPreview(
         : new Set([...current.portfoliosOff, name]),
     }));
 
-  /** Resolves to whether every row got an answer. */
+  /**
+   * Resolves to whether every row got an answer. It goes on when the visitor leaves
+   * the page, so everything that sending the rows needs is in here.
+   */
   const run = async (): Promise<boolean> => {
-    // They may have been imported in another tab or on another device since the
-    // list was made. The list cannot be changed while this runs.
-    setFailure(null);
-    setIsChecking(true);
-    const latest = await loadHoldings();
-    setIsChecking(false);
-    if (latest === null) {
-      setFailure({ notice: NOT_CHECKED, isRetry: true });
-      return false;
-    }
-    const asSeen = new Map(ticked.map(({ item, inPortfolio }) => [item.id, inPortfolio]));
-    const rowsNow = compareWith(latest).filter(({ item }) => asSeen.has(item.id));
-    // Not a row that the visitor ticked although the list said that it is there.
-    const arrived = rowsNow.flatMap(({ item, inPortfolio, isSaved }) =>
-      inPortfolio !== null && !isSaved && inPortfolio !== asSeen.get(item.id) ? [item.id] : []
-    );
-    const toSend = rowsNow.filter(({ item, isTicked }) => isTicked && !arrived.includes(item.id));
-    if (arrived.length > 0) {
-      setFailure({ notice: arrivedText(arrived.length, toSend.length) });
-      return false;
-    }
-
     const sent: Array<{ id: number; holding: NewHoldingInput; as: RowEdit }> = [];
-    let isNew = 0;
-    for (const { item, values, outcome } of toSend) {
-      if (!isReady(values)) continue;
-      const { product, quantity, cost, date } = values;
-      sent.push({
-        id: item.id,
-        holding: toHolding(item, values, currency),
-        as: { product, quantity: String(quantity), cost: String(cost), date },
-      });
-      if (outcome?.status !== "unclear") isNew += 1;
-    }
-    const room = Math.max(0, HOLDINGS_LIMIT - latest.length);
-    if (isNew > room) {
-      setFailure({
-        notice: `Your portfolio can hold ${formatInteger(HOLDINGS_LIMIT)} holdings and has room for ${formatInteger(room)} more. Untick ${rowsText(isNew - room)} to go on.`,
-      });
-      return false;
-    }
-
-    // All of them had arrived before, and only the answer was lost.
-    if (sent.length === 0) return true;
-    setProgress({ done: 0, total: sent.length });
+    let before: ReadonlySet<number> = new Set();
+    let answered = 0;
+    /** Why no row is sent, or null when they are. */
+    let stop: Failure | null = { notice: NOT_CHECKED, isRetry: true };
     // A row that is saved, or may be, keeps the values and the currency it was
     // sent with, whatever is chosen for the rest of the file afterwards.
     const record = (answers: Array<[index: number, outcome: RowOutcome]>) =>
@@ -300,25 +263,70 @@ export function useImportPreview(
           edits: new Map([...current.edits, ...fixed.map(([i]) => [sent[i].id, sent[i].as] as const)]),
         };
       });
-    const before: ReadonlySet<number> = new Set(latest.map(({ id }) => id));
-    let answered = 0;
-    const problem = await send(
-      sent.map(({ holding }) => holding),
-      (results) => {
-        answered += results.length;
-        record(
-          results.map(({ index, status, error }) => [
-            index,
-            status === "error"
-              ? { status: "failed", reason: error ?? "It could not be saved. Please try again." }
-              : { status: "imported", before },
-          ])
-        );
-        setProgress({ done: answered, total: sent.length });
+
+    // They may have been imported in another tab or on another device since the
+    // list was made. The list cannot be changed while this runs.
+    const choose = (latest: HoldingWithProduct[]): NewHoldingInput[] | string => {
+      setIsChecking(false);
+      const asSeen = new Map(ticked.map(({ item, inPortfolio }) => [item.id, inPortfolio]));
+      const rowsNow = compareWith(latest).filter(({ item }) => asSeen.has(item.id));
+      // Not a row that the visitor ticked although the list said that it is there.
+      const arrived = rowsNow.flatMap(({ item, inPortfolio, isSaved }) =>
+        inPortfolio !== null && !isSaved && inPortfolio !== asSeen.get(item.id) ? [item.id] : []
+      );
+      const toSend = rowsNow.filter(({ item, isTicked }) => isTicked && !arrived.includes(item.id));
+      if (arrived.length > 0) {
+        setDecisions((current) => ({ ...current, ticks: without(current.ticks, arrived) }));
+        stop = { notice: arrivedText(arrived.length, toSend.length) };
+        return `${rowsText(arrived.length)} ${arrived.length === 1 ? "is" : "are"} in your portfolio by now, so nothing was sent.`;
       }
-    );
+
+      let isNew = 0;
+      for (const { item, values, outcome } of toSend) {
+        if (!isReady(values)) continue;
+        const { product, quantity, cost, date } = values;
+        sent.push({
+          id: item.id,
+          holding: toHolding(item, values, currency),
+          as: { product, quantity: String(quantity), cost: String(cost), date },
+        });
+        if (outcome?.status !== "unclear") isNew += 1;
+      }
+      const room = Math.max(0, HOLDINGS_LIMIT - latest.length);
+      if (isNew > room) {
+        const text = `Your portfolio can hold ${formatInteger(HOLDINGS_LIMIT)} holdings and has room for ${formatInteger(room)} more.`;
+        stop = { notice: `${text} Untick ${rowsText(isNew - room)} to go on.` };
+        return text;
+      }
+
+      stop = null;
+      before = new Set(latest.map(({ id }) => id));
+      // None are left when all of them had arrived before, and only the answer was lost.
+      if (sent.length > 0) setProgress({ done: 0, total: sent.length });
+      return sent.map(({ holding }) => holding);
+    };
+
+    setFailure(null);
+    setIsChecking(true);
+    const problem = await send(ticked.length, choose, (results) => {
+      answered += results.length;
+      record(
+        results.map(({ index, status, error }) => [
+          index,
+          status === "error"
+            ? { status: "failed", reason: error ?? "It could not be saved. Please try again." }
+            : { status: "imported", before },
+        ])
+      );
+      setProgress({ done: answered, total: sent.length });
+    });
+    setIsChecking(false);
     setProgress(null);
     if (!problem) return true;
+    if (stop) {
+      setFailure(stop);
+      return false;
+    }
     if (problem.reason === "unclear") {
       const lost = sent.slice(answered, answered + IMPORT_MAX_ROWS_PER_REQUEST);
       record(lost.map((_, i) => [answered + i, { status: "unclear", before }]));

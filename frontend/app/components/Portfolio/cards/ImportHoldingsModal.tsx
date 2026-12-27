@@ -18,7 +18,7 @@ import ImportNotice from "./import/ImportNotice";
 import ImportPreview from "./import/ImportPreview";
 import ImportSummary from "./import/ImportSummary";
 import ImportUpload from "./import/ImportUpload";
-import { useImportPreview, type LoadHoldings, type SendRows } from "./import/useImportPreview";
+import { useImportPreview, type SendRows } from "./import/useImportPreview";
 
 const MAX_MB = CSV_MAX_BYTES / 1024 / 1024;
 
@@ -42,7 +42,7 @@ interface ImportHoldingsModalProps {
   /** The last attempt to load the holdings failed. */
   outdated: boolean;
   /** Load the holdings again. */
-  refresh: LoadHoldings;
+  refresh: () => void;
   onImport: SendRows;
 }
 
@@ -70,7 +70,7 @@ export default function ImportHoldingsModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ProcessedImport | null>(null);
-  const preview = useImportPreview(data, holdings, exchangeRate, refresh, onImport);
+  const preview = useImportPreview(data, holdings, exchangeRate, onImport);
   // The answer got lost, but the holdings show that all rows arrived.
   if (step === "preview" && preview.isAllSaved) {
     setStep("complete");
@@ -102,7 +102,7 @@ export default function ImportHoldingsModal({
     setLoading(true);
     setError(null);
     // The portfolio may have changed in another tab since the page loaded.
-    void refresh();
+    refresh();
     try {
       const result = await processCollectrImport(content, exchangeRate);
       if (result.ok) {

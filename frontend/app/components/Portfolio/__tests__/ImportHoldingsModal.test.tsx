@@ -34,7 +34,8 @@ const productId = (code: string, type: string) =>
   REAL_CATALOGUE.find((p) => p.sets?.code === code && p.product_types?.name === type)!.id;
 const holdingFor = (row: NewHoldingInput) => ({ purchase_price_usd: 0, ...row }) as unknown as HoldingWithProduct;
 
-const allSaved: SendRows = async (rows, onAnswer) => {
+type Send = (rows: NewHoldingInput[], onAnswer: Parameters<SendRows>[2]) => ReturnType<SendRows>;
+const allSaved: Send = async (rows, onAnswer) => {
   onAnswer(rows.map((_, index): ImportRowResult => ({ index, status: "imported" })));
   return null;
 };
@@ -43,11 +44,20 @@ const allSaved: SendRows = async (rows, onAnswer) => {
 function open({ currency = "CAD" as "USD" | "CAD", rate = 1.4 as number | null, holdings = [] as HoldingWithProduct[], outdated = false } = {}) {
   const onImport = jest.fn(allSaved);
   let latest = holdings;
-  // The database can hold something else by then: `saveElsewhere`.
-  const refresh = jest.fn(async (): Promise<HoldingWithProduct[] | null> => {
-    setHoldings(latest);
-    return latest;
-  });
+  const refresh = jest.fn(() => setHoldings(latest));
+  // The database can hold something else by then: `saveElsewhere`. Null: no answer.
+  const check = jest.fn(async (): Promise<HoldingWithProduct[] | null> => latest);
+  /** Why the visitor who left the page is told that nothing was sent. */
+  const reasons: string[] = [];
+  const importHoldings: SendRows = async (_total, choose, onAnswer) => {
+    const now = await check();
+    if (now === null) return new PortfolioApiError("not checked", 0);
+    setHoldings(now);
+    const rows = choose(now);
+    if (typeof rows !== "string") return rows.length > 0 ? onImport(rows, onAnswer) : null;
+    reasons.push(rows);
+    return new PortfolioApiError(rows, 0);
+  };
   const onClose = jest.fn();
   const onHide = jest.fn();
   let setHoldings!: (holdings: HoldingWithProduct[]) => void;
@@ -56,11 +66,12 @@ function open({ currency = "CAD" as "USD" | "CAD", rate = 1.4 as number | null, 
     const [isOpen, setIsOpen] = useState(true);
     setHoldings = set;
     onHide.mockImplementation(() => setIsOpen(false));
-    return <ImportHoldingsModal isOpen={isOpen} onHide={onHide} onShow={() => setIsOpen(true)} onClose={onClose} holdings={current} outdated={outdated} refresh={refresh} onImport={onImport} />;
+    return <ImportHoldingsModal isOpen={isOpen} onHide={onHide} onShow={() => setIsOpen(true)} onClose={onClose} holdings={current} outdated={outdated} refresh={refresh} onImport={importHoldings} />;
   }
-  render(<Page />, { wrapper: currencyWrapper(currency, rate) });
+  const { unmount } = render(<Page />, { wrapper: currencyWrapper(currency, rate) });
   return {
-    onImport, refresh, onClose, onHide,
+    unmount,
+    onImport, refresh, check, reasons, onClose, onHide,
     setHoldings: (next: HoldingWithProduct[]) => {
       latest = next;
       act(() => setHoldings(next));
@@ -598,7 +609,7 @@ describe("rows that were saved elsewhere since the file was loaded", () => {
   });
 
   it("are not sent, but shown and unticked, also after Tick all", async () => {
-    const { onImport, saveElsewhere } = open();
+    const { onImport, reasons, saveElsewhere } = open();
     await preview(SPARKS, RIVALS);
     await press("Untick all");
     await press("Tick all");
@@ -608,6 +619,7 @@ describe("rows that were saved elsewhere since the file was loaded", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "1 row is in your portfolio by now, so it is not ticked any more and nothing was sent. See the remarks in the list, then import the rest."
     );
+    expect(reasons).toEqual(["1 row is in your portfolio by now, so nothing was sent."]);
     expect(box("Surging Sparks Booster Box")).not.toBeChecked();
     expect(rowOf("Surging Sparks Booster Box").getByText("Already in your portfolio. Tick it to add it a second time.")).toBeInTheDocument();
     // The second press sends the rest.
@@ -665,10 +677,10 @@ describe("rows that were saved elsewhere since the file was loaded", () => {
   });
 
   it("nothing is sent while nobody can say, and Try again asks once more", async () => {
-    const { onImport, refresh } = open();
+    const { onImport, check } = open();
     await preview(SPARKS);
     let answer!: (holdings: HoldingWithProduct[] | null) => void;
-    refresh.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    check.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
     button("Import 1 row").focus();
     await press("Import 1 row");
     expect(button("Checking your portfolio…")).toBeDisabled();
@@ -687,10 +699,10 @@ describe("rows that were saved elsewhere since the file was loaded", () => {
   });
 
   it("are checked behind the page when the dialog is closed meanwhile, and its notice says how that ended", async () => {
-    const { onImport, refresh, onClose } = open();
+    const { onImport, check, onClose } = open();
     await preview(SPARKS);
     let answer!: (holdings: HoldingWithProduct[] | null) => void;
-    refresh.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    check.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
     await press("Import 1 row");
     await press("Close");
     expect(onClose).not.toHaveBeenCalled();
@@ -702,6 +714,17 @@ describe("rows that were saved elsewhere since the file was loaded", () => {
     await press("See the rows of the import");
     await press("Try again");
     expect(onImport).toHaveBeenCalledTimes(1);
+  });
+
+  it("are looked for, and the rest is sent, also when the visitor has left the page by then", async () => {
+    const { onImport, check, unmount } = open();
+    await preview(SPARKS, RIVALS);
+    let answer!: (holdings: HoldingWithProduct[]) => void;
+    check.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await press("Import 2 rows");
+    unmount();
+    await act(async () => answer([]));
+    expect(onImport.mock.calls[0][0]).toMatchObject([{ purchase_price_native: 400 }, { purchase_price_native: 100 }]);
   });
 });
 
@@ -900,10 +923,11 @@ describe("the import", () => {
 
   it("does not start when the portfolio has no room for all rows", async () => {
     const full = Array.from({ length: 999 }, () => holdingFor({ product_id: 9999 } as NewHoldingInput));
-    const { onImport } = open({ holdings: full });
+    const { onImport, reasons } = open({ holdings: full });
     await preview(SPARKS, RIVALS);
     await press("Import 2 rows");
     expect(screen.getByRole("alert")).toHaveTextContent("Your portfolio can hold 1,000 holdings and has room for 1 more. Untick 1 row to go on.");
+    expect(reasons).toEqual(["Your portfolio can hold 1,000 holdings and has room for 1 more."]);
     expect(onImport).not.toHaveBeenCalled();
   });
 

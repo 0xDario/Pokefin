@@ -12,7 +12,7 @@ import type { ImportRowResult } from "./portfolioInput";
 
 export type ImportRun = {
   userId: string;
-  /** Rows to save, and what the answers so far say about them. */
+  /** Rows the visitor asked for, and which of them are known to be saved or to have failed. */
   total: number;
   saved: number;
   failed: number;
@@ -44,10 +44,18 @@ function show(run: ImportRun): void {
   notify();
 }
 
+/** Starts when the visitor presses Import, before it is known which rows need to be sent. */
 export function startImportRun(userId: string, total: number) {
   let run: ImportRun = { userId, total, saved: 0, failed: 0, end: null };
+  let isSent = false;
   show(run);
   return {
+    /** The others turned out to be saved by an earlier attempt whose answer was lost. */
+    sends(rows: number) {
+      isSent = true;
+      run = { ...run, saved: total - rows };
+      show(run);
+    },
     answered(results: ImportRowResult[]) {
       const failed = results.filter(({ status }) => status === "error").length;
       run = { ...run, saved: run.saved + results.length - failed, failed: run.failed + failed };
@@ -56,7 +64,7 @@ export function startImportRun(userId: string, total: number) {
     ended(problem: PortfolioApiError | null) {
       // Another account's page loads by itself. Asking for this one's holdings
       // would be refused, and that refusal says that nothing was changed.
-      if (problem?.reason !== "accountChanged") endings += 1;
+      if (isSent && problem?.reason !== "accountChanged") endings += 1;
       run = { ...run, end: { problem } };
       show(run);
     },
@@ -77,7 +85,7 @@ export function useImportRun(userId: string | null): ImportRun | null {
   return useSyncExternalStore(subscribe, read, () => null);
 }
 
-/** Goes up when an import ends: what was loaded before that is out of date. */
+/** Goes up when an import that sent rows ends: what was loaded before that is out of date. */
 export const useImportEndings = (): number => useSyncExternalStore(subscribe, () => endings, () => 0);
 
 const IMPORT_AGAIN = "Import the file again to add what is missing. Rows you already have are recognised.";
