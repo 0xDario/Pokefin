@@ -483,20 +483,11 @@ describe("signOut", () => {
     expect(auth().sessionNotice).toBe("session_ended");
   });
 
-  // Signing out takes the cookie away. A page in memory is not told of it.
-  it("elsewhere in this browser needs no explanation, unless a change was refused", async () => {
+  it("is not what happened when the browser lost the cookie either", async () => {
     const auth = await renderAuth();
     route("/none", () => null, { user: null, profile: null, hadSession: false });
     await act(async () => { await auth().refreshSession(); });
-    expect(status()).toHaveTextContent("anonymous");
-    expect(auth().sessionNotice).toBeNull();
-
-    route("/none", () => null);
-    await act(async () => { await auth().refreshSession(); });
-    route("/none", () => null, { user: null, profile: null, hadSession: false });
-    await act(async () => { auth().sessionEnded(); });
-    await flush();
-    expect(auth().sessionNotice).toBe("nothing_changed");
+    expect(auth().sessionNotice).toBe("session_ended");
   });
 
   it.each([
@@ -1270,6 +1261,13 @@ describe("a page that comes back from the browser's memory", () => {
     expect(isHidden()).toBe(false);
     expect(status()).toHaveTextContent("anonymous");
     expect(auth().sessionNotice).toBeNull();
+  });
+
+  it("does say so when the session ended by itself", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    await (await comeBack())(jsonResponse(200, { user: null, profile: null, hadSession: true }));
+    expect(auth().sessionNotice).toBe("session_ended");
   });
 
   it("shows nobody while there is no answer, and keeps asking", async () => {

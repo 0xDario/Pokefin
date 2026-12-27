@@ -263,7 +263,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         logCaughtError("portfolio_data_fetch_failed", err);
         if (err instanceof PortfolioApiError) {
           // The page's session gate then leads to the login form.
-          if (err.reason === "signedOut") sessionEnded("session_ended");
+          if (err.reason === "signedOut") void refreshSession();
           if (err.reason === "accountChanged") accountChanged();
         }
         setCore((prev) =>
@@ -274,7 +274,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       }
     );
     return () => controller.abort();
-  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, sessionEnded]);
+  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession]);
 
   // A tab left open keeps its holdings and prices, while the exchange rate and
   // the session are renewed around them. Dialogs keep what they hold.

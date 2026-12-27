@@ -314,9 +314,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Always issues a new request. Use refreshSession() to share an in-flight one.
-  // `notice`: what to say if the session turns out to have ended. Without one, only
-  // whoever did not sign out is told that it has.
-  const startRefresh = useCallback(function start(notice?: SessionNotice): Promise<void> {
+  // `notice`: what to say if the session turns out to have ended.
+  const startRefresh = useCallback(function start(notice: SessionNotice = "session_ended"): Promise<void> {
     const gen = generation.current;
     lastRefreshStartedAt.current = Date.now();
     clearTimeout(retryTimer.current);
@@ -334,10 +333,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const showSignedOut = (hadSession: boolean) => {
       const reported = heard.current?.id === null ? heard.current : undefined;
       const cookieRefused = justSignedIn.current && !hadSession && !reported;
-      // Signing out takes the cookie away. This tab may not have been told.
-      const signedOut = reported ? reported.signedOut : !notice && !hadSession;
+      // Signing out takes the cookie away, and a page in memory is not told of it.
+      const signedOut = reported ? reported.signedOut : isReturning.current && !hadSession;
       answered();
-      apply({ user: null, profile: null, sessionNotice: signedOut ? null : (notice ?? "session_ended") });
+      apply({ user: null, profile: null, sessionNotice: signedOut || cookieRefused ? null : notice });
       if (cookieRefused) setNotice({ tone: "alert", text: COOKIES_BLOCKED });
     };
     const failed = () => {
