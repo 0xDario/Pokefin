@@ -332,6 +332,17 @@ const ProductCard = memo(function ProductCard({
   // An open chart stays open in a range without prices, and says so itself.
   const chartAvailable =
     rangePrices !== undefined && (rangePrices.length > 1 || showFullChart);
+  const fullChart = showFullChart && history && !historyFailed && (
+    <FullChart
+      productName={productName}
+      history={history}
+      range={drawnRange}
+      loading={historyLoading}
+      releaseDate={product.sets?.release_date}
+      returns={product.returns}
+      priceWithheld={!hasCurrentPrice(product)}
+    />
+  );
 
   if (viewMode === "flat") {
     // Only the flat card shows it, so only the flat card pays for it (F072).
@@ -412,17 +423,7 @@ const ProductCard = memo(function ProductCard({
               onRetry={retryHistory}
             />
 
-            {showFullChart && history && !historyFailed && (
-              <FullChart
-                productName={productName}
-                history={history}
-                range={drawnRange}
-                loading={historyLoading}
-                releaseDate={product.sets?.release_date}
-                returns={product.returns}
-                priceWithheld={!hasCurrentPrice(product)}
-              />
-            )}
+            {fullChart}
           </div>
 
           <a
@@ -526,7 +527,7 @@ const ProductCard = memo(function ProductCard({
             </div>
           </div>
 
-          <div className="mt-3 space-y-2">
+          <div className="mt-3">
             <FullChartToggle
               productName={productName}
               available={chartAvailable}
@@ -536,18 +537,6 @@ const ProductCard = memo(function ProductCard({
               onToggle={() => setShowFullChart((prev) => !prev)}
               onRetry={retryHistory}
             />
-
-            {showFullChart && history && !historyFailed && (
-              <FullChart
-                productName={productName}
-                history={history}
-                range={drawnRange}
-                loading={historyLoading}
-                releaseDate={product.sets?.release_date}
-                returns={product.returns}
-                priceWithheld={!hasCurrentPrice(product)}
-              />
-            )}
           </div>
 
           <a
@@ -561,6 +550,9 @@ const ProductCard = memo(function ProductCard({
           </a>
         </div>
       </div>
+
+      {/* Across the whole card: beside the picture there is no room to read it. */}
+      {fullChart && <div className="px-3 pb-3 md:px-4 md:pb-4">{fullChart}</div>}
     </div>
   );
 });

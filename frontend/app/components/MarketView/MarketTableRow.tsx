@@ -166,6 +166,14 @@ function Notice({ children }: { children: ReactNode }) {
   );
 }
 
+// The plot of 220 px and what is above it: the height of what is in the place
+// of the chart until it is there, so that the rows below move only once. A
+// product without a yearly return names the days its figures are from, which
+// takes two more lines on a phone, unless its price is withheld: then it has no
+// return at all.
+const CHART_HEIGHT = "h-[277px]";
+const YOUNG_CHART_HEIGHT = "h-[345px] sm:h-[277px]";
+
 function MarketRowChart({
   row: { product, history, maxDrawdown },
   historyLoadingStore,
@@ -193,9 +201,13 @@ function MarketRowChart({
       </Notice>
     );
   }
-  if (loading || history === undefined) return <Notice>Loading price history…</Notice>;
-  if (history.length < 2) return <Notice>There is no price history for this product yet.</Notice>;
+  const isLoading = loading || history === undefined;
+  // Never priced: a chart's box would shrink to the line below again.
+  if (isLoading && product.price_recorded_at === null) return <Notice>Loading price history…</Notice>;
+  if (!isLoading && history.length < 2) return <Notice>There is no price history for this product yet.</Notice>;
 
+  const isYoung = hasCurrentPrice(product) && typeof product.returns?.[MARKET_CHART_RANGE] !== "number";
+  const chartHeight = isYoung ? YOUNG_CHART_HEIGHT : CHART_HEIGHT;
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-3 md:p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -214,19 +226,27 @@ function MarketRowChart({
         )}
       </div>
       <div className="mt-3">
-        <LazyChart heightClassName="h-[220px]">
-          {({ PriceChart }) => (
-            <PriceChart
-              data={history}
-              range={MARKET_CHART_RANGE}
-              height={220}
-              releaseDate={product.sets?.release_date}
-              returns={product.returns}
-              maxDrawdown1Y={maxDrawdown}
-              priceWithheld={!hasCurrentPrice(product)}
-            />
-          )}
-        </LazyChart>
+        {isLoading ? (
+          <div
+            className={`${chartHeight} flex items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-sm text-slate-600`}
+          >
+            Loading price history…
+          </div>
+        ) : (
+          <LazyChart heightClassName={chartHeight}>
+            {({ PriceChart }) => (
+              <PriceChart
+                data={history}
+                range={MARKET_CHART_RANGE}
+                height={220}
+                releaseDate={product.sets?.release_date}
+                returns={product.returns}
+                maxDrawdown1Y={maxDrawdown}
+                priceWithheld={!hasCurrentPrice(product)}
+              />
+            )}
+          </LazyChart>
+        )}
       </div>
     </div>
   );

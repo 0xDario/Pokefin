@@ -262,7 +262,8 @@ describe("the query string", () => {
     const { unmount } = openAt("?q=set+3&sort=product&cols=all");
     expect(order()).toEqual(["3"]);
     expect(screen.getByRole("columnheader", { name: /^Product/ })).toHaveAttribute("aria-sort", "ascending");
-    expect(screen.getByRole("button", { name: "Show key columns" })).toBeInTheDocument();
+    // Its text names what it does next. "Pressed" would say the opposite.
+    expect(screen.getByRole("button", { name: "Show key columns" })).not.toHaveAttribute("aria-pressed");
     unmount();
 
     openAt("?sort=last_7d&dir=up&age=9y&cols=1");
