@@ -3,7 +3,7 @@ jest.mock("../portfolio", () => ({ getAllProducts: jest.fn() }));
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
 import { matchRows, type ImportItem } from "../import";
 import { readCollectrFile } from "../importFile";
-import { findInPortfolio, isNoteCut, isReady, portfoliosOf, rowProblems, rowValues, toHolding } from "../importRows";
+import { findInPortfolio, isCorrected, isNoteCut, isReady, portfoliosOf, rowProblems, rowValues, toHolding } from "../importRows";
 import { collectrCsv } from "../testing/collectr";
 import { REAL_CATALOGUE } from "../testing/realCatalogue";
 import { NOTES_MAX_LEN, maxPurchaseDateKey } from "../validation";
@@ -69,6 +69,15 @@ it.each<[Fields, object, RegExp[]]>([
   expect(problems).toHaveLength(expected.length);
   expected.forEach((pattern, i) => expect(problems[i]).toMatch(pattern));
   expect(isReady(rowValues(row, edit))).toBe(expected.length === 0);
+});
+
+it("tells a correction from a price that arrived by itself", () => {
+  const row = item();
+  expect(isCorrected(row)).toBe(false);
+  expect(isCorrected(row, { product: { ...row.product!, usd_price: 1 } })).toBe(false);
+  for (const edit of [{ product: null }, { product: REAL_CATALOGUE.find(({ id }) => id !== row.product!.id) }, { quantity: "3" }, { cost: "" }, { date: "2025-01-01" }]) {
+    expect(isCorrected(row, edit)).toBe(true);
+  }
 });
 
 describe("rows that are in the portfolio already", () => {

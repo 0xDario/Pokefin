@@ -6,7 +6,7 @@
  * with `null` for what could not be read, and rows that only carry an extra
  * picture are counted.
  */
-import { parseCsv } from "../lib/csv";
+import { openQuoteText, parseCsv, readCsv } from "../lib/csv";
 
 /** One variant of a shop's product, as written in the file. */
 export type ShopifyRow = {
@@ -119,17 +119,15 @@ function numberLookalikes(rows: ShopifyRow[]): void {
 export function parseShopifyCsv(text: string): ParsedShopifyCsv {
   const fail = (error: string): ParsedShopifyCsv => ({ rows: [], pictureRows: 0, error });
   if (text.trim() === "") return fail("CSV file is empty.");
-  if (text.startsWith("PK\u0003\u0004")) {
-    return fail("This is an Excel workbook. Open it, save it as CSV and upload that file.");
-  }
 
-  const records = parseCsv(text, detectDelimiter(text));
+  const { rows: records, openQuoteRow } = readCsv(text, detectDelimiter(text));
   const columns = findColumns(records[0]);
   if (columns.price === undefined || (columns.sku === undefined && columns.title === undefined)) {
     return fail(
       "Missing required columns. The file needs Variant Price, and Variant SKU or Title. In Shopify, open Products and choose Export."
     );
   }
+  if (openQuoteRow !== null) return fail(openQuoteText(openQuoteRow));
 
   const rows: ShopifyRow[] = [];
   let pictureRows = 0;

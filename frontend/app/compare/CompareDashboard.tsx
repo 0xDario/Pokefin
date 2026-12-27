@@ -278,7 +278,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
 
         <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6">
           <div className="grid gap-6 lg:grid-cols-2">
-            <UploadBox upload={upload} />
+            <UploadBox upload={upload} picks={picks} />
             <div className="space-y-4">
               <div>
                 <ExchangeRate />

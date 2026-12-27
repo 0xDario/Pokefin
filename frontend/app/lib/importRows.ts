@@ -122,6 +122,10 @@ export function rowProblems(
   return problems;
 }
 
+/** Whether the visitor changed what the file says. A product can also be there because its price arrived. */
+export const isCorrected = (item: Pick<ImportItem, "product">, { product, quantity, cost, date }: RowEdit = {}) =>
+  (product !== undefined && product?.id !== item.product?.id) || [quantity, cost, date].some((typed) => typed !== undefined);
+
 export type ReadyValues = { product: ProductSearchResult; quantity: number; cost: number; date: string };
 
 export function isReady(values: RowValues): values is RowValues & ReadyValues {

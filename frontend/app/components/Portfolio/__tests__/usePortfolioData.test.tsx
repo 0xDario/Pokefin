@@ -234,7 +234,7 @@ it.each([
   fetchPortfolioMock.mockRejectedValueOnce(failure);
   const { result } = await ready();
   expect(result.current.error).toBe(message);
-  act(() => result.current.refresh());
+  act(() => void result.current.refresh());
   expect(result.current.loading).toBe(true);
   await waitFor(() => expect(result.current.portfolio).not.toBeNull());
   expect(result.current.error).toBeNull();
@@ -305,7 +305,7 @@ it("does not lose a change made while a background refresh is running", async ()
   const stale = deferred<unknown>();
   fetchPortfolioMock.mockReturnValueOnce(stale.promise);
   fetchPortfolioMock.mockResolvedValue(payload(holding(2), holding(1)));
-  act(() => result.current.refresh());
+  act(() => void result.current.refresh());
   await save(result, holding(2));
   // The refresh read the database before holding 2 was saved.
   await act(async () => stale.resolve(payload(holding(1))));
@@ -324,11 +324,15 @@ it("keeps what is shown when a refresh fails, and says that it may be old", asyn
   historyMock.mockResolvedValue([]);
   const { result } = await ready();
   fetchPortfolioMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
-  await act(async () => result.current.refresh());
+  const answers: unknown[] = [];
+  const refresh = () => act(async () => void result.current.refresh().then((loaded) => answers.push(loaded)));
+  await refresh();
   expect(result.current).toMatchObject({ error: null, outdated: true, busy: false, loading: false });
   expect(result.current.holdings).toHaveLength(1);
-  await act(async () => result.current.refresh());
+  await refresh();
   expect(result.current.outdated).toBe(false);
+  // The import waits for these before it sends anything.
+  expect(answers).toEqual([null, result.current.holdings]);
 });
 
 describe("a write that fails", () => {
@@ -362,7 +366,7 @@ describe("a write that fails", () => {
     const result = await failWith(new PortfolioApiError("No connection", 0, "unclear"));
     fetchPortfolioMock.mockResolvedValue(payload(holding(2), holding(1)));
     await act(async () =>
-      expect(await result.current.addHolding(NEW)).toMatch(/may already be saved.* will not be added twice/)
+      expect(await result.current.addHolding(NEW)).toMatch(/may already be saved.* will not be added twice\. To change something, close this form and check your holdings first\.$/)
     );
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(2);
     expect(result.current.holdings).toHaveLength(2);

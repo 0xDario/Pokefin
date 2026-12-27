@@ -244,6 +244,12 @@ export default function PortfolioChartImpl({
         </ResponsiveContainer>
       </div>
 
+      {values.length > 1 && (
+        <p className="mt-2 text-xs text-slate-500">
+          Based on the holdings you have now. What you sold or deleted is not in the past values.
+        </p>
+      )}
+
       {values.length === 1 && (
         <p className="mt-2 text-sm text-slate-600">
           {data.some(({ value, held_products = 0 }) => value === null && held_products > 0)

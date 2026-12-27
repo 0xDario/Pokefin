@@ -11,8 +11,13 @@ describe("parseShopifyCsv", () => {
     expect(parseShopifyCsv(`${HEADER}\n`).error).toMatch(/no products/);
   });
 
-  it("says so when the file is an Excel workbook", () => {
-    expect(parseShopifyCsv("PK\u0003\u0004\u0014").error).toMatch(/Excel workbook.*save it as CSV/);
+  it("refuses a file with an open quotation mark, and names its row", () => {
+    const file = `${HEADER}\na,Alpha,A,1,\nb,"Beta,B,2,\nc,Gamma,C,3,`;
+    expect(parseShopifyCsv(file)).toEqual({
+      rows: [],
+      pictureRows: 0,
+      error: expect.stringMatching(/^Row 3 has a quotation mark \("\) that is never closed/),
+    });
   });
 
   it("parses rows, keeps quoted commas in titles and falls back to the sku for a missing title", () => {

@@ -99,6 +99,104 @@ test("the same file a second time adds nothing unless it is asked for", async ()
   assert.equal(holdings(user, "product_id"), "1\n2\n1");
 });
 
+test("a file that is open on two devices is imported once", async () => {
+  const { page: laptop, user, dialog, start } = await openImport();
+  const text = csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "60" });
+  await start(text);
+  await visible(dialog.getByRole("button", { name: "Import 2 rows" }));
+
+  const phone = await app.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await phone.signIn(user.email);
+  await phone.waitForURL("/");
+  await phone.goto("/portfolio");
+  await phone.getByRole("button", { name: "Import", exact: true }).click();
+  await phone.getByLabel("Collectr CSV content").fill(csv({}));
+  await phone.getByRole("button", { name: "Process CSV" }).click();
+  await phone.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(phone.getByRole("heading", { name: "Import complete" }));
+
+  // Offline first: nobody can say what is there, so nothing is sent.
+  await laptop.route("**/api/portfolio", (route) => route.abort("internetdisconnected"), { times: 1 });
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await visible(dialog.getByRole("alert").filter({ hasText: /^We couldn't check your portfolio.*so your rows were not sent\./ }));
+  // The keyboard is still on the button, which now tries again.
+  await laptop.waitForFunction(() => document.activeElement.textContent === "Try again");
+  await laptop.keyboard.press("Enter");
+  await visible(dialog.getByRole("alert").filter({ hasText: /^1 row is in your portfolio by now/ }));
+  assert.equal(await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).isChecked(), false);
+  assert.equal(holdings(user, "product_id"), "1");
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByText("1 holding added to your portfolio."));
+  assert.equal(holdings(user, "product_id"), "1\n2");
+});
+
+test("corrections in the list are only dropped when the visitor says so", async () => {
+  const { page, dialog, start } = await openImport({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await start(csv({ cost: "0" }, { cost: "0", quantity: "2" }));
+  await dialog.getByRole("button", { name: /^Change/ }).first().click();
+  const cost = dialog.getByLabel("Cost Each (CAD)");
+  await cost.fill("350");
+  const question = page.getByRole("dialog", { name: "Discard these changes?" });
+  const keep = question.getByRole("button", { name: "Back to the list" });
+
+  await cost.press("Escape");
+  await visible(question);
+  // The first button is the safe one, and the focus goes back to the field.
+  await page.keyboard.press("Enter");
+  await question.waitFor({ state: "detached" });
+  assert.equal(await cost.evaluate((el) => el === document.activeElement), true);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await keep.click();
+  await page.touchscreen.tap(5, 5);
+  await keep.click();
+  // Android's second back gesture cannot be refused: the browser closes the dialog itself.
+  await page.evaluate(() => document.querySelector("dialog[open]").close());
+  await visible(question);
+  // No sooner than a person can: Chromium drops a click in the first moments after this.
+  await page.waitForTimeout(500);
+  await keep.click();
+  await visible(dialog.getByRole("button", { name: "Import 1 row" }));
+  assert.equal(await cost.inputValue(), "350");
+
+  await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Import");
+});
+
+test("a reload asks while an import runs, on every page of the site, and not after it", async () => {
+  const { page, user, dialog, start } = await openImport();
+  let answer;
+  const wait = new Promise((resolve) => (answer = resolve));
+  await page.route("**/api/portfolio/import", async (route) => {
+    await wait;
+    return route.continue();
+  });
+  await start(csv({}));
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByText("Importing 0 of 1…"));
+  await page.keyboard.press("Escape");
+  await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
+  await page.waitForURL("/prices");
+
+  const asked = [];
+  page.on("dialog", (question) => {
+    asked.push(question.type());
+    return question.dismiss();
+  });
+  await page.reload({ timeout: 3_000 }).catch(() => {});
+  assert.deepEqual(asked, ["beforeunload"]);
+  const answered = page.waitForResponse("**/api/portfolio/import");
+  answer();
+  await answered;
+  await page.goBack();
+  await visible(page.getByText("Import complete. 1 holding added to your portfolio."));
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  assert.deepEqual(asked, ["beforeunload"]);
+  assert.equal(holdings(user, "product_id"), "1");
+});
+
 test("an import that loses the connection half way ends with every row once", async () => {
   const { page, user, dialog, start } = await openImport();
   const rows = Array.from({ length: 260 }, (_, i) => ({ cost: String(i + 1) }));

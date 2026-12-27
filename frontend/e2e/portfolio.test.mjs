@@ -9,6 +9,8 @@ import { PASSWORD, startApp, visible } from "./app.mjs";
 const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
 const today = () => daysAgo(0);
 
+const PAST_NOTE = "Based on the holdings you have now. What you sold or deleted is not in the past values.";
+
 let app;
 before(async () => {
   const seed = readFileSync(new URL("./seed.sql", import.meta.url), "utf8");
@@ -399,6 +401,8 @@ test("the first holding shows as a dot, with a line that explains it", async () 
   const { page } = await openPortfolio();
   await (await fillAddForm(page)).save();
   await visible(page.getByText(/^One day has a value so far\./));
+  // There is no past to explain yet.
+  assert.equal(await page.getByText(PAST_NOTE).count(), 0);
   assert.equal(await page.locator(".recharts-surface circle").count(), 1);
 });
 
@@ -410,6 +414,7 @@ test("the value axis never repeats a label, and ALL reaches back to the first pr
   give(user, [2, 6, 100, daysAgo(500)]);
   await page.reload();
   await visible(page.getByText("Holdings (1)"));
+  await visible(page.getByText(PAST_NOTE));
   for (const [range, days, points] of [["1Y", "365", 366], ["ALL", "all", 401]]) {
     const [response] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith(`/api/portfolio/history?days=${days}`)),

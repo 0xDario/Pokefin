@@ -122,7 +122,7 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
         )}
       </div>
 
-      {(saved > 0 || leftOut.length > 0 || outdated) && (
+      {(saved > 0 || leftOut.length > 0 || (outdated && !preview.isRetry)) && (
         <div className="space-y-1 text-sm text-slate-700">
           {saved > 0 && (
             <p className="font-medium text-amber-800">
@@ -131,9 +131,11 @@ export default function ImportPreview({ data, preview, outdated }: ImportPreview
               } not ticked.`}
             </p>
           )}
-          {outdated && (
+          {/* The message at the button says it as well after a failed try. */}
+          {outdated && !preview.isRetry && (
             <p className="font-medium text-amber-800">
-              We couldn&apos;t check your latest holdings, so a row you already have may still be ticked.
+              We couldn&apos;t check your latest holdings, so a row you already have may still be ticked. We check
+              again when you press Import.
             </p>
           )}
           {leftOut.length > 0 && (

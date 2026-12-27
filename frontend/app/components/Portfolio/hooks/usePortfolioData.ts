@@ -80,8 +80,12 @@ interface UsePortfolioDataReturn {
   /** The order of the holdings. */
   sort: HoldingSort;
   setSort: (sort: HoldingSort) => void;
-  /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
-  refresh: () => void;
+  /**
+   * Re-fetch portfolio + holdings in the background (after an import, or "Try Again").
+   * Resolves to the holdings, or to null when they could not be loaded. Never, when the
+   * page is left before that.
+   */
+  refresh: () => Promise<HoldingWithProduct[] | null>;
   addHolding: (input: NewHoldingInput, left?: () => LeftChange | null) => WriteResult;
   updateHolding: (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => WriteResult;
   deleteHolding: (holdingId: number, left?: () => LeftChange | null) => WriteResult;
@@ -110,7 +114,7 @@ const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
 };
 
 const UNCLEAR_ADD_MESSAGE =
-  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice.";
+  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice. To change something, close this form and check your holdings first.";
 /** What to say when a write is stopped. By default, that nothing was changed. */
 type StopTexts = { session?: SessionNotice; account?: string };
 /** An import can have saved a part, now or in an earlier attempt. */
@@ -231,6 +235,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [sort, setSort] = useState<HoldingSort>(kept?.sort ?? NEWEST_FIRST);
   const loadInFlight = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
+  /** Who asked for a refresh, and waits for the load that ends it. */
+  const waiting = useRef<Array<(holdings: HoldingWithProduct[] | null) => void>>([]);
   /** When the last load with all its prices ended, and when one was last started by a return to the tab. */
   const loadedAt = useRef(0);
   const returnedAt = useRef(0);
@@ -245,6 +251,9 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   useEffect(() => {
     if (userId === null) return;
     const controller = new AbortController();
+    const answerWaiting = (loaded: HoldingWithProduct[] | null) => {
+      for (const answer of waiting.current.splice(0)) answer(loaded);
+    };
     loadInFlight.current = true;
     fetchPortfolio(controller.signal, accountHeaders()).then(
       (data) => {
@@ -254,6 +263,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
         setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
         isQuietLoad.current = false;
+        answerWaiting(data.holdings);
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
@@ -271,6 +281,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
             ? { ...prev, outdated: true, busy: isBusy(err) }
             : { userId, status: "error", errorText: loadErrorMessage(err) }
         );
+        answerWaiting(null);
       }
     );
     return () => controller.abort();
@@ -401,6 +412,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     setRefreshing(true);
     isQuietLoad.current = false;
     setReloadToken((token) => token + 1);
+    return new Promise<HoldingWithProduct[] | null>((resolve) => waiting.current.push(resolve));
   }, []);
 
   // A refresh that is still running may have read the database before this

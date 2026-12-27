@@ -147,3 +147,10 @@ describe("dates", () => {
     ]);
   });
 });
+
+it("refuses a file with a quotation mark that is never closed, whatever its separator, and names the row", () => {
+  const text = collectrCsv({}, { notes: "opened" }, {}, {}).replace("opened", '"opened');
+  const error = expect.stringMatching(/^Row 3 has a quotation mark \("\) that is never closed/);
+  expect(readCollectrFile(text)).toEqual({ ok: false, error });
+  expect(readCollectrFile(text.replaceAll("; ; ; ;", "").replaceAll(",", ";"))).toEqual({ ok: false, error });
+});
