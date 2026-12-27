@@ -241,4 +241,13 @@ test("when the database hangs after a scrape, one visitor waits a little and the
   assert.deepEqual(answers.map(({ status }) => status), pages.map(() => 200));
   assert.ok(Date.now() - from < 8_000, `the others waited ${Date.now() - from} ms`);
   assert.equal(asked, askedByFirst);
+
+  // The database is well again and the scraper reports, while this server still
+  // asks nothing. What it renders now must not stay up for long.
+  app.stack.breakRest();
+  scrape(11, 321.99);
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  const early = await fetch(`${BASE_URL}/product/11`);
+  assert.match(early.headers.get("cache-control"), /s-maxage=60\b/);
+  await early.text();
 });
