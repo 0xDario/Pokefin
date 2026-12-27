@@ -51,7 +51,7 @@ function InfoIcon({ text }: { text: string }) {
     <span
       aria-hidden="true"
       title={text}
-      className="inline-flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold text-slate-500"
+      className="inline-flex h-4 w-4 shrink-0 print:hidden cursor-help items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold text-slate-500"
     >
       i
     </span>
@@ -178,7 +178,7 @@ export default async function StatsPage() {
     .slice(0, 10);
 
   return (
-    <main className="p-3 md:p-6">
+    <main className="p-3 md:p-6 print:px-0">
       <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between md:mb-6">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
@@ -273,7 +273,7 @@ export default async function StatsPage() {
               </p>
             </div>
             <StickyHeaderTable label="All Set Metrics">
-              <table className="min-w-[1680px] w-full text-sm">
+              <table className="min-w-[1680px] w-full text-sm [--print-text:0.95cqw]">
                 <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
                   <tr>
                     <th className="px-3 py-2.5 text-left font-semibold"><StatHeader label="Rank" tooltip={STAT_TOOLTIPS.rank} /></th>
@@ -305,7 +305,7 @@ export default async function StatsPage() {
                       <th scope="row" className={`${SET_COLUMN} z-10 bg-white px-3 py-3 text-left font-normal group-hover:bg-slate-50`}>
                         <SetCell set={set} depth={setDepthOf(depths, set)} />
                       </th>
-                      <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap">{formatDateOnly(set.releaseDate)}</td>
+                      <td className="px-3 py-3 text-xs text-slate-500 whitespace-nowrap print:whitespace-normal">{formatDateOnly(set.releaseDate)}</td>
                       <td className="px-3 py-3 text-right text-slate-700 tabular-nums">{isUpcomingRelease(set.releaseDate) ? "--" : set.daysSinceRelease ?? "--"}</td>
                       <td className="px-3 py-3 text-right text-slate-700 tabular-nums"><ProductsCell set={set} depth={setDepthOf(depths, set)} /></td>
                       <td className="px-3 py-3 text-right"><SignedPercent value={set.avg30} /></td>

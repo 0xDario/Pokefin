@@ -76,7 +76,7 @@ export default function PortfolioChart({
   };
 
   return (
-    <div ref={cardRef} className="bg-white rounded-lg shadow-lg p-4 md:p-6">
+    <div ref={cardRef} className="bg-white rounded-lg shadow-lg p-4 md:p-6 print:break-inside-avoid">
       <ChartHeader timeframe={timeframe} onTimeframeChange={onTimeframeChange} />
       {error !== null ? (
         <PortfolioChartError error={error} onRetry={retry} />
