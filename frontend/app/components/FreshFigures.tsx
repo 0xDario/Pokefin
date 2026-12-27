@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { holdsUpload } from "../compare/sellerSession";
 import { useCurrency } from "../context/CurrencyContext";
 import { holdsImportRun } from "../lib/importRun";
-import { atAskedAddress, endLeaving, isLeaving, startLeaving } from "../lib/leaving";
+import { atAskedAddress, endLeaving, isLeaving, placeMissed, rememberPlace, startLeaving } from "../lib/leaving";
 import { logCaughtError } from "../lib/logger";
 import { showNewestProducts } from "../lib/newestProducts";
 import {
@@ -68,6 +68,10 @@ const reloadPage = () => window.location.reload();
  * It does so while React draws the answer. This is drawn with it, and comes
  * after the page in the layout, so nobody sees the jump. A page that the visitor
  * went to meanwhile opens where Next puts it.
+ *
+ * A renewal also makes Next forget the pages before (refresh-reducer.js), so
+ * Back and Forward wait for an answer. The browser does not: it scrolls the page
+ * that is still on screen, as far as that goes. So the rest is done here.
  */
 function useKeepPlace(isRenewing: boolean, pathname: string) {
   const place = useRef<number | null>(null);
@@ -82,13 +86,22 @@ function useKeepPlace(isRenewing: boolean, pathname: string) {
       if (!isOtherPage && asked?.opensAtTop && place.current !== null) window.scrollTo({ top: 0, behavior: "instant" });
       drawnPath.current = pathname;
       place.current = null;
-      endLeaving();
+      // The page before can be drawn once more while the asked one is on its way.
+      if (!asked?.isBack || pathname === window.location.pathname) {
+        const missed = placeMissed();
+        if (window.scrollY < missed) window.scrollTo({ top: missed, behavior: "instant" });
+        endLeaving();
+      }
     }
     const top = document.querySelector("main")?.offsetTop ?? 0;
     if (place.current !== null && place.current > top && window.scrollY <= top) {
       window.scrollTo({ top: place.current, behavior: "instant" });
     }
   });
+  useEffect(() => {
+    window.addEventListener("scroll", rememberPlace, { passive: true });
+    return () => window.removeEventListener("scroll", rememberPlace);
+  }, []);
   useEffect(() => {
     if (!isRenewing) return;
     const remember = () => {
