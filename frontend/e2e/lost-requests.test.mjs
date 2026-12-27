@@ -102,7 +102,11 @@ test("a page of the menu opens when the request for its content is lost", async 
 });
 
 /** A seller with a choice to lose, who now looks at the prices. */
-async function chooseInSellerTools(page) {
+async function chooseInSellerTools(page, reported = true) {
+  // Firefox does not say that the visitor stayed, and Safari has no such event.
+  if (!reported) {
+    await page.addInitScript(() => window.navigation.addEventListener("navigateerror", (event) => event.stopImmediatePropagation()));
+  }
   await page.goto("/compare");
   const csv = "Title,Variant SKU,Variant Price\nDestined Rivals Booster Box dented,D-1,700";
   await page.locator('input[type="file"]').setInputFiles({ name: "shop.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
@@ -112,10 +116,14 @@ async function chooseInSellerTools(page) {
   await page.waitForURL("**/prices");
 }
 
-for (const [what, answer] of [["a release", otherRelease], ["a lost request", lost]]) {
+for (const [what, answer, reported] of [
+  ["a release", otherRelease],
+  ["a lost request", lost],
+  ["a lost request, in a browser that does not report the answer,", lost, false],
+]) {
   test(`a seller who stays, when ${what} would load the page in full, can go on, and leave later`, async () => {
     const page = await app.newPage(DESKTOP);
-    await chooseInSellerTools(page);
+    await chooseInSellerTools(page, reported);
 
     let decision = "dismiss";
     page.on("dialog", (dialog) => dialog[decision]());
@@ -134,10 +142,14 @@ for (const [what, answer] of [["a release", otherRelease], ["a lost request", lo
   });
 }
 
-for (const [what, answer, times] of [["a release", otherRelease, undefined], ["a lost request", lost, 1]]) {
+for (const [what, answer, times, reported] of [
+  ["a release", otherRelease, undefined],
+  ["a lost request", lost, 1],
+  ["a lost request, in a browser that does not report the answer,", lost, 1, false],
+]) {
   test(`a seller who stays on a page that came up empty after ${what} is told so, and can go on`, async () => {
     const page = await app.newPage(DESKTOP);
-    await chooseInSellerTools(page);
+    await chooseInSellerTools(page, reported);
     await productLink(page, 1).click();
     await shows(page, 1);
     await productLink(page, 2).click();

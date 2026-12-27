@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import CancelledLoadRescue from "../CancelledLoadRescue";
+import CancelledLoadRescue, { giveBackUnlessLeft } from "../CancelledLoadRescue";
 
 const returned = jest.fn();
 const onPageShow = (event: PageTransitionEvent) => returned(event.persisted);
@@ -30,6 +30,35 @@ it("tells Next that the page is back when the visitor stopped it from being left
   cancel();
   jest.runAllTimers();
   expect(returned.mock.calls).toEqual([[true]]);
+});
+
+it("gives the page back when it is still here a while after the question, also when no browser says so", () => {
+  render(<CancelledLoadRescue />);
+  giveBackUnlessLeft();
+  jest.advanceTimersByTime(3900);
+  expect(returned).not.toHaveBeenCalled();
+  // Asked again, and the time starts anew.
+  giveBackUnlessLeft();
+  jest.advanceTimersByTime(3900);
+  expect(returned).not.toHaveBeenCalled();
+  jest.runAllTimers();
+  expect(returned.mock.calls).toEqual([[true]]);
+});
+
+it("gives it back once when the browser does say so", () => {
+  const { cancel } = open();
+  giveBackUnlessLeft();
+  cancel();
+  jest.runAllTimers();
+  expect(returned).toHaveBeenCalledTimes(1);
+});
+
+it("leaves a page alone that was left", () => {
+  giveBackUnlessLeft();
+  jest.advanceTimersByTime(1000);
+  window.dispatchEvent(new Event("pagehide"));
+  jest.runAllTimers();
+  expect(returned).not.toHaveBeenCalled();
 });
 
 it("stops with the page, and does without the Navigation API", () => {
