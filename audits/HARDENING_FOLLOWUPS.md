@@ -250,7 +250,9 @@ All probes should return the expected 401/403/429/redirect results.
 
 - **Migration 0057_usernames_of_unconfirmed_accounts: not applied yet.** An
   account that was never confirmed no longer keeps a username: whoever signs up
-  with it, or chooses it on `/account`, gets it. `handle_new_user()` does not fail
+  with it, or chooses it on `/account`, gets it. When the first account is
+  confirmed after all, it gets the name back, unless a confirmed account has it
+  by then. `handle_new_user()` does not fail
   because of a name any more, so a sign-up with a taken name no longer tells
   whether an address has an account. `is_username_free(text)` is SECURITY DEFINER
   and may be called by anon on purpose (`/api/auth/sign-up` asks it first); it
