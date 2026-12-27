@@ -809,25 +809,45 @@ class TestExitPaths:
             run([product(1)], [priced(110.0, sales_buckets=self.SALES)])
         assert [call.args[0] for call in flush.call_args_list] == [self.SALES, self.SALES]
 
-    def test_a_second_sigterm_does_not_cut_off_the_clean_up(self):
-        previous = signal.getsignal(signal.SIGTERM)
-        try:
-            main.install_sigterm_handler()
-            with pytest.raises(SystemExit):
-                os.kill(os.getpid(), signal.SIGTERM)
-            os.kill(os.getpid(), signal.SIGTERM)  # would raise again, out of the last flush
-        finally:
-            signal.signal(signal.SIGTERM, previous)
+    @pytest.fixture
+    def stop_handlers(self):
+        previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+        main.install_stop_handlers()
+        yield
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
-    def test_sigterm_becomes_system_exit(self):
-        previous = signal.getsignal(signal.SIGTERM)
+    @pytest.mark.parametrize("second", [signal.SIGINT, signal.SIGTERM])
+    @pytest.mark.parametrize("first, exc", [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)])
+    def test_a_second_signal_does_not_cut_off_the_clean_up(self, stop_handlers, first, exc, second):
+        """`timeout --foreground` passes on the Ctrl-C that the terminal has already sent to main.py."""
+        visits = iter([lambda: priced(110.0, sales_buckets=self.SALES), lambda: os.kill(os.getpid(), first)])
+
+        def flush(batch):
+            os.kill(os.getpid(), second)
+            stored.extend(batch)
+            return len(batch), 0
+
+        stored = []
+        with patch.object(main, "_flush_sales_history_batch", side_effect=flush), pytest.raises(exc):
+            run([product(1), product(2)], lambda *_args, **_kwargs: next(visits)())
+        assert stored == self.SALES
+
+    def test_sigterm_becomes_system_exit(self, stop_handlers):
+        with pytest.raises(SystemExit) as info:
+            os.kill(os.getpid(), signal.SIGTERM)
+        assert info.value.code == 128 + signal.SIGTERM
+
+    def test_a_run_started_with_ctrl_c_ignored_keeps_ignoring_it(self):
+        """A script's `python main.py &`: Ctrl-C is meant for what runs in front."""
+        previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
         try:
-            main.install_sigterm_handler()
-            with pytest.raises(SystemExit) as info:
-                os.kill(os.getpid(), signal.SIGTERM)
-            assert info.value.code == 128 + signal.SIGTERM
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            main.install_stop_handlers()
+            assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
         finally:
-            signal.signal(signal.SIGTERM, previous)
+            for number, handler in previous.items():
+                signal.signal(number, handler)
 
 
 # --------------------------------------------------------------------------- #
