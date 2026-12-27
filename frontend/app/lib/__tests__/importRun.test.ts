@@ -17,6 +17,21 @@ it("has the browser ask before the site is left, only while an import runs", () 
   clearImportRun("b");
 });
 
+it("gives the page back to a visitor who stays, also when the browser does not say so", () => {
+  jest.useFakeTimers();
+  const returned = jest.fn();
+  const onPageShow = ({ persisted }: PageTransitionEvent) => returned(persisted);
+  window.addEventListener("pageshow", onPageShow);
+  const run = startImportRun("a", 300);
+  window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  jest.runAllTimers();
+  expect(returned.mock.calls).toEqual([[true]]);
+  run.ended(null);
+  clearImportRun("a");
+  window.removeEventListener("pageshow", onPageShow);
+  jest.useRealTimers();
+});
+
 it("keeps the imports of two accounts apart, also when the first one is answered late", () => {
   const first = renderHook(() => useImportRun("a")).result;
   const second = renderHook(() => useImportRun("b")).result;

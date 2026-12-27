@@ -6,6 +6,7 @@
  * another is signed in.
  */
 import { useSyncExternalStore } from "react";
+import { giveBackUnlessLeft } from "../components/CancelledLoadRescue";
 import { formatInteger } from "./format";
 import type { PortfolioApiError } from "./portfolioApi";
 import type { ImportRowResult } from "./portfolioInput";
@@ -34,7 +35,10 @@ function notify(): void {
 }
 
 /** Whichever page of the site it shows by then. */
-const askBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault();
+function askBeforeLeaving(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+  giveBackUnlessLeft();
+}
 
 function show(run: ImportRun): void {
   runs.set(run.userId, run);
