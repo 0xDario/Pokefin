@@ -20,19 +20,21 @@ BEGIN
   FOR line IN
     SELECT * FROM (VALUES
       -- Members' tables: nothing for visitors (0013), and for members no more
-      -- than the row level security rules expect (0001, 0008, 0013, 0031).
-      ('TABLE', 'public.box_recipes', 'ALL', 'anon'),
+      -- than the row level security rules expect (0001, 0008, 0013, 0031). These
+      -- are the rights that the migrations name. ALL would also take MAINTAIN away,
+      -- which Postgres 17 added and the old database still has; no request can use it.
+      ('TABLE', 'public.box_recipes', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'anon'),
       ('TABLE', 'public.box_recipes', 'TRUNCATE, REFERENCES, TRIGGER', 'authenticated'),
-      ('TABLE', 'public.portfolios', 'ALL', 'anon'),
+      ('TABLE', 'public.portfolios', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'anon'),
       ('TABLE', 'public.portfolios', 'TRUNCATE, REFERENCES, TRIGGER', 'authenticated'),
-      ('TABLE', 'public.portfolio_holdings', 'ALL', 'anon'),
+      ('TABLE', 'public.portfolio_holdings', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'anon'),
       ('TABLE', 'public.portfolio_holdings', 'TRUNCATE, REFERENCES, TRIGGER', 'authenticated'),
-      ('TABLE', 'public.portfolio_lots', 'ALL', 'anon'),
+      ('TABLE', 'public.portfolio_lots', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'anon'),
       ('TABLE', 'public.portfolio_lots', 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'authenticated'),
-      ('TABLE', 'public.profiles', 'ALL', 'anon'),
+      ('TABLE', 'public.profiles', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'anon'),
       ('TABLE', 'public.profiles', 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'authenticated'),
       -- Only the server's own functions (0010) and the scraper (0030) use these.
-      ('TABLE', 'public.auth_events', 'ALL', 'anon, authenticated'),
+      ('TABLE', 'public.auth_events', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER', 'anon, authenticated'),
       ('TABLE', 'public.product_price_pending', 'ALL', 'anon, authenticated'),
       -- An old copy without row level security, so this is its only lock (0012).
       ('TABLE', 'public.product_price_history_backup_20260128', 'SELECT, INSERT, UPDATE, DELETE',
