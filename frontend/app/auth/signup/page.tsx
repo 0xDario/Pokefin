@@ -89,6 +89,8 @@ export default function SignUpPage() {
   // Every sentence here is true whether or not the address already has an
   // account. We cannot say which it is: that would tell anyone who asks.
   if (success) {
+    // Also for "sign up again": the links to this page do nothing on this page.
+    const backToForm = () => setSuccess(false);
     return (
       <ResultCard icon="mail" title="Check your email">
         <p>
@@ -97,7 +99,7 @@ export default function SignUpPage() {
         </p>
         <p className="text-sm">
           Wrong address?{" "}
-          <button type="button" onClick={() => setSuccess(false)} className={linkClass}>
+          <button type="button" onClick={backToForm} className={linkClass}>
             Change it
           </button>
         </p>
@@ -114,7 +116,11 @@ export default function SignUpPage() {
         </div>
         <p className="text-sm">
           When many people sign up at once, an email can be refused. If nothing arrives within an
-          hour, sign up again.
+          hour,{" "}
+          <button type="button" onClick={backToForm} className={linkClass}>
+            sign up again
+          </button>
+          .
         </p>
       </ResultCard>
     );
@@ -146,7 +152,7 @@ export default function SignUpPage() {
           <label htmlFor="email" className={labelClass}>Email</label>
           <input
             ref={emailRef}
-            // Only after "Change it", which went away with the focus on it.
+            // Only after a button on the card, which went away with the focus on it.
             autoFocus={email !== ""}
             id="email"
             name="email"
