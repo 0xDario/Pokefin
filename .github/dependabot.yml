@@ -6,9 +6,8 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     # Batch updates into a few grouped PRs instead of one-per-package.
-    # Each open PR triggers its own Vercel preview deployment, and a burst
-    # of ungrouped bumps once tripped Vercel's deployment rate limit (429).
-    # Grouping production deps keeps simultaneous deploys to ~3 PRs.
+    # A PR no longer triggers a Vercel preview (frontend/vercel.json), but each
+    # one runs all checks on GitHub.
     ignore:
       # eslint-config-next 16.x bundles eslint-plugin-react 7.37, which
       # crashes on eslint 10's API ("contextOrFilename.getFilename is not a
