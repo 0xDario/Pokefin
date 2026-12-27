@@ -157,7 +157,6 @@ function read(id: string): StoredDraft | null {
 // ---- One page at a time works on a recipe ----
 
 const held = new Map<string, () => void>();
-const releasing = new Set<Promise<unknown>>();
 const locks = () => (typeof navigator === "undefined" ? undefined : navigator.locks);
 
 /**
@@ -173,15 +172,13 @@ export function holdDraft(id: string): () => void {
   const waiting = new AbortController();
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
-  const lock = manager
+  manager
     .request(DRAFT_PREFIX + id, { signal: waiting.signal }, () => finished)
     .catch(() => {}); // Released before it was granted.
   const release = () => {
     if (held.get(id) === release) held.delete(id);
     waiting.abort();
     finish();
-    releasing.add(lock);
-    void lock.finally(() => releasing.delete(lock));
   };
   held.set(id, release);
   return release;
@@ -191,19 +188,23 @@ export function holdDraft(id: string): () => void {
 export function draftsInOtherTabs(callback: (ids: ReadonlySet<string>) => void): void {
   const manager = locks();
   if (!manager) return callback(new Set());
-  void Promise.all(releasing)
-    .then(() => manager.query())
-    .then(
-      ({ held: all = [] }) =>
-        new Set(
-          all
-            .flatMap(({ name }) =>
-              name?.startsWith(DRAFT_PREFIX) ? [name.slice(DRAFT_PREFIX.length)] : []
-            )
-            .filter((id) => !held.has(id))
-        ),
-      () => new Set<string>()
-    )
+  // The list names the page behind each lock, and this page finds its own name
+  // by one more lock. What it holds is no guide: a recipe that it let go before
+  // the lock was granted is listed a moment longer, as if another tab had it.
+  const own = `pokefin.page.${crypto.randomUUID()}`;
+  void manager
+    .request(own, async () => {
+      const { held: all = [] } = await manager.query();
+      const page = all.find(({ name }) => name === own)?.clientId;
+      return new Set(
+        all.flatMap(({ name, clientId }) =>
+          clientId !== page && name?.startsWith(DRAFT_PREFIX)
+            ? [name.slice(DRAFT_PREFIX.length)]
+            : []
+        )
+      );
+    })
+    .catch(() => new Set<string>())
     .then(callback);
 }
 
