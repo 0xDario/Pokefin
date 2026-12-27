@@ -448,17 +448,22 @@ describe("the preview", () => {
   });
 
   it("unticks and ticks all rows, and shows a long list in parts", async () => {
+    // By role, each of these searches the 500 controls of the list for seconds on a busy machine.
+    const boxes = () => document.querySelectorAll<HTMLInputElement>('li input[type="checkbox"]');
+    const pressText = (text: string) => act(async () => { fireEvent.click(screen.getByText(text)); });
     open();
     await preview(...Array.from({ length: 60 }, (_, i) => ({ ...SPARKS, cost: String(i + 1) })));
-    expect(screen.getAllByRole("checkbox")).toHaveLength(50);
-    await press("Show 10 more of 60");
-    expect(screen.getAllByRole("checkbox")).toHaveLength(60);
+    expect(boxes()).toHaveLength(50);
+    await pressText("Show 10 more of 60");
+    expect(boxes()).toHaveLength(60);
     // The button is gone. Its focus is on the first of the new rows.
-    expect(screen.getAllByRole("checkbox")[50]).toHaveFocus();
-    await press("Untick all");
-    expect(button("Import 0 rows")).toBeDisabled();
-    await press("Tick all");
-    expect(button("Import 60 rows")).toBeEnabled();
+    expect(boxes()[50]).toHaveFocus();
+    await pressText("Untick all");
+    expect(screen.getByText("Import 0 rows")).toBeDisabled();
+    expect([...boxes()].filter((it) => it.checked)).toHaveLength(0);
+    await pressText("Tick all");
+    expect(screen.getByText("Import 60 rows")).toBeEnabled();
+    expect([...boxes()].filter((it) => it.checked)).toHaveLength(60);
   });
 });
 
