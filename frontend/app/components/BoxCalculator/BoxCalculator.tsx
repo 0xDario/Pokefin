@@ -15,6 +15,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useCurrency } from "../../context/CurrencyContext";
 import { convertUsd, type Currency } from "../../lib/currency";
 import { formatInteger } from "../../lib/format";
+import { writeAfterRenewal } from "../../lib/locationSearch";
 import { logCaughtError } from "../../lib/logger";
 import { loginPathWithNext, signupPathWithNext } from "../../lib/redirects";
 import { RECIPE_NAME_MAX_LEN } from "../../lib/validation";
@@ -532,7 +533,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
     setSharedCode(null);
     setShared(null);
     setDraft((current) => ({ ...current, sharedCode: null }));
-    window.history.replaceState(null, "", PAGE);
+    writeAfterRenewal(() => {
+      if (address.current === null && !hasLeft.current) window.history.replaceState(null, "", PAGE);
+    });
     // The link hid the visitor's own unsaved recipes.
     const generation = formGeneration.current;
     draftsInOtherTabs((elsewhere) => {

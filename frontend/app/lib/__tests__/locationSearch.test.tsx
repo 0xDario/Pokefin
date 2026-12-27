@@ -2,6 +2,8 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import {
   createDebouncedSearchWriter,
+  holdAddressWrites,
+  releaseAddressWrites,
   replaceOwnedSearchParams,
   reportRouterSearch,
   resetLocationSearchForTests,
@@ -135,6 +137,34 @@ describe("createDebouncedSearchWriter", () => {
     reportRouterSearch("gen=XY");
     jest.advanceTimersByTime(1000);
     expect(window.location.search).toBe("?gen=XY");
+  });
+
+  it("waits while the page renews itself, and then writes the last value once", () => {
+    const writer = createDebouncedSearchWriter(OWNED, 250);
+    const spy = jest.spyOn(window.history, "replaceState");
+    holdAddressWrites();
+    writer.schedule("q=a");
+    jest.advanceTimersByTime(1000);
+    writer.schedule("q=ab");
+    jest.advanceTimersByTime(1000);
+    expect(spy).not.toHaveBeenCalled();
+    releaseAddressWrites();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?q=ab");
+    writer.schedule("q=abc");
+    jest.advanceTimersByTime(250);
+    expect(window.location.search).toBe("?q=abc");
+    spy.mockRestore();
+  });
+
+  it("drops a waiting write when the visitor leaves the page", () => {
+    const writer = createDebouncedSearchWriter(OWNED, 250);
+    holdAddressWrites();
+    writer.schedule("q=a");
+    jest.advanceTimersByTime(250);
+    writer.cancel();
+    releaseAddressWrites();
+    expect(window.location.search).toBe("");
   });
 
   it("keeps the write when the router reports the query it already had", () => {

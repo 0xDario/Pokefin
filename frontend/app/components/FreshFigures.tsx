@@ -7,6 +7,7 @@ import { holdsUpload } from "../compare/sellerSession";
 import { useCurrency } from "../context/CurrencyContext";
 import { holdsImportRun } from "../lib/importRun";
 import { atAskedAddress, endLeaving, isLeaving, startLeaving } from "../lib/leaving";
+import { holdAddressWrites, releaseAddressWrites } from "../lib/locationSearch";
 import { logCaughtError } from "../lib/logger";
 import { showNewestProducts } from "../lib/newestProducts";
 import {
@@ -125,6 +126,9 @@ export default function FreshFigures({ reload = reloadPage }: { reload?: () => v
   const triedAt = useRef(0);
   const [isRenewing, startRenewing] = useTransition();
   useKeepPlace(isRenewing, pathname);
+  useEffect(() => {
+    if (!isRenewing) releaseAddressWrites();
+  }, [isRenewing]);
 
   /** The page on screen now: the visitor can have gone on while an answer was on its way. */
   const path = useEffectEvent(() => pathname);
@@ -141,6 +145,7 @@ export default function FreshFigures({ reload = reloadPage }: { reload?: () => v
       if (live === null || WITHOUT_SERVER_FIGURES.test(path())) return;
       if (live === process.env.NEXT_PUBLIC_BUILD_ID) {
         serverPagesRenewed();
+        holdAddressWrites();
         startRenewing(() => router.refresh());
       } else if (KEEPS_WORK.test(path())) {
         const [{ fetchMarketProductsClient }, { fetchLatestExchangeRateClient }] = await Promise.all([
