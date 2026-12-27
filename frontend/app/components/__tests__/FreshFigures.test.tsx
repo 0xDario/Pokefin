@@ -157,7 +157,7 @@ it.each<[string, () => unknown]>([
 describe("in a tab that is older than the release", () => {
   beforeEach(() => fetchMock.mockResolvedValue(answer(NEWER)));
 
-  it.each(["/prices", "/market", "/box-calculator", "/compare"])(
+  it.each(["/prices", "/box-calculator", "/compare"])(
     "reads the prices and the rate itself on %s, and shows them together",
     async (path) => {
       mockPathname = path;
@@ -201,7 +201,7 @@ describe("in a tab that is older than the release", () => {
     expect(reload).toHaveBeenCalledTimes(times);
   });
 
-  it.each(["/", "/product/3", "/analytics"])("loads %s anew, but not while somebody types", async (path) => {
+  it.each(["/", "/market", "/product/3", "/analytics"])("loads %s anew, but not while somebody types", async (path) => {
     mockPathname = path;
     render(site());
     screen.getByLabelText("Search").focus();
@@ -213,5 +213,20 @@ describe("in a tab that is older than the release", () => {
     await comeBack();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it.each([["/compare", 1], ["/portfolio", 0]])("never reloads %s when the visitor has gone there meanwhile", async (path, reads) => {
+    mockPathname = "/product/3";
+    let arrive!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+    const { rerender } = render(site());
+    sleep(HOUR);
+    await comeBack();
+    mockPathname = path;
+    rerender(site());
+    await act(async () => arrive(answer(NEWER)));
+    await wait(0);
+    expect(reload).not.toHaveBeenCalled();
+    expect(mockProducts).toHaveBeenCalledTimes(reads);
   });
 });

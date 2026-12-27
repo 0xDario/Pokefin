@@ -12,8 +12,12 @@ import { isReloadNeeded } from "../lib/scriptNotLoaded";
 
 /** The portfolio renews itself (usePortfolioData.ts), and the others have no figures. */
 const WITHOUT_SERVER_FIGURES = /^\/(?:portfolio|account|auth|privacy)(?:\/|$)/;
-/** Pages with something on them that a reload would take away, such as the uploaded file. */
-const KEEPS_WORK = /^\/(?:prices|market|box-calculator|compare)$/;
+/**
+ * Pages with something on them that a reload would take away, such as the uploaded
+ * file. Not Market View: its filters are in the address, and only the server has
+ * the newest CAGR and price lines for its table.
+ */
+const KEEPS_WORK = /^\/(?:prices|box-calculator|compare)$/;
 const ANSWER_LIMIT_MS = 10_000;
 
 /** Which release is live, or null without an answer of ours. */
@@ -88,18 +92,21 @@ export default function FreshFigures({ reload = reloadPage }: { reload?: () => v
   const [isRenewing, startRenewing] = useTransition();
   useKeepPlace(isRenewing);
 
+  /** The page on screen now: the visitor can have gone on while an answer was on its way. */
+  const path = useEffectEvent(() => pathname);
+
   const renew = useEffectEvent(async (isReturn: boolean) => {
-    if (WITHOUT_SERVER_FIGURES.test(pathname) || !isOld(figuresLoadedAt())) return;
+    if (WITHOUT_SERVER_FIGURES.test(path()) || !isOld(figuresLoadedAt())) return;
     if (isRunning.current || Date.now() - triedAt.current < retryGapMs(isReturn)) return;
     isRunning.current = true;
     triedAt.current = Date.now();
     try {
       const live = await liveRelease();
-      if (live === null) return;
+      if (live === null || WITHOUT_SERVER_FIGURES.test(path())) return;
       if (live === process.env.NEXT_PUBLIC_BUILD_ID) {
         figuresRenewed();
         startRenewing(() => router.refresh());
-      } else if (KEEPS_WORK.test(pathname)) {
+      } else if (KEEPS_WORK.test(path())) {
         const [{ fetchMarketProductsClient }, { fetchLatestExchangeRateClient }] = await Promise.all([
           import("../lib/clientMarketData"),
           import("../lib/exchangeRate"),
@@ -119,7 +126,8 @@ export default function FreshFigures({ reload = reloadPage }: { reload?: () => v
       logCaughtError("figures_not_renewed", error);
       // The release took away the script that asks the database. Of what a
       // reload costs, only the uploaded file is worth more than today's prices.
-      if (isReloadNeeded(error) && pathname !== "/compare" && !isInUse()) reload();
+      const isCostly = path() === "/compare" || WITHOUT_SERVER_FIGURES.test(path());
+      if (isReloadNeeded(error) && !isCostly && !isInUse()) reload();
     } finally {
       isRunning.current = false;
     }
