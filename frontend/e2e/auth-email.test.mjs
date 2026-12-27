@@ -88,6 +88,22 @@ test("a mistyped address can be corrected, and the username comes along", async 
   assert.equal(app.stack.sql("select email from public.profiles where username = 'falkner'"), "falkner@example.com");
 });
 
+test("someone whose email was refused can sign up again from the card that says so", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  const card = page.getByRole("heading", { name: "Check your email" });
+  // What the route answers when the site's emails for the hour are used up. No account is made.
+  await page.route("**/api/auth/sign-up", (route) => route.fulfill({ json: { ok: true } }), { times: 1 });
+  await signUp(page, "chuck", "chuck@example.com");
+  await visible(card);
+  assert.equal(app.stack.sql("select count(*) from auth.users where email = 'chuck@example.com'"), "0");
+  await button(page, "sign up again").click();
+  await button(page, "Create Account").click();
+  await visible(card);
+  await page.goto((await app.stack.mailTo("chuck@example.com")).links[0]);
+  await visible(page.getByText("Your email address is confirmed, and you are signed in."));
+  assert.equal(app.stack.sql("select username from public.profiles where email = 'chuck@example.com'"), "chuck");
+});
+
 test("the way over 'Forgot your password?' leads back to the page to sign in for", async () => {
   const user = await app.createUser("whitney");
   const page = await app.newPage();
