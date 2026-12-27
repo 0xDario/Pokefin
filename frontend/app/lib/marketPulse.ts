@@ -283,8 +283,8 @@ const COMPLETE_WINDOW_MIN_DAYS = 28;
 const LISTINGS_STALENESS_TOLERANCE_DAYS = 3;
 
 // A price is a far slower signal than a daily volume bucket, so it gets a far
-// wider tolerance than the 3 days above. The scraper re-prices each product at
-// most once per 23h, so a healthy product gains a history row about daily and
+// wider tolerance than the 3 days above. The scraper re-prices each product
+// once per UTC day, so a healthy product gains one history row a day and
 // single missed days are routine (a skipped cron tick, a rate limit, one 5xx);
 // blanking the catalog on those would hide data that is still a fair
 // description of the market, since sealed prices move on the order of
@@ -336,7 +336,7 @@ function hasSalesSince(sales: SalesHistoryEntry[], referenceDate: Date, offsetDa
  * The day the trailing sales windows end on (review N02).
  *
  * The bucket for the day of a visit is partial (main.py stores it and corrects
- * it on the next visit, about 23 hours later), so a product's newest bucket is
+ * it on the next visit, a day later), so a product's newest bucket is
  * always partial and a window ending today held at most six full days plus a
  * fraction of one: steady demand read as a falling trend. Windows end on the
  * day before the newest usable bucket, never later than yesterday, while that
