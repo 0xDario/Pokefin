@@ -88,6 +88,34 @@ class TestGenerateSkus:
             generate_skus.main()
         assert "products 2, 3 are all Destined Rivals gift_box." in capsys.readouterr().out
 
+    @pytest.mark.parametrize("apply", [False, True])
+    def test_a_replaced_sku_is_printed_with_the_new_one(self, capsys, apply):
+        """The old SKU is free from then on, so a shop that keeps it is compared with another product later."""
+        rows = [product(340, sku="SV-DRI-PC", variant="Ogerpon ex"), product(341), product(342, sku="SV-DRI-PC-2"),
+                product(343, sku="OLD", variant="Tin")]
+        stored = MagicMock()
+        stored.table.return_value.update.return_value.eq.side_effect = (
+            lambda _, pid: MagicMock(**{"execute.side_effect": TimeoutError() if pid == 343 else None}))
+        with patch.object(generate_skus, "fetch_all_products", return_value=rows), \
+             patch.object(generate_skus, "supabase", stored), \
+             patch.object(sys, "argv", ["generate_skus.py", *(["--apply"] if apply else [])]):
+            if apply:
+                with pytest.raises(SystemExit):  # 343 was not stored
+                    generate_skus.main()
+            else:
+                generate_skus.main()
+        out = capsys.readouterr().out
+        assert "old SKU SV-DRI-PC, new SKU SV-DRI-PC-OGEEX: Destined Rivals Premium Collection (Ogerpon ex)" in out
+        assert "in your shop too" in out
+        assert ("1 SKU(s) were replaced" if apply else "2 SKU(s) would be replaced") in out
+        assert ("old SKU OLD" in out) is not apply
+
+    def test_nothing_is_said_about_the_shop_when_no_sku_is_replaced(self, capsys):
+        with patch.object(generate_skus, "fetch_all_products", return_value=[product(1, sku="SV-DRI-PC"), product(2)]), \
+             patch.object(sys, "argv", ["generate_skus.py"]):
+            generate_skus.main()
+        assert "replaced" not in capsys.readouterr().out
+
     def test_twins_are_named(self):
         rows = [product(344), product(369), product(370, variant="Tin"), product(371, active=False)]
         assert [[p["id"] for p in group] for group in generate_skus.find_twins(rows)] == [[344, 369]]
@@ -599,7 +627,7 @@ class TestShopifyColumns:
         old, new = (compare_prices.load_shopify_products(self._write(tmp_path / "x.csv", header, *self.ROWS))
                     for header in (self.OLD, self.NEW))
         assert old == new == {"BLK-BB": {"sku": "BLK-BB", "title": "Black Bolt Booster Box", "shopify_price": 200.0,
-                                         "shopify_cost": 150.0, "handle": "bb"}}
+                                         "shopify_cost": 150.0, "handle": "bb", "tags": ""}}
 
     @pytest.mark.parametrize("header", [OLD, NEW, [name for name in NEW if name != "Tags"]])
     def test_the_updated_file_keeps_its_own_header(self, tmp_path, header):
@@ -666,6 +694,67 @@ class TestComparePrices:
             compare_prices.print_report(
                 compare_prices.compare_prices(shop, {"BB": {"sku": "BB", "market_price": 90.0}}, 1.4, 5.0), 5.0, show_usd)
             assert title in capsys.readouterr().out
+
+    # Product 340 was the Premium Collection of its set, SKU SV-SSP-PC, until it
+    # got the variant "Ogerpon ex". Then a new product got that SKU.
+    MARKET_ROWS = [
+        {"sku": sku, "usd_price": price, "set_name": "Surging Sparks", "set_code": "SSP", "variant": variant,
+         "generation_name": "Scarlet & Violet", "product_type_name": "x", "product_type_label": label}
+        for sku, price, label, variant in [
+            ("SV-SSP-PC", 210.5, "Premium Collection", None), ("SV-SSP-PC-OGEEX", 58.0, "Premium Collection", "Ogerpon ex"),
+            ("SV-SSP-BB", 150.0, "Booster Box", None), ("SV-SSP-ETB", 60.0, "Elite Trainer Box", None),
+            ("SV-SSP-EXB-ALC", 20.0, "ex Box", "Alcremie")]]
+
+    def _compare(self, shop):
+        with patch.object(compare_prices, "supabase") as sb:
+            sb.rpc.return_value.execute.return_value.data = self.MARKET_ROWS
+            market = compare_prices.fetch_pokefin_prices()
+        return compare_prices.compare_prices(shop, market, 1.4, 5.0, "2026-12-23",
+                                             compare_prices.sku_doubts(shop, market))
+
+    def test_a_listing_with_another_products_sku_is_named(self, tmp_path, capsys):
+        export = tmp_path / "export.csv"
+        with open(export, "w", newline="") as f:
+            csv.writer(f).writerows([
+                ["Handle", "Title", "Tags", "Variant SKU", "Variant Price"],
+                ["ogerpon", "Surging Sparks Ogerpon ex Premium Collection", "", "SV-SSP-PC", "85"],
+                ["bb", "Surging Sparks Booster Box", "", "SV-SSP-BB", "150"],
+                ["etb", "Surging Sparks Booster Box Case of 6", "", "SV-SSP-ETB", "900"],
+                ["mine", "A sticker", "", "MY-OWN", "2"]])
+        results = self._compare(compare_prices.load_shopify_products(str(export)))
+        compare_prices.print_report(results, 5.0)
+        out = capsys.readouterr().out
+        warning, report = out.split("SKUS THAT MAY BELONG TO ANOTHER PRODUCT:")[1].split("BELOW MARKET VALUE")
+        assert "Surging Sparks Ogerpon ex Premium Collection has SV-SSP-PC\n" in warning
+        assert "This SKU is Surging Sparks Premium Collection. The title fits SV-SSP-PC-OGEEX." in warning
+        assert "This SKU is Surging Sparks Elite Trainer Box." in warning
+        assert "has SV-SSP-BB" not in warning and "MY-OWN" not in warning
+        assert "Surging Sparks Ogerpon ex Premium Collection  <- check the SKU" in report
+        assert "BELOW (check the SKU)" in report
+
+        out = tmp_path / "comparison.csv"
+        compare_prices.export_alerts(results, str(out), 5.0)
+        checks = {row["SKU"]: row["SKU Check"] for row in csv.DictReader(open(out))}
+        assert checks["SV-SSP-PC"].endswith("The title fits SV-SSP-PC-OGEEX.")
+        assert (checks["SV-SSP-BB"], checks["MY-OWN"]) == ("", "")
+
+    def test_nothing_is_said_when_every_sku_fits(self, tmp_path, capsys):
+        """The variant can be in the tags alone. The API sends them as a list, the file as one cell."""
+        listing = variant("SV-SSP-EXB-ALC", "30", "Surging Sparks ex Box", "ex")
+        listing["product"]["tags"] = ["Pokemon", "Alcremie"]
+        with shopify(page([listing, variant("SV-SSP-BB", "150", "Surging Sparks Booster Box", "bb")])):
+            from_api = fetch_api()
+        export = tmp_path / "export.csv"
+        with open(export, "w", newline="") as f:
+            csv.writer(f).writerows([
+                ["Handle", "Title", "Tags", "Variant SKU", "Variant Price"],
+                ["ex", "Surging Sparks ex Box", "Pokemon, Alcremie", "SV-SSP-EXB-ALC", "30"],
+                ["bb", "Surging Sparks Booster Box", "", "SV-SSP-BB", "150"]])
+        from_csv = compare_prices.load_shopify_products(str(export))
+        assert from_csv == from_api
+        compare_prices.print_report(self._compare(from_csv), 5.0)
+        out = capsys.readouterr().out
+        assert "check the SKU" not in out and "ANOTHER PRODUCT" not in out
 
     def test_uses_the_price_the_site_shows(self):
         with patch.object(compare_prices, "supabase") as sb:
