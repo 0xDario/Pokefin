@@ -299,6 +299,40 @@ for (const view of ["grouped", "type_grouped", "flat"]) {
     await page.waitForFunction(() => !document.querySelector(".pf-card-grid > [style*='--pf-card-height']"));
   });
 
+  test(`Back from a product finds the opened charts, and the card where it was tapped (${view})`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    const all = page.locator(".pf-card-grid > *");
+    // Not click(): see "Back from a product finds the opened charts" in market-data.test.mjs.
+    for (const i of [0, 1, 2]) {
+      await lineDrawn(all.nth(i));
+      await all.nth(i).getByRole("button", { name: "Show full chart" }).press("Enter");
+      await visible(all.nth(i).locator(".recharts-surface").first());
+    }
+    await all.nth(1).getByRole("button", { name: "Hide chart" }).press("Enter");
+    const link = all.nth(3).locator("a").first();
+    // Below the third card, whose chart is still on screen.
+    await link.evaluate((e) => window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - 400));
+    await page.waitForTimeout(300);
+    const place = async () => ({
+      top: Math.round((await link.boundingBox()).y),
+      charts: await all.evaluateAll((cards) => cards.map((c) => [...c.querySelectorAll("button")].map((b) => b.textContent).join())),
+    });
+    const before = await place();
+    assert.deepEqual(before.charts.slice(0, 4), ["Hide chart", "Show full chart", "Hide chart", "Show full chart"]);
+    await link.click();
+    await page.waitForURL("**/product/*");
+    await visible(page.getByRole("heading", { name: "Return Metrics" }));
+    // The footer fills the screen of a phone when the list is drawn above it.
+    assert.equal(await page.locator("footer").evaluate((e) => getComputedStyle(e).overflowAnchor), "none");
+    await page.goBack();
+    await visible(all.nth(2).locator(".recharts-surface").first());
+    await page.waitForTimeout(500);
+    const after = await place();
+    assert.deepEqual(after.charts, before.charts);
+    assert.ok(Math.abs(after.top - before.top) <= 2, `was at ${before.top}, now at ${after.top}`);
+  });
+
   test(`the keyboard focus ring of a card's picture is drawn on all sides (${view})`, async () => {
     const page = await app.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });

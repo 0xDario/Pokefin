@@ -7,7 +7,7 @@
  * else is at most a suggestion with a reason, because a wrong match puts a
  * wrong price beside a seller's product.
  */
-import { normalizeEraNumber } from "../lib/eraNumber";
+import { ERA_PREFIX, normalizeEraNumber } from "../lib/eraNumber";
 import { TYPE_ALIASES, rankBySearch, toTokens, toWords } from "../lib/productSearch";
 import { marketProductName, type MarketProduct } from "./marketProducts";
 
@@ -187,7 +187,7 @@ const ENGLISH_FLAGS = new Set(["US", "CA", "GB"]);
 // is one box.
 const TYPE_WORDS = "booster|elite|trainer|pok[e\u00E9]mon|center|ultra|super|premium";
 const SERIES_AND_UNITS = new RegExp(
-  `\\b(xy|sm|swsh|sv|me)[\\s-]*\\s[\\s-]*(?=\\d{1,2}\\s+(?:(?:${[...CONDITION].join("|")})\\s+)*` +
+  `\\b${ERA_PREFIX}[\\s-]*\\s[\\s-]*(?=\\d{1,2}\\s+(?:(?:${[...CONDITION].join("|")})\\s+)*` +
     "(?:(?:boxes|packs|displays|units|pieces|pcs|items|copies|sets|tins)\\b|" +
     `(?<=\\b(?:box|etb|upc|spc|pack|bundle|blister|collection)\\b.*)(?:(?:${TYPE_WORDS})\\s+)*` +
     "(?:boxes|packs|boosters|bundles|displays|etbs|upcs|blisters|collections)\\b))",

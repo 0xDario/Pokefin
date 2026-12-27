@@ -6,7 +6,7 @@
  * word has to match somewhere in the product, in any order. Only when nothing
  * matches are near misses accepted ("evolvng skies").
  */
-import { normalizeEraNumber } from "./eraNumber";
+import { ERA_PREFIX, normalizeEraNumber } from "./eraNumber";
 
 export interface SearchableProduct {
   id: number;
@@ -79,14 +79,17 @@ function entryFor(product: SearchableProduct): Entry {
   return entry;
 }
 
+const SPACED_ERA_NUMBER = new RegExp(`\\b${ERA_PREFIX}[\\s-]+(0*\\d{1,2}(?:\\.5)?)(?![\\d.])`, "g");
+const ERA_AND_SET_NAME = new RegExp(`\\b${ERA_PREFIX}(\\d{3})\\b`, "g");
+
 /** The words of a query or a product title, with "sv 3.5" joined into one era number. */
 export function toTokens(query: string): string[] {
   return toWords(
     query
       .toLowerCase()
       // "sv 3.5" and "SWSH-12.5" are one era number; "sv151" is two words.
-      .replace(/\b(xy|sm|swsh|sv|me)[\s-]+(0*\d{1,2}(?:\.5)?)(?![\d.])/g, "$1$2")
-      .replace(/\b(xy|sm|swsh|sv|me)(\d{3})\b/g, "$1 $2")
+      .replace(SPACED_ERA_NUMBER, "$1$2")
+      .replace(ERA_AND_SET_NAME, "$1 $2")
   );
 }
 

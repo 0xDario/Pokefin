@@ -1,7 +1,7 @@
 import ExpansionTypeBadge from "../shared/ExpansionTypeBadge";
 import EraNumberBadge from "../shared/EraNumberBadge";
 import { formatDateOnly } from "../../../lib/format";
-import { isUpcomingRelease } from "../../../lib/marketMath";
+import { isUpcomingRelease, releaseDateUtcMs } from "../../../lib/marketMath";
 
 interface GroupHeaderProps {
   setName: string;
@@ -9,6 +9,7 @@ interface GroupHeaderProps {
   eraNumber?: string | null;
   generation: string;
   expansionType?: string;
+  /** Empty when none is announced. */
   releaseDate: string;
 }
 
@@ -38,10 +39,12 @@ export default function GroupHeader({
       </div>
 
       {/* The page can have been made on the day before the release. */}
-      <span suppressHydrationWarning className="text-xs text-slate-500">
-        {isUpcomingRelease(releaseDate) ? "Releases" : "Released"}{" "}
-        <span className="font-semibold text-slate-700">{formatDateOnly(releaseDate)}</span>
-      </span>
+      {releaseDateUtcMs(releaseDate) !== null && (
+        <span suppressHydrationWarning className="text-xs text-slate-500">
+          {isUpcomingRelease(releaseDate) ? "Releases" : "Released"}{" "}
+          <span className="font-semibold text-slate-700">{formatDateOnly(releaseDate)}</span>
+        </span>
+      )}
     </div>
   );
 }

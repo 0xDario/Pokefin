@@ -88,6 +88,8 @@ test("Add Holding finds a product by its set and type, and forgives typos", asyn
   const { page } = await openPortfolio();
   await page.getByRole("button", { name: "Add Holding" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add Holding" });
+  // A plain colour: the variables of a class are empty here in older browsers.
+  assert.equal(await dialog.evaluate((e) => getComputedStyle(e, "::backdrop").backgroundColor), "rgba(0, 0, 0, 0.5)");
   const search = dialog.getByRole("combobox");
   for (const query of ["destined rivals booster box", "DRI box", "destind rivals booster box"]) {
     await search.fill(query);

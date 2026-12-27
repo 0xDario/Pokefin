@@ -245,6 +245,15 @@ describe("product detail", () => {
     expect(rpcMock.mock.calls.filter(([name]) => name === "get_market_product_summaries")).toHaveLength(1);
   });
 
+  it("lists the other products of the set by type, not by their last scrape", async () => {
+    const box = { product_type_name: "booster_box", product_type_label: "Booster Box" };
+    rpcMock.mockImplementation(async (name: string) => ({
+      data: name === "get_market_product_summaries" ? [summaryRow(5), summaryRow(1), summaryRow(4), { ...summaryRow(9), ...box }] : [],
+      error: null,
+    }));
+    expect((await getCachedProductDetail(1))?.siblings.map(({ id }) => id)).toEqual([9, 4, 5]);
+  });
+
   it("makes no per-product queries for an unknown id", async () => {
     expect(await getCachedProductDetail(999)).toBeNull();
     expect(fromMock).not.toHaveBeenCalled();

@@ -1,6 +1,7 @@
 import { eraNumberMatches, normalizeEraNumber } from "../eraNumber";
 import { filterProducts } from "../../components/ProductPrices/utils/filtering";
 import { mapMarketSummaryRowToProduct, MarketSummaryRow } from "../marketData";
+import { REAL_CATALOGUE } from "../testing/realCatalogue";
 import { Product } from "../../components/ProductPrices/types";
 
 describe("normalizeEraNumber", () => {
@@ -22,6 +23,12 @@ describe("normalizeEraNumber", () => {
       expect(normalizeEraNumber(input)).toBeNull();
     }
   );
+});
+
+it("knows the letters of every era in the catalogue", () => {
+  const numbers = REAL_CATALOGUE.flatMap((product) => product.sets?.era_number ?? []);
+  expect(numbers.length).toBeGreaterThan(300);
+  expect(numbers.filter((number) => normalizeEraNumber(number) !== number)).toEqual([]);
 });
 
 describe("eraNumberMatches", () => {

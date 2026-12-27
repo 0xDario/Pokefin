@@ -39,6 +39,7 @@ jest.mock("../../../lib/clientMarketData", () => ({
 }));
 
 import ProductPrices from "../index";
+import { rememberCardHeights } from "../utils/cardHeights";
 import { CurrencySwitch } from "../controls/CurrencySelector";
 import {
   reportRouterSearch,
@@ -457,4 +458,26 @@ describe("no results (F093)", () => {
     expect(screen.queryByText("Loading products…")).toBeNull();
     expect(screen.queryByText(/No products match/)).toBeNull();
   });
+});
+
+it("on Back, leaves the scroll position to the browser until the cards are in place", () => {
+  jest.useFakeTimers();
+  try {
+    const { container, unmount } = render(<Page />);
+    const anchor = (root: HTMLElement) => (root.firstChild as HTMLElement).style.getPropertyValue("overflow-anchor");
+    expect(anchor(container)).toBe("");
+    // jsdom does no layout, so the card of the last visit is given.
+    const visited = document.createElement("div");
+    visited.innerHTML = '<div data-height-key="set:1"></div>';
+    (visited.firstChild as HTMLElement).getBoundingClientRect = () => ({ height: 260 }) as DOMRect;
+    unmount();
+    rememberCardHeights(visited);
+
+    const back = render(<Page />);
+    expect(anchor(back.container)).toBe("none");
+    act(() => jest.advanceTimersByTime(1000));
+    expect(anchor(back.container)).toBe("");
+  } finally {
+    jest.useRealTimers();
+  }
 });
