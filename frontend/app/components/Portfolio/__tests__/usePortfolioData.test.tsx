@@ -25,6 +25,7 @@ jest.mock("../../../lib/exchangeRate", () => ({ fetchLatestExchangeRateClient: (
 import * as api from "../../../lib/portfolioApi";
 import { logCaughtError } from "../../../lib/logger";
 import { currencyWrapper } from "../../../lib/testing/currency";
+import { FIGURES_MAX_AGE_MS, figuresLoadedAt } from "../../../lib/pageAge";
 import { clearImportRun } from "../../../lib/importRun";
 import { dropUnsavedChange, forgetPortfolio, type LeftChange } from "../../../lib/portfolioMemory";
 import { addSignature } from "../cards/holdingForm";
@@ -654,6 +655,23 @@ describe("coming back to the tab", () => {
     mockRate.mockResolvedValue({ rate: 1.6, date: "2026-12-28" });
     await comeBack(RETURN_REFRESH_AGE_MS);
     expect([...new Set(totals)]).toEqual([30, 64]);
+  });
+
+  it("brings the rate as well for a visitor who comes from a page that was open for hours", async () => {
+    historyMock.mockResolvedValue([]);
+    mockRate.mockResolvedValue({ rate: 1.6, date: "2026-12-28" });
+    const now = jest.spyOn(Date, "now").mockReturnValue(figuresLoadedAt() + FIGURES_MAX_AGE_MS);
+    try {
+      const totals: Array<number | null> = [];
+      renderHook(() => {
+        const page = usePortfolioData();
+        if (page.portfolio) totals.push(page.summary.total_current_value);
+      }, { wrapper: currencyWrapper("CAD", 1.5) });
+      await waitFor(() => expect(totals).not.toHaveLength(0));
+      expect([...new Set(totals)]).toEqual([32]);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("does not wait minutes when only the rate was missing, and shows the prices", async () => {

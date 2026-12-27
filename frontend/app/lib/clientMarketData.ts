@@ -64,7 +64,10 @@ const productHistoryCache = new Map<
   number,
   { daysLoaded: number; history: PriceHistoryEntry[]; askedAt: number }
 >();
-const productHistoryPromiseCache = new Map<string, Promise<PriceHistoryEntry[]>>();
+const historiesOnTheWay = new Map<
+  string,
+  { request: Promise<PriceHistoryEntry[]>; askedAt: number }
+>();
 
 let volumeMetricsCache: Record<number, ProductVolumeMetrics> | null = null;
 let volumeMetricsCachedAt = 0;
@@ -413,9 +416,11 @@ export function fetchProductHistoryClient(
   }
 
   const cacheKey = `${productId}:${timeframe}`;
-  const inFlight = productHistoryPromiseCache.get(cacheKey);
-  if (inFlight) {
-    return inFlight;
+  const onTheWay = historiesOnTheWay.get(cacheKey);
+  // One that was sent before the page took newer figures brings the old ones.
+  const isWaiting = pendingHistoryByTimeframe.get(timeframe)?.has(productId);
+  if (onTheWay && (isWaiting || onTheWay.askedAt >= figuresLoadedAt())) {
+    return onTheWay.request;
   }
 
   const request = new Promise<PriceHistoryEntry[]>((resolve, reject) => {
@@ -430,9 +435,9 @@ export function fetchProductHistoryClient(
     }
   });
 
-  productHistoryPromiseCache.set(cacheKey, request);
+  historiesOnTheWay.set(cacheKey, { request, askedAt: Date.now() });
   const forget = () => {
-    productHistoryPromiseCache.delete(cacheKey);
+    if (historiesOnTheWay.get(cacheKey)?.request === request) historiesOnTheWay.delete(cacheKey);
   };
   // Handles the rejection on this derived chain only; callers still see it.
   request.then(forget, forget);

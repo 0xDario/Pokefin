@@ -16,7 +16,7 @@ import {
   type LeftChange,
   type UnsavedChange,
 } from "../../../lib/portfolioMemory";
-import { isOld, retryGapMs, watchPage } from "../../../lib/pageAge";
+import { figuresLoadedAt, isOld, retryGapMs, watchPage } from "../../../lib/pageAge";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
   addHolding as sendNewHolding,
@@ -259,7 +259,9 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     if (userId === null) return;
     const controller = new AbortController();
     loadInFlight.current = true;
-    const withRate = bringsRate.current;
+    // Also for a visitor who comes from a page that was open for hours: the
+    // rate came with that one.
+    const withRate = bringsRate.current || isOld(figuresLoadedAt());
     Promise.all([
       fetchPortfolio(controller.signal, accountHeaders()),
       withRate ? loadExchangeRate() : null,
