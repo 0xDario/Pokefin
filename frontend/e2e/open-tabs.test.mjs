@@ -175,6 +175,61 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
   });
 }
 
+test("a press during the renewal takes nothing away", async () => {
+  // Next asks twice when somebody else's filters were the first to be asked for since the scrape.
+  for (const [path, width, firstAskedAs, name, target, place] of [
+    ["/prices", 390, "/prices?q=etb", "Flat", "/prices?view=flat", 600],
+    ["/market", 1440, "/market?q=variant", "Show all columns", "/market?cols=all", 600],
+    ["/box-calculator?recipe=abcdefghijkl", 390, "/box-calculator?q=1", "New", "/box-calculator", 0],
+  ]) {
+    const { pathname } = new URL(path, BASE_URL);
+    await scrape(1, 1.38);
+    await (await fetch(`${BASE_URL}${pathname}`)).text();
+    const page = await open(path, { viewport: { width, height: 844 } });
+    await slowData(page, 400);
+    await page.evaluate((y) => window.scrollTo(0, y), place);
+    const rate = page.getByRole("main").getByText(/1 USD = 1\.\d+/).first();
+    assert.match(await rate.textContent(), /1\.38/, path);
+    await scrape(2, 1.5);
+    await (await fetch(`${BASE_URL}${firstAskedAs}`)).text();
+    const button = await page.getByRole("main").getByRole("button", { name, exact: true }).elementHandle();
+    const asked = page.waitForRequest((request) => request.headers().rsc && new URL(request.url()).pathname === pathname);
+    await page.clock.fastForward(2 * HOUR);
+    await comeBack(page);
+    await asked;
+    // click() would scroll to it.
+    await button.evaluate((element) => element.click());
+    await page.waitForURL(`${BASE_URL}${target}`);
+    await page.waitForTimeout(1500);
+    assert.equal(await isSameDocument(page), true, path);
+    assert.match(await rate.textContent(), /1\.50/, path);
+    assert.equal(await page.evaluate(() => window.scrollY), place, path);
+    assert.equal(page.url(), `${BASE_URL}${target}`);
+    await page.context().close();
+  }
+});
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  test(`Set Analytics keeps the visitor's place when it loads anew (${viewport.width} px)`, async (t) => {
+    app.stack.sql(`INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+        SELECT 1, 'X' || n, 'More ' || n, '2024-01-01', 'Main Series' FROM generate_series(1, 30) n;
+      INSERT INTO public.products (set_id, product_type_id, usd_price, url) SELECT id, 1, 90, 'https://example.com/set-' || id FROM public.sets WHERE name LIKE 'More %';`);
+    t.after(() => app.stack.sql(`DELETE FROM public.products WHERE url LIKE 'https://example.com/set-%'; DELETE FROM public.sets WHERE name LIKE 'More %';`));
+    await scrape(1, 1.38);
+    const page = await open("/analytics", { viewport });
+    // Far enough for the header of the table to be pinned.
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await page.waitForFunction(() => document.querySelector("thead[data-stuck]"));
+    await page.waitForTimeout(300);
+    await answerAs(page, "a-newer-release");
+    await page.clock.fastForward(2 * HOUR);
+    await comeBack(page);
+    await page.waitForFunction(() => window.sameDocument !== true && document.readyState === "complete");
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => window.scrollY), 900);
+  });
+}
+
 for (const release of ["the same", "a newer"]) {
   test(`Back never brings up the old price, with ${release} release live`, async () => {
     const page = await open("/product/1");

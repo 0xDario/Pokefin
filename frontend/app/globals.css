@@ -159,6 +159,11 @@ table {
 /* Header cells of StickyHeaderTable are translated down while scrolling;
    give them an opaque background and paint them above body cells. */
 @layer components {
+  /* On a reload Chrome looks for what was at the top of the window. The header is
+     drawn far below its place while it is pinned, and would lead it there. */
+  .pf-sticky-table thead {
+    overflow-anchor: none;
+  }
   .pf-sticky-table thead th {
     position: relative;
     z-index: 15;
