@@ -20,6 +20,8 @@ INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
 CREATE TABLE public.e2e_first_prices AS SELECT id, usd_price FROM public.products;
 `;
 const HOUR = 3_600_000;
+/** Every page whose prices a test looks at. */
+const PAGES = ["/", "/prices", "/market", "/analytics", "/compare", "/box-calculator", "/product/1"];
 
 let app;
 before(async () => {
@@ -29,6 +31,10 @@ after(() => app?.stop());
 
 /** What the scraper does: every price becomes `factor` times the first one, with a new rate, and then the hook. */
 async function scrape(factor, rate) {
+  // A page that is in the making when the hook comes keeps the old prices for ten
+  // more seconds (caching.test.mjs). So let those finish. Who asks after this gets
+  // the stored page.
+  for (const path of PAGES) await (await fetch(`${BASE_URL}${path}`)).text();
   app.stack.sql(`UPDATE public.products p SET usd_price = f.usd_price * ${factor} FROM public.e2e_first_prices f WHERE f.id = p.id;
     UPDATE public.product_price_history h SET usd_price = p.usd_price FROM public.products p
       WHERE p.id = h.product_id AND h.recorded_at::date = (now() AT TIME ZONE 'utc')::date;

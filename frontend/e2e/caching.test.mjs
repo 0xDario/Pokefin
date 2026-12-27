@@ -70,6 +70,34 @@ test("new prices appear everywhere once the scraper reports, and not before", as
   for (const [path, price] of [...pages, ["/box-calculator", "12.34"]]) assert.ok((await text(path)).includes(price), path);
 });
 
+test("a page that was in the making when the scraper reports does not keep the old price", async () => {
+  await fetch(`${BASE_URL}/prices`);
+  scrape(13, 777.77);
+  // The page takes the price from the last report, and its own history arrives only after the new one.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const started = new Promise((resolve) => {
+    app.stack.breakRest(async (_method, url) => {
+      if (!/product_price_history.*product_id=eq\.13\b/.test(url)) return;
+      resolve();
+      await held;
+    });
+  });
+  try {
+    const early = text("/product/13");
+    await started;
+    assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+    release();
+    await early;
+  } finally {
+    app.stack.breakRest();
+    release();
+  }
+  const isNew = async () => (await text("/product/13")).includes("C$1,073.32");
+  for (let i = 0; i < 40 && !(await isNew()); i += 1) await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.ok(await isNew());
+});
+
 test("while the scraper runs, the price, the returns and the end of the chart belong together", async () => {
   const today = "(now() AT TIME ZONE 'utc')::date";
   // Shortly after midnight UTC: 100 a week ago, 110 yesterday, nothing from today yet.
@@ -77,6 +105,8 @@ test("while the scraper runs, the price, the returns and the end of the chart be
     UPDATE public.product_price_history SET usd_price = CASE WHEN recorded_at::date = ${today} - 1 THEN 110 ELSE 100 END WHERE product_id = 7;
     UPDATE public.products SET usd_price = 110 WHERE id = 7;`);
   assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  // The route expires everything once more after 10 s. In production the next run is hours away.
+  await new Promise((resolve) => setTimeout(resolve, 10_500));
   // Nobody has opened the product or Market View since then.
   await fetch(`${BASE_URL}/prices`);
   app.stack.sql(`INSERT INTO public.product_price_history (product_id, usd_price, recorded_at) VALUES (7, 165, ${today} + interval '6 minutes');
