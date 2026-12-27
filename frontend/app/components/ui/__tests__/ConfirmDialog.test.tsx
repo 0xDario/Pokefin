@@ -29,14 +29,17 @@ it("opens on mount, is described by its body, and focuses Cancel", () => {
   expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
 });
 
-it("requires the exact confirmation text", () => {
+it("requires the confirmation text, in capitals or not, and keeps it from being translated", () => {
   const { onConfirm, dialog } = renderDialog({ confirmText: "DELETE" });
   const input = within(dialog).getByLabelText(/Type DELETE to confirm/);
   const confirm = within(dialog).getByRole("button", { name: "Delete holding" });
   expect(document.activeElement).toBe(input);
   expect(confirm).toBeDisabled();
-  fireEvent.change(input, { target: { value: "delete" } });
+  expect(within(dialog).getByText("DELETE")).toHaveAttribute("translate", "no");
+  fireEvent.change(input, { target: { value: "delet" } });
   expect(confirm).toBeDisabled();
+  fireEvent.change(input, { target: { value: "delete " } });
+  expect(confirm).toBeEnabled();
   fireEvent.change(input, { target: { value: "DELETE" } });
   expect(confirm).toBeEnabled();
   fireEvent.click(confirm);

@@ -250,7 +250,7 @@ describe("HoldingCard", () => {
 
       expect(screen.getByText("Gain/Loss")).toBeInTheDocument();
       // Cost: 100, Value: 200, Gain: 100
-      const gainElement = screen.getByText("+US$100.00");
+      const gainElement = screen.getByText("+US$100.00").closest("p");
       expect(gainElement).toHaveClass("text-[var(--pf-gain-text)]");
     });
 
@@ -270,7 +270,7 @@ describe("HoldingCard", () => {
 
       // Cost: 200, Value: 100, Loss: -100
       // Negative values print the sign before the symbol.
-      const lossElement = screen.getByText("-US$100.00");
+      const lossElement = screen.getByText("-US$100.00").closest("p");
       expect(lossElement).toHaveClass("text-[var(--pf-loss-text)]");
     });
 
@@ -291,7 +291,7 @@ describe("HoldingCard", () => {
       );
 
       expect(screen.getByText("C$172.10")).toBeInTheDocument();
-      const gain = screen.getByText("C$0.00");
+      const gain = screen.getByText("C$0.00").closest("p");
       expect(gain).toHaveTextContent(/^C\$0\.00 \(0\.00%\)$/);
       expect(gain).toHaveClass("text-slate-900");
     });

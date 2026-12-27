@@ -29,7 +29,7 @@ export interface ConfirmDialogProps {
   busy?: boolean;
   /** Fixed, user-facing failure text shown inside the dialog (never a raw error message). */
   error?: string | null;
-  /** When set, the confirm button stays disabled until the user types exactly this text. */
+  /** When set, the confirm button stays disabled until the user types this text, in capitals or not. */
   confirmText?: string;
   /** Gets the focus when the control that opened the dialog no longer exists, e.g. a deleted row's button. */
   fallbackFocusRef?: RefObject<HTMLElement | null>;
@@ -93,7 +93,7 @@ export default function ConfirmDialog({
     };
   }, [fallbackFocusRef]);
 
-  const typedOk = confirmText === undefined || typed.trim() === confirmText;
+  const typedOk = confirmText === undefined || typed.trim().toUpperCase() === confirmText.toUpperCase();
 
   const requestDismiss = () => {
     if (!busy) onDismiss();
@@ -169,7 +169,8 @@ export default function ConfirmDialog({
         {confirmText !== undefined && (
           <div className="mt-4">
             <label htmlFor={inputId} className="block text-sm font-medium text-slate-700">
-              Type <span className="font-mono font-semibold">{confirmText}</span> to confirm
+              {/* Another word from the browser's translation would not be accepted. */}
+              Type <span translate="no" className="font-mono font-semibold">{confirmText}</span> to confirm
             </label>
             <input
               id={inputId}

@@ -7,21 +7,29 @@ type Point = {
   day: string; name: string; price: number | null; trend: number | null; carriedFrom?: string; recordedAt?: string;
   hasDot: boolean; volume?: number; volumeUnfinished?: string;
 };
+import React from "react";
+
 let drawn: Point[] = [];
 let axisLabels: string[] = [];
 let priceTicks: number[] = [];
 let markers: string[] = [];
+let markerAnchor: string | undefined;
+let chartWidth = 1000;
 
 jest.mock("recharts", () => {
   const Empty = () => null;
   return {
-    ResponsiveContainer: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    ResponsiveContainer: ({ children, onResize }: { children?: React.ReactNode; onResize: (width: number) => void }) => {
+      React.useEffect(() => onResize(chartWidth));
+      return <>{children}</>;
+    },
     ComposedChart: ({ children, data }: { children?: React.ReactNode; data: Point[] }) => {
       drawn = data;
       return <>{children}</>;
     },
-    ReferenceLine: ({ x }: { x: string }) => {
+    ReferenceLine: ({ x, label }: { x: string; label: { textAnchor: string } }) => {
       markers.push(x);
+      markerAnchor = label.textAnchor;
       return null;
     },
     XAxis: ({ tickFormatter }: { tickFormatter: (day: string) => string }) => {
@@ -36,7 +44,6 @@ jest.mock("recharts", () => {
   };
 });
 
-import React from "react";
 import { render, screen } from "@testing-library/react";
 import PriceChart from "../PriceChart";
 import { getMaxDrawdownPercent, getReturnPercent, RETURN_WINDOW_DAYS } from "../../lib/marketMath";
@@ -57,6 +64,7 @@ beforeEach(() => {
   jest.useFakeTimers({ now: NOW, doNotFake: ["performance"] });
   drawn = [];
   markers = [];
+  chartWidth = 1000;
 });
 afterEach(() => jest.useRealTimers());
 
@@ -205,6 +213,26 @@ it.each((["3M", "6M", "1Y"] as const).flatMap((range) => [0, 1, 2, 3, 4, 5, 6].m
   }
 );
 
+it("tells the two ends of a year apart, also where the full date has no room", () => {
+  const { rerender } = render(<PriceChart data={HISTORY} range="1Y" />);
+  expect([axisLabels[0], axisLabels.at(-1)]).toEqual(["Dec 24, 2025", "Dec 23, 2026"]);
+  chartWidth = 330;
+  rerender(<PriceChart data={[...HISTORY]} range="1Y" />);
+  expect([axisLabels[0], axisLabels.at(-1)]).toEqual(["Dec 2025", "Dec 2026"]);
+  rerender(<PriceChart data={HISTORY} range="6M" />);
+  expect(axisLabels.at(-1)).toBe("Dec 23");
+});
+
+it.each(RANGES)("ends the name of a release two days ago at its line, inside the chart, on %s", (range) => {
+  render(<PriceChart data={HISTORY} range={range} releaseDate={day(range === "7D" ? 1 : 2)} />);
+  expect(markerAnchor).toBe("end");
+});
+
+it("centres the name of an earlier release on its line", () => {
+  render(<PriceChart data={HISTORY} range="1M" releaseDate={day(15)} />);
+  expect(markerAnchor).toBe("middle");
+});
+
 describe("in the evening, when it is tomorrow in UTC", () => {
   // Jest runs in Toronto: 8:30 pm on Saturday, December 26.
   const EVENING = new Date("2026-12-27T01:30:00Z");
@@ -245,7 +273,7 @@ describe("in the evening, when it is tomorrow in UTC", () => {
     expect(drawn.reduce((sum, { volume = 0 }) => sum + volume, 0)).toBe(9);
     expect(drawn.every(({ name }) => name <= "2026-12-26")).toBe(true);
     // On the longer ranges a day is not drawn at its real width.
-    expect(axisLabels.at(-1)).toBe(range === "7D" || range === "1M" ? "Dec 26" : "Dec 25");
+    expect(axisLabels.at(-1)).toBe({ "7D": "Dec 26", "1M": "Dec 26", "3M": "Dec 25", "6M": "Dec 25", "1Y": "Dec 25, 2026" }[range]);
   });
 });
 

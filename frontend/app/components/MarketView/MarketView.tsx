@@ -436,7 +436,7 @@ export default function MarketView({
                             >
                               {column.label}
                               {sortId === column.id && (
-                                <span aria-hidden="true"> {sortDirection === "asc" ? "▲" : "▼"}</span>
+                                <span aria-hidden="true">{sortDirection === "asc" ? " ▲" : " ▼"}</span>
                               )}
                             </button>
                           ) : (

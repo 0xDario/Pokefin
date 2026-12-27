@@ -75,7 +75,7 @@ export default function NavResults({
             <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               Pack Value
             </span>
-            <span className="text-base font-bold md:text-lg text-slate-900">
+            <span translate="no" className="text-base font-bold md:text-lg text-slate-900">
               {fmtPrice(navResult.totalPackValue)}
             </span>
           </div>
@@ -83,7 +83,7 @@ export default function NavResults({
             <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               Promo Value
             </span>
-            <span className="text-base font-bold md:text-lg text-slate-900">
+            <span translate="no" className="text-base font-bold md:text-lg text-slate-900">
               {fmtPrice(navResult.promoValue)}
             </span>
           </div>
@@ -91,7 +91,7 @@ export default function NavResults({
             <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               NAV
             </span>
-            <span className="text-base font-bold md:text-lg text-[var(--pf-pokeblue)]">
+            <span translate="no" className="text-base font-bold md:text-lg text-[var(--pf-pokeblue)]">
               {fmtPrice(navResult.nav)}
             </span>
           </div>
@@ -99,7 +99,7 @@ export default function NavResults({
             <span className="block text-xs text-slate-500 uppercase tracking-wide min-[360px]:mb-1">
               Retail Price
             </span>
-            <span className="text-base font-bold md:text-lg text-slate-900">
+            <span translate="no" className="text-base font-bold md:text-lg text-slate-900">
               {fmtPrice(navResult.retailPrice)}
             </span>
           </div>
@@ -125,13 +125,13 @@ export default function NavResults({
                   <td className="py-2 pr-1.5 sm:pr-4 font-medium text-slate-900">
                     {row.setName}
                   </td>
-                  <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
+                  <td translate="no" className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
                     {row.perPackPrice > 0 ? fmtPrice(row.perPackPrice) : "—"}
                   </td>
                   <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">
                     {row.quantity}
                   </td>
-                  <td className="py-2 text-right font-semibold text-slate-900">
+                  <td translate="no" className="py-2 text-right font-semibold text-slate-900">
                     {fmtPrice(row.totalValue)}
                   </td>
                 </tr>
@@ -143,7 +143,7 @@ export default function NavResults({
                   </td>
                   <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">—</td>
                   <td className="py-2 pr-1.5 sm:pr-4 text-right text-slate-600">—</td>
-                  <td className="py-2 text-right font-semibold text-slate-900">
+                  <td translate="no" className="py-2 text-right font-semibold text-slate-900">
                     {fmtPrice(navResult.promoValue)}
                   </td>
                 </tr>
@@ -156,7 +156,7 @@ export default function NavResults({
                 <td className="pt-3 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   Total NAV
                 </td>
-                <td colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[375px]:text-base">
+                <td translate="no" colSpan={2} className="pt-3 text-right font-bold text-[var(--pf-pokeblue)] text-sm min-[375px]:text-base">
                   {fmtPrice(navResult.nav)}
                 </td>
               </tr>
@@ -164,7 +164,7 @@ export default function NavResults({
                 <td className="pt-1 pr-1.5 sm:pr-4 font-semibold text-slate-900" colSpan={2}>
                   Retail Price
                 </td>
-                <td colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[375px]:text-base">
+                <td translate="no" colSpan={2} className="pt-1 text-right font-bold text-slate-900 text-sm min-[375px]:text-base">
                   {fmtPrice(navResult.retailPrice)}
                 </td>
               </tr>
@@ -173,6 +173,7 @@ export default function NavResults({
                   {premiumDiscount > 0 ? "Premium" : premiumDiscount < 0 ? "Discount" : "Difference"}
                 </td>
                 <td
+                  translate="no"
                   colSpan={2}
                   className={`pt-1 text-right font-bold text-sm min-[375px]:text-base ${
                     premiumDiscount > 0
@@ -186,7 +187,7 @@ export default function NavResults({
                   <span className="whitespace-nowrap">
                     {formatMoney(premiumDiscount, currency, { signed: premiumDiscount > 0 })}
                   </span>{" "}
-                  ({Math.abs(navResult.premiumDiscountPercent).toFixed(1)}%)
+                  <span>{`(${Math.abs(navResult.premiumDiscountPercent).toFixed(1)}%)`}</span>
                 </td>
               </tr>
             </tfoot>

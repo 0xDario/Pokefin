@@ -153,7 +153,7 @@ function titleColumn<K extends AnySortKey>(onChoose: ChooseProduct): Column<K> {
             <IntentLink href={`/product/${row.product.id}`} className="underline underline-offset-2 hover:no-underline">
               {row.productName}
             </IntentLink>
-            , {MATCHED_BY[row.matchedBy]}.{" "}
+            <span>{`, ${MATCHED_BY[row.matchedBy]}.`}</span>{" "}
             <button
               type="button"
               onClick={() => onChoose(row)}
@@ -374,7 +374,7 @@ export function buildNotComparedColumns({
           {title.cell(row)}
           <span className="mt-1 block text-xs">{row.reason}</span>
           {row.status === "check" && row.product && (
-            <span className="mt-1 block font-semibold text-slate-900">Is it {row.productName}?</span>
+            <span className="mt-1 block font-semibold text-slate-900">{`Is it ${row.productName}?`}</span>
           )}
           {CAN_CHOOSE.includes(row.status) && (
             <span className="mt-2 flex flex-wrap gap-2">

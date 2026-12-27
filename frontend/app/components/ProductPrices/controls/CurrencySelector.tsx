@@ -29,8 +29,8 @@ export function ExchangeRate() {
   if (exchangeRate !== null) {
     return (
       <span className="text-[11px] font-medium text-slate-500 tabular-nums">
-        <span className="whitespace-nowrap">1 USD = {exchangeRate.toFixed(4)} CAD</span>{" "}
-        <span className="whitespace-nowrap">({formatDateOnly(exchangeRateDate)})</span>
+        <span className="whitespace-nowrap">{`1 USD = ${exchangeRate.toFixed(4)} CAD`}</span>{" "}
+        <span className="whitespace-nowrap">{`(${formatDateOnly(exchangeRateDate)})`}</span>
       </span>
     );
   }
@@ -47,7 +47,7 @@ export function ExchangeRateNote() {
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       {/* Without a rate, the notice says it. */}
       {exchangeRate !== null && (
-        <span className="text-[11px] font-semibold text-slate-600">Prices in {currency}</span>
+        <span className="text-[11px] font-semibold text-slate-600">{`Prices in ${currency}`}</span>
       )}
       <ExchangeRate />
       <CurrencyNotice />

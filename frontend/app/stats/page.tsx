@@ -112,7 +112,7 @@ function PercentCell({ value }: { value: number | null }) {
   if (value === null || Number.isNaN(value)) {
     return <span className="text-slate-500">--</span>;
   }
-  return <span className="font-semibold tabular-nums text-slate-700">{value.toFixed(2)}%</span>;
+  return <span translate="no" className="font-semibold tabular-nums text-slate-700">{`${value.toFixed(2)}%`}</span>;
 }
 
 /** The set's name, and why its figures deserve less trust. */

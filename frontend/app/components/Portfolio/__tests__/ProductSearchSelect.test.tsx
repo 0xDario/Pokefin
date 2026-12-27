@@ -75,13 +75,18 @@ describe("ProductSearchSelect price", () => {
 
   it("groups thousands", () => {
     renderSelected(1649.99);
-    expect(screen.getByText("Current: US$1,649.99")).toBeInTheDocument();
+    expect(screen.getByText("US$1,649.99").closest("p")).toHaveTextContent("Current: US$1,649.99");
   });
 
   it("does not put a dollar sign in front of a missing price", () => {
     renderSelected(null);
     expect(screen.getByText("No price available")).toBeInTheDocument();
   });
+});
+
+it.each([" a", "a ", "  "])("does not announce a result for %j, which is not searched for", (query) => {
+  setup(query);
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
 });
 
 describe("ProductSearchSelect after a failed search", () => {

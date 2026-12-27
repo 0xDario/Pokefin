@@ -22,9 +22,9 @@ export default function ProductTypeGroupHeader({
       </div>
       <span className="text-xs text-slate-500 tabular-nums">
         <span className="font-semibold text-slate-700">{productCount}</span>{" "}
-        {productCount === 1 ? "product" : "products"} across{" "}
+        <span>{productCount === 1 ? "product" : "products"}</span> across{" "}
         <span className="font-semibold text-slate-700">{setCount}</span>{" "}
-        {setCount === 1 ? "set" : "sets"}
+        <span>{setCount === 1 ? "set" : "sets"}</span>
       </span>
     </div>
   );

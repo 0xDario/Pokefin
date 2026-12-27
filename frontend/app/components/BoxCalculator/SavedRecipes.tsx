@@ -79,7 +79,7 @@ export default function SavedRecipes({
           aria-expanded={open}
           className="text-[var(--pf-pokeblue)] hover:underline"
         >
-          {open ? "Hide" : "Show"} saved recipes ({formatInteger(total)})
+          {`${open ? "Hide" : "Show"} saved recipes (${formatInteger(total)})`}
         </button>
       )}
       {total > 0 && open && (
@@ -102,9 +102,10 @@ export default function SavedRecipes({
                 >
                   <span className="mr-2 break-words font-medium text-slate-900">{recipe.name}</span>
                   <span className="text-xs text-slate-600">
-                    {recipe.packs.length} pack type{recipe.packs.length !== 1 ? "s" : ""} &middot;{" "}
-                    {formatMoney(recipe.retailPrice, recipe.currency)}
-                    {recipe.shareCode ? " · Shared" : ""}
+                    {`${recipe.packs.length} pack ${recipe.packs.length === 1 ? "type" : "types"} · ${formatMoney(
+                      recipe.retailPrice,
+                      recipe.currency
+                    )}${recipe.shareCode ? " · Shared" : ""}`}
                   </span>
                 </button>
                 <button

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import SignedPercent from "../SignedPercent";
-import { formatDateOnly, formatMoney } from "../../lib/format";
+import { formatDateOnly, formatInteger, formatMoney } from "../../lib/format";
 import type { SortDirection, SortValue } from "../../lib/sorting";
 import type { CurrencyContextValue } from "../../context/CurrencyContext";
 import type { MarketRow, ReturnWindowLabel } from "./buildRows";
@@ -79,8 +79,9 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
       <div className="space-y-1">
         <div className="text-sm font-medium text-slate-800">{sets?.name || "Unknown Set"}</div>
         <div className="text-xs text-slate-500">
-          {sets?.generations?.name || "Unknown"} / {sets?.code || "N/A"}
-          {sets?.era_number ? ` / ${sets.era_number}` : ""}
+          {`${sets?.generations?.name || "Unknown"} / ${sets?.code || "N/A"}${
+            sets?.era_number ? ` / ${sets.era_number}` : ""
+          }`}
         </div>
       </div>
     ),
@@ -94,7 +95,7 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
     // Wide enough for "US$1,234.56": the column keeps its width when the
     // shared CAD page switches to USD.
     render: (row, { formatPrice }) => (
-      <span className="inline-block min-w-[5.5rem] font-semibold tabular-nums text-slate-900">
+      <span translate="no" className="inline-block min-w-[5.5rem] font-semibold tabular-nums text-slate-900">
         {formatPrice(row.product.usd_price)}
       </span>
     ),
@@ -122,7 +123,7 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
     label: "Price/Day",
     title: "Price divided by days since release",
     align: "right",
-    render: (row, { currency }) => formatMoney(row.pricePerDay, currency),
+    render: (row, { currency }) => <span translate="no">{formatMoney(row.pricePerDay, currency)}</span>,
     sort: { value: (row) => row.pricePerDay, first: "desc" },
     phoneLabel: "Per day",
   },
@@ -156,7 +157,9 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
       row.volatility30d === null ? (
         MISSING
       ) : (
-        <span className="font-semibold tabular-nums text-slate-700">{row.volatility30d.toFixed(2)}%</span>
+        <span translate="no" className="font-semibold tabular-nums text-slate-700">
+          {`${row.volatility30d.toFixed(2)}%`}
+        </span>
       ),
     sort: { value: (row) => row.volatility30d, first: "asc" },
     phoneLabel: "Volatility",
@@ -176,7 +179,7 @@ export const MARKET_COLUMNS: readonly MarketColumn[] = [
       row.unitsSold30d === null ? (
         MISSING
       ) : (
-        <span className="font-semibold tabular-nums text-slate-700">{row.unitsSold30d}</span>
+        <span className="font-semibold tabular-nums text-slate-700">{formatInteger(row.unitsSold30d)}</span>
       ),
     sort: { value: (row) => row.unitsSold30d, first: "desc" },
     phoneLabel: "Sold 30d",

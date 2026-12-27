@@ -123,8 +123,9 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
       <div id={`${id}-detail`} className="mt-2 space-y-1 text-sm text-slate-600">
         {product && productName(product) !== fileName && <p className="break-words text-xs">In the file: {fileName}</p>}
         <p>
-          {quantity && cost ? `${quantity} × ${cost}` : `Quantity ${quantity ?? "missing"}, cost ${cost ?? "missing"}`}
-          {values.date !== null && <>, bought {formatDateOnly(values.date)}</>}
+          {`${quantity && cost ? `${quantity} × ${cost}` : `Quantity ${quantity ?? "missing"}, cost ${cost ?? "missing"}`}${
+            values.date === null ? "" : `, bought ${formatDateOnly(values.date)}`
+          }`}
         </p>
         {!product && item.matchReason && <p className="font-medium text-amber-800">{item.matchReason}</p>}
         {remarks(row).map((remark) => (
@@ -168,7 +169,7 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
           onClick={() => setIsOpen(!isOpen)}
           className={`mt-2 ${LINK}`}
         >
-          {isOpen ? "Close" : product ? "Change" : "Search for the product"}
+          <span>{isOpen ? "Close" : product ? "Change" : "Search for the product"}</span>
           <span className="sr-only"> ({fileName}, row {item.line})</span>
         </button>
       )}
@@ -206,7 +207,7 @@ export default function ImportRow({ row, currency, hasPrices, onTick, onEdit }: 
             </div>
             <div>
               <label htmlFor={`${id}-cost`} className={LABEL}>
-                Cost Each ({currency})
+                {`Cost Each (${currency})`}
               </label>
               <input
                 id={`${id}-cost`}

@@ -97,8 +97,7 @@ export default function CompareTabs({
                 : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            {tab.label}
-            {tab.id === "not-compared" && notComparedCount !== null && ` (${notComparedCount})`}
+            {tab.id === "not-compared" && notComparedCount !== null ? `${tab.label} (${notComparedCount})` : tab.label}
           </button>
         );
       })}

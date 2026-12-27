@@ -20,5 +20,5 @@ export default function SignedPercent({
     : text.startsWith("-")
     ? "text-[var(--pf-loss-text)]"
     : "text-slate-500";
-  return <span className={`tabular-nums ${tone} ${className}`}>{text}</span>;
+  return <span translate="no" className={`tabular-nums ${tone} ${className}`}>{text}</span>;
 }
