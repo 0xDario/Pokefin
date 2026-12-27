@@ -781,6 +781,42 @@ describe("coming back to the tab", () => {
     }
   });
 
+  it.each(["on the page", "while the page was away"])("shows what an import saved %s without a slow rate", async (where) => {
+    jest.useFakeTimers({ now: figuresLoadedAt() + FIGURES_MAX_AGE_MS });
+    const open = () => renderHook(() => usePortfolioData(), { wrapper: currencyWrapper("CAD", 1.5) });
+    try {
+      historyMock.mockResolvedValue([]);
+      mockRate.mockResolvedValue({ rate: 1.5, date: "2026-12-27" });
+      const page = open();
+      await act(() => jest.advanceTimersByTimeAsync(0));
+      expect(page.result.current.summary.total_current_value).toBe(30);
+      const slow = deferred<{ rate: number; date: string }>();
+      mockRate.mockReturnValue(slow.promise);
+      // The return to the tab starts a load that nobody waits for.
+      jest.setSystemTime(Date.now() + RETURN_REFRESH_AGE_MS);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(mockRate).toHaveBeenCalledTimes(2);
+      if (where !== "on the page") page.unmount();
+      // The check before the rows are sent, and the load after them.
+      fetchPortfolioMock.mockResolvedValueOnce(payload(holding(1))).mockResolvedValue(payload(holding(1), holding(2)));
+      importMock.mockResolvedValue([]);
+      await act(async () => {
+        await page.result.current.importHoldings(1, () => [{ product_id: 42 } as NewHoldingInput], jest.fn());
+      });
+      const { result } = where === "on the page" ? page : open();
+      expect(result.current).toMatchObject({ loadingImported: true, summary: { total_current_value: 30 } });
+      await act(() => jest.advanceTimersByTimeAsync(RATE_PATIENCE_MS));
+      expect(result.current).toMatchObject({ loadingImported: false, summary: { total_current_value: 60 } });
+      await act(async () => slow.resolve({ rate: 1.6, date: "2026-12-28" }));
+      expect(result.current.summary.total_current_value).toBe(64);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("does not wait minutes when only the rate was missing, and shows the prices", async () => {
     historyMock.mockResolvedValue([]);
     const { result } = await ready();

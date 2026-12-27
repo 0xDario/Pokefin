@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
@@ -292,11 +292,15 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   /** It replaces figures that have been on screen for a while, so the exchange rate has to come with it. */
   const bringsRate = useRef(false);
   const unsaved = useUnsavedChanges(userId);
+  const loadingImported = core?.status === "ready" && core.userId === userId && core.endings !== importEndings;
+  /** Somebody waits for what an import saved, also when a quiet load was running. */
+  const isForImport = useEffectEvent(() => loadingImported);
 
   useEffect(() => {
     if (userId === null) return;
     const controller = new AbortController();
     loadInFlight.current = true;
+    if (isForImport()) isQuietLoad.current = false;
     // Also for a visitor who comes from a page that was open for hours: the
     // rate came with that one.
     const withRate = bringsRate.current || isOld(figuresLoadedAt());
@@ -619,7 +623,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       ? (cachedPoints ?? previousPoints ?? lastForPortfolio?.points ?? NO_HISTORY)
       : NO_HISTORY,
     loading: userId !== null && current === null,
-    loadingImported: current?.status === "ready" && current.endings !== importEndings,
+    loadingImported,
     historyLoading,
     historyError: hasHoldings && !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
     retryHistory,
