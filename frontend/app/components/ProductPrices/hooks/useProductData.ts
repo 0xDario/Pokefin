@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchMarketProductsClient, fetchProductHistoryClient } from "../../../lib/clientMarketData";
 import { getDaysForTimeframe } from "../../../lib/marketData";
 import { logCaughtError } from "../../../lib/logger";
+import { useWithNewestPrices } from "../../../lib/newestProducts";
 import { isReloadNeeded } from "../../../lib/scriptNotLoaded";
 import { Product, PriceHistoryEntry, ChartTimeframe } from "../types";
 import { createHistoryLoadingStore } from "./historyLoadingStore";
@@ -27,7 +28,7 @@ function sameProductList(a: Product[], b: Product[]): boolean {
 }
 
 export function useProductData(options: UseProductDataOptions = {}) {
-  const initialProducts = options.initialProducts ?? EMPTY_PRODUCTS;
+  const initialProducts = useWithNewestPrices(options.initialProducts ?? EMPTY_PRODUCTS);
   const [priceHistory, setPriceHistory] = useState<Record<number, PriceHistoryEntry[]>>({});
   // How many days each of those histories was loaded for. Set together with it,
   // so no render sees a history with the days of another one.
@@ -48,10 +49,12 @@ export function useProductData(options: UseProductDataOptions = {}) {
   // stops the products effect below from re-running (and re-fetching) forever.
   // This is the documented "adjust state during render" pattern — React throws
   // away the in-progress render and retries immediately, without a commit.
-  const [stableInitialProducts, setStableInitialProducts] =
-    useState(initialProducts);
-  if (!sameProductList(stableInitialProducts, initialProducts)) {
-    setStableInitialProducts(initialProducts);
+  // Never back to an empty list: a newer page that had to be rendered without
+  // the catalogue must not take away what the visitor is looking at.
+  const [{ list: stableInitialProducts, edition }, setStableInitialProducts] =
+    useState({ list: initialProducts, edition: 0 });
+  if (initialProducts.length > 0 && !sameProductList(stableInitialProducts, initialProducts)) {
+    setStableInitialProducts({ list: initialProducts, edition: edition + 1 });
   }
 
   const hasInitialProducts = stableInitialProducts.length > 0;
@@ -60,16 +63,21 @@ export function useProductData(options: UseProductDataOptions = {}) {
     : fetchedProducts ?? EMPTY_PRODUCTS;
   const loading = hasInitialProducts ? false : fetchingProducts;
 
-  // `ensureHistoryLoaded` reads these refs instead of state so it can keep an
-  // empty dependency array and stay referentially stable for the lifetime of
-  // the hook. Consumers (MarketView, ProductCard, RecentlyReleased) put it in
-  // effect dependency arrays; every identity change re-fires those effects and
-  // kicks off another fetch, which previously produced an unbounded loop.
+  // `ensureHistoryLoaded` reads these refs instead of state so it stays
+  // referentially stable for as long as the products do. Consumers (MarketView,
+  // ProductCard, RecentlyReleased) put it in effect dependency arrays; every
+  // identity change re-fires those effects and kicks off another fetch, which
+  // previously produced an unbounded loop. With newer products (`edition`) that
+  // is what has to happen: the histories on screen, and the others when they
+  // come into sight, are loaded again, or a chart would end on another price
+  // than its card shows. Until then the old ones stay, so that nothing jumps.
   const priceHistoryRef = useRef<Record<number, PriceHistoryEntry[]>>({});
   // Widest timeframe (in days) already fetched per product. A product is
   // recorded here even when its history came back EMPTY, which is what stops
   // zero-history products from refetching forever.
   const historyRangesRef = useRef<Record<number, number>>({});
+  /** The `edition` of the products that each of them was loaded for. */
+  const historyEditionsRef = useRef(new Map<number, number>());
   // The timeframe (in days) asked for last, per product: the one on screen.
   // Only what happens to that one is a failure or the end of one. An answer for
   // a timeframe the visitor has left can come at any time after it.
@@ -109,7 +117,11 @@ export function useProductData(options: UseProductDataOptions = {}) {
   const ensureHistoryLoaded = useCallback(
     async (productId: number, timeframe: ChartTimeframe) => {
       const requestedDays = getDaysForTimeframe(timeframe);
-      const loadedDays = historyRangesRef.current[productId];
+      const readLoadedDays = () =>
+        (historyEditionsRef.current.get(productId) ?? -1) >= edition
+          ? historyRangesRef.current[productId]
+          : undefined;
+      const loadedDays = readLoadedDays();
       wantedDaysRef.current.set(productId, requestedDays);
 
       // Keyed off the loaded RANGE, not `history.length > 0`: a product with a
@@ -121,12 +133,15 @@ export function useProductData(options: UseProductDataOptions = {}) {
       }
 
       // Before the check below: a press on "Load chart again" shows at once, also
-      // when this range is already on its way.
-      historyLoadingStore.start(productId);
+      // when this range is already on its way. Not for a range that is on screen
+      // and only getting newer.
+      if ((historyRangesRef.current[productId] ?? 0) < requestedDays) {
+        historyLoadingStore.start(productId);
+      }
 
       // Collapse concurrent requests for the same product+range (React 19
       // StrictMode runs effects twice in development).
-      const inFlightKey = `${productId}:${requestedDays}`;
+      const inFlightKey = `${productId}:${requestedDays}:${edition}`;
       const pending = inFlightRef.current.get(inFlightKey);
       if (pending) {
         return pending;
@@ -141,8 +156,9 @@ export function useProductData(options: UseProductDataOptions = {}) {
 
           // A wider range may have landed while this request was in flight;
           // never clobber it with the narrower result.
-          const currentDays = historyRangesRef.current[productId];
+          const currentDays = readLoadedDays();
           if (currentDays === undefined || currentDays < requestedDays) {
+            historyEditionsRef.current.set(productId, edition);
             historyRangesRef.current = {
               ...historyRangesRef.current,
               [productId]: requestedDays,
@@ -192,7 +208,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
       inFlightRef.current.set(inFlightKey, request);
       return request;
     },
-    [historyLoadingStore]
+    [historyLoadingStore, edition]
   );
 
   return {

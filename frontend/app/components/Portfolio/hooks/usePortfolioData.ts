@@ -16,6 +16,7 @@ import {
   type LeftChange,
   type UnsavedChange,
 } from "../../../lib/portfolioMemory";
+import { isOld, retryGapMs, watchPage } from "../../../lib/pageAge";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
   addHolding as sendNewHolding,
@@ -131,10 +132,12 @@ type WriteOptions = {
 };
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
-/** Coming back to the tab loads the portfolio again when the last good load is older than this. */
+/**
+ * Coming back to the tab loads the portfolio again when the last good load is
+ * older than this: it can have been changed on another device. While the page
+ * just stays on screen, it is only the prices that get old (isOld).
+ */
 export const RETURN_REFRESH_AGE_MS = 5 * 60_000;
-/** And when that fails, not again on every focus. */
-const RETURN_RETRY_GAP_MS = 30_000;
 /** Several changes in a row, such as deleting duplicates, load the chart once. */
 export const CHART_AFTER_CHANGE_MS = 1_000;
 
@@ -179,6 +182,13 @@ const without =
   (list) =>
     list.filter(({ id }) => id !== holdingId);
 
+/** Imported when it is needed: it is not among the page's first scripts. null: keep the one on screen. */
+const loadExchangeRate = () =>
+  import("../../../lib/exchangeRate").then(
+    ({ fetchLatestExchangeRateClient }) => fetchLatestExchangeRateClient(),
+    () => null
+  );
+
 const isBusy = (err: unknown) => err instanceof PortfolioApiError && err.status === 429;
 
 /** Fixed strings only: a PortfolioApiError has them, any other error's text is never shown. */
@@ -195,9 +205,10 @@ function loadErrorMessage(err: unknown): string {
 /**
  * Two independent loads, each cancelled by its effect cleanup:
  *  - portfolio + holdings: one GET /api/portfolio per user, repeated only by
- *    refresh(), when an import ends, and when the visitor comes back to the tab
- *    after a while. A timeframe click never refetches them (F144). Back on this
- *    page, the last answer is shown until the new one is there (portfolioMemory).
+ *    refresh(), when an import ends, when the visitor comes back to the tab
+ *    after a while, and every hour while the page is on screen. A timeframe
+ *    click never refetches them (F144). Back on this page, the last answer is
+ *    shown until the new one is there (portfolioMemory).
  *  - history: keyed on portfolio id, timeframe and the holdings array it is
  *    computed from. Aborting the previous request means a slow 1Y response can
  *    never land after a later 7D one (F053). A range already computed for the
@@ -215,7 +226,7 @@ function loadErrorMessage(err: unknown): string {
  */
 export function usePortfolioData(): UsePortfolioDataReturn {
   const { user, accountHeaders, accountChanged, sessionEnded, refreshSession } = useAuth();
-  const { currency, exchangeRate, exchangeRateDate } = useCurrency();
+  const { currency, exchangeRate, exchangeRateDate, takeExchangeRate } = useCurrency();
   const userId = user?.id ?? null;
 
   // From the last visit to this page, while the holdings load again.
@@ -238,6 +249,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const changedAt = useRef(0);
   /** The running load was started by a return to the tab or the page, so the page must not show it. */
   const isQuietLoad = useRef(kept !== null);
+  /** It replaces figures that have been on screen for a while, so the exchange rate has to come with it. */
+  const bringsRate = useRef(false);
   const importRun = useImportRun(userId);
   const importEndings = useImportEndings();
   const unsaved = useUnsavedChanges(userId);
@@ -246,12 +259,19 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     if (userId === null) return;
     const controller = new AbortController();
     loadInFlight.current = true;
-    fetchPortfolio(controller.signal, accountHeaders()).then(
-      (data) => {
+    const withRate = bringsRate.current;
+    Promise.all([
+      fetchPortfolio(controller.signal, accountHeaders()),
+      withRate ? loadExchangeRate() : null,
+    ]).then(
+      ([data, rate]) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
+        bringsRate.current = false;
         setRefreshing(false);
-        loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
+        const isPartial = (withRate && rate === null) || data.holdings.some((h) => h.products?.price_unavailable);
+        loadedAt.current = isPartial ? 0 : Date.now();
+        if (rate) takeExchangeRate(rate);
         setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
         isQuietLoad.current = false;
       },
@@ -274,33 +294,30 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       }
     );
     return () => controller.abort();
-  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession]);
+  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession, takeExchangeRate]);
 
-  // A tab left open keeps its holdings and prices, while the exchange rate and
-  // the session are renewed around them. Dialogs keep what they hold.
+  // A tab left open takes the newest holdings, prices and exchange rate.
+  // Dialogs keep what they hold.
   useEffect(() => {
     if (userId === null) return;
     let isGone = false;
-    const onReturn = async () => {
+    const look = async (isReturn: boolean) => {
+      if (loadInFlight.current) return;
       const now = Date.now();
-      if (document.visibilityState !== "visible" || navigator.onLine === false || loadInFlight.current) return;
-      if (now - loadedAt.current < RETURN_REFRESH_AGE_MS || now - returnedAt.current < RETURN_RETRY_GAP_MS) return;
+      const isDue = isReturn ? now - loadedAt.current >= RETURN_REFRESH_AGE_MS : isOld(loadedAt.current);
+      if (!isDue || now - returnedAt.current < retryGapMs(isReturn)) return;
       returnedAt.current = now;
       // First the session check that a return starts anyway: both would renew an old session.
       await refreshSession();
       if (isGone || loadInFlight.current) return;
       isQuietLoad.current = true;
+      bringsRate.current = true;
       setReloadToken((token) => token + 1);
     };
-    const start = () => void onReturn();
-    window.addEventListener("focus", start);
-    window.addEventListener("online", start);
-    document.addEventListener("visibilitychange", start);
+    const stop = watchPage((isReturn) => void look(isReturn));
     return () => {
       isGone = true;
-      window.removeEventListener("focus", start);
-      window.removeEventListener("online", start);
-      document.removeEventListener("visibilitychange", start);
+      stop();
     };
   }, [userId, refreshSession]);
 

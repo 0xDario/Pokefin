@@ -6,9 +6,9 @@ import CurrencySelector from "../../components/ProductPrices/controls/CurrencySe
 import {
   CURRENCY_STORAGE_KEY,
   CurrencyProvider,
-  RATE_REFRESH_MS,
   RATE_RETRY_MS,
   resetCurrencyPreferenceForTests,
+  useCurrency,
 } from "../CurrencyContext";
 
 const mockFetchRate = jest.fn();
@@ -147,19 +147,27 @@ it("hydrates the shared CAD page for a USD visitor without an error, then switch
   container.remove();
 });
 
-it("looks for a newer rate in a tab that stays open, and keeps the old one if that fails", async () => {
+it("never changes the rate by itself in a tab that stays open: only together with newer prices", async () => {
   jest.useFakeTimers();
   try {
-    render(page());
-    await act(async () => jest.advanceTimersByTime(RATE_REFRESH_MS));
-    expect(mockFetchRate).toHaveBeenCalledTimes(1);
-    expect(price()).toBe("C$140.00");
-    expect(screen.queryByText(NOTICE)).toBeNull();
-
     mockFetchRate.mockResolvedValue({ rate: 1.5, date: "2026-09-26" });
-    await act(async () => jest.advanceTimersByTime(RATE_REFRESH_MS));
-    expect(price()).toBe("C$150.00");
+    let take!: ReturnType<typeof useCurrency>["takeExchangeRate"];
+    const Newer = () => {
+      take = useCurrency().takeExchangeRate;
+      return null;
+    };
+    const site = (rate = RATE) => <CurrencyProvider initialRate={rate}><CurrencySelector /><Price usd={100} /><Newer /></CurrencyProvider>;
+    const { rerender } = render(site());
+    await act(async () => jest.advanceTimersByTime(3 * 24 * 60 * 60_000));
+    expect(mockFetchRate).not.toHaveBeenCalled();
+    expect(screen.getByText("C$140.00")).toBeInTheDocument();
+
+    act(() => take({ rate: 1.5, date: "2026-09-26" }));
+    expect(screen.getByText("C$150.00")).toBeInTheDocument();
     expect(screen.getByText("(Sep 26, 2026)")).toBeInTheDocument();
+    // And with a newer page from the server.
+    rerender(site({ rate: 1.6, date: "2026-09-28" }));
+    expect(screen.getByText("C$160.00")).toBeInTheDocument();
   } finally {
     jest.useRealTimers();
   }

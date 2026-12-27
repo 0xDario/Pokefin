@@ -272,6 +272,9 @@ test("the holdings stay where they are when a notice comes or goes, also in Safa
     CSS.supports = () => false;
     document.body.style.overflowAnchor = "none";
   });
+  // This browser hides its scroll bars, but keeps their width free while a
+  // dialog is open. A phone has none, and elsewhere the page keeps its width.
+  await page.addStyleTag({ content: "html:has(dialog[open]) { scrollbar-gutter: auto !important; }" });
   let answer;
   await page.route("**/api/portfolio/holdings/*", async (route) => {
     await new Promise((resolve) => (answer = resolve));
@@ -302,6 +305,21 @@ test("the holdings stay where they are when a notice comes or goes, also in Safa
     // A second click on the same spot counts only after half a second.
     await page.waitForTimeout(600);
     assert.equal(await place(), before, `${left} left`);
+  }
+  // "Open the form" takes its notice away, and the other one stays (notices-safari).
+  await failToSave(9, 1);
+  await failToSave(8, 2);
+  for (const left of [1, 0]) {
+    const before = await place();
+    await page.getByRole("button", { name: "Open the form" }).first().click();
+    const form = page.getByRole("dialog", { name: "Edit Holding" });
+    await visible(form);
+    await page.waitForTimeout(600);
+    assert.equal(await notices.count(), left);
+    assert.equal(await place(), before, `the form is open, ${left} left`);
+    await page.keyboard.press("Escape");
+    await form.waitFor({ state: "detached" });
+    assert.equal(await place(), before, `the form is closed, ${left} left`);
   }
   // At the top of the page the notice is what the visitor should see first.
   await page.evaluate(() => window.scrollTo(0, 0));

@@ -7,6 +7,7 @@ import { ExchangeRate } from "../components/ProductPrices/controls/CurrencySelec
 import { useEarlyInput } from "../components/ui/useEarlyInput";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
+import { useNewestProducts } from "../lib/newestProducts";
 import { formatInteger } from "../lib/format";
 import { logCaughtError } from "../lib/logger";
 import { utcMidnightMs } from "../lib/marketPulse";
@@ -80,6 +81,8 @@ function useMarketProducts(initial: MarketProduct[] | undefined) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const needed = initial === undefined && fetched === null;
+  const newest = useNewestProducts();
+  const renewed = useMemo(() => (newest ? toMarketProducts(newest) : null), [newest]);
 
   useEffect(() => {
     if (!needed) return;
@@ -102,7 +105,7 @@ function useMarketProducts(initial: MarketProduct[] | undefined) {
 
   return {
     /** null while there is no catalogue. */
-    products: initial ?? fetched,
+    products: renewed ?? initial ?? fetched,
     failed: needed && failed,
     retry: () => {
       setFailed(false);

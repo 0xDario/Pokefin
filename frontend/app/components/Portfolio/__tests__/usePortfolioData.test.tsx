@@ -19,6 +19,8 @@ jest.mock("../../../lib/portfolioApi", () => ({
   importHoldingRows: jest.fn(),
 }));
 jest.mock("../../../lib/logger", () => ({ logCaughtError: jest.fn() }));
+const mockRate = jest.fn();
+jest.mock("../../../lib/exchangeRate", () => ({ fetchLatestExchangeRateClient: () => mockRate() }));
 
 import * as api from "../../../lib/portfolioApi";
 import { logCaughtError } from "../../../lib/logger";
@@ -66,6 +68,7 @@ beforeEach(() => {
   forgetPortfolio();
   for (const mock of [addMock, updateMock, deleteMock]) mock.mockReset();
   fetchPortfolioMock.mockResolvedValue(payload(holding(1)));
+  mockRate.mockResolvedValue({ rate: 1.36, date: "2026-09-25" });
 });
 
 it("keeps the newest timeframe's history when an older request resolves last", async () => {
@@ -636,12 +639,86 @@ describe("coming back to the tab", () => {
     expect(result.current.summary.unavailable_prices_count).toBe(0);
   });
 
+  it("brings the exchange rate with the prices, never one without the other", async () => {
+    historyMock.mockResolvedValue([]);
+    const totals: Array<number | null> = [];
+    const { result } = renderHook(() => {
+      const page = usePortfolioData();
+      if (page.portfolio) totals.push(page.summary.total_current_value);
+      return page;
+    }, { wrapper: currencyWrapper("CAD", 1.5) });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(mockRate).not.toHaveBeenCalled(); // The page came with one.
+    const dearer = { usd_price: 40 } as HoldingWithProduct["products"];
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1, { products: dearer })));
+    mockRate.mockResolvedValue({ rate: 1.6, date: "2026-12-28" });
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect([...new Set(totals)]).toEqual([30, 64]);
+  });
+
+  it("does not wait minutes when only the rate was missing, and shows the prices", async () => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1), holding(2)));
+    mockRate.mockResolvedValueOnce(null);
+    await comeBack(RETURN_REFRESH_AGE_MS);
+    expect(result.current).toMatchObject({ outdated: false, holdings: [{ id: 1 }, { id: 2 }] });
+    await comeBack(RETURN_REFRESH_AGE_MS + 31_000);
+    expect(mockRate).toHaveBeenCalledTimes(2);
+  });
+
   it("stops when the session turns out to have ended", async () => {
     historyMock.mockResolvedValue([]);
     const { unmount } = await ready();
     mockAuth.refreshSession.mockImplementationOnce(async () => { unmount(); return true; });
     await comeBack(RETURN_REFRESH_AGE_MS);
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a page that just stays on screen", () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => {
+    jest.useRealTimers();
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  });
+  const wait = async (minutes: number) => {
+    await act(() => jest.advanceTimersByTimeAsync(0));
+    // One by one: React draws only at the end of each act().
+    for (let i = 0; i < minutes; i += 1) await act(() => jest.advanceTimersByTimeAsync(60_000));
+  };
+
+  it("loads the portfolio again once an hour, without a spinner", async () => {
+    historyMock.mockResolvedValue([point("a")]);
+    const { result } = renderHook(() => usePortfolioData());
+    await wait(0);
+    await wait(59);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+    const load = deferred<unknown>();
+    fetchPortfolioMock.mockReturnValueOnce(load.promise);
+    await wait(1);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ loading: false, refreshing: false, historyLoading: false });
+    await act(async () => load.resolve(payload(holding(1), holding(2))));
+    expect(result.current.holdings).toHaveLength(2);
+    // The chart belongs to the holdings, so it is new as well.
+    expect(historyMock).toHaveBeenCalledTimes(2);
+    await wait(5 * 60);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(7);
+    expect(mockRate).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not ask for a page that nobody sees, and not every minute after a failure", async () => {
+    historyMock.mockResolvedValue([]);
+    renderHook(() => usePortfolioData());
+    await wait(0);
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await wait(5 * 60);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    fetchPortfolioMock.mockRejectedValue(new PortfolioApiError("x", 503));
+    await wait(10);
+    expect(fetchPortfolioMock).toHaveBeenCalledTimes(3);
   });
 });
 

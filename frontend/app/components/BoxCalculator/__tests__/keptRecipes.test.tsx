@@ -545,7 +545,7 @@ describe("a shared recipe that a visitor changed before signing up", () => {
     expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
   });
 
-  it.each(["Sign up", "Sign in to save", "Sign Up in the header"])("stays too when nothing was changed, after %s", async (label) => {
+  it.each(["sign up", "Sign in to save", "Sign Up in the header"])("stays too when nothing was changed, after %s", async (label) => {
     signedIn(null);
     const header = document.body.appendChild(document.createElement("header"));
     header.innerHTML = '<a href="/auth/signup"><span>Sign Up in the header</span></a>';
@@ -1145,5 +1145,88 @@ describe("the visitor's own share link (boxbuyer-4)", () => {
     await visit(CODE);
     expect(name()).toHaveValue("Theirs");
     expect(isOwn()).toBe(false);
+  });
+});
+
+describe("Back brings the page from the browser's memory (monday-4)", () => {
+  const PREFIX = "pokefin.boxDraft.";
+  const show = async (type: "pagehide" | "pageshow") => {
+    act(() => void window.dispatchEvent(Object.assign(new Event(type), { persisted: true })));
+    await settle();
+  };
+  const stored = () => Object.keys(window.localStorage).filter((key) => key.startsWith(PREFIX));
+  /** What the other tab did with the recipe while this page was away. */
+  const elsewhere = (change: (raw: string) => string | null) => {
+    const [key] = stored();
+    const next = change(window.localStorage.getItem(key)!);
+    if (next === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, next);
+  };
+  /** The other tab has the lock of this recipe. */
+  const openInOtherTab = (id: string | null) =>
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: id === null ? undefined : {
+        request: () => Promise.resolve(),
+        query: async () => ({ held: [{ name: PREFIX + id }] }),
+      },
+    });
+  afterEach(() => openInOtherTab(null));
+
+  it("goes on with the newer version that another tab left", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    elsewhere((raw) => raw.replace("Christmas box", "Newer box"));
+    await show("pageshow");
+    expect(name()).toHaveValue("Newer box");
+    expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
+    addPack();
+    expect(stored()).toHaveLength(1);
+    expect(window.localStorage.getItem(stored()[0])).toContain("Newer box");
+  });
+
+  it("says so when it is open in another tab, and leaves it alone", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    openInOtherTab(stored()[0].slice(PREFIX.length));
+    elsewhere((raw) => raw.replace("Christmas box", "Newer box"));
+    await show("pageshow");
+    expect(name()).toHaveValue(EMPTY);
+    expect(screen.getByText(/Your recipe “Christmas box” is open in another tab/)).toBeInTheDocument();
+    build("Another");
+    expect(stored().map((key) => /Newer box|Another/.exec(window.localStorage.getItem(key)!)?.[0]).sort()).toEqual(["Another", "Newer box"]);
+  });
+
+  it("does not bring back a recipe that was saved or discarded there", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    elsewhere(() => null);
+    await show("pageshow");
+    expect(name()).toHaveValue(EMPTY);
+    expect(screen.getByText(/“Christmas box” .* was saved or removed there/)).toBeInTheDocument();
+    expect(stored()).toEqual([]);
+  });
+
+  it("changes nothing when nobody touched it", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    await show("pageshow");
+    expect(name()).toHaveValue("Christmas box");
+    expect(screen.queryByText(/We kept the recipe/)).toBeNull();
+    type(name(), "Christmas box 2");
+    expect(window.localStorage.getItem(stored()[0])).toContain("Christmas box 2");
+  });
+
+  it("keeps the recipe on the page when the browser stores nothing", async () => {
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    await show("pageshow");
+    expect(name()).toHaveValue("Christmas box");
   });
 });

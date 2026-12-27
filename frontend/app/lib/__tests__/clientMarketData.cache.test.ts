@@ -178,5 +178,14 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     const refreshed = fetchProductHistoryClient(1, "1M");
     await jest.advanceTimersByTimeAsync(100);
     expect((await refreshed)[0].usd_price).toBe(142);
+
+    // The page has just taken newer prices: this history ends on the old one.
+    current = history(150);
+    jest.advanceTimersByTime(1_000);
+    const { figuresRenewed } = await import("../pageAge");
+    figuresRenewed();
+    const renewed = fetchProductHistoryClient(1, "1M");
+    await jest.advanceTimersByTimeAsync(100);
+    expect((await renewed)[0].usd_price).toBe(150);
   });
 });

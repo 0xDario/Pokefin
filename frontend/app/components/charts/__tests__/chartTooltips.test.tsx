@@ -6,7 +6,7 @@ import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { AllocationTooltip, toAllocation } from "../AllocationChartImpl";
 import { describeValues } from "../describeValues";
-import { PortfolioTooltip, chartValue } from "../PortfolioChartImpl";
+import { PortfolioTooltip, chartValue, nameDays } from "../PortfolioChartImpl";
 import { PriceDot, PriceTooltip, SalesBar } from "../../PriceChart";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
@@ -75,6 +75,23 @@ describe("chartValue", () => {
   it("does not take a Total Value of other products", () => {
     expect(chartValue({ ...point, priced_products: 2 }, view, summary)).toBeCloseTo(603.93, 2);
     expect(chartValue({ ...point, value: null, priced_products: 0 }, view, summary)).toBeNull();
+  });
+});
+
+describe("nameDays", () => {
+  const points = ["2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"].map((date, i) => ({ date, value: i }));
+  const named = (today: string, data = points) => nameDays(data, today).map(({ point, day }) => [day, point.value]);
+
+  it("ends on the visitor's today, with the value of today, while UTC is a day ahead", () => {
+    expect(named("2026-12-26")).toEqual([["2026-12-24", 0], ["2026-12-25", 1], ["2026-12-26", 3]]);
+    expect(named("2026-12-26", points.slice(-1))).toEqual([["2026-12-26", 3]]);
+  });
+
+  it("leaves the days alone during the rest of the day, and east of UTC", () => {
+    const all = points.map(({ date, value }) => [date, value]);
+    expect(named("2026-12-27")).toEqual(all);
+    expect(named("2026-12-28")).toEqual(all);
+    expect(named("2026-12-28", [])).toEqual([]);
   });
 });
 
