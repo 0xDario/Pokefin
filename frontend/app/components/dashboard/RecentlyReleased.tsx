@@ -6,6 +6,7 @@ import ProductCard from "../ProductPrices/cards/ProductCard";
 import { useCardHeights } from "../ProductPrices/hooks/useCardHeights";
 import { useProductData } from "../ProductPrices/hooks/useProductData";
 import { useVolumeMetrics } from "../ProductPrices/hooks/useVolumeMetrics";
+import SalesFiguresNotice from "../ProductPrices/shared/SalesFiguresNotice";
 import { groupProductsBySet } from "../ProductPrices/utils/filtering";
 import { Product, VolumeMetricsSummary } from "../ProductPrices/types";
 import ScrollRow from "./ScrollRow";
@@ -19,7 +20,7 @@ export default function RecentlyReleased({
   initialProducts,
   initialVolumeMetrics,
 }: RecentlyReleasedProps) {
-  const { volumeMetrics } = useVolumeMetrics(initialVolumeMetrics);
+  const { volumeMetrics, volumeFailure } = useVolumeMetrics(initialVolumeMetrics);
   const { priceHistory, historyDays, historyLoadingStore, ensureHistoryLoaded } =
     useProductData({ initialProducts });
 
@@ -33,6 +34,7 @@ export default function RecentlyReleased({
 
   return (
     <div ref={rootRef} className="space-y-6">
+      <SalesFiguresNotice failure={volumeFailure} />
       {Array.from(grouped.entries()).map(([setName, setProducts]) => (
         <div key={setName}>
           <GroupHeader

@@ -7,6 +7,7 @@ import { ExchangeRate } from "../components/ProductPrices/controls/CurrencySelec
 import { useEarlyInput } from "../components/ui/useEarlyInput";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
+import { useNewestProducts } from "../lib/newestProducts";
 import { formatInteger } from "../lib/format";
 import { logCaughtError } from "../lib/logger";
 import { utcMidnightMs } from "../lib/marketPulse";
@@ -80,6 +81,8 @@ function useMarketProducts(initial: MarketProduct[] | undefined) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const needed = initial === undefined && fetched === null;
+  const newest = useNewestProducts();
+  const renewed = useMemo(() => (newest ? toMarketProducts(newest) : null), [newest]);
 
   useEffect(() => {
     if (!needed) return;
@@ -102,7 +105,7 @@ function useMarketProducts(initial: MarketProduct[] | undefined) {
 
   return {
     /** null while there is no catalogue. */
-    products: initial ?? fetched,
+    products: renewed ?? initial ?? fetched,
     failed: needed && failed,
     retry: () => {
       setFailed(false);
@@ -116,7 +119,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   // The store's prices are CAD, so without a rate that is what they stay in.
   const displayCurrency = exchangeRate === null ? "CAD" : currency;
   const market = useMarketProducts(initialMarketProducts);
-  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, shownRows, sorts } = useSellerSession();
+  const { upload, wasSignedOut, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, shownRows, sorts } = useSellerSession();
   const [choosing, setChoosing] = useState<number | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -278,7 +281,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
 
         <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6">
           <div className="grid gap-6 lg:grid-cols-2">
-            <UploadBox upload={upload} />
+            <UploadBox upload={upload} wasSignedOut={wasSignedOut} picks={picks} />
             <div className="space-y-4">
               <div>
                 <ExchangeRate />

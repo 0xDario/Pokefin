@@ -488,6 +488,9 @@ describe("what a screen reader is told", () => {
 });
 
 describe("the uploaded file", () => {
+  const removeFile = () => fireEvent.click(screen.getByRole("button", { name: "Remove the file" }));
+  const inQuestion = () => within(screen.getByRole("dialog", { name: "Remove the file?" }));
+
   it("is asked about before the page is left once there are choices to lose", async () => {
     const leave = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
     const view = await upload(CSV);
@@ -500,9 +503,61 @@ describe("the uploaded file", () => {
     expect(leave()).toBe(true);
     view.rerender(<Site />);
     expect(leave()).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Remove the file" }));
+    removeFile();
+    fireEvent.click(inQuestion().getByRole("button", { name: "Remove the file" }));
     expect(leave()).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByLabelText(/^Upload Shopify CSV/)).toHaveFocus();
+  });
+
+  it("is removed at once when there is no choice to lose", async () => {
+    await upload(CSV);
+    removeFile();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Choose products_export.csv")).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Upload Shopify CSV/)).toHaveFocus();
+  });
+
+  it("takes the question along when a sign-out removes it, so that the next file does not bring it back", async () => {
+    mockAuth = { user: { id: "seller" }, sessionStatus: "authenticated" };
+    const view = await upload(CSV);
+    const leaveOut = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Change the product for Beta Bundle" }));
+      fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    };
+    leaveOut();
+    removeFile();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    mockAuth = { user: null, sessionStatus: "anonymous" };
+    view.rerender(<Site />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await choose(CSV);
+    leaveOut();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("stays with its choices when the seller thinks again", async () => {
+    await upload(CSV);
+    fireEvent.click(screen.getByRole("button", { name: "Change the product for Beta Bundle" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    removeFile();
+    expect(
+      inQuestion().getByText("You decided about 1 row. That choice goes with the file. To keep it, upload a corrected file without removing this one.")
+    ).toBeInTheDocument();
+    fireEvent.click(inQuestion().getByRole("button", { name: "Keep the file" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("products_export.csv")).toBeInTheDocument();
+    openTab(/Not compared/);
+    expect(screen.getByText(/You left this row out/)).toBeInTheDocument();
+  });
+
+  it("says what to do with a .zip file and with a workbook, and that the picker takes every CSV", async () => {
+    await upload(CSV);
+    await choose("PK\u0003\u0004products_export.csv", "shop.zip");
+    expect(screen.getByRole("alert")).toHaveTextContent("This is a .zip file. Open it and upload the CSV file inside.");
+    await choose("PK\u0003\u0004xl/workbook.xml", "shop.xlsx");
+    expect(screen.getByRole("alert")).toHaveTextContent(/^This is an Excel workbook/);
+    expect(screen.getByLabelText<HTMLInputElement>(/^Upload Shopify CSV/).accept).toContain("text/comma-separated-values");
   });
 
   it("is gone once the account that used it is signed out, or another one is signed in", async () => {

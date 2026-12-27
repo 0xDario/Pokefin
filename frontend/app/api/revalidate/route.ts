@@ -12,7 +12,8 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { revalidateTag } from "next/cache";
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
+import { EXPIRE_AGAIN_AFTER_MS } from "../../lib/cachePeriod";
 import { CACHE_TAGS, SCRAPE_REVALIDATED_TAGS } from "../../lib/cacheTags";
 import { getRevalidateSecret } from "../../lib/revalidateSecret";
 
@@ -27,6 +28,23 @@ function sha256(value: string): Buffer {
 function secretMatches(provided: string | null, expected: string): boolean {
   if (provided === null) return false;
   return timingSafeEqual(sha256(provided), sha256(expected));
+}
+
+function expireMarketData(): void {
+  // The data goes stale, not away. A render refreshes stale data before using it
+  // (unstable-cache.js, willConsumerServerCache), and falls back on it when the
+  // database fails.
+  for (const tag of SCRAPE_REVALIDATED_TAGS) {
+    revalidateTag(tag, "max");
+  }
+  // The pages do go away, so the next request of any kind renders a new one. A
+  // page that is only stale is served once more, and Next never regenerates it
+  // for a prefetch (response-cache/index.js, handleGet): visitors who clicked
+  // through from another page kept getting the old prices until someone
+  // happened to load that address directly.
+  revalidateTag(CACHE_TAGS.marketPages, { expire: 0 });
+  // Likewise the portfolio's copy of the prices and rates (server/currentRead.ts).
+  revalidateTag(CACHE_TAGS.currentData, { expire: 0 });
 }
 
 export async function POST(req: NextRequest) {
@@ -48,20 +66,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // The data goes stale, not away. A render refreshes stale data before using it
-  // (unstable-cache.js, willConsumerServerCache), and falls back on it when the
-  // database fails.
-  for (const tag of SCRAPE_REVALIDATED_TAGS) {
-    revalidateTag(tag, "max");
-  }
-  // The pages do go away, so the next request of any kind renders a new one. A
-  // page that is only stale is served once more, and Next never regenerates it
-  // for a prefetch (response-cache/index.js, handleGet): visitors who clicked
-  // through from another page kept getting the old prices until someone
-  // happened to load that address directly.
-  revalidateTag(CACHE_TAGS.marketPages, { expire: 0 });
-  // Likewise the portfolio's copy of the prices and rates (server/currentRead.ts).
-  revalidateTag(CACHE_TAGS.currentData, { expire: 0 });
+  expireMarketData();
+  after(async () => {
+    await new Promise((resolve) => setTimeout(resolve, EXPIRE_AGAIN_AFTER_MS));
+    expireMarketData();
+  });
 
   return NextResponse.json(
     { revalidated: SCRAPE_REVALIDATED_TAGS, at: new Date().toISOString() },

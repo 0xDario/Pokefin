@@ -45,18 +45,23 @@ it("hides the unfiltered results before they are painted when the URL has filter
   expect(html.indexOf(script)).toBeLessThan(html.indexOf("Found"));
 
   const attributes = new Map<string, string>();
+  let elementTop = 200;
+  const scrollIntoView = jest.fn();
   const element = {
     setAttribute: (name: string, value: string) => attributes.set(name, value),
-    hasAttribute: (name: string) => attributes.has(name),
+    getAttribute: (name: string) => attributes.get(name) ?? null,
+    getBoundingClientRect: () => ({ top: elementTop }),
+    scrollIntoView,
   };
   const setTimeout = jest.fn();
   const hides = (search: string) => {
     attributes.clear();
-    new Function("document", "location", "addEventListener", "setTimeout", script)(
+    new Function("document", "location", "addEventListener", "setTimeout", "scrollY", script)(
       { currentScript: { parentElement: element } },
       { search },
       jest.fn(),
-      setTimeout
+      setTimeout,
+      0
     );
     return attributes.has("data-url-pending");
   };
@@ -73,6 +78,12 @@ it("hides the unfiltered results before they are painted when the URL has filter
   expect(delay).toBe(20_000);
   offerReload();
   expect(attributes.get("data-url-pending")).toBe("late");
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  attributes.set("data-url-pending", "");
+  elementTop = -9000; // the visitor was further down
+  offerReload();
+  offerReload(); // the other timer
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
   attributes.clear(); // React came
   offerReload();
   expect(attributes.size).toBe(0);

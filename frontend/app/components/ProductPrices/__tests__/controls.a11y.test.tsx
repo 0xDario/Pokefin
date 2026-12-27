@@ -78,8 +78,8 @@ it("names the sort and view buttons as groups", () => {
 });
 
 it("names the search field", () => {
-  const { rerender } = render(<SearchInput value="" onChange={noop} />);
+  const { rerender } = render(<SearchInput value="" onChange={noop} onEnter={noop} />);
   expect(screen.getByRole("textbox", { name: "Search products" })).toBeInTheDocument();
-  rerender(<SearchInput value="" onChange={noop} ariaLabel="Find a set" />);
+  rerender(<SearchInput value="" onChange={noop} onEnter={noop} ariaLabel="Find a set" />);
   expect(screen.getByRole("textbox", { name: "Find a set" })).toBeInTheDocument();
 });

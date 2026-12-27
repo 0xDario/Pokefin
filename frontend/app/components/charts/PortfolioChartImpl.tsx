@@ -13,7 +13,7 @@ import {
   ComposedChart,
 } from "recharts";
 import { formatDateOnly, formatMoney, formatMonthDay } from "../../lib/format";
-import { utcDateKey } from "../../lib/validation";
+import { localDateKey, utcDateKey } from "../../lib/validation";
 import { describeRate, rateForDay, valueOnDay, type DayRate, type MoneyView } from "../../lib/purchaseCurrency";
 import { describeValues } from "./describeValues";
 import { moneyAxis } from "./moneyAxis";
@@ -104,6 +104,24 @@ export function chartValue(point: PortfolioHistoryPoint, view: MoneyView, summar
 }
 
 /**
+ * The days as the visitor is told them. The database ends on its own today, the
+ * UTC day, which in the evening in Canada is tomorrow. That last value is the
+ * Total Value on the page, so it is the one that stands for the visitor's today,
+ * and the point before it, which has that date, goes. The chart is never drawn
+ * on the server (LazyChart), so the visitor's clock can decide.
+ */
+export function nameDays(
+  points: PortfolioHistoryPoint[],
+  today = localDateKey()
+): Array<{ point: PortfolioHistoryPoint; day: string }> {
+  const last = points.at(-1);
+  if (!last || last.date <= today) return points.map((point) => ({ point, day: point.date }));
+  return points
+    .filter((point) => point === last || point.date < today)
+    .map((point) => ({ point, day: point === last ? today : point.date }));
+}
+
+/**
  * Recharts implementation of PortfolioChart. Only reachable through the
  * lazily-loaded ChartBundle chunk - import the wrapper in
  * components/Portfolio/shared/PortfolioChart.tsx instead of this file.
@@ -117,14 +135,15 @@ export default function PortfolioChartImpl({
 }: PortfolioChartImplProps) {
   const summaryId = useId();
   const [liveRegion, setLiveRegion] = useState<HTMLElement | null>(null);
+  const days = useMemo(() => nameDays(data), [data]);
   const chartData = useMemo(() => {
     // A year or more: without the year, two days would have the same name.
-    const formatDay = data.length > 365 ? formatDateOnly : formatMonthDay;
-    return data.map((point, i) => ({
-      date: formatDay(point.date),
+    const formatDay = days.length > 365 ? formatDateOnly : formatMonthDay;
+    return days.map(({ point, day }, i) => ({
+      date: formatDay(day),
       value: chartValue(point, view, summary),
       rate: view.currency === "CAD" ? rateForDay(point.date, view) : null,
-      isLonely: (data[i - 1]?.value ?? null) === null && (data[i + 1]?.value ?? null) === null,
+      isLonely: (days[i - 1]?.point.value ?? null) === null && (days[i + 1]?.point.value ?? null) === null,
       pricedProducts: point.priced_products,
       heldProducts: point.held_products,
       // A day valued from only some of the holdings is not comparable to a day
@@ -140,7 +159,7 @@ export default function PortfolioChartImpl({
         point.held_products !== undefined &&
         point.priced_products < point.held_products,
     }));
-  }, [data, view, summary]);
+  }, [days, view, summary]);
 
   const partialDays = useMemo(
     () => chartData.filter((point) => point.isPartial).length,
@@ -167,7 +186,7 @@ export default function PortfolioChartImpl({
   return (
     <>
       <p id={summaryId} className="sr-only">
-        {describeValues(data, chartData.map(({ value }) => value), view.currency)}
+        {describeValues(days.map(({ day }) => ({ date: day })), chartData.map(({ value }) => value), view.currency)}
       </p>
       <p ref={setLiveRegion} role="status" className="sr-only" />
 
@@ -243,6 +262,12 @@ export default function PortfolioChartImpl({
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+
+      {values.length > 1 && (
+        <p className="mt-2 text-xs text-slate-500">
+          Based on the holdings you have now. What you sold or deleted is not in the past values.
+        </p>
+      )}
 
       {values.length === 1 && (
         <p className="mt-2 text-sm text-slate-600">

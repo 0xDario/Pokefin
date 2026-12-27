@@ -172,7 +172,7 @@ function startGateway(routes, anonKey, listenPort) {
     if (req.method === "OPTIONS") return res.writeHead(204, cors).end();
     const prefix = Object.keys(routes).find((p) => req.url.startsWith(`${p}/`));
     if (!prefix) return res.writeHead(404, cors).end();
-    const fault = (prefix === "/auth/v1" ? faults.auth : faults.rest)?.(req.method, req.url);
+    const fault = await (prefix === "/auth/v1" ? faults.auth : faults.rest)?.(req.method, req.url);
     if (fault === "drop") return req.socket.destroy();
     if (fault === "hang") return;
     if (fault === "cancel") {
@@ -435,7 +435,8 @@ export async function startStack({
       requests: gateway.requests,
       /**
        * Make the auth service fail: `answer(method, path)` returns a status, "drop",
-       * "hang", or nothing for a normal answer. Call without it to repair the service.
+       * "hang", or nothing for a normal answer, or a promise of one of these, to
+       * hold the request back. Call without it to repair the service.
        */
       breakAuth(answer = null) {
         gateway.faults.auth = answer;

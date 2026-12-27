@@ -2,6 +2,7 @@
 
 import {
   formatDateOnly,
+  formatInteger,
   formatMoney,
   formatSignedPercent,
   type FormatMoneyOptions,
@@ -65,7 +66,7 @@ export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardPr
             priced === 0 && summary.unavailable_prices_count > 0
               ? "Prices not loaded"
               : summary.unpriced_holdings_count > 0
-                ? `${priced} of ${summary.holdings_count} priced`
+                ? `${formatInteger(priced)} of ${formatInteger(summary.holdings_count)} priced`
                 : undefined
           }
         />
@@ -92,9 +93,9 @@ export default function PortfolioSummaryCard({ summary }: PortfolioSummaryCardPr
 
       {/* Additional stats */}
       <div className="mt-4 pt-4 border-t border-slate-200 flex items-center justify-between text-sm text-slate-600">
-        <span>{`${summary.holdings_count} ${summary.holdings_count === 1 ? "holding" : "holdings"}`}</span>
+        <span>{`${formatInteger(summary.holdings_count)} ${summary.holdings_count === 1 ? "holding" : "holdings"}`}</span>
         <span>
-          {`${summary.unique_products_count} unique ${summary.unique_products_count === 1 ? "product" : "products"}`}
+          {`${formatInteger(summary.unique_products_count)} unique ${summary.unique_products_count === 1 ? "product" : "products"}`}
         </span>
       </div>
       {summary.converted_costs && (

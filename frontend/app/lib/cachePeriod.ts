@@ -52,3 +52,13 @@ export const MARKET_CACHE_SECONDS =
  * since release"), can lag by this much when the scraper stops.
  */
 export const PAGE_EXPIRE_SECONDS = 2 * MARKET_CACHE_SECONDS;
+
+/**
+ * How long after a report the hook expires everything once more.
+ *
+ * Next dates what it stores by the end of the work (file-system-cache.js, set).
+ * A page or a reading that began with the old prices and ended after the report
+ * therefore counted as new, and kept them until the next report, hours later.
+ * By now such work is done: a read may take 8 s (READ_TIMEOUT_MS).
+ */
+export const EXPIRE_AGAIN_AFTER_MS = 10_000;

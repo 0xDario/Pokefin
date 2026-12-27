@@ -20,6 +20,8 @@ import type { ShopifyRow } from "./shopifyCsv";
 
 export type SellerSession = {
   upload: { fileName: string; rows: ShopifyRow[]; pictureRows: number } | null;
+  /** The file is gone because the session ended by itself. */
+  wasSignedOut: boolean;
   picks: Picks;
   /** What the last "Say yes to all" chose, so that one click can take it back. */
   acceptedTogether: Readonly<Record<string, number>> | null;
@@ -43,6 +45,7 @@ export const PAGE_ROWS = 200;
 
 const INITIAL: SellerSession = {
   upload: null,
+  wasSignedOut: false,
   picks: {},
   acceptedTogether: null,
   search: "",
@@ -114,9 +117,9 @@ export function setSort<K extends keyof SellerSession["sorts"]>(
 }
 
 /** Forget the file and everything that belongs to it. */
-export function clearUpload(): void {
+export function clearUpload({ wasSignedOut = false } = {}): void {
   updateSellerSession({
-    upload: null, picks: {}, acceptedTogether: null, search: "", tab: "comparison", shownRows: PAGE_ROWS,
+    upload: null, wasSignedOut, picks: {}, acceptedTogether: null, search: "", tab: "comparison", shownRows: PAGE_ROWS,
   });
 }
 

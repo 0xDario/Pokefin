@@ -1,4 +1,5 @@
 import { render } from "@testing-library/react";
+import { endLeaving, startLeaving } from "../../lib/leaving";
 import CancelledLoadRescue, { giveBackUnlessLeft } from "../CancelledLoadRescue";
 
 const returned = jest.fn();
@@ -12,6 +13,7 @@ beforeEach(() => {
 afterEach(() => {
   window.removeEventListener("pageshow", onPageShow);
   Reflect.deleteProperty(window, "navigation");
+  endLeaving();
   jest.useRealTimers();
 });
 
@@ -59,6 +61,27 @@ it("leaves a page alone that was left", () => {
   window.dispatchEvent(new Event("pagehide"));
   jest.runAllTimers();
   expect(returned).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["after a tab that was to be closed", null],
+  ["after a product that did not come", "/product/1"],
+])("leaves the answer to a later press alone, %s", (_when, lost) => {
+  if (lost) startLeaving(lost);
+  giveBackUnlessLeft();
+  jest.advanceTimersByTime(3700);
+  startLeaving("/product/2");
+  jest.runAllTimers();
+  expect(returned).not.toHaveBeenCalled();
+});
+
+it("gives the page back after a second press on the link that is stuck", () => {
+  startLeaving("/product/1");
+  giveBackUnlessLeft();
+  jest.advanceTimersByTime(1000);
+  startLeaving("/product/1");
+  jest.runAllTimers();
+  expect(returned).toHaveBeenCalledTimes(1);
 });
 
 it("stops with the page, and does without the Navigation API", () => {

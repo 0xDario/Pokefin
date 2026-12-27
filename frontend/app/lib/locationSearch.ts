@@ -187,6 +187,28 @@ export function replaceOwnedSearchParams(
   return true;
 }
 
+/** Address writes that wait while the page renews itself. null: none has to wait. */
+let heldWrites: Set<() => void> | null = null;
+
+/**
+ * Do `write`, a history.replaceState, now or as soon as the page has renewed
+ * itself. During router.refresh() it would throw the answer away, or load the
+ * whole page anew when that was made for another query (render-tree.js,
+ * dispatchRetryDueToTreeMismatch). FreshFigures.tsx says when.
+ */
+export function writeAfterRenewal(write: () => void): void {
+  if (heldWrites) heldWrites.add(write);
+  else write();
+}
+export function holdAddressWrites(): void {
+  heldWrites ??= new Set();
+}
+export function releaseAddressWrites(): void {
+  const held = heldWrites;
+  heldWrites = null;
+  held?.forEach((write) => write());
+}
+
 export type DebouncedSearchWriter = {
   /** Write `ownedQuery` after `delayMs` of quiet; each call restarts the timer. */
   schedule: (ownedQuery: string) => void;
@@ -212,6 +234,7 @@ export function createDebouncedSearchWriter(
     if (timer !== null) clearTimeout(timer);
     timer = null;
     write = null;
+    heldWrites?.delete(flush);
   };
 
   const flush = () => {
@@ -233,7 +256,7 @@ export function createDebouncedSearchWriter(
       }
       replaceOwnedSearchParams(ownedQuery, ownedKeys);
     };
-    timer = setTimeout(flush, delayMs);
+    timer = setTimeout(() => writeAfterRenewal(flush), delayMs);
   };
 
   return { schedule, flush, cancel };

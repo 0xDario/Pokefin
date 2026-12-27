@@ -16,6 +16,7 @@ import {
   MarketSummaryRow,
 } from "./marketData";
 import { PRICE_STALENESS_TOLERANCE_DAYS, utcMidnightMs } from "./marketPulse";
+import { figuresLoadedAt } from "./pageAge";
 import { resolvePrice } from "./priceGuard";
 import { logCaughtError } from "./logger";
 import { getSupabase } from "./supabaseLoader";
@@ -47,15 +48,26 @@ const MARKET_PRODUCTS_TTL_MS = 60 * 60 * 1000;
  */
 const CLIENT_CACHE_TTL_MS = MARKET_PRODUCTS_TTL_MS;
 
+/**
+ * Whether an answer to a request sent at `askedAt` may be used again. Not when
+ * the page has taken newer figures since then (FreshFigures.tsx): a chart would
+ * end on another price than the card around it shows.
+ */
+const isFresh = (askedAt: number): boolean =>
+  Date.now() - askedAt < CLIENT_CACHE_TTL_MS && askedAt >= figuresLoadedAt();
+
 let marketProductsCache: Product[] | null = null;
 let marketProductsCachedAt = 0;
 let marketProductsPromise: Promise<Product[]> | null = null;
 
 const productHistoryCache = new Map<
   number,
-  { daysLoaded: number; history: PriceHistoryEntry[]; fetchedAt: number }
+  { daysLoaded: number; history: PriceHistoryEntry[]; askedAt: number }
 >();
-const productHistoryPromiseCache = new Map<string, Promise<PriceHistoryEntry[]>>();
+const historiesOnTheWay = new Map<
+  string,
+  { request: Promise<PriceHistoryEntry[]>; askedAt: number }
+>();
 
 let volumeMetricsCache: Record<number, ProductVolumeMetrics> | null = null;
 let volumeMetricsCachedAt = 0;
@@ -199,10 +211,7 @@ async function fetchProductsFallback(): Promise<Product[]> {
 }
 
 export async function fetchMarketProductsClient(): Promise<Product[]> {
-  if (
-    marketProductsCache &&
-    Date.now() - marketProductsCachedAt < MARKET_PRODUCTS_TTL_MS
-  ) {
+  if (marketProductsCache && isFresh(marketProductsCachedAt)) {
     return marketProductsCache;
   }
 
@@ -210,6 +219,7 @@ export async function fetchMarketProductsClient(): Promise<Product[]> {
     return marketProductsPromise;
   }
 
+  const askedAt = Date.now();
   marketProductsPromise = (async () => {
     try {
       const supabase = await getSupabase();
@@ -220,7 +230,7 @@ export async function fetchMarketProductsClient(): Promise<Product[]> {
         }
         const fallbackProducts = await fetchProductsFallback();
         marketProductsCache = fallbackProducts;
-        marketProductsCachedAt = Date.now();
+        marketProductsCachedAt = askedAt;
         return fallbackProducts;
       }
 
@@ -228,7 +238,7 @@ export async function fetchMarketProductsClient(): Promise<Product[]> {
         mapMarketSummaryRowToProduct
       );
       marketProductsCache = products;
-      marketProductsCachedAt = Date.now();
+      marketProductsCachedAt = askedAt;
       return products;
     } finally {
       marketProductsPromise = null;
@@ -285,7 +295,7 @@ function readFreshHistory(
   if (
     cached &&
     cached.daysLoaded >= requestedDays &&
-    Date.now() - cached.fetchedAt < CLIENT_CACHE_TTL_MS
+    isFresh(cached.askedAt)
   ) {
     return cached.history;
   }
@@ -295,19 +305,20 @@ function readFreshHistory(
 function storeHistory(
   productId: number,
   requestedDays: number,
-  history: PriceHistoryEntry[]
+  history: PriceHistoryEntry[],
+  askedAt: number
 ): void {
   const current = productHistoryCache.get(productId);
   // Never replace a fresher, wider range with a narrower one.
   if (
     !current ||
     current.daysLoaded < requestedDays ||
-    Date.now() - current.fetchedAt >= CLIENT_CACHE_TTL_MS
+    !isFresh(current.askedAt)
   ) {
     productHistoryCache.set(productId, {
       daysLoaded: requestedDays,
       history,
-      fetchedAt: Date.now(),
+      askedAt,
     });
   }
 }
@@ -353,6 +364,7 @@ async function queryHistoryChunk(
 
 function flushHistoryQueue(): void {
   historyFlushTimer = null;
+  const askedAt = Date.now();
   const batches = Array.from(pendingHistoryByTimeframe.entries());
   pendingHistoryByTimeframe.clear();
 
@@ -369,7 +381,7 @@ function flushHistoryQueue(): void {
             // A product with no rows is a real, empty history (e.g. id 442),
             // not a failure: cache it so it is not refetched forever.
             const history = historyByProduct[productId] ?? [];
-            storeHistory(productId, requestedDays, history);
+            storeHistory(productId, requestedDays, history, askedAt);
             waiters.get(productId)?.resolve(history);
           }
         })
@@ -404,9 +416,11 @@ export function fetchProductHistoryClient(
   }
 
   const cacheKey = `${productId}:${timeframe}`;
-  const inFlight = productHistoryPromiseCache.get(cacheKey);
-  if (inFlight) {
-    return inFlight;
+  const onTheWay = historiesOnTheWay.get(cacheKey);
+  // One that was sent before the page took newer figures brings the old ones.
+  const isWaiting = pendingHistoryByTimeframe.get(timeframe)?.has(productId);
+  if (onTheWay && (isWaiting || onTheWay.askedAt >= figuresLoadedAt())) {
+    return onTheWay.request;
   }
 
   const request = new Promise<PriceHistoryEntry[]>((resolve, reject) => {
@@ -421,9 +435,9 @@ export function fetchProductHistoryClient(
     }
   });
 
-  productHistoryPromiseCache.set(cacheKey, request);
+  historiesOnTheWay.set(cacheKey, { request, askedAt: Date.now() });
   const forget = () => {
-    productHistoryPromiseCache.delete(cacheKey);
+    if (historiesOnTheWay.get(cacheKey)?.request === request) historiesOnTheWay.delete(cacheKey);
   };
   // Handles the rejection on this derived chain only; callers still see it.
   request.then(forget, forget);
@@ -436,13 +450,11 @@ export function fetchProductHistoryClient(
  * keeps nothing then: the next call asks again.
  */
 export async function fetchVolumeMetrics(): Promise<Record<number, ProductVolumeMetrics>> {
-  if (
-    volumeMetricsCache &&
-    Date.now() - volumeMetricsCachedAt < CLIENT_CACHE_TTL_MS
-  ) {
+  if (volumeMetricsCache && isFresh(volumeMetricsCachedAt)) {
     return volumeMetricsCache;
   }
 
+  const askedAt = Date.now();
   volumeMetricsPromise ??= (async () => {
     try {
       const supabase = await getSupabase();
@@ -456,7 +468,7 @@ export async function fetchVolumeMetrics(): Promise<Record<number, ProductVolume
         byProduct[row.product_id] = row;
       }
       volumeMetricsCache = byProduct;
-      volumeMetricsCachedAt = Date.now();
+      volumeMetricsCachedAt = askedAt;
       return byProduct;
     } finally {
       volumeMetricsPromise = null;

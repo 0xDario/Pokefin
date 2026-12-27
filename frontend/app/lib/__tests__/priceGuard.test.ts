@@ -1,6 +1,8 @@
 import {
   derivedFromPrice,
   hasCurrentPrice,
+  historyUpToPrice,
+  missingPriceNote,
   resolvePrice,
 } from "../priceGuard";
 
@@ -180,5 +182,53 @@ describe("hasCurrentPrice", () => {
         resolvePrice(10, { kind: "timestamp", recordedAt: recordedDaysAgo(1) })
       )
     ).toBe(true);
+  });
+});
+
+describe("historyUpToPrice", () => {
+  const history = [
+    { usd_price: 8, recorded_at: "2026-12-26T00:03:10.5" },
+    { usd_price: 9, recorded_at: "2026-12-27T00:04:10" },
+    { usd_price: 10, recorded_at: "2026-12-28T00:06:31.523901" },
+  ];
+
+  it.each([
+    ["the time as the catalog has it", "2026-12-27T00:04:10"],
+    ["a space in it", "2026-12-27 00:04:10"],
+    ["the day alone", "2026-12-27"],
+  ])("ends with the day of the price that is shown (%s)", (_name, price_recorded_at) => {
+    expect(historyUpToPrice(history, { usd_price: 9, price_recorded_at })).toEqual(history.slice(0, 2));
+  });
+
+  it("ends earlier when the history is the older of the two", () => {
+    expect(historyUpToPrice(history.slice(0, 1), { usd_price: 10, price_recorded_at: "2026-12-28T00:06:31" })).toEqual(
+      history.slice(0, 1)
+    );
+  });
+
+  it("hands back the same array when nothing is newer, so that nothing is drawn again", () => {
+    expect(historyUpToPrice(history, { usd_price: 10, price_recorded_at: "2026-12-28T00:06:31.523901" })).toBe(history);
+    const none: typeof history = [];
+    expect(historyUpToPrice(none, { usd_price: 10, price_recorded_at: "2026-12-28" })).toBe(none);
+  });
+
+  it.each([
+    ["a withheld price", { usd_price: null, price_recorded_at: "2026-12-27T00:04:10" }],
+    ["a price without a date", { usd_price: 9, price_recorded_at: null }],
+    ["a price whose date is unknown", { usd_price: 9 }],
+  ])("stays whole for %s", (_name, product) => {
+    expect(historyUpToPrice(history, product)).toBe(history);
+  });
+});
+
+describe("missingPriceNote", () => {
+  it.each([
+    [recordedDaysAgo(0), "The latest price is still being checked. It should be back within a few hours.", "Price being checked, back within a few hours"],
+    ["2026-08-01T04:00:00", "No current price, last recorded Aug 1, 2026", "No current price, last recorded Aug 1, 2026"],
+    [null, "No current price: this product has never been priced", "No current price yet"],
+    [undefined, "No current price", "No current price"],
+  ])("for a price recorded %s", (recordedAt, page, card) => {
+    expect(missingPriceNote(recordedAt)).toBe(page);
+    expect(missingPriceNote(recordedAt, { short: true })).toBe(card);
   });
 });

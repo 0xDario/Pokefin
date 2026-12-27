@@ -36,7 +36,9 @@ from secrets_loader import (
     load_shopify_credentials,
     load_supabase_credentials,
 )
-from update_shopify_skus import OPTION_COLUMNS, cell, load_shopify_export, shopify_columns, variant_title
+from update_shopify_skus import (
+    OPTION_COLUMNS, cell, doubtful_listings, load_shopify_export, shopify_columns, variant_title,
+)
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 try:
@@ -76,7 +78,7 @@ query Variants($cursor: String) {
       sku
       price
       selectedOptions { value }
-      product { title handle }
+      product { title handle tags }
       %s
     }
     pageInfo { hasNextPage endCursor }
@@ -195,6 +197,7 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
                 "shopify_price": price,
                 "shopify_cost": _to_amount(unit_cost.get("amount")),
                 "handle": (product.get("handle") or "").strip(),
+                "tags": ", ".join(product.get("tags") or []),
             }
 
         page_info = page.get("pageInfo") or {}
@@ -300,6 +303,7 @@ def load_shopify_products(filepath: str) -> dict:
     """Load every variant with a SKU and a price from a Shopify export."""
     products = {}
     titles: dict[str, str] = {}
+    tags: dict[str, str] = {}
     duplicate_titles: dict[str, list[str]] = {}
 
     header, rows = load_shopify_export(filepath)
@@ -309,9 +313,10 @@ def load_shopify_products(filepath: str) -> dict:
         sku = cell(row, columns, "sku")
         handle = cell(row, columns, "handle")
 
-        # Only the first variant's row has the listing's title.
+        # Only the first variant's row has the listing's title and tags.
         if cell(row, columns, "title"):
             titles[handle] = cell(row, columns, "title")
+            tags[handle] = cell(row, columns, "tags")
 
         # Image rows have no SKU
         price = _to_amount(cell(row, columns, "price"))
@@ -326,6 +331,7 @@ def load_shopify_products(filepath: str) -> dict:
             'shopify_price': price,
             'shopify_cost': _to_amount(cell(row, columns, "cost")),
             'handle': handle,
+            'tags': tags.get(handle, ""),
         }
 
     warn_about_repeated_skus(duplicate_titles)
@@ -353,6 +359,9 @@ def fetch_pokefin_prices() -> dict:
                 'last_updated': row.get('last_updated'),
                 'set_name': row.get('set_name') or 'Unknown',
                 'product_type': row.get('product_type_label') or row.get('product_type_name') or 'Unknown',
+                'generation': row.get('generation_name') or '',
+                'set_code': row.get('set_code') or '',
+                'variant': row.get('variant') or '',
             }
             for row in response.data or []
             if row.get('sku')
@@ -367,8 +376,11 @@ def fetch_pokefin_prices() -> dict:
 
 
 def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate: float, threshold_pct: float = 0,
-                   rate_date: str = "") -> dict:
-    """Compare prices between Shopify (CAD) and Pokéfin (USD converted to CAD)."""
+                   rate_date: str = "", doubts: dict[str, str] | None = None) -> dict:
+    """
+    Compare prices between Shopify (CAD) and Pokéfin (USD converted to CAD).
+    `doubts` comes from sku_doubts().
+    """
     results = {
         'matched': [],
         'below_market': [],
@@ -382,6 +394,7 @@ def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate
 
     # Find matches and compare
     for sku, shopify in shopify_products.items():
+        shopify = {**shopify, 'sku_doubt': (doubts or {}).get(sku)}
         if sku in pokefin_products:
             pokefin = pokefin_products[sku]
             market_price_usd = pokefin.get('market_price')
@@ -436,6 +449,27 @@ def compare_prices(shopify_products: dict, pokefin_products: dict, exchange_rate
             results['pokefin_only'].append(pokefin)
 
     return results
+
+
+def sku_doubts(shopify_products: dict, pokefin_products: dict) -> dict[str, str]:
+    """
+    SKUs whose listing has a title that does not fit the product the SKU stands
+    for, each with the reason. Prices are compared by SKU alone, and a SKU can
+    be the wrong one: copied to another listing, or the old SKU of a product
+    whose variant was corrected, which generate_skus.py gave to a new product.
+    """
+    doubts = {}
+    for listing in doubtful_listings(list(shopify_products.values()), list(pokefin_products.values())):
+        product = pokefin_products[listing["sku"]]
+        variant = f" ({product['variant']})" if product['variant'] else ""
+        doubts[listing["sku"]] = " ".join(filter(None, [
+            f"This SKU is {product['set_name']} {product['product_type']}{variant}.", listing["reason"]]))
+    return doubts
+
+
+def _title(item: dict) -> str:
+    """A listing's title, marked when its SKU may belong to another product."""
+    return f"{item['title']}  <- check the SKU" if item.get('sku_doubt') else item['title']
 
 
 def _calculate_profit(price: float | None, cost: float | None) -> float | None:
@@ -495,6 +529,16 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
     print(f"Pokéfin only (not sold):  {len(pokefin_only)}")
     print("=" * 100)
 
+    doubtful = [item for item in (*matched, *no_price) if item.get('sku_doubt')]
+    if doubtful:
+        print("\n⚠️  SKUS THAT MAY BELONG TO ANOTHER PRODUCT:")
+        print("Prices are compared by SKU alone, so these listings may be compared with the wrong product.")
+        print("Check them first. If the SKU is wrong, change it in Shopify.")
+        print("-" * 100)
+        for item in doubtful:
+            print(f"  {item['title']} has {item['sku']}")
+            print(f"    {item['sku_doubt']}")
+
     # Alert: Below market
     if below:
         print("\n🚨 BELOW MARKET VALUE - Consider raising prices:")
@@ -521,14 +565,14 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} {market_usd_str} "
                     f"{market_cad_str} {diff_str} {diff_pct_str}  "
-                    f"{item['title']}"
+                    f"{_title(item)}"
                 )
             else:
                 market_cad_str = _fmt_currency(item['market_price_cad'], 12)
                 diff_pct_str = f"{item['difference_pct']:>7.1f}%"
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} "
-                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title']}"
+                    f"{market_cad_str} {diff_str} {diff_pct_str}  {_title(item)}"
                 )
 
     # Info: Above market
@@ -557,14 +601,14 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} {market_usd_str} "
                     f"{market_cad_str} {diff_str} {diff_pct_str}  "
-                    f"{item['title']}"
+                    f"{_title(item)}"
                 )
             else:
                 market_cad_str = _fmt_currency(item['market_price_cad'], 12)
                 diff_pct_str = f"+{item['difference_pct']:>6.1f}%" if item['difference_pct'] >= 0 else f"{item['difference_pct']:>7.1f}%"
                 print(
                     f"{item['sku']:<22} {shopify_price_str} {shopify_cost_str} "
-                    f"{market_cad_str} {diff_str} {diff_pct_str}  {item['title']}"
+                    f"{market_cad_str} {diff_str} {diff_pct_str}  {_title(item)}"
                 )
 
         if len(above) > 10:
@@ -593,6 +637,8 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
                 status = "📈 ABOVE"
             else:
                 status = "✓  OK"
+            if item.get('sku_doubt'):
+                status += " (check the SKU)"
 
             shopify_price_str = _fmt_currency(item['shopify_price'], 12)
             shopify_cost_str = _fmt_currency(item.get('shopify_cost'), 10)
@@ -633,7 +679,7 @@ def print_report(results: dict, threshold_pct: float, show_usd: bool = False):
             shopify_cost_str = _fmt_currency(item.get('shopify_cost'), 10)
             last_priced = f"last priced {item['price_date']}" if item.get('price_date') else "never priced"
             print(
-                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {item['title']}  ({last_priced})"
+                f"  {item['sku']:<25} {shopify_price_str} {shopify_cost_str}  {_title(item)}  ({last_priced})"
             )
 
     if matched:
@@ -701,7 +747,7 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
             'SKU', 'Title', 'Shopify Price', 'Shopify Cost', 'Shopify Profit',
             'Market Price (USD)', 'Market Price', 'Market Profit',
             'Difference', 'Difference (%)', 'Status', 'Set', 'Product Type', 'Exchange Rate', 'Price Date',
-            'Exchange Rate Date'
+            'Exchange Rate Date', 'SKU Check'
         ])
 
         for item in sorted(results['matched'], key=lambda x: x['difference_pct']):
@@ -730,6 +776,7 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
                 f"{exchange_rate:.4f}",
                 item.get('price_date') or '',
                 results['rate_date'],
+                item.get('sku_doubt') or '',
             ])
 
         # Listings that cannot be compared
@@ -750,6 +797,7 @@ def export_alerts(results: dict, filepath: str, threshold_pct: float):
                 '',  # no exchange rate was used
                 item.get('price_date') or '',
                 '',
+                item.get('sku_doubt') or '',
             ])
 
     logger.info(f"Exported price comparison to: {filepath}")
@@ -830,7 +878,8 @@ def main():
     logger.info(f"Fetched {len(pokefin_products)} Pokéfin products with SKUs")
 
     # Compare prices (converting USD to CAD)
-    results = compare_prices(shopify_products, pokefin_products, exchange_rate, args.threshold, rate_date)
+    results = compare_prices(shopify_products, pokefin_products, exchange_rate, args.threshold, rate_date,
+                             sku_doubts(shopify_products, pokefin_products))
 
     # Print report
     print_report(results, args.threshold, args.show_usd)

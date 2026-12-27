@@ -55,6 +55,13 @@ it("does not wait for a database that hangs", async () => {
   expect(await answer).toBe("old");
 });
 
+it("waits only as long as the caller can", async () => {
+  read.mockReturnValue(new Promise(() => {}));
+  const answer = current(1_000);
+  await jest.advanceTimersByTimeAsync(1_000);
+  expect(await Promise.race([answer, "still waiting"])).toBe("old");
+});
+
 it("fails when there is no answer at all, in time too", async () => {
   read.mockRejectedValue(new Error("timeout"));
   kept.mockRejectedValue(new Error("timeout"));

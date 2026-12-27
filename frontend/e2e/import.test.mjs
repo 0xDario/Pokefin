@@ -8,8 +8,8 @@ import { PASSWORD, startApp, visible } from "./app.mjs";
 
 const HEADER =
   "Portfolio Name,Category,Set,Product Name,Card Number,Rarity,Variance,Grade,Card Condition,Average Cost Paid,Quantity,Market Price (As of 2025-12-29),Price Override,Watchlist,Date Added,Notes";
-const line = ({ portfolio = "Main", name = "Destined Rivals Booster Box", cost = "400", quantity = "1", notes = "; ; ; ;" } = {}) =>
-  `${portfolio},Pokemon,Destined Rivals,${name},,,Normal,Ungraded,Near Mint,${cost},${quantity},538.64,0,false,2025-06-08,${notes}`;
+const line = ({ portfolio = "Main", name = "Destined Rivals Booster Box", cost = "400", quantity = "1", date = "2025-06-08", notes = "; ; ; ;" } = {}) =>
+  `${portfolio},Pokemon,Destined Rivals,${name},,,Normal,Ungraded,Near Mint,${cost},${quantity},538.64,0,false,${date},${notes}`;
 const csv = (...rows) => [HEADER, ...rows.map(line)].join("\n");
 
 let app;
@@ -97,6 +97,248 @@ test("the same file a second time adds nothing unless it is asked for", async ()
   await dialog.getByRole("button", { name: "Import 1 row" }).click();
   await visible(dialog.getByRole("heading", { name: "Import complete" }));
   assert.equal(holdings(user, "product_id"), "1\n2\n1");
+});
+
+test("two portfolios of a file, imported one after the other, are both there in full", async () => {
+  const { page, user, dialog, start } = await openImport();
+  const text = csv({}, { portfolio: "Vault", cost: "310", quantity: "6", date: "2025-08-02" });
+  await start(text);
+  await dialog.getByRole("checkbox", { name: "Vault (1)" }).uncheck();
+  // The first load after the import takes a while. The one before it did not.
+  let isSaved = false;
+  await page.route("**/api/portfolio", async (route) => {
+    if (isSaved) await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await route.continue();
+  });
+  await page.route("**/api/portfolio/import", (route) => ((isSaved = true), route.continue()));
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  await visible(page.getByText("Loading portfolio…"));
+  assert.equal(await page.getByText("No holdings yet").count(), 0);
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await visible(page.getByText("Holdings (1)"));
+  isSaved = false;
+
+  await start(text);
+  await visible(dialog.getByText("1 row seems to be in your portfolio already, so it is not ticked."));
+  await dialog.getByRole("checkbox", { name: "Main (1)" }).uncheck();
+  assert.equal(await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).isChecked(), true);
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByRole("heading", { name: "Import complete" }));
+  assert.equal(holdings(user, "concat_ws(' ', quantity, purchase_price_native)"), "1 400\n6 310");
+});
+
+test("a file that is open on two devices is imported once", async () => {
+  const { page: laptop, user, dialog, start } = await openImport();
+  const text = csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "60" });
+  await start(text);
+  await visible(dialog.getByRole("button", { name: "Import 2 rows" }));
+
+  const phone = await app.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await phone.signIn(user.email);
+  await phone.waitForURL("/");
+  await phone.goto("/portfolio");
+  await phone.getByRole("button", { name: "Import", exact: true }).click();
+  await phone.getByLabel("Collectr CSV content").fill(csv({}));
+  await phone.getByRole("button", { name: "Process CSV" }).click();
+  await phone.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(phone.getByRole("heading", { name: "Import complete" }));
+
+  // Offline first: nobody can say what is there, so nothing is sent.
+  await laptop.route("**/api/portfolio", (route) => route.abort("internetdisconnected"), { times: 1 });
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await visible(dialog.getByRole("alert").filter({ hasText: /^We couldn't check your portfolio.*so your rows were not sent\./ }));
+  // The keyboard is still on the button, which now tries again.
+  await laptop.waitForFunction(() => document.activeElement.textContent === "Try again");
+  await laptop.keyboard.press("Enter");
+  await visible(dialog.getByRole("alert").filter({ hasText: /^1 row is in your portfolio by now/ }));
+  assert.equal(await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).isChecked(), false);
+  assert.equal(holdings(user, "product_id"), "1");
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByText("1 holding added to your portfolio."));
+  assert.equal(holdings(user, "product_id"), "1\n2");
+});
+
+test("corrections in the list are only dropped when the visitor says so", async () => {
+  const { page, dialog, start } = await openImport({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await start(csv({ cost: "0" }, { cost: "0", quantity: "2" }));
+  await dialog.getByRole("button", { name: /^Change/ }).first().click();
+  const cost = dialog.getByLabel("Cost Each (CAD)");
+  await cost.fill("350");
+  const question = page.getByRole("dialog", { name: "Discard these changes?" });
+  const keep = question.getByRole("button", { name: "Back to the list" });
+
+  await cost.press("Escape");
+  await visible(question);
+  // The first button is the safe one, and the focus goes back to the field.
+  await page.keyboard.press("Enter");
+  await question.waitFor({ state: "detached" });
+  assert.equal(await cost.evaluate((el) => el === document.activeElement), true);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await keep.click();
+  await page.touchscreen.tap(5, 5);
+  await keep.click();
+  // Android's second back gesture cannot be refused: the browser closes the dialog itself.
+  await page.evaluate(() => document.querySelector("dialog[open]").close());
+  await visible(question);
+  // No sooner than a person can: Chromium drops a click in the first moments after this.
+  await page.waitForTimeout(500);
+  await keep.click();
+  await visible(dialog.getByRole("button", { name: "Import 1 row" }));
+  assert.equal(await cost.inputValue(), "350");
+
+  await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Import");
+});
+
+test("the question about corrections, asked from the notice on the page, leads back to the list", async () => {
+  const { page, dialog, start } = await openImport({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const question = page.getByRole("dialog", { name: "Discard these changes?" });
+  const focused = () => page.evaluate(() => document.activeElement.textContent.trim());
+  const closeWhileChecking = async (button) => {
+    let refuse;
+    const refused = new Promise((resolve) => (refuse = resolve));
+    await page.route("**/api/portfolio", async (route) => {
+      await refused;
+      return route.fulfill({ status: 503, json: { error: "Unavailable" } });
+    }, { times: 1 });
+    await dialog.getByRole("button", { name: button }).click();
+    await visible(dialog.getByRole("button", { name: "Checking your portfolio…" }));
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    refuse();
+    await page.getByRole("button", { name: "Close this message" }).click();
+    await visible(question);
+  };
+
+  await start(csv({}, { cost: "60" }));
+  await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).first().uncheck();
+  await closeWhileChecking("Import 1 row");
+  await question.getByRole("button", { name: "Back to the list" }).click();
+  await visible(dialog.getByRole("button", { name: "Try again" }));
+  assert.equal(await question.count(), 0);
+  assert.equal(await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).first().isChecked(), false);
+  // The notice is gone, so the focus goes to the button that opened the list at first.
+  await page.keyboard.press("Escape");
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await focused(), "Import");
+
+  await start(csv({}, { cost: "60" }));
+  await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).first().uncheck();
+  await closeWhileChecking("Import 1 row");
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await question.waitFor({ state: "detached" });
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await focused(), "Import");
+});
+
+test("a reload asks while an import runs, on every page of the site, and not after it", async () => {
+  const { page, user, dialog, start } = await openImport();
+  let answer;
+  const wait = new Promise((resolve) => (answer = resolve));
+  await page.route("**/api/portfolio/import", async (route) => {
+    await wait;
+    return route.continue();
+  });
+  await start(csv({}));
+  await dialog.getByRole("button", { name: "Import 1 row" }).click();
+  await visible(dialog.getByText("Importing 0 of 1…"));
+  await page.keyboard.press("Escape");
+  await page.getByRole("banner").getByRole("link", { name: "Prices" }).click();
+  await page.waitForURL("/prices");
+
+  const asked = [];
+  page.on("dialog", (question) => {
+    asked.push(question.type());
+    return question.dismiss();
+  });
+  await page.reload({ timeout: 3_000 }).catch(() => {});
+  assert.deepEqual(asked, ["beforeunload"]);
+  const answered = page.waitForResponse("**/api/portfolio/import");
+  answer();
+  await answered;
+  await page.goBack();
+  await visible(page.getByText("Import complete. 1 holding added to your portfolio."));
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  assert.deepEqual(asked, ["beforeunload"]);
+  assert.equal(holdings(user, "product_id"), "1");
+});
+
+test("an import goes on when the page is left while the portfolio is still checked", async () => {
+  const text = csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "60" });
+  /** Comes from another page of the site and presses Import. The check then waits for `answer`. */
+  const press = async ({ page, dialog, start }) => {
+    await page.goto("/prices");
+    await page.getByRole("contentinfo").getByRole("link", { name: "My Portfolio" }).click();
+    await page.waitForURL("/portfolio");
+    let answer;
+    const wait = new Promise((resolve) => (answer = resolve));
+    await start(text);
+    await visible(dialog.getByRole("button", { name: "Import 2 rows" }));
+    await page.waitForLoadState("networkidle");
+    await page.route("**/api/portfolio", async (route) => {
+      await wait;
+      return route.continue().catch(() => {});
+    });
+    await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+    await visible(dialog.getByRole("button", { name: "Checking your portfolio…" }));
+    return answer;
+  };
+
+  const { page, user, ...rest } = await openImport();
+  const answer = await press({ page, ...rest });
+  await page.goBack();
+  await page.waitForURL("/prices");
+  const asked = [];
+  page.on("dialog", (question) => {
+    asked.push(question.type());
+    return question.dismiss();
+  });
+  await page.reload({ timeout: 3_000 }).catch(() => {});
+  assert.deepEqual(asked, ["beforeunload"]);
+  const saved = page.waitForResponse("**/api/portfolio/import");
+  answer();
+  await saved;
+  await page.goForward();
+  await visible(page.getByText("Import complete. 2 holdings added to your portfolio."));
+  await visible(page.getByText("Holdings (2)"));
+  assert.equal(holdings(user, "product_id"), "1\n2");
+
+  // The same file again, from another device: nothing is sent, and the page says why.
+  const other = await openImport();
+  const answerOther = await press(other);
+  await other.page.keyboard.press("Escape");
+  await other.page.goBack();
+  await other.page.waitForURL("/prices");
+  app.stack.sql(`insert into public.portfolio_holdings (portfolio_id, product_id, quantity, purchase_price_usd, purchase_currency, purchase_price_native, purchase_date)
+    select id, 1, 1, 290, 'CAD', 400, '2025-06-08' from public.portfolios where user_id = '${other.user.id}'`);
+  answerOther();
+  await other.page.goForward();
+  await visible(
+    other.page.getByText("Your import stopped early: 0 of 2 rows were saved. The reason: 1 row is in your portfolio by now, so nothing was sent. Import the file again")
+  );
+  await visible(other.page.getByText("Holdings (1)"));
+  assert.equal(holdings(other.user, "product_id"), "1");
+});
+
+test("an import that finds the session ended before it starts says that it was not done", async () => {
+  const { page, user, dialog, start } = await openImport();
+  await start(csv({}, { name: "Destined Rivals Elite Trainer Box", cost: "60" }));
+  await visible(dialog.getByRole("button", { name: "Import 2 rows" }));
+  await page.waitForLoadState("networkidle");
+  app.stack.sql(`delete from auth.sessions where user_id = '${user.id}'`);
+  await dialog.getByRole("button", { name: "Import 2 rows" }).click();
+  await page.waitForURL(/\/auth\/login\?next=%2Fportfolio/);
+  await visible(page.getByText("Your session ended before your import was done. Sign in and import the file again to add what is missing."));
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await visible(page.getByText("Your import stopped early: 0 of 2 rows were saved. Your session had ended. Import the file again"));
+  assert.equal(holdings(user, "product_id"), "");
 });
 
 test("an import that loses the connection half way ends with every row once", async () => {

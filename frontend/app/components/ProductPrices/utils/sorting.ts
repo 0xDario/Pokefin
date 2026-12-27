@@ -9,9 +9,17 @@ import { releaseDateUtcMs } from "../../../lib/marketMath";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import { compareSortValues, type SortValue } from "../../../lib/sorting";
 
-function normalize(value?: string | null): string {
-  return (value || "").toLowerCase().replace(/[_-]/g, " ");
-}
+// By product_types.name, which is fixed. The label is only wording, and a new
+// one must not move a type to another place in its set.
+const TYPE_ORDER: Record<string, number> = {
+  booster_box: 1,
+  pokemon_center_etb: 2,
+  etb: 3,
+  booster_bundle: 4,
+  // near the end
+  booster_pack: 999,
+  sleeved_booster_pack: 999,
+};
 
 /**
  * Determine product sort order within a set based on product type
@@ -20,73 +28,13 @@ function normalize(value?: string | null): string {
  * @returns Sort order number (lower = higher priority)
  */
 export function getProductSortOrder(product: Product): number {
-  const productTypeName = normalize(product.product_types?.name);
-  const productTypeLabel = normalize(product.product_types?.label);
-  const variant = normalize(product.variant);
-
-  // Booster Box - highest priority
-  if (
-    productTypeName.includes("booster box") ||
-    productTypeLabel.includes("booster box")
-  ) {
-    return 1;
+  const type = product.product_types?.name ?? "";
+  // A Pokemon Center ETB is a type of its own, or a variant of the ETB.
+  if (type === "etb" && /pokemon[ _-]center|pkc|exclusive/i.test(product.variant ?? "")) {
+    return TYPE_ORDER.pokemon_center_etb;
   }
-
-  // Pokemon Center / PKC exclusive ETB: a type of its own, or a variant
-  if (
-    (productTypeName.includes("elite trainer box") ||
-      productTypeLabel.includes("elite trainer box")) &&
-    /pokemon center|pkc|exclusive/.test(`${productTypeLabel} ${variant}`)
-  ) {
-    return 2;
-  }
-
-  // Standard ETB (Elite Trainer Box)
-  if (
-    productTypeName.includes("elite trainer box") ||
-    productTypeLabel.includes("elite trainer box")
-  ) {
-    return 3;
-  }
-
-  // Booster Bundle
-  if (
-    productTypeName.includes("booster bundle") ||
-    productTypeLabel.includes("booster bundle")
-  ) {
-    return 4;
-  }
-
-  // Collections
-  if (
-    productTypeName.includes("collection") ||
-    productTypeLabel.includes("collection")
-  ) {
-    return 5;
-  }
-
-  // Box sets
-  if (
-    productTypeName.includes("box set") ||
-    productTypeName.includes("box sets") ||
-    productTypeLabel.includes("box set") ||
-    productTypeLabel.includes("box sets")
-  ) {
-    return 6;
-  }
-
-  // Booster Pack should be near the end
-  if (
-    productTypeName.includes("booster pack") ||
-    productTypeName.includes("sleeved booster") ||
-    productTypeLabel.includes("booster pack") ||
-    productTypeLabel.includes("sleeved booster")
-  ) {
-    return 999;
-  }
-
-  // Other products go before booster packs
-  return 700;
+  // Other products go after the collections and before the booster packs.
+  return TYPE_ORDER[type] ?? (type.includes("collection") ? 5 : type.includes("box_set") ? 6 : 700);
 }
 
 // Not localeCompare: the server and the browser can have different languages,

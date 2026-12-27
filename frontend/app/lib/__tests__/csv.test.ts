@@ -1,4 +1,7 @@
-import { parseCsv } from "../csv";
+import { TextDecoder } from "node:util";
+import { parseCsv, readCsv, whyNotCsv } from "../csv";
+
+Object.assign(globalThis, { TextDecoder });
 
 describe("parseCsv (RFC 4180)", () => {
   it("returns no rows for empty input", () => {
@@ -81,5 +84,46 @@ describe("parseCsv (RFC 4180)", () => {
 
   it("returns a blank line as a one-field row (callers filter it)", () => {
     expect(parseCsv("a\n\nb")).toEqual([["a"], [""], ["b"]]);
+  });
+});
+
+describe("readCsv", () => {
+  it("names the row in which a quotation began that is still open at the end", () => {
+    expect(readCsv('a,b\n1,2\n3,"4\n5,6\n7,8')).toEqual({
+      rows: [["a", "b"], ["1", "2"], ["3", "4\n5,6\n7,8"]],
+      openQuoteRow: 3,
+    });
+    expect(readCsv('"').openQuoteRow).toBe(1);
+    expect(readCsv('a,"b""').openQuoteRow).toBe(1);
+  });
+
+  it("says nothing about quotations that are closed, and about inch marks", () => {
+    for (const text of ["", "a,b", 'a,"b"', 'a,"b\nc"\n', 'a,""', '12" display,x"\ny"']) {
+      expect(readCsv(text).openQuoteRow).toBeNull();
+    }
+  });
+});
+
+describe("whyNotCsv", () => {
+  const bytes = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
+  const ZIP = "PK\u0003\u0004\u0014\u0000";
+
+  it.each([
+    ["an .xlsx file", `${ZIP}[Content_Types].xml\u0000xl/workbook.xml`, /^This is an Excel workbook or another spreadsheet\..* save it as CSV/],
+    ["an .xlsx file of another program", `${ZIP}docProps/app.xml\u0000xl/workbook.xml`, /^This is an Excel workbook/],
+    ["an .xls file", "\u00d0\u00cf\u0011\u00e0\u00a1\u00b1", /^This is an Excel workbook/],
+    ["an .ods file", `${ZIP}mimetypeapplication/vnd.oasis.opendocument.spreadsheet`, /another spreadsheet/],
+    ["a .numbers file", `${ZIP}Index/Document.iwa`, /another spreadsheet/],
+    ["a CSV file in a .zip file", `${ZIP}products_export.csv\u0001\u0002`, /^This is a \.zip file\. Open it and upload the CSV file inside\.$/],
+    ["a PDF", "%PDF-1.7\n1 0 obj", /^This is not a CSV file\./],
+    ["a picture", "\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR", /^This is not a CSV file\./],
+  ])("says what to do with %s", (_what, content, advice) => {
+    expect(whyNotCsv(bytes(content))).toMatch(advice);
+  });
+
+  it("lets every text through, also Excel's UTF-16", () => {
+    for (const text of ["", "a,b\n1,2", "\u00ff\u00fea\u0000,\u0000b\u0000", "Pok\u00e9mon;1", "PK,xl/"]) {
+      expect(whyNotCsv(bytes(text))).toBeNull();
+    }
   });
 });

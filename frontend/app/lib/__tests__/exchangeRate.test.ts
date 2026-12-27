@@ -62,12 +62,13 @@ it.each([
   expect((await rate())?.rate).toBe(1.41);
 });
 
-it("keeps an expired real rate, with its date, when a refresh fails", async () => {
+it("does not pass an expired rate off as a new one when a refresh fails, and asks again", async () => {
   const { fetchLatestExchangeRateClient: rate, EXCHANGE_RATE_TTL_MS } = await load();
-  answer(row(1.41), DOWN);
+  answer(row(1.41), DOWN, row(1.42));
   await rate();
   now += EXCHANGE_RATE_TTL_MS;
-  expect(await rate()).toEqual({ rate: 1.41, date: "2026-09-25" });
+  expect(await rate()).toBeNull();
+  expect((await rate())?.rate).toBe(1.42);
 });
 
 it("shares one query between concurrent calls, and remembers its answer", async () => {

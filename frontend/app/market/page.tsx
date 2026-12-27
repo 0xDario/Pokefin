@@ -16,10 +16,10 @@ export const metadata: Metadata = {
 };
 
 export default async function MarketPage() {
-  const [products, volumeMetrics, historyMetrics] = await Promise.all([
-    getCachedMarketProductSummaries(),
+  const products = await getCachedMarketProductSummaries();
+  const [volumeMetrics, historyMetrics] = await Promise.all([
     getCachedVolumeMetrics(),
-    getCachedHistoryMetrics(),
+    getCachedHistoryMetrics(products),
   ]);
 
   // Only the fields the client tree reads go into the HTML (review F068).

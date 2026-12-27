@@ -127,8 +127,7 @@ def load_data():
     url, key = load_supabase_credentials()
     sb = connect(url, key)
 
-    product_types = {r["id"]: (r.get("label") or r["name"])
-                     for r in fetch_all(sb, "product_types", "id,name,label")}
+    product_types = {r["id"]: r for r in fetch_all(sb, "product_types", "id,name,label")}
     sets = {r["id"]: r for r in fetch_all(
         sb, "sets", "id,name,release_date,expansion_type")}
     products = {r["id"]: r for r in fetch_all(
@@ -207,10 +206,14 @@ def compute_returns(product_types, sets, products, history):
         if (utc_today() - end_day).days > PRICE_STALENESS_TOLERANCE_DAYS:
             continue
 
+        product_type = product_types.get(prod.get("product_type_id")) or {}
         rec = {
             "pid": pid,
             "end_price": end_price,
-            "category": product_types.get(prod.get("product_type_id"), "Unknown"),
+            # The label is what the reader sees and may be reworded in the
+            # database. The name is fixed: the front page finds its figures by it.
+            "type": product_type.get("name"),
+            "category": product_type.get("label") or product_type.get("name") or "Unknown",
             "set_name": (sets.get(prod.get("set_id")) or {}).get("name", "Unknown"),
             "release_date": (sets.get(prod.get("set_id")) or {}).get("release_date"),
             "expansion_type": (sets.get(prod.get("set_id")) or {}).get("expansion_type"),
@@ -298,12 +301,12 @@ def category_table(per_product):
     for rec in per_product:
         if is_artifact(rec):
             continue
-        cats.setdefault(rec["category"], []).append(rec)
+        cats.setdefault(rec["type"], []).append(rec)
     rows = []
-    for cat, recs in cats.items():
+    for product_type, recs in cats.items():
         if len(recs) < MIN_CAT_SAMPLE:
             continue
-        row = {"category": cat, "n": len(recs)}
+        row = {"type": product_type, "category": recs[0]["category"], "n": len(recs)}
         for label, _days, _tol in WINDOWS:
             vals = [r[label] for r in recs if r[label] is not None]
             # Below the gate the median is not worth printing: show a dash
@@ -429,12 +432,12 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
     issue = iso_week
 
     # headline stats — pull a few marquee numbers dynamically
-    cat_by_name = {c["category"]: c for c in cats}
-    def cat6(name):
-        c = cat_by_name.get(name)
+    cat_by_type = {c["type"]: c for c in cats}
+    def cat6(product_type):
+        c = cat_by_type.get(product_type)
         return pct_text(c["6m"]) if c and c["6m"] is not None else "n/a"
-    def cat1y(name):
-        c = cat_by_name.get(name)
+    def cat1y(product_type):
+        c = cat_by_type.get(product_type)
         return pct_text(c["1y"]) if c and c["1y"] is not None else "n/a"
 
     best_set = best_set_1y(sets_rows)
@@ -567,9 +570,9 @@ def build_html(anchor, per_product, cats, sets_rows, tops, meta):
         n_products=meta["n_products"], n_sets=meta["n_sets"],
         n_obs=f"{meta['n_obs']:,}",
         earliest=meta["earliest"], anchor=anchor.isoformat(),
-        stat_bundle6=cat6("Booster Bundle"),
-        stat_etb1y=cat1y("Elite Trainer Box"),
-        stat_box6=cat6("Booster Box"),
+        stat_bundle6=cat6("booster_bundle"),
+        stat_etb1y=cat1y("etb"),
+        stat_box6=cat6("booster_box"),
         stat_set=best_set_stat[0], stat_set_name=html.escape(best_set_stat[1]),
         fastest=html.escape(fastest), slowest=html.escape(slowest),
         cat_rows=cat_rows_html(), set_rows=set_rows_html(),

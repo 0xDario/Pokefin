@@ -24,7 +24,6 @@ import {
   getDaysOfSupply,
   getDaysOnSale30d,
   isListingsSnapshotFresh,
-  isPriceFresh,
   getPriorUnitsSold30d,
   getPulseMissingReason,
   getPulseSignal,
@@ -37,8 +36,8 @@ import {
   getCachedMarketProductSummaries,
   getCachedProductDetail,
 } from "../../lib/serverMarketData";
-import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly, formatInteger, formatRecordedDate } from "../../lib/format";
+import { derivedFromPrice, hasCurrentPrice, missingPriceNote } from "../../lib/priceGuard";
+import { formatDateOnly, formatInteger } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
 import {
   buildProductJsonLd,
@@ -264,17 +263,7 @@ export default async function ProductPage({
               reason the listings guard keeps its snapshot date. */}
           {!hasCurrentPrice(product) && (
             <p className="mt-1 text-xs text-slate-500">
-              {isPriceFresh(product.price_recorded_at)
-                ? // Recorded recently, so it is not old: the scraper stored it and
-                  // then could not update the product. Its next run repairs that.
-                  "The latest price is still being checked. It should be back within a few hours."
-                : product.price_recorded_at
-                ? `No current price, last recorded ${formatRecordedDate(
-                    product.price_recorded_at
-                  )}`
-                : product.price_recorded_at === null
-                ? "No current price: this product has never been priced"
-                : "No current price"}
+              {missingPriceNote(product.price_recorded_at)}
             </p>
           )}
 
@@ -439,7 +428,7 @@ export default async function ProductPage({
           salesHistory={salesHistory}
           returns={product.returns}
           maxDrawdown1Y={maxDrawdown}
-          priceWithheld={!hasCurrentPrice(product)}
+          product={{ usd_price: product.usd_price, price_recorded_at: product.price_recorded_at }}
         />
       </section>
 

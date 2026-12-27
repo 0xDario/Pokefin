@@ -6,8 +6,8 @@ import { CACHE_TAGS } from "../cacheTags";
 
 /**
  * How long a request waits for the database when there is an older answer to
- * show. As long as one read may take (marketDatabase.ts); the browser gives up
- * after 30 s.
+ * show, unless the caller says otherwise. As long as one read may take
+ * (marketDatabase.ts); the browser gives up after 30 s.
  */
 export const CURRENT_READ_WAIT_MS = 8_000;
 
@@ -28,19 +28,19 @@ export function currentRead<T>(
   key: string,
   read: () => Promise<T>,
   kept: () => Promise<T>
-): () => Promise<T> {
+): (waitMs?: number) => Promise<T> {
   // The period is only there to be part of the key.
   const readPeriod = unstable_cache((period: number) => (void period, read()), [key], {
     revalidate: MARKET_CACHE_SECONDS,
     tags: [CACHE_TAGS.currentData],
   });
 
-  return async () => {
+  return async (waitMs = CURRENT_READ_WAIT_MS) => {
     // Started now, so that both share one read when neither has an entry.
     const older = kept();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("no answer in time")), CURRENT_READ_WAIT_MS);
+      timer = setTimeout(() => reject(new Error("no answer in time")), waitMs);
     });
     // Each may fail after the other has answered.
     older.catch(() => {});

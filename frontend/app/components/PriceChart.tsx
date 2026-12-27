@@ -268,6 +268,14 @@ const AVERAGE = {
   "1Y": { days: 98, name: "14-week average" },
 } as const;
 
+/**
+ * The average also counts the days before the range, so the price scale makes
+ * room for it, up to this many times what the prices span. That leaves the price
+ * line a third of the height. When the average needs more, for which one wrong
+ * price is enough, the prices alone decide, and it is cut off at the edge.
+ */
+const MAX_STRETCH_FOR_AVERAGE = 2.5;
+
 /** Its name when there never were that many days: each point averages all the prices up to it. */
 const AVERAGE_SO_FAR = "Average so far";
 
@@ -300,8 +308,9 @@ const PriceChart = memo(function PriceChart({
   salesHistory?: SalesHistoryEntry[];
   /**
    * The figures printed beside the chart. The chart repeats them instead of
-   * measuring again, because its history can be newer than they are. Left out,
-   * it measures them itself by the same rules.
+   * measuring again, because its history can be older than they are. (Never
+   * newer: see historyUpToPrice.) Left out, it measures them itself by the same
+   * rules.
    */
   returns?: ProductReturnMetrics | null;
   maxDrawdown1Y?: number | null;
@@ -515,13 +524,14 @@ const PriceChart = memo(function PriceChart({
 
   // Calculate min and max for better Y-axis domain
   const priceStats = useMemo(() => {
-    const prices = displayData
-      .flatMap((d) => [d.price, d.trend])
-      .filter((p): p is number => p !== null);
+    const prices = displayData.flatMap(({ price }) => (price === null ? [] : [price]));
     if (prices.length === 0) return null;
 
-    const rawMin = Math.min(...prices);
-    const rawMax = Math.max(...prices);
+    const withAverage = [...prices, ...displayData.flatMap(({ trend }) => (trend === null ? [] : [trend]))];
+    const spanOf = (values: number[]) => Math.max(...values) - Math.min(...values);
+    const shown = spanOf(withAverage) <= spanOf(prices) * MAX_STRETCH_FOR_AVERAGE ? withAverage : prices;
+    const rawMin = Math.min(...shown);
+    const rawMax = Math.max(...shown);
     const span = rawMax - rawMin;
     const minSpan = Math.max(Math.abs(rawMax) * 0.02, 1); // avoid collapsed domains
     // Under 5 cents there is no room for four ticks a cent apart.
@@ -702,6 +712,8 @@ const PriceChart = memo(function PriceChart({
               {/* Y-Axis with price labels */}
               <YAxis
                 domain={yAxis.domain}
+                // Cuts the average off. Else Recharts widens the domain for it.
+                allowDataOverflow
                 ticks={yAxis.ticks}
                 interval={0}
                 tick={{ fill: "#64748b", fontSize: 11 }}

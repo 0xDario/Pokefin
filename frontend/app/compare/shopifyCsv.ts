@@ -6,7 +6,7 @@
  * with `null` for what could not be read, and rows that only carry an extra
  * picture are counted.
  */
-import { parseCsv } from "../lib/csv";
+import { openQuoteText, parseCsv, readCsv } from "../lib/csv";
 
 /** One variant of a shop's product, as written in the file. */
 export type ShopifyRow = {
@@ -67,10 +67,10 @@ export function parseAmount(raw: string): number | null {
   // "1.299" is a thousand in some countries. Shopify writes two decimals.
   if (/^[1-9]\d{0,2}\.\d{3}$/.test(text)) return null;
   if (/^\d*\.?\d+$|^\d+\.$/.test(text)) digits = text;
-  else if (/^\d{1,3}([, ])\d{3}(?:\1\d{3})*(?:\.\d+)?$/.test(text)) digits = text.replace(/[, ]/g, "");
+  else if (/^[1-9]\d{0,2}([, ])\d{3}(?:\1\d{3})*(?:\.\d+)?$/.test(text)) digits = text.replace(/[, ]/g, "");
   // A decimal comma has one or two digits after it: "1,299" is a thousand.
   else if (/^\d+,\d{1,2}$/.test(text)) digits = text.replace(",", ".");
-  else if (/^\d{1,3}([. ])\d{3}(?:\1\d{3})*,\d{1,2}$/.test(text)) {
+  else if (/^[1-9]\d{0,2}([. ])\d{3}(?:\1\d{3})*,\d{1,2}$/.test(text)) {
     digits = text.replace(/[. ]/g, "").replace(",", ".");
   }
   const value = digits === null ? Number.NaN : Number(digits);
@@ -119,17 +119,15 @@ function numberLookalikes(rows: ShopifyRow[]): void {
 export function parseShopifyCsv(text: string): ParsedShopifyCsv {
   const fail = (error: string): ParsedShopifyCsv => ({ rows: [], pictureRows: 0, error });
   if (text.trim() === "") return fail("CSV file is empty.");
-  if (text.startsWith("PK\u0003\u0004")) {
-    return fail("This is an Excel workbook. Open it, save it as CSV and upload that file.");
-  }
 
-  const records = parseCsv(text, detectDelimiter(text));
+  const { rows: records, openQuoteRow } = readCsv(text, detectDelimiter(text));
   const columns = findColumns(records[0]);
   if (columns.price === undefined || (columns.sku === undefined && columns.title === undefined)) {
     return fail(
       "Missing required columns. The file needs Variant Price, and Variant SKU or Title. In Shopify, open Products and choose Export."
     );
   }
+  if (openQuoteRow !== null) return fail(openQuoteText(openQuoteRow));
 
   const rows: ShopifyRow[] = [];
   let pictureRows = 0;
@@ -183,15 +181,26 @@ export function parseShopifyCsv(text: string): ParsedShopifyCsv {
 }
 
 /**
- * The text of an uploaded file. Shopify writes UTF-8; Excel's "CSV" option
- * writes Windows-1252, its "CSV (Macintosh)" Mac Roman with a lone CR at the end
- * of a line, and its "Unicode Text" UTF-16.
+ * The text of an uploaded file. Excel opens Shopify's UTF-8 as if it were an
+ * older encoding, and saves what it then shows: "PokÃ©mon", or "Pok√©mon" on a
+ * Mac. The same happens here when a single byte of a file is damaged. The
+ * matching goes by the é, so that letter is put back.
  */
-export function decodeCsvBytes(bytes: Uint8Array): string {
+export const decodeCsvBytes = (bytes: Uint8Array): string =>
+  decode(bytes).replace(/[Ã√]©/g, "é").replace(/Ã‰|√â/g, "É");
+
+/**
+ * Shopify writes UTF-8; Excel's "CSV" option writes Windows-1252, its "CSV
+ * (Macintosh)" Mac Roman with a lone CR at the end of a line, and its "Unicode
+ * Text" UTF-16.
+ */
+function decode(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
+    // The byte order mark of UTF-8, so only the damaged letter is lost.
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder("utf-8").decode(bytes);
     const lineEnd = bytes.findIndex((byte) => byte === CR || byte === LF);
     let next = lineEnd;
     while (bytes[next] === CR) next += 1;

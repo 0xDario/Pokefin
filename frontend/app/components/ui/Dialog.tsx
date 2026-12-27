@@ -4,6 +4,7 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -77,6 +78,8 @@ export default function Dialog({
   // selection drag) and ended on the backdrop must not close the dialog.
   const pressStartedOnBackdropRef = useRef(false);
   const titleId = useId();
+  // How often the browser closed the dialog on its own.
+  const [forcedCloses, setForcedCloses] = useState(0);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -97,7 +100,8 @@ export default function Dialog({
       // Scrolls to the opener when it has moved, e.g. because a list is sorted anew.
       if (opener && opener.isConnected) opener.focus({ preventScroll: keepScroll });
     };
-  }, [open, initialFocusRef, keepScroll]);
+    // `forcedCloses`: opened again when the parent keeps it open, e.g. to ask first.
+  }, [open, initialFocusRef, keepScroll, forcedCloses]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
@@ -127,6 +131,7 @@ export default function Dialog({
     // The browser closed the dialog on its own (a close request it did not
     // let us cancel). Tell the parent so its state matches the DOM.
     onClose();
+    setForcedCloses((count) => count + 1);
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDialogElement>) => {
@@ -138,6 +143,8 @@ export default function Dialog({
   const handleClick = (event: MouseEvent<HTMLDialogElement>) => {
     const startedOnBackdrop = pressStartedOnBackdropRef.current;
     pressStartedOnBackdropRef.current = false;
+    // Not the second click of a double-click on a button that is gone.
+    if (event.detail > 1) return;
     if (closeOnBackdrop && startedOnBackdrop && event.target === event.currentTarget) onClose();
   };
 

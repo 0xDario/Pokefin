@@ -105,6 +105,13 @@ describe("ProductCard formatting", () => {
     expect(screen.getByText("No current price, last recorded Aug 1, 2026")).toBeInTheDocument();
   });
 
+  it.each(["flat", "grouped"] as const)("%s: does not call a price old that is only being checked", (viewMode) => {
+    const product = makeProduct({ usd_price: null, price_recorded_at: new Date().toISOString().slice(0, 19) });
+    render(<ProductCard {...baseProps} product={product} viewMode={viewMode} />);
+    expect(screen.getByText("Price being checked, back within a few hours")).toBeInTheDocument();
+    expect(screen.queryByText(/last recorded/)).toBeNull();
+  });
+
   it("grouped: never-priced product", () => {
     render(
       <ProductCard

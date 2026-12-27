@@ -1,4 +1,5 @@
 import { filterBySearch, rankBySearch, type SearchableProduct } from "../productSearch";
+import { REAL_CATALOGUE } from "../testing/realCatalogue";
 
 const SETS: Record<string, [name: string, era: string, released: string, generation: string]> = {
   SVI: ["Scarlet & Violet", "SV1", "2023-03-31", "Scarlet & Violet"],
@@ -92,9 +93,55 @@ it("does not turn a typo in one word into a match on another product", () => {
   expect(found("tins")).toEqual([]);
 });
 
-it("ignores filler words but still answers them on their own", () => {
-  expect(found("pokemon")).toEqual(expect.arrayContaining(["PGO etb"]));
+it("does not take a case for the base set of an era", () => {
+  expect(found("booster box case")).toEqual([]);
+  expect(found("case")).toEqual([]);
+  expect(found("base booster box")).toEqual(["SVI booster_box"]);
+});
+
+it("ignores filler words next to others", () => {
   expect(found("the sealed pokemon tcg evolving skies set")).toHaveLength(3);
+  expect(found("evolving skies sealed product")).toHaveLength(3);
+  expect(found("sealed xyzzy")).toEqual([]);
+});
+
+it.each(["sealed", "cards", "Pokémon cards", "sealed products", "trading card game", "the"])(
+  "shows everything, as without a search, for a word that fits every product: %s",
+  (query) => {
+    expect(filterBySearch(CATALOG, query)).toEqual(CATALOG);
+    expect(rankBySearch(CATALOG, query)).toEqual(rankBySearch(CATALOG, ""));
+  }
+);
+
+describe("the name of a set", () => {
+  const setNames = [...new Set(REAL_CATALOGUE.map((p) => p.sets!.name!))];
+  const bestSet = (query: string) => rankBySearch(REAL_CATALOGUE, query)[0]?.sets?.name;
+
+  it("puts that set first, also when an era has the same name", () => {
+    expect(setNames.length).toBeGreaterThan(60);
+    expect(setNames.filter((name) => bestSet(name) !== name)).toEqual([]);
+  });
+
+  it("puts its booster box first", () => {
+    const withBox = REAL_CATALOGUE.filter((p) => p.product_types?.name === "booster_box");
+    expect(withBox.length).toBeGreaterThan(40);
+    const wrong = withBox.filter((p) => {
+      const first = rankBySearch(REAL_CATALOGUE, `${p.sets!.name} booster box`)[0];
+      return first.sets!.name !== p.sets!.name || first.product_types!.name !== "booster_box";
+    });
+    expect(wrong).toEqual([]);
+  });
+
+  it.each([
+    // An era whose name contains that of an older set.
+    ["mega evolutions", "Mega Evolution"],
+    ["scarlet and violet etb", "Scarlet & Violet"],
+    ["scarlet violet 151", "151"],
+    ["sword shield evolving skies", "Evolving Skies"],
+    ["go", "Pokemon GO"],
+  ])("goes by the longest name in %s", (query, expected) => {
+    expect(bestSet(query)).toBe(expected);
+  });
 });
 
 it("returns everything for a blank search and nothing for symbols", () => {

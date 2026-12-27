@@ -67,7 +67,9 @@ The public pages are static files that Next.js regenerates in the background
 
 - After a run that wrote data, the scraper calls `POST /api/revalidate` with
   `REVALIDATE_SECRET`. The next request for each page then renders it anew,
-  prefetches included. A daily limit covers a run that never reported.
+  prefetches included. Ten seconds later the route does the same again, for
+  pages that were being rendered with the old prices when the call came. A daily
+  limit covers a run that never reported.
 - While `REVALIDATE_SECRET` is not set, the route refuses every call and pages
   refresh every hour.
 - A page older than two refresh periods is rendered again before it is served
