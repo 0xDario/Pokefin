@@ -41,7 +41,7 @@
     "eslint-config-next": "^16.5.3",
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
-    "playwright": "1.63.0",
+    "playwright": "1.66.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3"
   }
