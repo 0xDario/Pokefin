@@ -152,13 +152,18 @@ python main.py
 
 **One run at a time.** `run_scraper.sh` holds a `flock` lock on
 `.scraper.lock`. If the previous run is still going, the next one logs
-"skipping this run" and exits 0.
+"skipping this run" and exits 0. No run holds the lock for good: each request
+has a time limit, and after 3 hours the run is told to stop. It then stores what
+it has collected, and `run_scraper.sh` exits 124. (macOS has no `timeout`
+command; there only the limits of the requests apply.)
 
 **Exit code.** `run_scraper.sh` exits 1 when someone should look at
 `scraper.log`. The line `update_prices finished with problems` gives the reason:
 
 - TCGplayer refused 10 products in a row, which stops the run (the products it
   did not reach stay due).
+- The database did not store 10 products in a row, which stops the run too. A
+  short outage passes in the pauses between them, and the run goes on.
 - TCGplayer refused, or the database did not store, half or more of the products
   visited, of the listings snapshots or of the sales rows. The site would show
   `--` for them after a few days.
@@ -169,8 +174,16 @@ python main.py
   normal and do not count. But when a quarter or more of all products stop
   getting a price, they count for as long as that lasts.
 - Chrome was needed and could not start.
+
+Two reasons have a line of their own:
+
 - The newest exchange rate is more than 4 business days old
-  (`exchange_rate_stale` in the log).
+  (`exchange_rate_stale`).
+- The website refuses the refresh after the run (`Site revalidation refused`): a
+  wrong `REVALIDATE_SECRET`, or a `REVALIDATE_URL` that redirects, does not exist
+  or is not https. The prices are stored, but the site shows them up to a day
+  late until the setting is corrected. A refresh that fails for a moment is only
+  a warning; the next run repairs it.
 
 **Chrome** is only started when TCGplayer's image server does not have a
 product's picture. Run the scraper as an unprivileged user: Chrome keeps its
@@ -211,16 +224,60 @@ python backfill_sales_volume.py                    # seed a year of volume histo
 python backfill_thumbnails.py                      # generate image thumbnails
 ```
 
+**After the scraper was off for a day or more**, run `./run_scraper.sh` first and
+the price backfill after it. The site shows a product's price only while its
+newest history row agrees with it, so the backfill never writes a day after the
+newest stored price. It says how many days it left out for that reason; the same
+command fills them once the scraper has stored the current prices.
+
 Each one ends with "complete" and exit code 0 only when every product is done.
 Otherwise it names the products that failed, prints the command that continues
 the run, and exits 1. The price and sales backfills stop after 5 failed products
 in a row: TCGplayer is then blocking or down, or its answers have changed.
 
+### Correcting a product's TCGplayer address
+
+When a product was added with the address of another one, its picture and its
+whole history belong to that other product. Changing only `url` would show the
+change as a price crash. In the Supabase SQL editor, with the right id and
+address:
+
+```sql
+begin;
+update products
+   set url = 'https://www.tcgplayer.com/product/123456/the-right-product',
+       usd_price = null, image_url = null, last_image_update = null
+ where id = 503;
+delete from product_price_history where product_id = 503;
+delete from product_sales_history where product_id = 503;
+delete from product_listings_history where product_id = 503;
+delete from product_price_pending where product_id = 503;
+commit;
+```
+
+Then fill in the history of the right product (same environment as above):
+
+```bash
+python backfill_historical_prices.py --products 503
+python backfill_sales_volume.py --products 503
+```
+
+The site shows `--` for the product until the next scraper run stores its current
+price and picture. `./run_scraper.sh` does that at once.
+
 ### Comparing Shopify prices
 
 ```bash
 python compare_prices.py --shopify products_export.csv --export comparison.csv
+python compare_prices.py --shopify-source api --export comparison.csv
 ```
+
+The first line reads a product export (Shopify, Products, Export), the second
+asks the shop itself. That needs `SHOPIFY_STORE_DOMAIN` and
+`SHOPIFY_ADMIN_API_TOKEN` in the environment, for an app with the scope
+`read_products`. Without the permission "View product costs", costs and profits
+are `N/A`, and the script says so. A file without a SKU or price column ends with
+a message and exit code 1.
 
 The report and the CSV give the exchange rate and its date. Without a rate from
 the database the script stops with exit code 1 and compares nothing. The CSV has

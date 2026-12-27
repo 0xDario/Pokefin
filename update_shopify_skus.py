@@ -226,7 +226,7 @@ def load_shopify_export(filepath: str) -> tuple[list[str], list[list[str]]]:
     """Load Shopify export CSV."""
     with open(filepath, 'r', encoding='utf-8-sig') as f:
         reader = csv.reader(f)
-        header = next(reader)
+        header = next(reader, [])
         rows = list(reader)
     return header, rows
 
@@ -356,7 +356,48 @@ def why_unmatched(shopify_product: dict, fits: list[dict], sku_mapping: list[dic
     return None
 
 
-OPTION_COLUMNS = ("Option1 Value", "Option2 Value", "Option3 Value")
+# Header names in current and older Shopify exports, compared in lower case.
+# Keep in sync with COLUMNS in frontend/app/compare/shopifyCsv.ts.
+SHOPIFY_COLUMNS = {
+    "sku": ("Variant SKU", "SKU"),
+    "title": ("Title",),
+    "price": ("Variant Price", "Price"),
+    "cost": ("Cost per item", "Variant Cost"),
+    "handle": ("Handle", "URL handle"),
+    "option1": ("Option1 Value",),
+    "option2": ("Option2 Value",),
+    "option3": ("Option3 Value",),
+    "tags": ("Tags",),  # the website does not read these
+}
+OPTION_COLUMNS = ("option1", "option2", "option3")
+
+
+def shopify_columns(header: list[str], required: tuple[str, ...]) -> dict[str, int]:
+    """
+    Where each column of a Shopify file is: {"sku": 14, ...}, for the columns it
+    has. Ends the script when a required one is missing: without them every row
+    would be skipped, and the report would say that nothing matches.
+    """
+    names = [name.strip().lower() for name in header]
+    found = {}
+    for column, aliases in SHOPIFY_COLUMNS.items():
+        index = next((names.index(alias.lower()) for alias in aliases if alias.lower() in names), None)
+        if index is not None:
+            found[column] = index
+    missing = [column for column in required if column not in found]
+    if missing:
+        raise SystemExit(
+            "This file is not a Shopify product export. Missing: "
+            + ", ".join(" or ".join(SHOPIFY_COLUMNS[column]) for column in missing)
+            + ". In Shopify, open Products and choose Export."
+        )
+    return found
+
+
+def cell(row: list[str], columns: dict[str, int], column: str) -> str:
+    """One cell of a row, "" when the file or this row does not have it."""
+    index = columns.get(column)
+    return row[index].strip() if index is not None and index < len(row) else ""
 
 
 def variant_title(title: str, options) -> str:
@@ -370,31 +411,25 @@ def process_shopify_export(shopify_path: str, sku_mapping_path: str) -> tuple[li
     sku_mapping = load_sku_mapping(sku_mapping_path)
     header, rows = load_shopify_export(shopify_path)
 
-    # Find column indices
-    handle_idx = header.index('Handle')
-    title_idx = header.index('Title')
-    tags_idx = header.index('Tags')
-    sku_idx = header.index('Variant SKU')
-    option_idx = [header.index(name) for name in OPTION_COLUMNS if name in header]
+    columns = shopify_columns(header, required=("sku", "title"))
+    sku_idx = columns["sku"]
 
     matched = []
     unmatched = []
     updated_rows = [header]  # Start with header
 
     for row in rows:
-        handle = row[handle_idx]
-        title = row[title_idx]
-        tags = row[tags_idx] if tags_idx < len(row) else ''
+        title = cell(row, columns, "title")
 
         # New product (has title) or continuation (same handle, no title)
         if title:  # Main product row
             # The SKU on this row belongs to the first variant, so its options
             # ("Case of 6", "Japanese") are part of the name.
             shopify_product = {
-                'handle': handle,
-                'title': variant_title(title, (row[i] for i in option_idx if i < len(row))),
-                'tags': tags,
-                'current_sku': row[sku_idx] if sku_idx < len(row) else '',
+                'handle': cell(row, columns, "handle"),
+                'title': variant_title(title, (cell(row, columns, name) for name in OPTION_COLUMNS)),
+                'tags': cell(row, columns, "tags"),
+                'current_sku': cell(row, columns, "sku"),
             }
             fits = best_matches(shopify_product, sku_mapping)
             current_match = only_match(fits)
@@ -428,18 +463,18 @@ def rows_with_skus(rows: list) -> list[dict]:
     and SKU. Only a listing's first row has its title and tags.
     """
     header, *rows = rows
-    column = {name: i for i, name in enumerate(header)}
+    columns = shopify_columns(header, required=("sku", "title"))
     parents, found = {}, []
     for row in rows:
         def value(name):
-            return row[column[name]].strip() if name in column and column[name] < len(row) else ""
-        handle = value("Handle")
-        if value("Title"):
-            parents[handle] = (value("Title"), value("Tags"))
+            return cell(row, columns, name)
+        handle = value("handle")
+        if value("title"):
+            parents[handle] = (value("title"), value("tags"))
         title, tags = parents.get(handle, (handle, ""))
-        if value("Variant SKU"):
+        if value("sku"):
             found.append({"title": variant_title(title, map(value, OPTION_COLUMNS)), "tags": tags,
-                          "handle": handle, "sku": value("Variant SKU")})
+                          "handle": handle, "sku": value("sku")})
     return found
 
 

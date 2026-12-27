@@ -8,6 +8,7 @@ Run with: python -m pytest tests/test_shopify_tools.py -v
 import csv
 import os
 import random
+import re
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +21,10 @@ sys.modules['secretsFile'].SUPABASE_KEY = 'test-key'
 
 import compare_prices  # noqa: E402
 import generate_skus  # noqa: E402
+import secrets_loader  # noqa: E402
 import update_shopify_skus  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 # --------------------------------------------------------------------------- #
@@ -68,6 +72,21 @@ class TestGenerateSkus:
              patch.object(sys, "argv", ["generate_skus.py", "--apply"]), pytest.raises(SystemExit) as info:
             generate_skus.main()
         assert info.value.code
+
+    def test_a_type_without_a_label_goes_by_its_name(self, tmp_path, capsys):
+        """product_types.label may be empty; the export stopped there with a file cut in half."""
+        gift_box = [{**product(pid), "product_types": {"id": 7, "name": "gift_box", "label": None}} for pid in (2, 3)]
+        rows = [product(1), *gift_box, product(4, code="BLK")]
+        out = tmp_path / "map.csv"
+        generate_skus.export_to_csv(generate_skus.generate_all_skus(rows), str(out))
+        exported = list(csv.DictReader(open(out)))
+        assert [row["Product Type"] for row in exported] == ["Premium Collection", "gift_box", "gift_box",
+                                                             "Premium Collection"]
+        assert exported[1]["Shopify Handle (suggested)"] == "pokemon-tcg-destined-rivals-gift_box"
+        with patch.object(generate_skus, "fetch_all_products", return_value=rows), \
+             patch.object(sys, "argv", ["generate_skus.py"]):
+            generate_skus.main()
+        assert "products 2, 3 are all Destined Rivals gift_box." in capsys.readouterr().out
 
     def test_twins_are_named(self):
         rows = [product(344), product(369), product(370, variant="Tin"), product(371, active=False)]
@@ -450,6 +469,163 @@ class TestUpdateShopifySkus:
 # --------------------------------------------------------------------------- #
 # compare_prices.py
 # --------------------------------------------------------------------------- #
+def variant(sku, price, title="Box", handle="box", option="Default Title", cost=None):
+    return {"sku": sku, "price": price, "selectedOptions": [{"value": option}],
+            "product": {"title": title, "handle": handle},
+            "inventoryItem": {"unitCost": cost and {"amount": cost}}}
+
+
+def page(variants, cursor=None):
+    return {"data": {"productVariants": {
+        "nodes": variants, "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor or "last"}}}}
+
+
+def graphql_error(code, message="no"):
+    return {"errors": [{"message": message, "extensions": {"code": code}}]}
+
+
+def shopify(*answers):
+    """Shopify's GraphQL API: one answer per request, a body, an HTTP status or an exception."""
+    responses = []
+    for answer in answers:
+        if isinstance(answer, Exception):
+            responses.append(answer)
+            continue
+        response = MagicMock(status_code=answer if isinstance(answer, int) else 200,
+                             headers={"Location": "https://elsewhere.example/"})
+        response.json.return_value = answer
+        responses.append(response)
+    return patch.object(compare_prices.requests, "post", side_effect=responses)
+
+
+def fetch_api(version="2026-10"):
+    with patch.object(compare_prices.time, "sleep"):
+        return compare_prices.fetch_shopify_products_api("store.myshopify.com", "shpat_x", version)
+
+
+class TestShopifyApi:
+    THROTTLED = graphql_error("THROTTLED", "Throttled")
+
+    def test_costs_come_with_the_prices_in_one_request_per_page(self):
+        with shopify(page([variant("A", "20.00", cost="12.50")], cursor="c1"), page([variant("B", "30.00")])) as post:
+            products = fetch_api("2024-07")
+        assert {sku: (p["shopify_price"], p["shopify_cost"]) for sku, p in products.items()} == {
+            "A": (20.0, 12.5), "B": (30.0, None)}
+        assert [call.kwargs["json"]["variables"] for call in post.call_args_list] == [{"cursor": None}, {"cursor": "c1"}]
+        for call in post.call_args_list:
+            assert call.args == ("https://store.myshopify.com/admin/api/2024-07/graphql.json",)
+            assert call.kwargs["timeout"] and call.kwargs["allow_redirects"] is False
+            assert call.kwargs["headers"]["X-Shopify-Access-Token"] == "shpat_x"
+
+    def test_variants_without_a_sku_or_a_price_are_left_out(self):
+        with shopify(page([variant(None, "20"), variant(" ", "20"), variant("C", None), variant("D", "5")])):
+            assert list(fetch_api()) == ["D"]
+
+    def test_a_throttled_or_failed_request_is_tried_again(self, caplog):
+        with shopify(self.THROTTLED, 502, compare_prices.requests.Timeout("slow"), 429, page([variant("A", "20")])):
+            assert list(fetch_api()) == ["A"]
+        assert "throttled" in caplog.text
+
+    @pytest.mark.parametrize("answers, said", [
+        ([THROTTLED] * 5, "Shopify did not answer (throttled)"),
+        ([401], "unauthorized"), ([403], "read_products"), ([404], "2026-10"), ([301], "elsewhere.example"),
+        ([402], "HTTP 402"),
+        ([graphql_error("ACCESS_DENIED")] * 2, "read_products"),
+        ([{"errors": [{"message": "Field 'x' doesn't exist"}]}], "Field 'x' doesn't exist"),
+        ([{"errors": "[API] Invalid API key"}], "[API] Invalid API key"),
+        ([{}], "no products"), ([[]], "could not be read"),
+    ])
+    def test_anything_else_ends_with_the_reason(self, answers, said):
+        with shopify(*answers) as post, pytest.raises(SystemExit) as info:
+            fetch_api()
+        assert said in info.value.code  # a text exits with status 1
+        assert post.call_count == len(answers)
+
+    def test_costs_that_are_refused_are_said_once_and_the_prices_still_come(self, caplog):
+        with shopify(graphql_error("ACCESS_DENIED"), page([variant("A", "20")], cursor="c1"),
+                     page([variant("B", "30")])) as post:
+            assert list(fetch_api()) == ["A", "B"]
+        asked = ["unitCost" in call.kwargs["json"]["query"] for call in post.call_args_list]
+        assert asked == [True, False, False]
+        assert caplog.text.count("costs, profits and margins are N/A") == 1
+
+    def test_one_known_cost_is_enough_to_say_nothing(self, caplog):
+        with shopify(page([variant("A", "20", cost="1"), variant("B", "30")])):
+            fetch_api()
+        assert "N/A" not in caplog.text
+
+    def test_the_default_version_is_a_supported_one(self):
+        with patch.dict(os.environ, {"SHOPIFY_STORE_DOMAIN": "s", "SHOPIFY_ADMIN_API_TOKEN": "t"}):
+            os.environ.pop("SHOPIFY_API_VERSION", None)
+            sys.modules["secretsFile"].SHOPIFY_API_VERSION = None
+            assert secrets_loader.load_shopify_credentials()[2] == "2026-10"
+            os.environ["SHOPIFY_API_VERSION"] = "2024-07"  # an older one in the settings stays
+            assert secrets_loader.load_shopify_credentials()[2] == "2024-07"
+
+
+class TestShopifyColumns:
+    """Shopify files with the older and the newer column names, as the website reads them."""
+
+    OLD = ["Handle", "Title", "Tags", "Option1 Value", "Variant SKU", "Variant Price", "Cost per item"]
+    NEW = ["URL handle", "title", "Tags", "Option1 value", "SKU", " Price", "Cost per item"]
+    ROWS = [["bb", "Black Bolt Booster Box", "", "Default Title", "BLK-BB", "200", "150"],
+            ["bb", "", "", "", "", "", ""]]
+
+    def _write(self, path, *rows):
+        with open(path, "w", newline="") as f:
+            csv.writer(f).writerows(rows)
+        return str(path)
+
+    def _mapping(self, path):
+        return self._write(path, ["Product ID", "SKU", "Generation", "Set Code", "Set Name", "Product Type", "Variant",
+                                  "Shopify Handle (suggested)"],
+                           ["1", "SV-BLK-BB", "Scarlet & Violet", "BLK", "Black Bolt", "Booster Box", "", ""])
+
+    def test_the_names_are_the_websites(self):
+        source = open(os.path.join(REPO_ROOT, "frontend", "app", "compare", "shopifyCsv.ts")).read()
+        block = re.search(r"const COLUMNS = \{(.*?)\} as const", source, re.DOTALL)[1]
+        website = {column: tuple(re.findall(r'"([^"]+)"', names))
+                   for column, names in re.findall(r"(\w+): \[([^\]]*)\]", block)}
+        ours = {column: tuple(name.lower() for name in names)
+                for column, names in update_shopify_skus.SHOPIFY_COLUMNS.items() if column != "tags"}
+        assert ours == website
+
+    def test_both_spellings_give_the_same_products(self, tmp_path):
+        old, new = (compare_prices.load_shopify_products(self._write(tmp_path / "x.csv", header, *self.ROWS))
+                    for header in (self.OLD, self.NEW))
+        assert old == new == {"BLK-BB": {"sku": "BLK-BB", "title": "Black Bolt Booster Box", "shopify_price": 200.0,
+                                         "shopify_cost": 150.0, "handle": "bb"}}
+
+    @pytest.mark.parametrize("header", [OLD, NEW, [name for name in NEW if name != "Tags"]])
+    def test_the_updated_file_keeps_its_own_header(self, tmp_path, header):
+        rows = [[value for name, value in zip(self.NEW, row) if name in header or header is self.OLD]
+                for row in self.ROWS]
+        export, out = self._write(tmp_path / "export.csv", header, *rows), tmp_path / "out.csv"
+        with patch.object(sys, "argv", ["x", "--shopify", export, "--mapping", self._mapping(tmp_path / "m.csv"),
+                                        "--apply", "--output", str(out)]):
+            update_shopify_skus.main()
+        written = list(csv.reader(open(out)))
+        assert written[0] == header
+        assert [cell for row in written[1:] for cell in row] == [
+            "SV-BLK-BB" if cell == "BLK-BB" else cell for row in rows for cell in row]
+
+    @pytest.mark.parametrize("script, header, named", [
+        (compare_prices, ["Handle", "Title"], ["Variant SKU or SKU", "Variant Price or Price"]),
+        (compare_prices, ["Handle", "Title", "SKU"], ["Variant Price or Price"]),
+        (update_shopify_skus, ["Handle", "Title", "Price"], ["Variant SKU or SKU"]),
+        (update_shopify_skus, [], ["Variant SKU or SKU", "Title"]),
+    ])
+    def test_a_file_without_the_columns_ends_with_a_message(self, tmp_path, script, header, named):
+        """compare_prices.py printed a whole report with zeros, and ended as a success."""
+        export = self._write(tmp_path / "x.csv", *([header, ["a"] * len(header)] if header else []))
+        with patch.object(sys, "argv", ["x", "--shopify", export]
+                          + (["--mapping", self._mapping(tmp_path / "m.csv")] if script is update_shopify_skus else [])), \
+             patch.object(compare_prices, "fetch_exchange_rate", return_value=(1.4, "2026-12-24")), \
+             pytest.raises(SystemExit) as info:
+            script.main()
+        assert all(name in info.value.code for name in named)  # a text exits with status 1
+
+
 class TestComparePrices:
     def test_a_repeated_sku_in_the_export_is_reported(self, tmp_path, caplog):
         export = tmp_path / "export.csv"
@@ -468,15 +644,11 @@ class TestComparePrices:
                 ["bb", "Surging Sparks Booster Box", "Case of 6", "CASE-1", "2500"], ["bb", "", "Single box", "BB", "200"],
                 ["bb", "", "", "", ""], ["etb", "Surging Sparks ETB", "Default Title", "ETB", "80"]])
         from_csv = compare_prices.load_shopify_products(str(export))
-        answer = MagicMock(status_code=200, links={})
-        answer.json.return_value = {"products": [
-            {"title": "Surging Sparks Booster Box", "handle": "bb", "variants": [
-                {"title": "Case of 6", "option1": "Case of 6", "sku": "CASE-1", "price": "2500"},
-                {"title": "Single box", "option1": "Single box", "sku": "BB", "price": "200"}]},
-            {"title": "Surging Sparks ETB", "handle": "etb", "variants": [
-                {"title": "Default Title", "option1": "Default Title", "sku": "ETB", "price": "80"}]}]}
-        with patch.object(compare_prices.requests, "get", return_value=answer):
-            from_api = compare_prices.fetch_shopify_products_api("store.myshopify.com", "token", "2024-07")
+        with shopify(page([
+                variant("CASE-1", "2500", "Surging Sparks Booster Box", "bb", "Case of 6"),
+                variant("BB", "200", "Surging Sparks Booster Box", "bb", "Single box"),
+                variant("ETB", "80", "Surging Sparks ETB", "etb")])):
+            from_api = fetch_api()
         assert from_csv == from_api
         assert {sku: (item["title"], item["shopify_price"]) for sku, item in from_csv.items()} == {
             "CASE-1": ("Surging Sparks Booster Box - Case of 6", 2500.0),

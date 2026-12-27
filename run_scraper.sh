@@ -87,12 +87,23 @@ fi
 
 log_message "main.py found"
 
+# No run may hold the lock for good: after 3 hours main.py gets a SIGTERM, which
+# makes it store what it has collected, and a minute later a SIGKILL. A run takes
+# about 20 minutes. --foreground keeps Ctrl-C working in a terminal. macOS has
+# no `timeout`; the run then has only the time limits of its requests.
+RUN_LIMIT=()
+if timeout --foreground --kill-after=60 3h true >/dev/null 2>&1; then
+    RUN_LIMIT=(timeout --foreground --kill-after=60 3h)
+else
+    log_message "WARN: no usable timeout command; running without an overall time limit"
+fi
+
 # Run the Python script
 log_message "Starting TCG Player scraper execution"
 
 # Capture both stdout and stderr, display on console and log to file
 # 9>&- : main.py and the Chrome it starts do not inherit the lock descriptor.
-python main.py --run-now 9>&- 2>&1 | while IFS= read -r line; do
+"${RUN_LIMIT[@]}" python main.py --run-now 9>&- 2>&1 | while IFS= read -r line; do
     echo "SCRAPER: $line" | tee -a "$LOG_FILE"
 done
 
@@ -102,6 +113,8 @@ exit_code=${PIPESTATUS[0]}
 # Check exit status
 if [ "$exit_code" -eq 0 ]; then
     log_message "TCG Player scraper completed successfully"
+elif [ "$exit_code" -eq 124 ]; then
+    log_message "ERROR: TCG Player scraper was still running after 3 hours and was stopped (exit code 124)"
 else
     log_message "ERROR: TCG Player scraper failed with exit code $exit_code"
 fi

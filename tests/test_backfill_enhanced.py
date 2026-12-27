@@ -749,6 +749,23 @@ class TestCheckpointRecovery:
                 "{'code': '23505', 'message': 'duplicate key value'}")
             assert bhp.batch_insert_price_history([{"product_id": 1}]) == (0, 0)
 
+    def test_a_database_that_is_away_is_not_asked_row_by_row(self):
+        import httpx
+
+        import backfill_historical_prices as bhp
+        import backfill_sales_volume as bsv
+
+        away = httpx.ReadTimeout("timed out")
+        for module, write, op in ((bhp, bhp.batch_insert_price_history, "insert"),
+                                  (bsv, bsv.batch_upsert_sales_history, "upsert")):
+            rows = [{"product_id": 1, "bucket_date": str(i)} for i in range(250)]
+            with patch.object(module, 'supabase') as sb, patch('time.sleep'):
+                execute = getattr(sb.table.return_value, op).return_value.execute
+                execute.side_effect = [MagicMock(), away, away]
+                assert write(rows) == (100, 150)
+                execute.side_effect = [away, MagicMock(), MagicMock(), MagicMock()]  # a short outage costs nothing
+                assert write(rows) == (250, 0)
+
 
 class TestRateLimiterBackoffCap:
     def test_backoff_is_capped(self):
@@ -780,7 +797,7 @@ class TestRateLimiterBackoffCap:
 class TestBackfillPricesLoop:
     """backfill_prices end to end with Supabase, TCGPlayer and sleeps mocked."""
 
-    def _run(self, products, response_for, insert_result=None, **kwargs):
+    def _run(self, products, response_for, insert_result=None, newest=None, **kwargs):
         import backfill_historical_prices as bhp
 
         checkpoint = MagicMock()
@@ -794,7 +811,10 @@ class TestBackfillPricesLoop:
         with patch.object(bhp, 'CheckpointManager', return_value=checkpoint), \
              patch.object(bhp, 'RateLimiter', return_value=limiter), \
              patch.object(bhp, 'fetch_products_paginated', return_value=products), \
-             patch.object(bhp, 'fetch_existing_price_dates', return_value=set()), \
+             patch.object(bhp, 'fetch_existing_price_dates',
+                          return_value={newest} if isinstance(newest, str) else set()), \
+             patch.object(bhp, 'fetch_newest_price_date',
+                          **({'side_effect': newest} if isinstance(newest, Exception) else {'return_value': newest})), \
              patch.object(bhp, 'batch_insert_price_history',
                           side_effect=lambda entries: insert_result or (len(entries), 0)) as insert, \
              patch.object(bhp, '_create_session', return_value=MagicMock()), \
@@ -934,6 +954,46 @@ class TestBackfillPricesLoop:
             insert_result=(0, 1))
         checkpoint.mark_failed.assert_called_once_with(3)
         checkpoint.mark_processed.assert_not_called()
+
+    @staticmethod
+    def _day(age):
+        return (datetime.now(timezone.utc).date() - timedelta(days=age)).strftime("%Y-%m-%d")
+
+    def _daily_answer(self, tcg_id):
+        return _price_payload([_price_bucket(self._day(age)) for age in range(6, -1, -1)]), None
+
+    @pytest.mark.parametrize("newest_age, filled, left_out", [(4, [6, 5], 3), (0, [6, 5, 4, 3, 2, 1], 0)])
+    def test_no_day_after_the_newest_stored_price_is_filled(self, newest_age, filled, left_out, caplog):
+        """
+        The site shows a price while the newest history row agrees with it.
+        After an outage the backfill wrote newer rows and took the price of
+        every product off the site until the next scraper run.
+        """
+        with caplog.at_level("INFO"):
+            _, _, insert, _ = self._run([self._product(3, 90003)], self._daily_answer,
+                                        newest=self._day(newest_age), gaps_only=True)
+        days = [e["recorded_at"][:10] for call in insert.call_args_list for e in call[0][0]]
+        assert days == [self._day(age) for age in filled]
+        assert self.finished is True
+        if left_out:
+            assert f"Left out {left_out} day(s) after the newest stored price of 1 product(s)" in caplog.text
+            assert "Run ./run_scraper.sh, then: python backfill_historical_prices.py --gaps-only" in caplog.text
+            assert "Backfill Complete!" not in caplog.text
+        else:
+            assert "Left out" not in caplog.text and "Backfill Complete!" in caplog.text
+
+    def test_a_product_without_any_price_is_filled_up_to_yesterday(self):
+        _, _, insert, _ = self._run([self._product(3, 90003)], self._daily_answer, newest=None)
+        assert insert.call_args[0][0][-1]["recorded_at"][:10] == self._day(1)
+
+    @pytest.mark.parametrize("kwargs", [{"newest": RuntimeError("timed out")}, {"insert_result": (0, 6)}])
+    def test_a_database_that_fails_stops_the_run(self, kwargs, caplog):
+        """It used to ask TCGplayer for all 300 products and wait for the database 300 times."""
+        _, _, insert, _ = self._run([self._product(i, 90000 + i) for i in range(1, 21)], self._daily_answer, **kwargs)
+        assert self.finished is False
+        assert "stopped early: 15 of 20 products not visited" in caplog.text
+        if "newest" in kwargs:
+            insert.assert_not_called()  # nothing is written without knowing what is stored
 
     def test_product_ids_limit_the_run(self):
         yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y-%m-%d")

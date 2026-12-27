@@ -70,9 +70,12 @@ if [ $STATUS -eq 0 ] && [ -n "$PDF" ] && [ -f "$PDF" ]; then
     notify "New investment report generated" "$NAME is ready in reports/" "Glass"
   fi
 else
-  echo "FAILED (status $STATUS, pdf='${PDF:-none}')" >> "$LOG"
+  # Also to stderr: cron mails what a job prints, on a host that has mail set up.
+  echo "FAILED (status $STATUS, pdf='${PDF:-none}'), see $LOG" | tee -a "$LOG" >&2
   notify "Error" "Generation failed — see reports/weekly_report.log" "Basso"
+  [ $STATUS -ne 0 ] || STATUS=1
 fi
 
-# launchd should see the failure too.
+# launchd should see the failure too, also when the generator ended well but
+# left no PDF.
 exit $STATUS

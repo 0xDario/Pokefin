@@ -21,11 +21,12 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
-from supabase import create_client
 from typing import NamedTuple
 from urllib.parse import urlparse, parse_qs
 from urllib3.exceptions import NotOpenSSLWarning
 from webdriver_manager.chrome import ChromeDriverManager
+from webdriver_manager.core.download_manager import WDMDownloadManager
+from webdriver_manager.core.http import WDMHttpClient
 
 # Pillow 13 (the first release with the 2026-10-21 security fixes) requires
 # Python 3.11+. Fail loudly instead of running from an old venv that may still
@@ -37,7 +38,8 @@ if sys.version_info < (3, 11):
     )
 
 from browser_env import chrome_needs_no_sandbox, scrubbed_browser_env
-from revalidate_hook import should_revalidate_site, trigger_site_revalidation
+from database import connect, is_passing_failure
+from revalidate_hook import REFUSED, should_revalidate_site, trigger_site_revalidation
 from secrets_loader import load_supabase_credentials
 from tcgplayer_api import select_api_result
 
@@ -213,7 +215,7 @@ def upload_thumbnail(product_id, image_bytes: bytes = None, thumb_bytes: bytes =
         )
         return True
     except Exception as e:
-        logger.debug(f"Thumbnail upload failed for product {product_id}: {e}")
+        logger.warning(f"   Small picture of product {product_id} could not be stored: {e}")
         return False
 
 
@@ -758,7 +760,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # === Supabase Setup ===
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+supabase = connect(SUPABASE_URL, SUPABASE_KEY)
 
 # === Selenium Driver Setup ===
 # A page that has not finished loading after this long is abandoned (review
@@ -767,6 +769,17 @@ supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 # still navigating. Must stay well below 120 s so Selenium raises
 # TimeoutException before its HTTP client times out.
 PAGE_LOAD_TIMEOUT_SECONDS = 30
+# For each request webdriver-manager makes for the driver. Its own client sets
+# no limit, so a network that went silent stopped the run, and with the run
+# lock held every later one, until somebody killed the process.
+DRIVER_DOWNLOAD_TIMEOUT_SECONDS = 30
+
+
+class TimedDriverClient(WDMHttpClient):
+    """webdriver-manager's HTTP client, with a time limit."""
+
+    def get(self, url, **kwargs):
+        return super().get(url, **{"timeout": DRIVER_DOWNLOAD_TIMEOUT_SECONDS, **kwargs})
 
 
 def create_driver():
@@ -822,7 +835,8 @@ def create_driver():
 
     driver = None
     try:
-        service = Service(ChromeDriverManager().install(), env=scrubbed_browser_env())
+        manager = ChromeDriverManager(download_manager=WDMDownloadManager(TimedDriverClient()))
+        service = Service(manager.install(), env=scrubbed_browser_env())
         driver = webdriver.Chrome(service=service, options=options)
         driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT_SECONDS)
         # Hide webdriver property
@@ -945,9 +959,17 @@ def fetch_validated_image(image_url, extra_allowed_hosts=(), session=None):
 
 def upload_image(image_bytes, fmt, product_id):
     """
-    Store a validated picture (and its thumbnail) in Supabase Storage.
+    Store a validated picture and its thumbnail in Supabase Storage.
     Returns the public URL or None. Never raises.
+
+    The thumbnail goes first. The regular check compares only the large
+    picture, so a thumbnail that failed after it would never be tried again,
+    and the lists would keep the old artwork. A picture that no thumbnail can
+    be made of is stored all the same.
     """
+    thumb = build_thumbnail(image_bytes)
+    if thumb and not upload_thumbnail(product_id, image_bytes, thumb):
+        return None
     filename = f"products/{product_id}.{'jpg' if fmt == 'jpeg' else fmt}"
     try:
         upload_response = supabase.storage.from_("product-images").upload(
@@ -959,9 +981,6 @@ def upload_image(image_bytes, fmt, product_id):
                 "upsert": "true",
             },
         )
-
-        # Best-effort thumbnail; never let it fail the real upload.
-        upload_thumbnail(product_id, image_bytes)
 
         upload_success = False
         if hasattr(upload_response, 'data') and upload_response.data:
@@ -1524,6 +1543,8 @@ def clear_pending_price(product_id):
 
 # Sales and listings rows are flushed at least this often (review F084).
 HISTORY_FLUSH_EVERY = 25
+# And at most this many in one request, however many an outage has piled up.
+HISTORY_BATCH_ROWS = 500
 
 # A run is judged as a whole only from this many products on that had a recent
 # price. Most runs of a day visit just the few products that never have one.
@@ -1594,17 +1615,42 @@ class HistoryWriter:
         return found
 
     def flush(self, at_least=1):
-        """Write each buffer that holds at_least rows. Never raises."""
-        if len(self._sales) >= at_least:
-            rows, self._sales = list(self._sales.values()), {}
-            ok, failed = _flush_sales_history_batch(rows)
-            self.sales_written += ok
-            self.sales_failed += failed
-        if len(self._listings) >= at_least:
-            rows, self._listings = self._listings, []
-            ok, failed = _flush_listings_history_batch(rows)
-            self.listings_written += ok
-            self.listings_failed += failed
+        """
+        Write each buffer that holds at_least rows. Never raises.
+
+        Rows leave their buffer only once they are dealt with. After a failure
+        that passes, or a stop in the middle of the request, they are still
+        there for the next flush; the upserts make sending them twice harmless.
+        """
+        try:
+            while len(self._sales) >= at_least:
+                keys = list(self._sales)[:HISTORY_BATCH_ROWS]
+                ok, failed = _flush_sales_history_batch([self._sales[key] for key in keys])
+                for key in keys:
+                    del self._sales[key]
+                self.sales_written += ok
+                self.sales_failed += failed
+            while len(self._listings) >= at_least:
+                batch = self._listings[:HISTORY_BATCH_ROWS]
+                ok, failed = _flush_listings_history_batch(batch)
+                self._listings = self._listings[len(batch):]
+                self.listings_written += ok
+                self.listings_failed += failed
+        except Exception as e:
+            logger.warning(
+                f"The database did not store {len(self._sales)} sales rows and {len(self._listings)} "
+                f"listings snapshots; they are kept for the next try: {e}"
+            )
+
+    def close(self, tries=2):
+        """The last flush of a run. What it cannot write counts as failed. Never raises."""
+        for attempt in range(tries):
+            if attempt and (self._sales or self._listings):
+                time.sleep(API_RETRY_DELAY_SECONDS)
+            self.flush()
+        self.sales_failed += len(self._sales)
+        self.listings_failed += len(self._listings)
+        self._sales, self._listings = {}, []
 
 
 class PriceRunError(RuntimeError):
@@ -1621,6 +1667,10 @@ class PriceRunError(RuntimeError):
 # After this many products in a row were refused, the run stops: TCGplayer is
 # blocking or down, and the products stay due for the next run.
 MAX_CONSECUTIVE_REFUSALS = 10
+# The same for products in a row that the database did not store, with a pause
+# after each: a short outage passes within these 200 seconds, and the run goes on.
+MAX_CONSECUTIVE_WRITE_FAILURES = 10
+WRITE_FAILURE_PAUSE_SECONDS = 20
 
 
 def _update_product_row(product_id, columns):
@@ -1794,10 +1844,11 @@ def update_prices(history=None):
     Main function to update product prices and images.
 
     Returns the number of products whose row was updated. Raises PriceRunError
-    when TCGplayer blocked the run partway, when half or more of the products
-    visited, their sales rows or their listings could not be collected or stored,
-    when half or more of the products that had a recent price came back without
-    a price, sales or listings, or when Chrome was needed and could not start.
+    when TCGplayer or a failing database stopped the run partway, when half or
+    more of the products visited, their sales rows or their listings could not
+    be collected or stored, when half or more of the products that had a recent
+    price came back without a price, sales or listings, or when Chrome was
+    needed and could not start.
     Pass a HistoryWriter to learn how many sales and listings rows were written,
     whichever way the run ends.
     """
@@ -1865,7 +1916,7 @@ def update_prices(history=None):
     recent, priced, failed = set(), set(), set()  # product ids
     not_recent = []
     updated_count = 0
-    refused_in_a_row = 0
+    refused_in_a_row = unstored_in_a_row = 0
     problems = []
 
     try:
@@ -1875,6 +1926,7 @@ def update_prices(history=None):
             logger.info(f"[{idx}/{len(products_to_update)}] Scraping product ID {product_id}{variant_info}...")
 
             updated = False
+            outcome = None
             try:
                 now = datetime.now(timezone.utc)
 
@@ -1897,8 +1949,12 @@ def update_prices(history=None):
                     if outcome in ("stale", "none"):
                         not_recent.append(product_id)
                     refused_in_a_row = refused_in_a_row + 1 if outcome == "refused" else 0
+                    if outcome == "write_failed":
+                        unstored_in_a_row += 1
+                    elif outcome in ("priced", "held"):  # the others write no price
+                        unstored_in_a_row = 0
 
-                if picture_is_due(product, now):
+                if outcome != "write_failed" and picture_is_due(product, now):
                     columns = refresh_picture(
                         product, extract_tcgplayer_product_id(product["url"]), browser, now
                     )
@@ -1911,7 +1967,8 @@ def update_prices(history=None):
                 logger.error(f"   Visit failed for product {product_id}: {type(e).__name__}: {e}")
 
             updated_count += updated
-            history.flush(at_least=HISTORY_FLUSH_EVERY)
+            if outcome != "write_failed":
+                history.flush(at_least=HISTORY_FLUSH_EVERY)
 
             if refused_in_a_row >= MAX_CONSECUTIVE_REFUSALS:
                 logger.error(
@@ -1926,12 +1983,24 @@ def update_prices(history=None):
                 )
                 break
 
-            time.sleep(1)  # polite delay between requests
+            if unstored_in_a_row >= MAX_CONSECUTIVE_WRITE_FAILURES:
+                logger.error(
+                    f"The database did not store {unstored_in_a_row} products in a row; stopping this run. "
+                    f"They and the remaining products stay due."
+                )
+                problems.append(
+                    f"the database is failing: {unstored_in_a_row} products in a row not stored, "
+                    f"{len(products_to_update) - idx} of {len(products_to_update)} products not visited"
+                )
+                break
+
+            # A polite delay between requests, or time for the database to recover.
+            time.sleep(WRITE_FAILURE_PAUSE_SECONDS if outcome == "write_failed" else 1)
 
     finally:
         # Runs on every exit path: normal completion, an exception, Ctrl-C,
         # and SIGTERM (install_sigterm_handler turns it into SystemExit).
-        history.flush()
+        history.close(tries=1 if unstored_in_a_row >= MAX_CONSECUTIVE_WRITE_FAILURES else 2)
         browser.close()
         try:
             api_session.close()
@@ -2035,7 +2104,10 @@ def _flush_sales_history_batch(batch):
     """
     Upsert a batch of daily sales-volume entries (idempotent on
     (product_id, bucket_date, granularity)).
-    Returns tuple of (success_count, failed_count). Never raises.
+    Returns tuple of (success_count, failed_count). Raises only when the
+    database failed for a passing reason (a time-out, a 5xx): asking for each
+    row by itself would then only wait as many times, so the caller keeps the
+    batch for later.
     """
     global _volume_tables_missing
 
@@ -2062,6 +2134,8 @@ def _flush_sales_history_batch(batch):
                 f"volume writes for the rest of this run: {e}"
             )
             return 0, len(batch)
+        if is_passing_failure(e):
+            raise
         logger.warning(
             f"Batch sales history upsert failed (has migration "
             f"0015_product_sales_and_listings_history.sql been applied?): {e}"
@@ -2074,6 +2148,8 @@ def _flush_sales_history_batch(batch):
                 ).execute()
                 success_count += 1
             except Exception as inner_e:
+                if is_passing_failure(inner_e):
+                    raise
                 logger.error(f"Individual sales history upsert failed for product {entry.get('product_id')}: {inner_e}")
                 failed_count += 1
 
@@ -2084,7 +2160,10 @@ def _flush_listings_history_batch(batch):
     """
     Upsert a batch of listings-depth snapshots (idempotent on
     (product_id, snapshot_date)).
-    Returns tuple of (success_count, failed_count). Never raises.
+    Returns tuple of (success_count, failed_count). Raises only when the
+    database failed for a passing reason (a time-out, a 5xx): asking for each
+    row by itself would then only wait as many times, so the caller keeps the
+    batch for later.
     """
     global _volume_tables_missing
 
@@ -2111,6 +2190,8 @@ def _flush_listings_history_batch(batch):
                 f"volume writes for the rest of this run: {e}"
             )
             return 0, len(batch)
+        if is_passing_failure(e):
+            raise
         logger.warning(
             f"Batch listings history upsert failed (has migration "
             f"0015_product_sales_and_listings_history.sql been applied?): {e}"
@@ -2123,6 +2204,8 @@ def _flush_listings_history_batch(batch):
                 ).execute()
                 success_count += 1
             except Exception as inner_e:
+                if is_passing_failure(inner_e):
+                    raise
                 logger.error(f"Individual listings history upsert failed for product {entry.get('product_id')}: {inner_e}")
                 failed_count += 1
 
@@ -2192,7 +2275,8 @@ def run_jobs_once():
     if should_revalidate_site(rate_stored=rate_stored, prices_ok=prices_ok,
                               updated_count=updated_count, history_rows=history.rows_written):
         try:
-            trigger_site_revalidation()
+            if trigger_site_revalidation() == REFUSED:
+                ok = False
         except Exception as e:  # trigger_site_revalidation never raises; belt and braces
             logger.warning(f"Site revalidation failed: {e}")
     else:
@@ -2202,6 +2286,8 @@ def run_jobs_once():
 
 
 def _exit_on_sigterm(signum, frame):
+    # A second signal must not cut off the clean-up that the first one started.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 

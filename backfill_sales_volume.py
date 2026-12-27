@@ -47,7 +47,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, parse_qs
 import requests
-from supabase import create_client
+from database import connect, is_passing_failure
 from secrets_loader import load_supabase_credentials
 from tcgplayer_api import is_usual_answer, select_api_result
 
@@ -62,7 +62,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # === Supabase Setup ===
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+supabase = connect(SUPABASE_URL, SUPABASE_KEY)
 
 # Checkpoint files default to a per-run timestamped name (like
 # backfill_historical_prices.py) so parallel --forward/--reverse runs
@@ -517,10 +517,16 @@ def fetch_products_paginated(batch_size=500):
     return all_products
 
 
+# Before a batch that failed for a passing reason is sent once more.
+DB_RETRY_DELAY_SECONDS = 2
+
+
 def batch_upsert_sales_history(entries, batch_size=100):
     """
     Upsert sales history entries in batches (idempotent on
     (product_id, bucket_date, granularity)).
+    A database that is away (a time-out, a 5xx) gets one more try and then costs
+    all remaining entries: asking for each row by itself would only wait longer.
     Returns tuple of (upserted_count, failed_count).
     """
     upserted_count = 0
@@ -528,10 +534,18 @@ def batch_upsert_sales_history(entries, batch_size=100):
 
     for i in range(0, len(entries), batch_size):
         batch = entries[i:i + batch_size]
+        upsert = supabase.table("product_sales_history").upsert(
+            batch, on_conflict="product_id,bucket_date,granularity"
+        )
         try:
-            supabase.table("product_sales_history").upsert(
-                batch, on_conflict="product_id,bucket_date,granularity"
-            ).execute()
+            try:
+                upsert.execute()
+            except Exception as e:
+                if not is_passing_failure(e):
+                    raise
+                logger.warning(f"Batch upsert failed, trying once more: {e}")
+                time.sleep(DB_RETRY_DELAY_SECONDS)
+                upsert.execute()
             upserted_count += len(batch)
             logger.debug(f"Batch upserted {len(batch)} records")
         except Exception as e:
@@ -548,6 +562,8 @@ def batch_upsert_sales_history(entries, batch_size=100):
                 f"Batch upsert failed (has migration "
                 f"0015_product_sales_and_listings_history.sql been applied?): {e}"
             )
+            if is_passing_failure(e):
+                return upserted_count, failed_count + len(entries) - i
             # Fall back to individual upserts for this batch
             for entry in batch:
                 try:

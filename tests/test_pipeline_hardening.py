@@ -14,14 +14,18 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from postgrest.exceptions import APIError
 
 # Mock external dependencies before importing main
 sys.modules['secretsFile'] = MagicMock()
 sys.modules['secretsFile'].SUPABASE_URL = 'https://test.supabase.co'
 sys.modules['secretsFile'].SUPABASE_KEY = 'test-key'
 
+import database  # noqa: E402
 import main  # noqa: E402
+import revalidate_hook  # noqa: E402
 from selenium.common.exceptions import TimeoutException  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -352,10 +356,15 @@ class TestPendingPriceStore:
 # update_prices as a whole
 # --------------------------------------------------------------------------- #
 class FakeDb:
-    """Records every write in order; `fail` names (table, operation) pairs that raise."""
+    """
+    Records every write in order; `fail` names (table, operation) pairs that
+    raise. `away`, given every write tried so far, says whether this one times out.
+    """
 
-    def __init__(self, fail=(), rows=None):
+    def __init__(self, fail=(), rows=None, away=None):
         self.calls = []
+        self.tried = []
+        self.away = away
         self.rows = rows or {}  # {table: what a select returns}
         self.fail = set(fail)
 
@@ -367,6 +376,9 @@ class FakeDb:
                 query = MagicMock()
 
                 def execute():
+                    self.tried.append((name, kind))
+                    if self.away and self.away(self.tried):
+                        raise httpx.ReadTimeout("The read operation timed out")
                     if (name, kind) in self.fail:
                         raise RuntimeError(f"{name} {kind} failed")
                     self.calls.append((name, kind, payload))
@@ -526,12 +538,17 @@ class TestRunStatus:
         assert result.updated_count == answered
         assert f"{100 - answered - main.MAX_CONSECUTIVE_REFUSALS} of 100 products not visited" in str(result)
 
-    def _jobs(self, rate=main.RateResult(stored=False, stale=False), prices=0):
+    def _jobs(self, rate=main.RateResult(stored=False, stale=False), prices=0, hook=None):
         with patch.object(main, "fetch_and_store_exchange_rate", return_value=rate), \
              patch.object(main, "update_prices",
                           **({"side_effect": prices} if isinstance(prices, Exception) else {"return_value": prices})), \
-             patch.object(main, "trigger_site_revalidation") as hook:
+             patch.object(main, "trigger_site_revalidation", return_value=hook) as hook:
             return main.run_jobs_once(), hook
+
+    @pytest.mark.parametrize("answer, ok", [
+        (revalidate_hook.REFUSED, False), (revalidate_hook.FAILED, True), (revalidate_hook.SKIPPED, True)])
+    def test_a_site_that_always_refuses_the_refresh_fails_the_run(self, answer, ok):
+        assert self._jobs(prices=3, hook=answer)[0] is ok
 
     def test_run_jobs_once_reports_the_outcome(self):
         assert self._jobs(prices=3)[0] is True
@@ -689,6 +706,87 @@ class TestWholeRun:
         assert timedelta(days=13) < datetime.now(timezone.utc) - since < timedelta(days=15)
 
 
+class TestDatabaseOutage:
+    """The database accepts connections and never answers, or answers 5xx."""
+
+    SOLD = {"granularity": "day", "quantity_sold": 2}
+
+    def _due(self, count, sales_days=3):
+        due = [product(i) for i in range(1, count + 1)]
+        return due, [
+            priced(110.0, sales_buckets=[{**self.SOLD, "product_id": p["id"], "bucket_date": f"2026-12-{day:02}"}
+                                         for day in range(1, sales_days + 1)])
+            for p in due]
+
+    def test_the_run_stops_and_says_why(self):
+        due, markets = self._due(60)
+        db = FakeDb(away=lambda tried: tried.count(("product_price_history", "insert")) > 20)
+        result, db, _ = run(due, markets, db=db)
+        assert isinstance(result, main.PriceRunError) and result.updated_count == 20
+        assert ("the database is failing: 10 products in a row not stored, 30 of 60 products not visited"
+                in str(result))
+        # One request per product and one last try for the sales, not one for each row.
+        assert len(db.tried) - db.tried.index(("product_price_history", "insert")) < 60
+        assert db.tried[-11:] == [("product_price_history", "insert")] * 10 + [("product_sales_history", "upsert")]
+
+    def test_a_short_outage_costs_only_the_products_of_that_time(self):
+        due, markets = self._due(40)
+        db = FakeDb(away=lambda tried: 15 < len(tried) <= 22)
+        with patch.object(main, "MIN_PRODUCTS_TO_JUDGE", 1000):  # these products have no listings
+            result, db, _ = run(due, markets, db=db)
+        assert 33 <= result < 40
+        stored = {(row["product_id"], row["bucket_date"]) for batch in db.did("product_sales_history", "upsert")
+                  for row in batch}
+        assert len(stored) == 40 * 3  # what failed once was sent again
+
+    def test_what_an_outage_piled_up_is_sent_in_parts(self):
+        history = main.HistoryWriter()
+        history.add_sales([{**self.SOLD, "product_id": i, "bucket_date": "2026-12-01"} for i in range(1200)])
+        with patch.object(main, "supabase", FakeDb()) as db:
+            history.close()
+        assert [len(batch) for batch in db.did("product_sales_history", "upsert")] == [500, 500, 200]
+        assert (history.sales_written, history.sales_failed) == (1200, 0)
+
+    @pytest.mark.parametrize("last_tries_fail, stored", [(1, True), (2, False)])
+    def test_the_last_batch_gets_a_second_try(self, last_tries_fail, stored):
+        due, markets = self._due(2)
+        db = FakeDb(away=lambda tried: tried[-1][0] == "product_sales_history"
+                    and tried.count(tried[-1]) <= last_tries_fail)
+        result, db, _ = run(due, markets, db=db)
+        assert bool(db.did("product_sales_history", "upsert")) is stored
+        assert (result == 2) if stored else ("6 of 6 sales rows could not be stored" in str(result))
+
+    def test_a_batch_with_one_bad_row_still_loses_only_that_row(self):
+        rows = [{**self.SOLD, "product_id": 1, "bucket_date": f"2026-12-0{day}"} for day in (1, 2, 3)]
+
+        def upsert(payload, **_):
+            bad = rows[1] in payload if isinstance(payload, list) else payload == rows[1]
+            error = APIError({"code": "23514", "message": "violates check constraint"})
+            return MagicMock(execute=MagicMock(side_effect=error if bad else None))
+
+        with patch.object(main, "supabase") as sb:
+            sb.table.return_value.upsert.side_effect = upsert
+            assert main._flush_sales_history_batch(rows) == (2, 1)
+
+    def test_the_client_gives_up_after_30_seconds(self):
+        client = database.connect("https://test.supabase.co", "test-key")
+        assert client.postgrest.session.timeout == httpx.Timeout(30)
+
+    @pytest.mark.parametrize("error, passes", [
+        (httpx.ReadTimeout("slow"), True), (httpx.ConnectError("refused"), True),
+        (APIError({"code": "522", "message": "error code: 522"}), True),
+        (APIError({"code": "57014", "message": "canceling statement due to statement timeout"}), True),
+        (APIError({"code": "PGRST003", "message": "Timed out acquiring connection"}), True),
+        (APIError({"message": "The upstream server is timing out"}), True),
+        (APIError({"message": "Invalid API key"}), False),
+        (APIError({"code": "23505", "message": "duplicate key value"}), False),
+        (APIError({"code": "404", "message": "Not Found"}), False),
+        (RuntimeError("odd"), False),
+    ])
+    def test_which_failures_pass(self, error, passes):
+        assert database.is_passing_failure(error) is passes
+
+
 class TestExitPaths:
     SALES = [{"product_id": 1, "bucket_date": "2026-09-27", "granularity": "day", "quantity_sold": 2}]
 
@@ -703,6 +801,23 @@ class TestExitPaths:
         with patch.object(main, "_flush_sales_history_batch", return_value=(1, 0)) as flush:
             run([product(1)], [priced(110.0, sales_buckets=self.SALES)])
         flush.assert_called_once()
+
+    def test_a_stop_in_the_middle_of_a_flush_loses_nothing(self):
+        """SystemExit out of the request; the last flush sends the same rows again."""
+        with patch.object(main, "_flush_sales_history_batch", side_effect=[SystemExit(143), (1, 0)]) as flush, \
+             patch.object(main, "HISTORY_FLUSH_EVERY", 1), pytest.raises(SystemExit):
+            run([product(1)], [priced(110.0, sales_buckets=self.SALES)])
+        assert [call.args[0] for call in flush.call_args_list] == [self.SALES, self.SALES]
+
+    def test_a_second_sigterm_does_not_cut_off_the_clean_up(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        try:
+            main.install_sigterm_handler()
+            with pytest.raises(SystemExit):
+                os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGTERM)  # would raise again, out of the last flush
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
     def test_sigterm_becomes_system_exit(self):
         previous = signal.getsignal(signal.SIGTERM)
@@ -814,6 +929,31 @@ class TestPictures:
         assert "image_url" not in stored
         assert missing["image_url"] == f"{CDN}240001_in_1000x1000.jpg"
 
+    @pytest.mark.parametrize("small_fails, built, uploads, stored", [
+        (True, b"webp", [], False), (False, b"webp", ["products/1_thumb.webp", "products/1.png"], True),
+        (False, None, ["products/1.png"], True),  # a picture without a small version is still a picture
+    ])
+    def test_the_small_picture_goes_first(self, small_fails, built, uploads, stored, caplog):
+        """
+        When only the small one failed, every later check found the large one
+        unchanged, and the lists kept the old artwork.
+        """
+        done = []
+
+        def upload(path, data, options):
+            if small_fails and "_thumb" in path:
+                raise RuntimeError("500")
+            done.append(path)
+            return {"Key": path}
+
+        with patch.object(main, "supabase") as sb, patch.object(main, "build_thumbnail", return_value=built):
+            bucket = sb.storage.from_.return_value
+            bucket.upload.side_effect = upload
+            bucket.get_public_url.return_value = "https://test.supabase.co/1.png"
+            url = main.upload_image(PNG, "png", 1)
+        assert done == uploads and bool(url) is stored
+        assert ("could not be stored" in caplog.text) is small_fails
+
     def test_one_visit_per_product_per_day(self):
         """Cron every 4 h for 10 days, with the due query applied as SQL would."""
         rows = [product(i, hours_ago=0) for i in range(1, 4)]
@@ -867,6 +1007,15 @@ class TestCreateDriver:
 
     def test_scrubbed_env_is_never_empty(self):
         assert main.scrubbed_browser_env({"SUPABASE_URL": "x"}) == {"PATH": os.defpath}
+
+    def test_the_driver_download_has_a_time_limit(self):
+        """A network that went silent here held the run, and its lock, for good."""
+        with patch.object(main, "WDMDownloadManager", wraps=main.WDMDownloadManager) as manager:
+            self._create(euid=1000)
+        client = manager.call_args.args[0]
+        with patch("webdriver_manager.core.http.requests.get", return_value=MagicMock(status_code=200)) as get:
+            client.get("https://googlechromelabs.github.io/x.json")
+        assert get.call_args.kwargs["timeout"] == main.DRIVER_DOWNLOAD_TIMEOUT_SECONDS
 
     def test_page_load_timeout_is_set(self):
         driver = self._create(euid=1000)[0]
