@@ -106,19 +106,21 @@ it("forgets a recipe once it is saved, and keeps what was changed after that", (
 });
 
 describe("with web locks", () => {
-  /** What the browser does with a lock: grant it once, until its promise ends. */
-  const names = new Set<string>();
+  /** What the browser does with a lock: grant it once, until its promise ends. Name: page. */
+  const names = new Map<string, string>();
   beforeEach(() => {
     names.clear();
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
-        async request(name: string, _options: unknown, run: () => Promise<void>) {
-          names.add(name);
-          await run();
-          names.delete(name);
+        async request(name: string, ...rest: unknown[]) {
+          names.set(name, "this page");
+          const answer = await (rest.at(-1) as () => Promise<unknown>)();
+          // It is still listed for a while.
+          setTimeout(() => names.delete(name), 5);
+          return answer;
         },
-        query: async () => ({ held: [...names].map((name) => ({ name })) }),
+        query: async () => ({ held: [...names].map(([name, clientId]) => ({ name, clientId })) }),
       },
     });
   });
@@ -127,13 +129,15 @@ describe("with web locks", () => {
     new Promise<string[]>((resolve) => draftsInOtherTabs((ids) => resolve([...ids])));
 
   it("tells the recipes of other tabs from the ones of this page", async () => {
-    names.add(`${DRAFT_PREFIX}theirs`).add("another lock");
+    names.set(`${DRAFT_PREFIX}theirs`, "another page").set("another lock", "another page");
     const release = holdDraft("mine");
     expect(await elsewhere()).toEqual(["theirs"]);
     // Left, and asked again at once.
     release();
     expect(await elsewhere()).toEqual(["theirs"]);
-    expect(names.has(`${DRAFT_PREFIX}mine`)).toBe(false);
+    expect(names.has(`${DRAFT_PREFIX}mine`)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect([...names.keys()]).toEqual([`${DRAFT_PREFIX}theirs`, "another lock"]);
   });
 
   it("goes on when the browser refuses", async () => {

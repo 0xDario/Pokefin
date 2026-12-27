@@ -157,7 +157,6 @@ function read(id: string): StoredDraft | null {
 // ---- One page at a time works on a recipe ----
 
 const held = new Set<string>();
-const releasing = new Set<Promise<unknown>>();
 const locks = () => (typeof navigator === "undefined" ? undefined : navigator.locks);
 
 /**
@@ -172,33 +171,40 @@ export function holdDraft(id: string): () => void {
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
   held.add(id);
-  const lock = manager
+  manager
     .request(DRAFT_PREFIX + id, { signal: waiting.signal }, () => finished)
     .catch(() => {}); // Released before it was granted.
   return () => {
     held.delete(id);
     waiting.abort();
     finish();
-    releasing.add(lock);
-    void lock.finally(() => releasing.delete(lock));
   };
 }
 
-/** Calls back with the recipes that other tabs show; at once when the browser cannot tell. */
+/**
+ * Calls back with the recipes that other tabs show; at once when the browser
+ * cannot tell. The browser can still list a lock for a moment after this page
+ * has released it, so it asks with a lock of its own name, which shows which
+ * ones are of this page.
+ */
 export function draftsInOtherTabs(callback: (ids: ReadonlySet<string>) => void): void {
   const manager = locks();
   if (!manager) return callback(new Set());
-  void Promise.all(releasing)
-    .then(() => manager.query())
+  const own = `pokefin.boxPage.${crypto.randomUUID()}`;
+  void manager
+    .request(own, () => manager.query())
     .then(
-      ({ held: all = [] }) =>
-        new Set(
+      ({ held: all = [] }) => {
+        const page = all.find(({ name }) => name === own)?.clientId;
+        return new Set(
           all
+            .filter(({ clientId }) => page === undefined || clientId !== page)
             .flatMap(({ name }) =>
               name?.startsWith(DRAFT_PREFIX) ? [name.slice(DRAFT_PREFIX.length)] : []
             )
             .filter((id) => !held.has(id))
-        ),
+        );
+      },
       () => new Set<string>()
     )
     .then(callback);

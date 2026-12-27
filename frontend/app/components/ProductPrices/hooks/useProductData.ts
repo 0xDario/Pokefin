@@ -28,7 +28,7 @@ function sameProductList(a: Product[], b: Product[]): boolean {
 }
 
 export function useProductData(options: UseProductDataOptions = {}) {
-  const initialProducts = useWithNewestPrices(options.initialProducts ?? EMPTY_PRODUCTS);
+  const initialProducts = options.initialProducts ?? EMPTY_PRODUCTS;
   const [priceHistory, setPriceHistory] = useState<Record<number, PriceHistoryEntry[]>>({});
   // How many days each of those histories was loaded for. Set together with it,
   // so no render sees a history with the days of another one.
@@ -51,17 +51,17 @@ export function useProductData(options: UseProductDataOptions = {}) {
   // away the in-progress render and retries immediately, without a commit.
   // Never back to an empty list: a newer page that had to be rendered without
   // the catalogue must not take away what the visitor is looking at.
-  const [{ list: stableInitialProducts, edition }, setStableInitialProducts] =
-    useState({ list: initialProducts, edition: 0 });
-  if (initialProducts.length > 0 && !sameProductList(stableInitialProducts, initialProducts)) {
-    setStableInitialProducts({ list: initialProducts, edition: edition + 1 });
+  const newestProducts = useWithNewestPrices(
+    initialProducts.length > 0 ? initialProducts : fetchedProducts ?? EMPTY_PRODUCTS
+  );
+  const [{ list: products, edition }, setStableProducts] =
+    useState({ list: newestProducts, edition: 0 });
+  if (newestProducts.length > 0 && !sameProductList(products, newestProducts)) {
+    setStableProducts({ list: newestProducts, edition: edition + 1 });
   }
 
-  const hasInitialProducts = stableInitialProducts.length > 0;
-  const products = hasInitialProducts
-    ? stableInitialProducts
-    : fetchedProducts ?? EMPTY_PRODUCTS;
-  const loading = hasInitialProducts ? false : fetchingProducts;
+  const hasProducts = products.length > 0;
+  const loading = hasProducts ? false : fetchingProducts;
 
   // `ensureHistoryLoaded` reads these refs instead of state so it stays
   // referentially stable for as long as the products do. Consumers (MarketView,
@@ -85,7 +85,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
   const inFlightRef = useRef(new Map<string, Promise<PriceHistoryEntry[]>>());
 
   useEffect(() => {
-    if (hasInitialProducts) {
+    if (hasProducts) {
       return;
     }
 
@@ -112,7 +112,7 @@ export function useProductData(options: UseProductDataOptions = {}) {
     return () => {
       cancelled = true;
     };
-  }, [hasInitialProducts]);
+  }, [hasProducts]);
 
   const ensureHistoryLoaded = useCallback(
     async (productId: number, timeframe: ChartTimeframe) => {
@@ -155,9 +155,11 @@ export function useProductData(options: UseProductDataOptions = {}) {
           }
 
           // A wider range may have landed while this request was in flight;
-          // never clobber it with the narrower result.
+          // never clobber it with the narrower result. Nor one that was asked for
+          // since the products were renewed with one from before.
+          const isSuperseded = (historyEditionsRef.current.get(productId) ?? -1) > edition;
           const currentDays = readLoadedDays();
-          if (currentDays === undefined || currentDays < requestedDays) {
+          if (!isSuperseded && (currentDays === undefined || currentDays < requestedDays)) {
             historyEditionsRef.current.set(productId, edition);
             historyRangesRef.current = {
               ...historyRangesRef.current,

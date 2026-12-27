@@ -76,6 +76,8 @@ const click = (label: string | RegExp) =>
   act(async () => {
     fireEvent.click(screen.getByRole("button", { name: label }));
   });
+/** navigator.locks.request, which grants every lock at once. */
+const request = async (_name: string, ...rest: unknown[]) => (rest.at(-1) as () => Promise<unknown>)();
 const settle = () => act(async () => {});
 const addPack = () => {
   fireEvent.change(screen.getByLabelText("Booster pack set"), { target: { value: "7" } });
@@ -533,6 +535,48 @@ describe("a shared link does not touch the visitor's own recipe", () => {
 });
 
 describe("a shared recipe that a visitor changed before signing up", () => {
+  it("is not replaced by the shared one when that arrives before the next render", async () => {
+    signedIn(null);
+    const page = await visit(CODE);
+    type(retail(), "66");
+    page.unmount();
+    const answers: Array<() => void> = [];
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request, query: () => new Promise((r) => { answers.push(() => r({ held: [] })); }) },
+    });
+    try {
+      await visit(CODE);
+      // React draws at the end of act(), after both answers.
+      await act(async () => {
+        answers.shift()!();
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+      expect(retail()).toHaveValue("66");
+      expect(screen.getByText(/The shared recipe “Theirs” is ready/)).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    }
+  });
+
+  it("says that a shared recipe is another one only when the visitor's own list is there", async () => {
+    signedIn("u1");
+    const own = { ...SAVED, shareCode: CODE, isPublic: true };
+    Object.assign(hook, { savedRecipes: [own] });
+    hook.loadSharedRecipe.mockResolvedValue({ status: "found", recipe: { ...own, id: undefined } });
+    const page = await visit(CODE);
+    type(retail(), "66");
+    page.unmount();
+    Object.assign(hook, { savedRecipes: [], recipesLoading: true });
+    try {
+      await visit(CODE);
+      expect(retail()).toHaveValue("66");
+      expect(screen.queryByText(/The shared recipe/)).toBeNull();
+    } finally {
+      Object.assign(hook, { savedRecipes: [SAVED], recipesLoading: false });
+    }
+  });
+
   it("is on the plain page afterwards", async () => {
     signedIn(null);
     const page = await visit(CODE);
@@ -1167,7 +1211,7 @@ describe("Back brings the page from the browser's memory (monday-4)", () => {
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: id === null ? undefined : {
-        request: () => Promise.resolve(),
+        request,
         query: async () => ({ held: [{ name: PREFIX + id }] }),
       },
     });

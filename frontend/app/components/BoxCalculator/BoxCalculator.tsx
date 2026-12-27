@@ -306,6 +306,9 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   const show = useCallback((next: RecipeDraft, nextNotice: Notice | null = null) => {
     formGeneration.current += 1;
     clearTimeout(flashTimer.current);
+    // At once: on a slow device an answer can arrive before the next render, and
+    // would take the form for the one before.
+    latest.current = next;
     setDraft(next);
     setNotice(nextNotice);
     setProblem(null);
@@ -806,13 +809,18 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
   if (newer && !isClash) {
     setDraft((current) => (current.form === form ? { ...current, form: newer.form } : current));
   }
-  // Nothing to open for the owner whose changes are in the form already.
-  const sharedToOffer =
-    ownShared && shared?.status === "waiting"
-      ? form.id === ownShared.id
-        ? null
-        : { ...shared, recipe: ownShared }
-      : shared;
+  // Nothing to open for the owner whose changes are in the form already. Whether
+  // it is their own shows only when their list is there.
+  const sharedToOffer: SharedRecipe | null =
+    shared?.status !== "waiting"
+      ? shared
+      : ownShared
+        ? form.id === ownShared.id
+          ? null
+          : { ...shared, recipe: ownShared }
+        : checkingSession || (userId !== null && recipesLoading)
+          ? { status: "loading" }
+          : shared;
 
   const handleCopyShareLink = async () => {
     if (!shareUrl) return;
