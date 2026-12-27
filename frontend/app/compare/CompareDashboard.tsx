@@ -1,8 +1,10 @@
 "use client";
 
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { EarlyClickRecorder, replayEarlyClicks } from "../components/EarlyClicks";
 import { ExchangeRate } from "../components/ProductPrices/controls/CurrencySelector";
+import { useEarlyInput } from "../components/ui/useEarlyInput";
 import { useCurrency } from "../context/CurrencyContext";
 import { fetchMarketProductsClient } from "../lib/clientMarketData";
 import { formatInteger } from "../lib/format";
@@ -48,6 +50,7 @@ import {
   updateSellerSession,
   useSellerSession,
 } from "./sellerSession";
+import SettledStatus from "./SettledStatus";
 import SkuListButton from "./SkuListButton";
 import UploadBox from "./UploadBox";
 import UploadSummary from "./UploadSummary";
@@ -115,10 +118,25 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   const market = useMarketProducts(initialMarketProducts);
   const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, shownRows, sorts } = useSellerSession();
   const [choosing, setChoosing] = useState<number | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const tablesRef = useRef<HTMLElement>(null);
   const acceptAllRef = useRef<HTMLButtonElement>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
   const rememberRow = useFocusAfterRowLeaves(tablesRef, picks);
+
+  // The buttons and fields are on screen before they work.
+  useLayoutEffect(() => replayEarlyClicks(mainRef.current), []);
+  // How often the visitor changed the search. A new file and a click that lead
+  // to another tab empty it too, and are announced themselves.
+  const [searches, setSearches] = useState(0);
+  const searchFor = (text: string) => {
+    updateSellerSession({ search: text });
+    setSearches((count) => count + 1);
+  };
+  // Changes together with the rows below, which can be a moment behind.
+  const settledSearches = useDeferredValue(searches);
+  useEarlyInput(searchRef, searchFor);
 
   // A reload or a closed tab forgets the file and every choice made for it.
   const hasChoices = Object.keys(picks).length > 0;
@@ -232,7 +250,9 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   };
 
   const showNotCompared = () => {
-    updateSellerSession({ tab: "not-compared", search: "", shownRows: PAGE_ROWS });
+    flushSync(() => updateSellerSession({ tab: "not-compared", search: "", shownRows: PAGE_ROWS }));
+    // The button that was pressed scrolls out of sight. The tab says what opened.
+    document.getElementById(compareTabDomId("not-compared"))?.focus({ preventScroll: true });
     // scrollIntoView is missing in jsdom, hence the optional call.
     tablesRef.current?.scrollIntoView?.({ block: "start" });
   };
@@ -248,7 +268,8 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   };
 
   return (
-    <main className="min-h-screen bg-[var(--pf-bg)]">
+    <main ref={mainRef} className="min-h-screen bg-[var(--pf-bg)]">
+      <EarlyClickRecorder />
       <div className="mx-auto max-w-[96rem] space-y-6 px-4 py-6 sm:px-6 lg:px-8 print:px-0">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--pf-pokeball)]">
@@ -322,6 +343,15 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
           )}
         </div>
 
+        <SettledStatus
+          cause={thresholdPct}
+          about={comparedRows}
+          text={
+            upload && market.products
+              ? `${formatInteger(summaryStats.below)} below, ${formatInteger(summaryStats.above)} above and ${formatInteger(summaryStats.ok)} within the threshold.`
+              : ""
+          }
+        />
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 md:gap-4">
           {[
             { label: "Compared", value: summaryStats.total },
@@ -356,15 +386,25 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
               notComparedCount={upload && market.products ? notCompared : null}
             />
             <input
+              ref={searchRef}
               type="text"
               placeholder="Search SKU or title"
               aria-label="Search by SKU or title"
               value={search}
-              onChange={(event) => updateSellerSession({ search: event.target.value })}
+              onChange={(event) => searchFor(event.target.value)}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm focus:border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] lg:w-64"
             />
           </div>
 
+          <SettledStatus
+            cause={settledSearches}
+            about={tabRows}
+            text={
+              filteredRows.length === 0
+                ? emptyMessage
+                : `${formatInteger(filteredRows.length)} ${filteredRows.length === 1 ? "row" : "rows"} found`
+            }
+          />
           <div
             role="tabpanel"
             id={comparePanelDomId(tab)}
@@ -501,20 +541,28 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
  */
 function ThresholdInput({ value }: { value: number }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const accept = (typed: string): boolean => {
+    const text = typed.replace(",", ".");
+    // No letters and no minus sign: a threshold is a distance.
+    if (!/^\d{0,4}(\.\d{0,2})?$/.test(text)) return false;
+    setDraft(text);
+    if (/\d/.test(text)) updateSellerSession({ thresholdPct: Number(text) });
+    return true;
+  };
+  useEarlyInput(fieldRef, (typed) => {
+    // The box must not go on showing what does not count.
+    if (!accept(typed)) setDraft(String(value));
+  });
   return (
     <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
       Threshold %
       <input
+        ref={fieldRef}
         type="text"
         inputMode="decimal"
         value={draft ?? String(value)}
-        onChange={(event) => {
-          const text = event.target.value.replace(",", ".");
-          // No letters and no minus sign: a threshold is a distance.
-          if (!/^\d{0,4}(\.\d{0,2})?$/.test(text)) return;
-          setDraft(text);
-          if (/\d/.test(text)) updateSellerSession({ thresholdPct: Number(text) });
-        }}
+        onChange={(event) => accept(event.target.value)}
         onBlur={() => setDraft(null)}
         className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
       />

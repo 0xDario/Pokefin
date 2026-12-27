@@ -271,7 +271,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (next.status !== prev.status || next.user?.id !== prev.user?.id) {
       const signedOut = prev.user !== null && next.user === null && next.sessionNotice === null;
       channel.current?.postMessage(signedOut ? SIGNED_OUT : (next.user?.id ?? null));
-      setNotice((said) => (said && SAYS_SIGNED_IN.includes(said.text) ? null : said));
+      const outdated = next.user ? [...SAYS_SIGNED_IN, ACCOUNT_DELETED] : SAYS_SIGNED_IN;
+      setNotice((said) => (said && outdated.includes(said.text) ? null : said));
     }
   }, []);
 
@@ -510,6 +511,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         "We couldn't create your account. Please try again."
       );
       if (error) return { error };
+      setNotice(null);
       // With email confirmation on, sign-up leaves no session, so ask the
       // server instead of assuming one.
       invalidatePending();

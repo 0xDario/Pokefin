@@ -181,6 +181,19 @@ const DATES = new RegExp(
 // A flag names the language as a word does. These three say English.
 const ENGLISH_FLAGS = new Set(["US", "CA", "GB"]);
 
+// "XY 6" is how people write the set number XY6. In "Booster Box - XY 6 boxes"
+// it is the series and a number of boxes, as in "Sword & Shield 6 boxes". A type
+// in the plural counts only behind another one: "Evolutions XY 12 Booster Boxes"
+// is one box.
+const TYPE_WORDS = "booster|elite|trainer|pok[e\u00E9]mon|center|ultra|super|premium";
+const SERIES_AND_UNITS = new RegExp(
+  `\\b(xy|sm|swsh|sv|me)[\\s-]*\\s[\\s-]*(?=\\d{1,2}\\s+(?:(?:${[...CONDITION].join("|")})\\s+)*` +
+    "(?:(?:boxes|packs|displays|units|pieces|pcs|items|copies|sets|tins)\\b|" +
+    `(?<=\\b(?:box|etb|upc|spc|pack|bundle|blister|collection)\\b.*)(?:(?:${TYPE_WORDS})\\s+)*` +
+    "(?:boxes|packs|boosters|bundles|displays|etbs|upcs|blisters|collections)\\b))",
+  "gi"
+);
+
 /** The title in plain characters: "\u2461" is 2, "\u00D7" is x, "\u00BD" and "1/2" are half, a picture is nothing. */
 const plainText = (title: string) =>
   title
@@ -194,7 +207,9 @@ const plainText = (title: string) =>
     .normalize("NFKC")
     .replaceAll("\u2044", "/")
     .replace(DATES, " ")
-    .replace(/(?<![\d/])[1-9]\s?\/\s?[2-9](?![\d/])/g, " half ");
+    .replace(/(?<![\d/])[1-9]\s?\/\s?[2-9](?![\d/])/g, " half ")
+    // toTokens() would join them.
+    .replace(SERIES_AND_UNITS, "$1 #");
 
 /** Japanese, Chinese, Korean and so on, which toWords() leaves out. */
 const OTHER_SCRIPT = /(?!\p{Script=Latin}|\p{Script=Common})\p{L}/u;
@@ -691,7 +706,8 @@ export function createTitleMatcher(
         count,
         text: textOf(from, after === undefined ? i + 1 : last + 1),
         ofUnits,
-        afterEra: generations.some((name) => findAll(words, phraseOf(name)).some(({ end }) => end === i)),
+        // "Booster Box - Scarlet & Violet 8 boxes" counts them all the same.
+        afterEra: !(ofUnits && typeSpans.some(({ end }) => end <= i)) && generations.some((name) => findAll(words, phraseOf(name)).some(({ end }) => end === i)),
       });
     });
     return { loose, counts };

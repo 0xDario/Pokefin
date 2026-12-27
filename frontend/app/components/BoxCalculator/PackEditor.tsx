@@ -16,7 +16,8 @@ interface PackEditorProps {
   /** A pack price in `currency`, or null without an exchange rate. */
   convertPrice: (usd: number) => number | null;
   currency: Currency;
-  onChange: (change: (packs: PackEntry[]) => PackEntry[]) => void;
+  /** `countedSetId`: the set whose number of packs was changed, to be read out. */
+  onChange: (change: (packs: PackEntry[]) => PackEntry[], countedSetId?: number) => void;
 }
 
 const STEP_BUTTON =
@@ -67,12 +68,14 @@ export default function PackEditor({
     }
     alreadyAdded?.set(set.id, wanted);
     addedAt.current = performance.now();
-    onChange((current) =>
-      current.some((pack) => pack.setId === set.id)
-        ? current.map((pack) =>
-            pack.setId === set.id ? { ...pack, quantity: pack.quantity + added } : pack
-          )
-        : [...current, { id: crypto.randomUUID(), setId: set.id, quantity: added }]
+    onChange(
+      (current) =>
+        current.some((pack) => pack.setId === set.id)
+          ? current.map((pack) =>
+              pack.setId === set.id ? { ...pack, quantity: pack.quantity + added } : pack
+            )
+          : [...current, { id: crypto.randomUUID(), setId: set.id, quantity: added }],
+      set.id
     );
     setSetId("");
     setQuantity("1");
@@ -94,9 +97,12 @@ export default function PackEditor({
 
   // At a limit its button stays pressable and does nothing: switched off, it
   // would drop the keyboard focus.
-  const setPackQuantity = (id: string, next: number) => {
+  const setPackQuantity = ({ id, setId }: NamedPack, next: number) => {
     if (next < 1 || next > QUANTITY_MAX) return;
-    onChange((current) => current.map((pack) => (pack.id === id ? { ...pack, quantity: next } : pack)));
+    onChange(
+      (current) => current.map((pack) => (pack.id === id ? { ...pack, quantity: next } : pack)),
+      setId
+    );
   };
 
   const removePack = (id: string) => {
@@ -224,7 +230,7 @@ export default function PackEditor({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setPackQuantity(pack.id, pack.quantity - 1)}
+                      onClick={() => setPackQuantity(pack, pack.quantity - 1)}
                       aria-label={`Decrease ${pack.setName} quantity`}
                       aria-disabled={pack.quantity <= 1}
                       className={STEP_BUTTON}
@@ -236,7 +242,7 @@ export default function PackEditor({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setPackQuantity(pack.id, pack.quantity + 1)}
+                      onClick={() => setPackQuantity(pack, pack.quantity + 1)}
                       aria-label={`Increase ${pack.setName} quantity`}
                       aria-disabled={pack.quantity >= QUANTITY_MAX}
                       className={STEP_BUTTON}

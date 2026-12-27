@@ -143,12 +143,12 @@ export default function ResetPasswordForm({
             minLength={PASSWORD_MIN_LENGTH}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            {...problemProps(error, "password")}
+            {...problemProps(error, "password", { hintId: "password-hint" })}
             required
             className={fieldClass}
             placeholder="••••••••"
           />
-          <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
+          <p id="password-hint" className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
         </div>
 
         <div>

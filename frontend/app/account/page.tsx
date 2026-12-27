@@ -337,10 +337,10 @@ function AccountSettings({ user }: { user: User }) {
                     setUsernameDraft(e.target.value);
                     setUsernameSuccess(false);
                   }}
-                  {...problemProps(usernameError, "username", "username-error")}
+                  {...problemProps(usernameError, "username", { errorId: "username-error", hintId: "username-hint" })}
                   className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 />
-                <p className="text-xs text-slate-500 mt-1">
+                <p id="username-hint" className="text-xs text-slate-500 mt-1">
                   {USERNAME_HINT}
                 </p>
               </div>
@@ -398,7 +398,7 @@ function AccountSettings({ user }: { user: User }) {
                 autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                {...problemProps(passwordError, "currentPassword", PASSWORD_ERROR_ID)}
+                {...problemProps(passwordError, "currentPassword", { errorId: PASSWORD_ERROR_ID })}
                 required
                 className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
@@ -428,12 +428,12 @@ function AccountSettings({ user }: { user: User }) {
                 minLength={PASSWORD_MIN_LENGTH}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                {...problemProps(passwordError, "password", PASSWORD_ERROR_ID)}
+                {...problemProps(passwordError, "password", { errorId: PASSWORD_ERROR_ID, hintId: "password-hint" })}
                 required
                 className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
               />
-              <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
+              <p id="password-hint" className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
             </div>
 
             <div>
@@ -450,7 +450,7 @@ function AccountSettings({ user }: { user: User }) {
                 minLength={PASSWORD_MIN_LENGTH}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                {...problemProps(passwordError, "confirmPassword", PASSWORD_ERROR_ID)}
+                {...problemProps(passwordError, "confirmPassword", { errorId: PASSWORD_ERROR_ID })}
                 required
                 className="w-full px-4 py-2 border border-slate-300 aria-invalid:border-rose-500 rounded-lg focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-transparent bg-white"
                 placeholder="••••••••"
