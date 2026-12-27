@@ -193,6 +193,48 @@ test("corrections in the list are only dropped when the visitor says so", async 
   assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Import");
 });
 
+test("the question about corrections, asked from the notice on the page, leads back to the list", async () => {
+  const { page, dialog, start } = await openImport({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const question = page.getByRole("dialog", { name: "Discard these changes?" });
+  const focused = () => page.evaluate(() => document.activeElement.textContent.trim());
+  const closeWhileChecking = async (button) => {
+    let refuse;
+    const refused = new Promise((resolve) => (refuse = resolve));
+    await page.route("**/api/portfolio", async (route) => {
+      await refused;
+      return route.fulfill({ status: 503, json: { error: "Unavailable" } });
+    }, { times: 1 });
+    await dialog.getByRole("button", { name: button }).click();
+    await visible(dialog.getByRole("button", { name: "Checking your portfolio…" }));
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    refuse();
+    await page.getByRole("button", { name: "Close this message" }).click();
+    await visible(question);
+  };
+
+  await start(csv({}, { cost: "60" }));
+  await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).first().uncheck();
+  await closeWhileChecking("Import 1 row");
+  await question.getByRole("button", { name: "Back to the list" }).click();
+  await visible(dialog.getByRole("button", { name: "Try again" }));
+  assert.equal(await question.count(), 0);
+  assert.equal(await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).first().isChecked(), false);
+  // The notice is gone, so the focus goes to the button that opened the list at first.
+  await page.keyboard.press("Escape");
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await focused(), "Import");
+
+  await start(csv({}, { cost: "60" }));
+  await dialog.getByRole("checkbox", { name: "Destined Rivals Booster Box" }).first().uncheck();
+  await closeWhileChecking("Import 1 row");
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await question.waitFor({ state: "detached" });
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await focused(), "Import");
+});
+
 test("a reload asks while an import runs, on every page of the site, and not after it", async () => {
   const { page, user, dialog, start } = await openImport();
   let answer;
