@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
-import { authMessage, mapAuthError } from "../../../lib/authErrors";
+import { EMAIL_LIMIT_EVENT, authMessage, isEmailLimit, mapAuthError } from "../../../lib/authErrors";
 import { authCallbackUrl } from "../../../lib/siteUrl";
 
 const EMAIL_MAX_LENGTH = 254;
@@ -57,12 +57,13 @@ export async function POST(req: NextRequest) {
   });
 
   if (error) {
+    // The last link still works, unless it was used or comes from Supabase's
+    // default template: this request then replaced the verifier that link needs.
+    if (isEmailLimit(error)) {
+      logSupabaseError(EMAIL_LIMIT_EVENT, error);
+      return NextResponse.json({ ok: true });
+    }
     logSupabaseError("forgot_password_failed", error);
-    // Only an address with an account can hit the limit on emails, so saying
-    // so would give the account away. The page says what to do for everyone. The
-    // last link still works, unless it was used or comes from Supabase's default
-    // template: this request then replaced the verifier that link needs.
-    if (error.code === "over_email_send_rate_limit") return NextResponse.json({ ok: true });
     const mapped = mapAuthError(error, "forgot_password");
     return NextResponse.json(mapped.body, { status: mapped.status });
   }

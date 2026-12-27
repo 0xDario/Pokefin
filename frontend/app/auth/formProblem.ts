@@ -12,9 +12,11 @@ export interface FormProblem {
 
 const FIELD_BY_CODE: Partial<Record<AuthMessageKey, FieldName>> = {
   invalidUsername: "username",
+  usernameTaken: "username",
   usernameUnavailable: "username",
   invalidEmail: "email",
   weakPassword: "password",
+  leakedPassword: "password",
   passwordTooLong: "password",
   samePassword: "password",
   currentPasswordRequired: "currentPassword",

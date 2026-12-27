@@ -7,7 +7,7 @@
 // and cached in E2E_CACHE_DIR (default node_modules/.cache/e2e).
 
 import { spawn, execFileSync } from "node:child_process";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -235,7 +235,12 @@ function startGateway(routes, anonKey, listenPort) {
 }
 
 /** The email templates in frontend/emails/, which the owner pastes into the Supabase dashboard. */
-const MAIL_TEMPLATES = { CONFIRMATION: "confirm-signup.html", RECOVERY: "reset-password.html" };
+const MAIL_TEMPLATES = {
+  CONFIRMATION: "confirm-signup.html",
+  RECOVERY: "reset-password.html",
+  MAGIC_LINK: "magic-link.html",
+  INVITE: "invite-user.html",
+};
 
 /**
  * `mailTemplates` sends the emails in frontend/emails/ instead of Supabase's
@@ -409,12 +414,23 @@ export async function startStack({
     }
 
     const anonKey = signJwt({ role: "anon" });
+    const serviceKey = signJwt({ role: "service_role" });
     const gateway = await startGateway({ "/auth/v1": authPort, "/rest/v1": restPort }, anonKey, port ?? gatewayPort);
     cleanups.push(() => new Promise((r) => { gateway.server.closeAllConnections(); gateway.server.close(r); }));
 
     return {
       url: gatewayUrl,
       anonKey,
+      /** What the owner does in the dashboard: a request to the auth service with the secret key. */
+      async asOwner(method, path, body) {
+        const res = await fetch(`${gatewayUrl}/auth/v1/${path}`, {
+          method,
+          headers: { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, "content-type": "application/json" },
+          // The dashboard is spared the captcha. The gateway here asks everybody for one.
+          body: JSON.stringify({ ...body, gotrue_meta_security: { captcha_token: `owner-${randomUUID()}` } }),
+        });
+        if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+      },
       /** Every request the gateway forwarded, oldest first. */
       requests: gateway.requests,
       /**

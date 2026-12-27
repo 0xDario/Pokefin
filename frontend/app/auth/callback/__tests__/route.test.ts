@@ -65,6 +65,7 @@ describe("where the callback lands", () => {
     [`?code=abc&${RESET}`, wrongVerifier, "/auth/reset-password?error=other_browser"],
     [`?code=abc&${RESET}`, unknownCode, "/auth/reset-password?error=auth_link"],
     [`?code=abc&${RESET}`, outage, "/auth/reset-password?error=unavailable"],
+    [`?code=abc&${RESET}`, failed(new AuthApiError("exceed_egress_quota", 402, undefined)), "/auth/reset-password?error=unavailable"],
     // The auth service confirmed the address before it sent the visitor here.
     ["?code=abc&next=/", noVerifier, "/auth/login?notice=confirmed"],
     ["?code=abc&next=/", wrongVerifier, "/auth/login?notice=confirmed"],
@@ -83,6 +84,7 @@ describe("where the callback lands", () => {
     ["?type=recovery", "/"],
     [`?error=access_denied&error_code=otp_expired&${RESET}`, "/auth/reset-password?error=auth_link"],
     ["?error=access_denied&error_code=otp_expired", "/auth/login?error=auth_link"],
+    [`?error=access_denied&error_code=user_banned&${RESET}`, "/auth/reset-password?error=suspended"],
   ])("%s without a code never exchanges", async (qs, path) => {
     expect((await get(qs)).headers.get("location")).toBe(`https://pokefin.ca${path}`);
     expect(mockExchange).not.toHaveBeenCalled();

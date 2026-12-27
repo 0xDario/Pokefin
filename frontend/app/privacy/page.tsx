@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "How Pokéfin collects, uses, and protects your data.",
 };
 
-const LAST_UPDATED = "2026-12-24";
+const LAST_UPDATED = "2026-12-27";
 
 // Where privacy requests go. The owner should replace this with a mailto:
 // link (see the WP15 owner actions); a public issue is the fallback channel.
@@ -92,8 +92,8 @@ export default function PrivacyPage() {
           <strong>Vercel</strong> (hosting, edge functions, application logs).
         </li>
         <li>
-          <strong>Cloudflare Turnstile</strong> (bot protection on signup
-          and login).
+          <strong>Cloudflare Turnstile</strong> (bot protection when you
+          sign up, sign in, ask for an email or change your password).
         </li>
         <li>
           <strong>Sentry</strong> (error reporting, when configured;
@@ -161,7 +161,7 @@ export default function PrivacyPage() {
 
       <h2 id="contact" className="mt-8 mb-2 text-xl font-semibold">Contact</h2>
       <p>
-        For privacy questions or requests,{" "}
+        For questions about your account or your privacy,{" "}
         <a
           href={PRIVACY_CONTACT_URL}
           target="_blank"

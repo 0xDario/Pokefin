@@ -45,6 +45,14 @@ it.each([
   expect(mockReplace).not.toHaveBeenCalled();
 });
 
+it("offers no other link for an account that is suspended", () => {
+  mockAuth = signedInAs(null);
+  render(<ResetPasswordForm recoveryUserId={null} linkFailure="suspended" />);
+  expect(title()).toBe("This account is suspended");
+  expect(screen.queryByRole("link", { name: "Request New Link" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Contact Us" })).toHaveAttribute("href", "/privacy#contact");
+});
+
 it("offers a new link to a visitor without a session", () => {
   mockAuth = signedInAs(null);
   render(<ResetPasswordForm recoveryUserId={null} linkFailure={null} />);

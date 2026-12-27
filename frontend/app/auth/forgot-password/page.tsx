@@ -1,9 +1,9 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
 import { useEarlyInput } from "../../components/ui/useEarlyInput";
 import { useAuth } from "../../context/AuthContext";
+import AuthLink from "../AuthLink";
 import CaptchaCheck, { type CaptchaHandle } from "../CaptchaCheck";
 import { useEmailWait } from "../useEmailWait";
 import FormError from "../FormError";
@@ -63,9 +63,13 @@ export default function ForgotPasswordPage() {
             {waiting ? "You can ask again in a minute" : "Ask again"}
           </button>
         </p>
-        <Link href="/auth/login" className={`inline-block ${linkClass}`}>
-          Return to Sign In
-        </Link>
+        <p className="text-sm">
+          When many people sign up at once, an email can be refused. If nothing arrives, ask again
+          in an hour.
+        </p>
+        <p>
+          <AuthLink href="/auth/login">Return to Sign In</AuthLink>
+        </p>
       </ResultCard>
     );
   }
@@ -102,9 +106,7 @@ export default function ForgotPasswordPage() {
       </form>
 
       <div className="mt-6 text-center text-sm">
-        <Link href="/auth/login" className={linkClass}>
-          Back to Sign In
-        </Link>
+        <AuthLink href="/auth/login">Back to Sign In</AuthLink>
       </div>
     </FormCard>
   );

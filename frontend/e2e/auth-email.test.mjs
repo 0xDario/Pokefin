@@ -71,6 +71,52 @@ test("a confirmation link opened in another browser confirms the account and say
   await visible(inHeader(other, /gary/));
 });
 
+test("a mistyped address can be corrected, and the username comes along", async () => {
+  const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+  await signUp(page, "falkner", "flakner@example.com");
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+  await button(page, "Change it").click();
+  const email = page.getByLabel("Email");
+  await visible(email);
+  assert.ok(await email.evaluate((el) => el === document.activeElement));
+  assert.equal(await page.getByLabel("Username").inputValue(), "falkner");
+  await email.fill("falkner@example.com");
+  await button(page, "Create Account").click();
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+  await page.goto((await app.stack.mailTo("falkner@example.com")).links[0]);
+  await visible(page.getByText("Your email address is confirmed, and you are signed in."));
+  assert.equal(app.stack.sql("select email from public.profiles where username = 'falkner'"), "falkner@example.com");
+});
+
+test("the way over 'Forgot your password?' leads back to the page to sign in for", async () => {
+  const user = await app.createUser("whitney");
+  const page = await app.newPage();
+  await page.goto("/auth/login?next=%2Fbox-calculator");
+  await page.getByRole("link", { name: "Forgot your password?" }).click();
+  await page.waitForURL("**/auth/forgot-password?next=%2Fbox-calculator");
+  await page.getByLabel("Email").fill("nobody@example.com");
+  await button(page, "Send Reset Link").click();
+  await page.getByRole("link", { name: "Return to Sign In" }).click();
+  await page.waitForURL("**/auth/login?next=%2Fbox-calculator");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await page.waitForURL("/box-calculator");
+});
+
+test("a suspended account is told so by the link in its email, and by nothing else", async () => {
+  const user = await app.createUser("petrel");
+  const page = await app.newPage();
+  await app.stack.asOwner("PUT", `admin/users/${user.id}`, { ban_duration: "72h" });
+  for (const password of [PASSWORD, "Totally-wrong-1"]) {
+    await page.signIn(user.email, password);
+    await visible(page.getByText("We can't sign you in to this account."));
+  }
+  await page.goto(await requestReset(page, user.email));
+  await visible(page.getByRole("heading", { name: "This account is suspended" }));
+  assert.equal(await page.getByRole("link", { name: "Request New Link" }).count(), 0);
+});
+
 test("a refused sign-up can be corrected without reloading the page", async () => {
   const page = await app.newPage();
   await signUp(page, "tracey", "not-new@example.com", "weakpassword1");
@@ -159,7 +205,8 @@ test("a second request in the same browser does not break the first link", async
   await signUp(page, "erika", "erika@example.com");
   await visible(page.getByRole("heading", { name: "Check your email" }));
   await signUp(page, "erika", "erika@example.com");
-  await visible(page.getByText("Too many emails requested"));
+  await visible(page.getByRole("heading", { name: "Check your email" }));
+  assert.equal(app.stack.mails.filter(({ to }) => to.includes("erika@example.com")).length, 1);
   await page.goto((await app.stack.mailTo("erika@example.com")).links[0]);
   await visible(inHeader(page, /erika/));
 
@@ -201,6 +248,7 @@ test("a reset link never changes the password of whoever is signed in", async ()
 
 test("nobody can find out whether an address has an account", async () => {
   const user = await app.createUser("blaine");
+  const { username: taken } = await app.createUser("janina");
   const seen = [];
   for (const [n, email] of [user.email, "never-seen@example.com"].entries()) {
     const page = await app.newPage();
@@ -222,9 +270,16 @@ test("nobody can find out whether an address has an account", async () => {
       await page.locator('form button[type="submit"]').click();
       await visible(page.getByRole("heading", { name: "Check your email" }));
     }
+    // A taken username, and signing up twice within a minute.
+    await signUp(page, taken, email);
+    await visible(page.getByText("This username is taken."));
+    for (let i = 0; i < 2; i++) {
+      await signUp(page, `latecomer_${n}_${i}`, email);
+      await visible(page.getByRole("heading", { name: "Check your email" }));
+    }
     seen.push({ words, bodies });
   }
-  assert.equal(seen[0].bodies.length, 4);
+  assert.equal(seen[0].bodies.length, 7);
   assert.deepEqual(seen[0], seen[1]);
 });
 

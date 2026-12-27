@@ -98,7 +98,11 @@ it("opens the new password form for the account of the link", async () => {
 it.each([
   ["email", new AuthApiError("x", 403, "otp_expired"), "/auth/login?error=auth_link", ""],
   ["recovery", new AuthApiError("x", 403, "otp_expired"), "/auth/reset-password?error=auth_link", ""],
+  ["email", new AuthApiError("x", 403, "user_banned"), "/auth/login?error=suspended", ""],
+  ["recovery", new AuthApiError("x", 403, "user_banned"), "/auth/reset-password?error=suspended", ""],
   // Nothing was used up: the button can be pressed again.
+  ["recovery", new AuthApiError("exceed_egress_quota", 402, undefined), `/auth/open-link?link=${ID}&error=unavailable`, undefined],
+  ["email", new AuthApiError("x", 429, "over_request_rate_limit"), `/auth/open-link?link=${ID}&error=unavailable`, undefined],
   ["recovery", new AuthRetryableFetchError("x", 503), `/auth/open-link?link=${ID}&error=unavailable`, undefined],
 ])("a %s link that fails", async (kind, error, path, cookie) => {
   mockVerify.mockResolvedValue(failed(error));
