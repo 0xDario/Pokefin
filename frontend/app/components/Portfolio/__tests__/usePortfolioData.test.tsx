@@ -863,8 +863,8 @@ describe("a save that outlives its page", () => {
       ["this tab", true, 0],
       ["another one", false, 1],
     ])("says that an edited holding is gone only when it was not deleted here: %s", async (_who, isHere, left) => {
-      // An id of its own: this tab remembers what it deleted.
-      const id = isHere ? 51 : 52;
+      // Ids that no other test here deletes: this tab remembers what it deleted.
+      const id = isHere ? 901 : 902;
       fetchPortfolioMock.mockResolvedValue(payload(holding(id)));
       historyMock.mockResolvedValue([]);
       const { result } = await ready();
