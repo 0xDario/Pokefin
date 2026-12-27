@@ -335,6 +335,11 @@ html[data-pf-scroll-lock="gutter"] {
  * behind text, except where the colour itself says something.
  */
 @media print {
+  /* Small letters keep their exact width. Rounded to the pixels of a screen, as
+     on some computers, they made a table up to 13% wider than the paper. */
+  body {
+    text-rendering: geometricPrecision;
+  }
   .sticky,
   .md\:sticky {
     position: static;
