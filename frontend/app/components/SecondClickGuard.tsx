@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { useHydrated } from "./EarlyClicks";
 
 /**
  * The second click of a double click belongs to what the first one hit. By
@@ -85,11 +86,29 @@ export function guardSecondClick(event: MouseEvent): void {
   event.stopImmediatePropagation();
 }
 
+/**
+ * The same for a first click that loaded a new document, such as Search on the
+ * home page: nothing on this page was there when the visitor aimed. Inline,
+ * because the second click often comes before React does, and the buttons that
+ * remember early clicks would press themselves later. Only for a page opened
+ * from another one: after a reload or a typed address the click before it has
+ * nothing to do with this page.
+ */
+const GUARD_ACROSS_PAGES = `(function(){if(window.guardsAcrossPages)return;window.guardsAcrossPages=true;var key="lastClick",first=null;try{if(document.referrer&&performance.getEntriesByType("navigation")[0].type==="navigate")first=JSON.parse(sessionStorage.getItem(key))}catch(e){}addEventListener("click",function(e){if(!e.detail)return;var at=performance.timeOrigin+e.timeStamp;if(first&&at-first.at<=${QUICK_MS}&&Math.hypot(e.clientX-first.x,e.clientY-first.y)<=(e.pointerType==="mouse"?${SAME_SPOT_PX.mouse}:${SAME_SPOT_PX.touch})){e.preventDefault();e.stopImmediatePropagation();return}try{sessionStorage.setItem(key,JSON.stringify({at:at,x:e.clientX,y:e.clientY}))}catch(e){}},true)})()`;
+
+/** Put it first in the body. */
 export default function SecondClickGuard() {
+  const hydrated = useHydrated();
   useEffect(() => {
+    // A page that React draws from nothing, like that of a product that does
+    // not exist, has not run the script in its HTML. Elsewhere it does nothing.
+    const script = document.createElement("script");
+    script.textContent = GUARD_ACROSS_PAGES;
+    document.head.append(script);
+    script.remove();
     // On window and before React, which listens further in.
     window.addEventListener("click", guardSecondClick, true);
     return () => window.removeEventListener("click", guardSecondClick, true);
   }, []);
-  return null;
+  return hydrated ? null : <script dangerouslySetInnerHTML={{ __html: GUARD_ACROSS_PAGES }} />;
 }
