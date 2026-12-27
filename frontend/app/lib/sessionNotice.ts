@@ -9,7 +9,7 @@
  * - "password_unclear": the same, after a password change that got no answer.
  */
 export const SESSION_NOTICES = {
-  session_ended: 
+  session_ended:
     "Your session has ended. Changes you had not saved may be lost. Sign in to continue.",
   nothing_changed:
     "Your session has ended, so nothing was saved or changed. Sign in to try again.",
