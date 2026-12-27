@@ -11,9 +11,11 @@ Configuration (environment; run_scraper.sh sources ~/.config/pokefin/env):
   REVALIDATE_URL     https://<canonical host>/api/revalidate
   REVALIDATE_SECRET  same value as the REVALIDATE_SECRET env var in Vercel
 
-With either unset, revalidation is skipped (local development). Every failure
-is logged and swallowed: the scrape itself already succeeded, and the site
-catches up at the daily backstop.
+With either unset, revalidation is skipped (local development). No failure
+raises. One that passes (a time-out, a 429, a 5xx) is a warning, because the
+next run repairs it. A refusal that every later run would get too (a redirect,
+a wrong secret, a wrong address) is an error, and main.py fails the run:
+otherwise each run looks fine while the site stays a day behind.
 """
 
 import logging
@@ -27,6 +29,13 @@ logger = logging.getLogger(__name__)
 REVALIDATE_TIMEOUT_SECONDS = 15
 SECRET_HEADER = "x-revalidate-secret"
 _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
+
+# What trigger_site_revalidation returns.
+DONE = "done"
+SKIPPED = "skipped"  # not configured
+FAILED = "failed"  # this time; the next run tries again
+REFUSED = "refused"  # and will be until somebody corrects the settings
+_REFUSAL_STATUSES = {401, 403, 404}
 
 
 def should_revalidate_site(rate_stored: bool, prices_ok: bool, updated_count: int,
@@ -42,24 +51,27 @@ def should_revalidate_site(rate_stored: bool, prices_ok: bool, updated_count: in
 
 
 def _url_is_acceptable(url: str) -> bool:
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:  # such as an unclosed bracket
+        return False
     if parsed.scheme == "https" and parsed.hostname:
         return True
     # Plain http only to this machine, for testing against `pnpm dev`.
     return parsed.scheme == "http" and parsed.hostname in _LOCAL_HOSTS
 
 
-def trigger_site_revalidation(session=None) -> bool:
-    """POST to REVALIDATE_URL. Returns True on HTTP 200. Never raises."""
+def trigger_site_revalidation(session=None) -> str:
+    """POST to REVALIDATE_URL. Returns DONE, SKIPPED, FAILED or REFUSED. Never raises."""
     try:
         url = os.environ.get("REVALIDATE_URL", "").strip()
         secret = os.environ.get("REVALIDATE_SECRET", "").strip()
         if not url or not secret:
             logger.info("Site revalidation skipped: REVALIDATE_URL or REVALIDATE_SECRET is not set.")
-            return False
+            return SKIPPED
         if not _url_is_acceptable(url):
-            logger.warning("Site revalidation skipped: REVALIDATE_URL must be an https URL.")
-            return False
+            logger.error("Site revalidation refused: REVALIDATE_URL must be an https URL.")
+            return REFUSED
 
         http = session or requests
         response = http.post(
@@ -69,19 +81,25 @@ def trigger_site_revalidation(session=None) -> bool:
             # Never forward the secret to a redirect target.
             allow_redirects=False,
         )
-        if 300 <= response.status_code < 400:
-            logger.warning(
-                f"Site revalidation got HTTP {response.status_code} "
+        status = response.status_code
+        if status == 200:
+            logger.info("Site caches revalidated.")
+            return DONE
+        if 300 <= status < 400:
+            logger.error(
+                f"Site revalidation refused: HTTP {status} "
                 f"(redirect to {response.headers.get('location')}); "
                 "set REVALIDATE_URL to the final https URL."
             )
-            return False
-        if response.status_code != 200:
-            logger.warning(f"Site revalidation failed: HTTP {response.status_code}")
-            return False
-
-        logger.info("Site caches revalidated.")
-        return True
-    except Exception as e:  # noqa: BLE001 - a failed hook must never fail the run
+            return REFUSED
+        if status in _REFUSAL_STATUSES:
+            logger.error(
+                f"Site revalidation refused: HTTP {status}; check that REVALIDATE_URL is right "
+                "and that REVALIDATE_SECRET is the same here and in Vercel."
+            )
+            return REFUSED
+        logger.warning(f"Site revalidation failed: HTTP {status}")
+        return FAILED
+    except Exception as e:  # noqa: BLE001 - a failed hook must never raise into the run
         logger.warning(f"Site revalidation request failed: {type(e).__name__}: {e}")
-        return False
+        return FAILED

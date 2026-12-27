@@ -19,7 +19,7 @@ import csv
 import logging
 import re
 import sys
-from supabase import create_client
+from database import connect
 from secrets_loader import load_supabase_credentials
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
@@ -33,7 +33,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # === Supabase Setup ===
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+supabase = connect(SUPABASE_URL, SUPABASE_KEY)
 
 # === Generation Abbreviations ===
 GENERATION_CODES = {
@@ -250,7 +250,7 @@ def generate_all_skus(products: list) -> list:
             "generation": generation_name or "Unknown",
             "set_code": set_code,
             "set_name": set_name,
-            "product_type": type_info.get("label", type_name),
+            "product_type": type_info.get("label") or type_name,
             "variant": variant,
         })
 
@@ -418,9 +418,10 @@ def main():
 
     for group in find_twins(products):
         first = group[0]
+        type_info = first.get("product_types") or {}
         print(
             f"Same name on the site: products {', '.join(str(p['id']) for p in group)} are all "
-            f"{(first.get('sets') or {}).get('name')} {(first.get('product_types') or {}).get('label')}"
+            f"{(first.get('sets') or {}).get('name')} {type_info.get('label') or type_info.get('name')}"
             f"{' (' + first['variant'] + ')' if first.get('variant') else ''}. "
             f"Fill in products.variant to tell them apart."
         )

@@ -38,13 +38,13 @@ def test_skips_when_not_configured(monkeypatch):
     monkeypatch.delenv("REVALIDATE_URL", raising=False)
     monkeypatch.delenv("REVALIDATE_SECRET", raising=False)
     session = FakeSession(FakeResponse(200))
-    assert hook.trigger_site_revalidation(session=session) is False
+    assert hook.trigger_site_revalidation(session=session) == hook.SKIPPED
     assert session.calls == []
 
 
 def test_posts_the_secret_header_without_following_redirects(configured):
     session = FakeSession(FakeResponse(200))
-    assert hook.trigger_site_revalidation(session=session) is True
+    assert hook.trigger_site_revalidation(session=session) == hook.DONE
     url, kwargs = session.calls[0]
     assert url == URL
     assert kwargs["headers"] == {"x-revalidate-secret": SECRET}
@@ -52,28 +52,36 @@ def test_posts_the_secret_header_without_following_redirects(configured):
     assert kwargs["timeout"] == hook.REVALIDATE_TIMEOUT_SECONDS
 
 
-@pytest.mark.parametrize("status", [301, 308, 401, 404, 429, 500, 503])
-def test_non_200_is_a_logged_failure(configured, status):
-    assert hook.trigger_site_revalidation(session=FakeSession(FakeResponse(status))) is False
+@pytest.mark.parametrize("status, outcome", [
+    *((status, hook.REFUSED) for status in (301, 307, 308, 401, 403, 404)),
+    *((status, hook.FAILED) for status in (408, 429, 500, 502, 503)),
+])
+def test_only_a_refusal_that_repeats_is_an_error(configured, caplog, status, outcome):
+    assert hook.trigger_site_revalidation(session=FakeSession(FakeResponse(status))) == outcome
+    assert [r.levelname for r in caplog.records] == ["ERROR" if outcome == hook.REFUSED else "WARNING"]
+    assert str(status) in caplog.text
 
 
-def test_network_errors_never_raise(configured):
-    session = FakeSession(exc=requests.ConnectionError("boom"))
-    assert hook.trigger_site_revalidation(session=session) is False
+@pytest.mark.parametrize("exc", [requests.ConnectionError("boom"), requests.Timeout("slow")])
+def test_network_errors_never_raise(configured, exc):
+    assert hook.trigger_site_revalidation(session=FakeSession(exc=exc)) == hook.FAILED
 
 
-def test_rejects_plain_http_to_a_remote_host(monkeypatch):
-    monkeypatch.setenv("REVALIDATE_URL", "http://pokefin.example/api/revalidate")
+@pytest.mark.parametrize("url", [
+    "http://pokefin.example/api/revalidate", "pokefin.example/api/revalidate", "https://[pokefin.example/api",
+])
+def test_an_address_that_is_not_https_is_refused_without_a_request(monkeypatch, url):
+    monkeypatch.setenv("REVALIDATE_URL", url)
     monkeypatch.setenv("REVALIDATE_SECRET", SECRET)
     session = FakeSession(FakeResponse(200))
-    assert hook.trigger_site_revalidation(session=session) is False
+    assert hook.trigger_site_revalidation(session=session) == hook.REFUSED
     assert session.calls == []
 
 
 def test_allows_http_localhost(monkeypatch):
     monkeypatch.setenv("REVALIDATE_URL", "http://localhost:3000/api/revalidate")
     monkeypatch.setenv("REVALIDATE_SECRET", SECRET)
-    assert hook.trigger_site_revalidation(session=FakeSession(FakeResponse(200))) is True
+    assert hook.trigger_site_revalidation(session=FakeSession(FakeResponse(200))) == hook.DONE
 
 
 def test_never_logs_the_secret(configured, caplog):

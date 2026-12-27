@@ -38,10 +38,15 @@ def load_supabase_credentials() -> tuple[str, str]:
     return url, key
 
 
+# Supported by Shopify until 2027-10-01. An older version in the settings is fine:
+# Shopify answers it with the oldest version it still supports.
+SHOPIFY_API_VERSION = "2026-10"
+
+
 def load_shopify_credentials() -> tuple[str, str, str]:
     domain = _from_env_or_file("SHOPIFY_STORE_DOMAIN", "SHOPIFY_STORE_DOMAIN")
     token = _from_env_or_file("SHOPIFY_ADMIN_API_TOKEN", "SHOPIFY_ADMIN_API_TOKEN")
-    version = _from_env_or_file("SHOPIFY_API_VERSION", "SHOPIFY_API_VERSION") or "2024-10"
+    version = _from_env_or_file("SHOPIFY_API_VERSION", "SHOPIFY_API_VERSION") or SHOPIFY_API_VERSION
     if not domain or not token:
         raise RuntimeError(
             "Missing Shopify credentials. Set SHOPIFY_STORE_DOMAIN and "

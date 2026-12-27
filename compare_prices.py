@@ -19,8 +19,9 @@ environment (or the local secretsFile.py), never from the command line: argv
 is visible to every local user via ps and is saved in shell history. To keep
 it out of history too, type it at a prompt:
   read -rs SHOPIFY_ADMIN_API_TOKEN && export SHOPIFY_ADMIN_API_TOKEN
-This script only reads products, so a custom-app token with read_products
-scope is enough.
+This script only reads products and their costs, so a custom-app token with
+read_products scope is enough. Shopify leaves the costs out for an app without
+the permission "View product costs"; the report then shows them as N/A.
 """
 
 import argparse
@@ -29,12 +30,13 @@ import logging
 import os
 import time
 import requests
-from supabase import create_client
+from database import connect
 from secrets_loader import (
+    SHOPIFY_API_VERSION as DEFAULT_SHOPIFY_API_VERSION,
     load_shopify_credentials,
     load_supabase_credentials,
 )
-from update_shopify_skus import OPTION_COLUMNS, variant_title
+from update_shopify_skus import OPTION_COLUMNS, cell, load_shopify_export, shopify_columns, variant_title
 
 SUPABASE_URL, SUPABASE_KEY = load_supabase_credentials()
 try:
@@ -44,7 +46,7 @@ try:
 except RuntimeError:
     SHOPIFY_STORE_DOMAIN = ""
     SHOPIFY_ADMIN_API_TOKEN = ""
-    SHOPIFY_API_VERSION = "2024-07"
+    SHOPIFY_API_VERSION = DEFAULT_SHOPIFY_API_VERSION
 
 # === Logging Setup ===
 logging.basicConfig(
@@ -55,19 +57,98 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # === Supabase Setup ===
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+supabase = connect(SUPABASE_URL, SUPABASE_KEY)
 
 
 def _get_shopify_credentials(domain_arg: str | None, api_version_arg: str | None) -> tuple[str, str, str]:
     """Resolve Shopify credentials. The token comes from the environment or secretsFile.py only."""
     domain = (domain_arg or os.getenv("SHOPIFY_STORE_DOMAIN") or SHOPIFY_STORE_DOMAIN or "").strip()
     token = (os.getenv("SHOPIFY_ADMIN_API_TOKEN") or SHOPIFY_ADMIN_API_TOKEN or "").strip()
-    api_version = (api_version_arg or os.getenv("SHOPIFY_API_VERSION") or SHOPIFY_API_VERSION or "2024-07").strip()
+    api_version = (api_version_arg or os.getenv("SHOPIFY_API_VERSION") or SHOPIFY_API_VERSION).strip()
     return domain, token, api_version
 
 
+# A single query may cost 1,000 points, and each variant here costs about 5.
+SHOPIFY_VARIANTS_QUERY = """
+query Variants($cursor: String) {
+  productVariants(first: 100, after: $cursor) {
+    nodes {
+      sku
+      price
+      selectedOptions { value }
+      product { title handle }
+      %s
+    }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+SHOPIFY_COST_FIELDS = "inventoryItem { unitCost { amount } }"
+# Waits before the next try, in seconds: 30 in all, in which a shop's query
+# budget fills up again.
+SHOPIFY_RETRY_DELAYS = (2, 4, 8, 16)
+
+
+def _shopify_error_codes(errors: list) -> set:
+    return {
+        (error.get("extensions") or {}).get("code") for error in errors if isinstance(error, dict)
+    }
+
+
+def _ask_shopify(domain: str, token: str, api_version: str, query: str, variables: dict) -> tuple[dict, list]:
+    """
+    One GraphQL request: (data, errors). A time-out, a 429, a 5xx and a
+    throttled answer are tried again; anything else that is not an answer ends
+    the script with the reason.
+    """
+    reason = None
+    for delay in (0, *SHOPIFY_RETRY_DELAYS):
+        if reason:
+            logger.warning(f"Shopify did not answer ({reason}); trying again in {delay} s")
+            time.sleep(delay)
+        try:
+            response = requests.post(
+                f"https://{domain}/admin/api/{api_version}/graphql.json",
+                headers={"X-Shopify-Access-Token": token, "Accept": "application/json"},
+                json={"query": query, "variables": variables},
+                timeout=30,
+                # Never forward the token to a redirect target.
+                allow_redirects=False,
+            )
+        except requests.RequestException as e:
+            reason = type(e).__name__
+            continue
+        if response.status_code == 429 or response.status_code >= 500:
+            reason = f"HTTP {response.status_code}"
+            continue
+        if response.status_code != 200:
+            _raise_shopify_http_error(response, domain, api_version)
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            raise SystemExit(f"Shopify's answer could not be read. Verify the store domain ({domain}).")
+        # GraphQL reports its errors inside a 200 answer.
+        errors = payload.get("errors") or []
+        errors = errors if isinstance(errors, list) else [{"message": str(errors)}]
+        codes = _shopify_error_codes(errors)
+        if codes & {"THROTTLED", "INTERNAL_SERVER_ERROR"}:
+            reason = "throttled" if "THROTTLED" in codes else "internal error"
+            continue
+        return payload.get("data") or {}, errors
+    raise SystemExit(f"Shopify did not answer ({reason}), so no prices were compared. Try again in a few minutes.")
+
+
+def _to_amount(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dict:
-    """Fetch Shopify products with SKUs and prices via Admin API."""
+    """Fetch every variant with a SKU, its price and its cost via Shopify's GraphQL Admin API."""
     if not domain or not token:
         raise ValueError(
             "Shopify domain/token missing. Set SHOPIFY_STORE_DOMAIN (or --shopify-domain) and "
@@ -79,56 +160,55 @@ def fetch_shopify_products_api(domain: str, token: str, api_version: str) -> dic
     products: dict[str, dict] = {}
     # sku -> titles of every variant that carried it (review N08).
     duplicate_titles: dict[str, list[str]] = {}
-    headers = {
-        "X-Shopify-Access-Token": token,
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-    }
+    with_costs = True
+    cursor = None
 
-    url = f"https://{domain}/admin/api/{api_version}/products.json"
-    params = {"limit": 250, "fields": "id,title,handle,variants"}
+    while True:
+        query = SHOPIFY_VARIANTS_QUERY % (SHOPIFY_COST_FIELDS if with_costs else "")
+        data, errors = _ask_shopify(domain, token, api_version, query, {"cursor": cursor})
+        if "ACCESS_DENIED" in _shopify_error_codes(errors):
+            if not with_costs:
+                raise SystemExit(SHOPIFY_FORBIDDEN)
+            with_costs = False  # the prices may still be readable
+            continue
+        page = data.get("productVariants")
+        if errors or not isinstance(page, dict):
+            messages = "; ".join(str(e.get("message") if isinstance(e, dict) else e) for e in errors)
+            raise SystemExit(f"Shopify refused the request: {messages or 'the answer has no products'}")
 
-    while url:
-        response = requests.get(url, headers=headers, params=params, timeout=30)
-        if response.status_code in {401, 403, 404}:
-            _raise_shopify_http_error(response, domain, api_version)
-        response.raise_for_status()
-        payload = response.json()
-        for product in payload.get("products", []):
-            product_title = (product.get("title") or "").strip()
-            handle = (product.get("handle") or "").strip()
-            for variant in product.get("variants", []):
-                title = variant_title(product_title, (variant.get(f"option{n}") for n in (1, 2, 3)))
-                sku = (variant.get("sku") or "").strip()
-                price_str = (variant.get("price") or "").strip()
-                cost_str = (variant.get("cost") or "").strip()
-                if not sku or not price_str:
-                    continue
-                try:
-                    price = float(price_str)
-                except ValueError:
-                    continue
-                cost = None
-                if cost_str:
-                    try:
-                        cost = float(cost_str)
-                    except ValueError:
-                        cost = None
-                if sku in products:
-                    duplicate_titles.setdefault(sku, [products[sku]["title"]]).append(title or sku)
-                products[sku] = {
-                    "sku": sku,
-                    "title": title or sku,
-                    "shopify_price": price,
-                    "shopify_cost": cost,
-                    "handle": handle,
-                }
+        for variant in page.get("nodes") or []:
+            product = variant.get("product") or {}
+            title = variant_title(
+                (product.get("title") or "").strip(),
+                (option.get("value") for option in variant.get("selectedOptions") or []),
+            )
+            sku = (variant.get("sku") or "").strip()
+            price = _to_amount(variant.get("price"))
+            if not sku or price is None:
+                continue
+            if sku in products:
+                duplicate_titles.setdefault(sku, [products[sku]["title"]]).append(title or sku)
+            unit_cost = (variant.get("inventoryItem") or {}).get("unitCost") or {}
+            products[sku] = {
+                "sku": sku,
+                "title": title or sku,
+                "shopify_price": price,
+                "shopify_cost": _to_amount(unit_cost.get("amount")),
+                "handle": (product.get("handle") or "").strip(),
+            }
 
-        next_url = response.links.get("next", {}).get("url")
-        url = next_url
-        params = None
+        page_info = page.get("pageInfo") or {}
+        next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
+        if not next_cursor or next_cursor == cursor:
+            break
+        cursor = next_cursor
 
     warn_about_repeated_skus(duplicate_titles)
+    if products and all(product["shopify_cost"] is None for product in products.values()):
+        logger.warning(
+            "Shopify gave no cost for any product, so costs, profits and margins are N/A. Either no "
+            'product has a "Cost per item", or the app lacks the permission "View product costs".'
+        )
     logger.info(f"Fetched {len(products)} Shopify products with SKUs via API")
     return products
 
@@ -148,8 +228,14 @@ def warn_about_repeated_skus(duplicate_titles: dict[str, list[str]]) -> None:
         )
 
 
+SHOPIFY_FORBIDDEN = (
+    "Shopify API forbidden (403). Ensure the app has the read_products scope "
+    "and reinstall the app to apply scope changes."
+)
+
+
 def _raise_shopify_http_error(response: requests.Response, domain: str, api_version: str) -> None:
-    """Raise a friendly error for common Shopify Admin API issues."""
+    """End the script with a friendly error for an HTTP status that asking again does not change."""
     status = response.status_code
     if status == 401:
         raise SystemExit(
@@ -157,15 +243,18 @@ def _raise_shopify_http_error(response: requests.Response, domain: str, api_vers
             "the Admin API access token is correct."
         )
     if status == 403:
-        raise SystemExit(
-            "Shopify API forbidden (403). Ensure the app has read_products/read_inventory scopes "
-            "and reinstall the app to apply scope changes."
-        )
+        raise SystemExit(SHOPIFY_FORBIDDEN)
     if status == 404:
         raise SystemExit(
             f"Shopify API not found (404). Verify the store domain ({domain}) and API version "
-            f"({api_version}). Try --shopify-api-version 2024-07 if unsure."
+            f"({api_version}). Try --shopify-api-version {DEFAULT_SHOPIFY_API_VERSION} if unsure."
         )
+    if 300 <= status < 400:
+        raise SystemExit(
+            f"{domain} redirects to {response.headers.get('Location')}. Use the store's own "
+            "address, your-store.myshopify.com."
+        )
+    raise SystemExit(f"Shopify API error (HTTP {status}).")
 
 
 RATE_READ_ATTEMPTS = 3
@@ -213,44 +302,31 @@ def load_shopify_products(filepath: str) -> dict:
     titles: dict[str, str] = {}
     duplicate_titles: dict[str, list[str]] = {}
 
-    with open(filepath, 'r', encoding='utf-8-sig') as f:
-        reader = csv.DictReader(f)
+    header, rows = load_shopify_export(filepath)
+    columns = shopify_columns(header, required=("sku", "price"))
 
-        for row in reader:
-            sku = (row.get('Variant SKU') or '').strip()
-            price_str = (row.get('Variant Price') or '').strip()
-            cost_str = (row.get('Cost per item') or '').strip()
-            handle = (row.get('Handle') or '').strip()
+    for row in rows:
+        sku = cell(row, columns, "sku")
+        handle = cell(row, columns, "handle")
 
-            # Only the first variant's row has the listing's title.
-            if (row.get('Title') or '').strip():
-                titles[handle] = row['Title'].strip()
+        # Only the first variant's row has the listing's title.
+        if cell(row, columns, "title"):
+            titles[handle] = cell(row, columns, "title")
 
-            # Image rows have no SKU
-            if not sku:
-                continue
-            title = variant_title(titles.get(handle) or handle or sku, (row.get(name) for name in OPTION_COLUMNS))
-
-            # Parse price
-            try:
-                price = float(price_str) if price_str else None
-            except ValueError:
-                price = None
-            try:
-                cost = float(cost_str) if cost_str else None
-            except ValueError:
-                cost = None
-
-            if sku and price is not None:
-                if sku in products:
-                    duplicate_titles.setdefault(sku, [products[sku]['title']]).append(title)
-                products[sku] = {
-                    'sku': sku,
-                    'title': title,
-                    'shopify_price': price,
-                    'shopify_cost': cost,
-                    'handle': handle,
-                }
+        # Image rows have no SKU
+        price = _to_amount(cell(row, columns, "price"))
+        if not sku or price is None:
+            continue
+        title = variant_title(titles.get(handle) or handle or sku, (cell(row, columns, name) for name in OPTION_COLUMNS))
+        if sku in products:
+            duplicate_titles.setdefault(sku, [products[sku]['title']]).append(title)
+        products[sku] = {
+            'sku': sku,
+            'title': title,
+            'shopify_price': price,
+            'shopify_cost': _to_amount(cell(row, columns, "cost")),
+            'handle': handle,
+        }
 
     warn_about_repeated_skus(duplicate_titles)
     return products
@@ -708,7 +784,7 @@ def main():
     )
     parser.add_argument(
         "--shopify-api-version",
-        help="Shopify Admin API version (default: 2024-07)."
+        help=f"Shopify Admin API version (default: SHOPIFY_API_VERSION, or {DEFAULT_SHOPIFY_API_VERSION})."
     )
     parser.add_argument(
         "--threshold",
