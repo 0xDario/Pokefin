@@ -256,6 +256,11 @@ describe("rows that are not compared", () => {
     expect(reasons[4]).toContain("Umbreon VMAX");
   });
 
+  it.each([[1, "1 needs your check"], [2, "2 need your check"]])("says it right for %i row", async (rows, words) => {
+    await upload([HEADER, ...Array.from({ length: rows }, (_, i) => `${i},Paradox Rift ETB,X-${i},60,30`)].join("\n"));
+    expect(screen.getByText(/We read/)).toHaveTextContent(words);
+  });
+
   it("shows the store's own margin for every row with a price", async () => {
     await upload(MIXED);
     openTab(/Shopify margin/);
@@ -354,6 +359,15 @@ describe("saying yes to many suggestions at once", () => {
 });
 
 describe("the keyboard focus", () => {
+  it("goes to the tab that the link in the summary opens", async () => {
+    await upload(CSV);
+    const link = screen.getByRole("button", { name: "See the row that is not compared" });
+    link.focus();
+    fireEvent.click(link);
+    expect(screen.getByRole("tab", { name: "Not compared (1)" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Not compared (1)" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("goes to the next row when a decision takes a row out of the table", async () => {
     await upload([
       HEADER,
@@ -377,6 +391,82 @@ describe("the keyboard focus", () => {
     expect(screen.getByRole("button", { name: /^Yes, compare it: Destined Rivals Booster Box damaged/ })).toHaveFocus();
     press(/^Yes, compare it: Destined Rivals Booster Box damaged/);
     expect(screen.getByRole("tabpanel")).toHaveFocus();
+  });
+});
+
+describe("what a screen reader is told", () => {
+  /** What was put into the quiet texts of the page, one after the other. */
+  const listen = () => {
+    const heard: string[] = [];
+    for (const region of document.querySelectorAll('[aria-live="polite"]')) {
+      new MutationObserver(() => {
+        if (region.textContent) heard.push(region.textContent);
+      }).observe(region, { childList: true, characterData: true, subtree: true });
+    }
+    return heard;
+  };
+  const threshold = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Threshold %"), { target: { value } });
+  const wait = (ms: number) => act(async () => jest.advanceTimersByTimeAsync(ms));
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it("how many rows a search finds, once the typing stops, and never twice", async () => {
+    await upload(CSV);
+    const heard = listen();
+    for (const text of ["a", "al", "alpha"]) {
+      search(text);
+      await wait(300);
+    }
+    expect(heard).toEqual([]);
+    await wait(1000);
+    expect(heard).toEqual(["1 row found"]);
+    search("alpha box");
+    await wait(1000);
+    expect(heard).toHaveLength(1);
+    search("zzzz");
+    await wait(1000);
+    search("");
+    await wait(1000);
+    expect(heard.slice(1)).toEqual(["No row fits your search.", "2 rows found"]);
+  });
+
+  it("nothing about rows that another tab or a new file brings", async () => {
+    await upload(CSV);
+    search("alpha");
+    await wait(1000);
+    const heard = listen();
+    openTab(/Not compared/);
+    await wait(1000);
+    openTab(/Price comparison/);
+    await choose(CSV);
+    await wait(1000);
+    expect(heard).toEqual([]);
+    // The same words about the new file are news.
+    search("alpha");
+    await wait(1000);
+    expect(heard).toEqual(["1 row found"]);
+  });
+
+  it("what another threshold does", async () => {
+    await upload(CSV);
+    const heard = listen();
+    threshold("1");
+    threshold("10");
+    await wait(1000);
+    expect(heard).toEqual(["1 below, 0 above and 1 within the threshold."]);
+    threshold("5");
+    await wait(1000);
+    expect(heard.at(-1)).toBe("1 below, 1 above and 0 within the threshold.");
+    expect(heard).toHaveLength(2);
+  });
+
+  it("nothing about a threshold while there is no file", async () => {
+    render(<Site />);
+    const heard = listen();
+    threshold("10");
+    await wait(1000);
+    expect(heard).toEqual([]);
   });
 });
 

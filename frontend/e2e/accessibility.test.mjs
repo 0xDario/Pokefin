@@ -107,7 +107,7 @@ test("Escape closes the product list first, then the dialog, and focus returns t
   await dialog.waitFor({ state: "detached" });
   await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
 
-  const edit = page.getByRole("button", { name: /^Edit Destined Rivals/ });
+  const edit = page.getByRole("button", { name: /^Edit \d+ × Destined Rivals/ });
   await edit.press("Enter");
   await waitForFocus(page, dialog.getByLabel("Quantity"), "the quantity field");
   await page.keyboard.press("Escape");
@@ -177,11 +177,11 @@ test("deleting a holding asks in a dialog that names it, and focus stays on the 
   );
   const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
   const cancel = dialog.getByRole("button", { name: "Cancel" });
-  const trash = page.getByRole("button", { name: /^Delete Destined Rivals/ }).first();
+  const trash = page.getByRole("button", { name: /^Delete \d+ × Destined Rivals/ }).first();
 
   await trash.press("Enter");
   await waitForFocus(page, cancel, "Cancel");
-  await visible(dialog.getByText("Destined Rivals Booster Box will be removed from your portfolio."));
+  await visible(dialog.getByText(/^\d+ × Destined Rivals Booster Box, bought \w+ \d+, \d+, will be removed from your portfolio\./));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   await waitForFocus(page, trash, "the card's Delete button");
@@ -199,14 +199,131 @@ test("deleting a holding asks in a dialog that names it, and focus stays on the 
   await page.keyboard.press("Enter");
   await visible(page.getByText("Holdings (1)"));
   assert.equal(count(), "1");
-  // Its Delete button is gone, so the focus moves to a control that is not.
+  // Its Delete button is gone, so the focus moves to the holding next to it, and to a control that is always there after the last one.
+  await waitForFocus(page, page.getByRole("button", { name: /^Edit \d+ ×/ }), "the other card's Edit button");
+  await trash.press("Enter");
+  await confirm.press("Enter");
+  await visible(page.getByText("No holdings yet"));
   await waitForFocus(page, page.getByRole("button", { name: "Add Holding" }), "Add Holding");
+});
+
+test("deleting a holding far down the list leaves the visitor at that place", async () => {
+  const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
+  for (const [quantity, next] of [[8, 9], [12, 11]]) {
+    await page.getByRole("button", { name: `Delete ${quantity} ×` }).click();
+    await page.getByRole("button", { name: "Delete holding" }).click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    const edit = page.getByRole("button", { name: `Edit ${next} ×` });
+    await waitForFocus(page, edit, `the Edit button of ${next}`);
+    const { y } = await edit.boundingBox();
+    assert.ok(y > 64 && y < 844, `${next} at ${y}`);
+  }
+});
+
+test("an edit that moves the holding in the list takes the visitor along", async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    const { page } = await openPortfolio({ holdings: 20, viewport });
+    await page.getByRole("button", { name: "Edit 17 ×" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    // Newest first: from the 17th place to the top.
+    await dialog.getByLabel("Purchase Date").fill(new Date().toISOString().slice(0, 10));
+    await dialog.getByRole("button", { name: "Save Changes" }).click();
+    await dialog.waitFor({ state: "detached" });
+    const edit = page.locator("[id^='holding-']").first().getByRole("button", { name: "Edit 17 ×" });
+    await waitForFocus(page, edit, "the Edit button of the holding that moved");
+    const { y } = await edit.boundingBox();
+    assert.ok(y > 64 && y < viewport.height, `${viewport.width} px: at ${y}`);
+  }
+});
+
+test("what the keyboard focuses is never behind a notice that stays in sight", async () => {
+  const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
+  await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 503, json: { error: "Service temporarily unavailable. Please try again." } }));
+  for (const quantity of [11, 12]) {
+    await page.getByRole("button", { name: `Edit ${quantity} ×` }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    await dialog.getByLabel("Quantity").fill("99");
+    // Closed before the answer.
+    await dialog.getByRole("button", { name: "Save Changes" }).evaluate((save) => {
+      save.click();
+      document.querySelector("dialog [aria-label='Close']").click();
+    });
+    await visible(page.getByRole("alert").filter({ hasText: `not saved: ${quantity} ×` }));
+  }
+  await page.getByRole("button", { name: "Delete 12 ×" }).focus();
+  const covered = [];
+  for (let i = 0; i < 36; i += 1) {
+    await page.keyboard.press("Shift+Tab");
+    covered.push(...await page.evaluate(() => {
+      const el = document.activeElement;
+      const notices = document.querySelector("main .sticky");
+      return el.getBoundingClientRect().top < notices.getBoundingClientRect().bottom ? [el.getAttribute("aria-label") ?? el.textContent] : [];
+    }));
+  }
+  // Still in the list: 3 controls on each card.
+  assert.ok(await page.evaluate(() => window.scrollY) > 500);
+  assert.deepEqual(covered, []);
+});
+
+test("the holdings stay where they are when a notice comes or goes, also in Safari", async () => {
+  const { page } = await openPortfolio({ holdings: 12, viewport: { width: 390, height: 844 } });
+  // Safari does not make up for what is added above.
+  await page.evaluate(() => {
+    CSS.supports = () => false;
+    document.body.style.overflowAnchor = "none";
+  });
+  let answer;
+  await page.route("**/api/portfolio/holdings/*", async (route) => {
+    await new Promise((resolve) => (answer = resolve));
+    await route.fulfill({ status: 503, json: { error: "Service temporarily unavailable. Please try again." } });
+  });
+  const place = async () => Math.round((await page.getByRole("button", { name: "Delete 9 ×" }).boundingBox()).y);
+  const notices = page.getByRole("alert").filter({ hasText: "not saved" });
+  const failToSave = async (quantity, count) => {
+    await page.getByRole("button", { name: `Edit ${quantity} ×` }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    await dialog.getByLabel("Quantity").fill("99");
+    answer = null;
+    await dialog.getByRole("button", { name: "Save Changes" }).click();
+    await dialog.getByText("Close", { exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    const before = await place();
+    while (!answer) await page.waitForTimeout(20);
+    answer();
+    await visible(notices.nth(count - 1));
+    assert.equal(await place(), before, `${count} notices`);
+  };
+  await failToSave(9, 1);
+  await failToSave(8, 2);
+  const before = await place();
+  for (const left of [1, 0]) {
+    await page.getByRole("button", { name: "Close this message" }).first().click();
+    await page.waitForFunction((count) => document.querySelectorAll("main .sticky [role=alert]").length === count, left);
+    // A second click on the same spot counts only after half a second.
+    await page.waitForTimeout(600);
+    assert.equal(await place(), before, `${left} left`);
+  }
+  // At the top of the page the notice is what the visitor should see first.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByRole("button", { name: "Edit 9 ×" }).evaluate((button) => button.click());
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  await dialog.getByLabel("Quantity").fill("99");
+  answer = null;
+  await dialog.getByRole("button", { name: "Save Changes" }).evaluate((save) => {
+    save.click();
+    document.querySelector("dialog [aria-label='Close']").click();
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  while (!answer) await page.waitForTimeout(20);
+  answer();
+  await visible(notices.first());
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
 });
 
 test("a form that failed to save keeps the focus on its button", async () => {
   const { page } = await openPortfolio({ holdings: 1 });
   await page.route("**/api/portfolio/holdings/*", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
-  await page.getByRole("button", { name: /^Edit Destined Rivals/ }).press("Enter");
+  await page.getByRole("button", { name: /^Edit \d+ × Destined Rivals/ }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Edit Holding" });
   await dialog.getByLabel("Quantity").fill("7");
   const save = dialog.getByRole("button", { name: "Save Changes" });
@@ -239,7 +356,7 @@ test("a deletion that is still running cannot be dismissed", async () => {
     await new Promise((resolve) => { answer = resolve; });
     await route.continue();
   });
-  await page.getByRole("button", { name: /^Delete Destined Rivals/ }).click();
+  await page.getByRole("button", { name: /^Delete \d+ × Destined Rivals/ }).click();
   const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
   await dialog.getByRole("button", { name: "Delete holding" }).click();
   await visible(dialog.getByRole("button", { name: "Deleting…" }));
@@ -431,6 +548,90 @@ test("no page scrolls sideways on the narrowest phones", async () => {
   }
 });
 
+// Safari's "aA" menu, and the text scaling of Chrome for Android.
+const enlargeText = (page, percent) =>
+  page.addInitScript((size) =>
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = `html { -webkit-text-size-adjust: ${size}% !important }`;
+      document.head.append(style);
+    }), percent);
+async function pageWithLargeText(percent, viewport) {
+  const page = await app.newPage({ viewport, isMobile: true, hasTouch: true });
+  await enlargeText(page, percent);
+  await page.goto("/prices");
+  return page;
+}
+
+test("with text at twice its size, the menu button stays on the screen of a phone", async () => {
+  for (const width of [360, 390]) {
+    const page = await pageWithLargeText(200, { width, height: 844 });
+    const right = (locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().right));
+    const menu = page.getByRole("button", { name: "Open main menu" });
+    await visible(menu);
+    assert.ok((await right(menu)) <= width, `${await right(menu)} of ${width}`);
+    // The name of the site gives way. The link keeps it for a screen reader.
+    await visible(page.getByRole("banner").getByRole("link", { name: "Pokéfin" }));
+  }
+});
+
+test("with large text on a tablet, the links in the header do not cover the currency and the account", async () => {
+  for (const [width, percent] of [[1024, 125], [1024, 150], [1024, 200], [1180, 175], [1180, 200], [1366, 200]]) {
+    const page = await pageWithLargeText(percent, { width, height: 820 });
+    const header = page.getByRole("banner");
+    const last = await header.getByRole("link", { name: "Box Calculator" }).boundingBox();
+    for (const control of [
+      header.getByRole("button", { name: "USD" }),
+      header.getByRole("button", { name: "CAD" }),
+      header.getByRole("link", { name: "Sign In" }),
+      header.getByRole("link", { name: "Sign Up" }),
+    ]) {
+      await visible(control);
+      const box = await control.boundingBox();
+      assert.ok(box.x >= last.x + last.width, `${width} px, ${percent}%: ${JSON.stringify({ box, last })}`);
+    }
+    // The name of the site gives way before the page gets wider than the screen.
+    if (percent === 125) assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await header.getByRole("button", { name: "USD" }).tap(); // Playwright refuses if something covers it
+    await visible(header.getByRole("button", { name: "USD", pressed: true }));
+    assert.equal(new URL(page.url()).pathname, "/prices");
+  }
+});
+
+test("with text at twice its size, a saved recipe does not make the Box Calculator wider than a phone", async () => {
+  const user = await app.createUser();
+  const page = await app.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.signIn(user.email);
+  await page.waitForURL("/");
+  await enlargeText(page, 200);
+  await page.goto("/box-calculator");
+  await page.getByLabel("Recipe name").fill("Mine alone");
+  await page.locator("select").first().selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Add Packs" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).tap();
+  const share = page.getByRole("button", { name: "Make shareable" });
+  await visible(share);
+  for (const width of [360, 390, 412]) {
+    await page.setViewportSize({ width, height: 844 });
+    const { x, width: wide } = await share.boundingBox();
+    // The card ends 12 px before the edge of the screen, and its content 20 px before that.
+    assert.ok(x + wide <= width - 32, `${width} px: ends at ${x + wide}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+});
+
+test("at the normal text size the header shows the name of the site", async () => {
+  const page = await app.newPage();
+  await page.goto("/prices");
+  const link = page.getByRole("banner").getByRole("link", { name: "Pokéfin" });
+  for (const width of [320, 390, 1023, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const [outer, name] = [await link.boundingBox(), await link.getByText("Pokéfin").last().boundingBox()];
+    const inside = name.y + name.height <= outer.y + outer.height && name.x + name.width <= outer.x + outer.width + 1;
+    assert.ok(inside, `${width} px: ${JSON.stringify({ outer, name })}`);
+  }
+});
+
 test("the currency symbol does not touch the amount in the Box Calculator", async () => {
   const page = await app.newPage();
   await page.goto("/box-calculator");
@@ -507,6 +708,49 @@ test("the analytics column definitions open without a mouse", async () => {
   await table.focus();
   await page.keyboard.press("ArrowRight");
   await page.waitForFunction((el) => el.scrollLeft > 0, await table.elementHandle());
+});
+
+test("Tab goes to the first set of the full table, and coming back to it moves nothing", async () => {
+  const page = await app.newPage({ viewport: { width: 1280, height: 700 } });
+  await page.goto("/analytics", { waitUntil: "networkidle" });
+  const table = page.getByRole("region", { name: "All Set Metrics" });
+  const top = page.getByRole("region", { name: /^Top 10/ });
+  // As many sets as in production: the full table starts below the window.
+  for (const [region, rows] of [[top, 9], [table, 70]]) {
+    await region.locator("tbody").evaluate((body, count) => {
+      for (let i = 0; i < count; i += 1) body.append(body.rows[0].cloneNode(true));
+    }, rows);
+  }
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  const settle = () => page.waitForTimeout(100);
+  await top.focus();
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, table, "the full table");
+  await settle();
+  const header = await page.getByRole("banner").boundingBox();
+  const head = await table.locator("thead th").first().boundingBox();
+  const firstRow = await table.locator("tbody tr").first().boundingBox();
+  assert.ok(head.y >= header.y + header.height, JSON.stringify({ header, head }));
+  assert.ok(firstRow.y >= head.y + head.height - 1 && firstRow.y < 300, JSON.stringify({ head, firstRow }));
+
+  // From below, the visitor has seen the start already.
+  await page.keyboard.press("Tab");
+  await waitForFocus(page, page.locator("summary"), "the definitions");
+  await settle();
+  const below = await scrollY();
+  await page.keyboard.press("Shift+Tab");
+  await waitForFocus(page, table, "the full table");
+  await settle();
+  assert.ok((await scrollY()) > below / 3, `${below} -> ${await scrollY()}`);
+
+  // The browser window gets the focus back: the same event, but no jump.
+  for (const y of [0, 100, 1500]) {
+    await page.evaluate((top) => window.scrollTo(0, top), y);
+    await settle();
+    await table.evaluate((el) => el.dispatchEvent(new FocusEvent("focus")));
+    await settle();
+    assert.equal(await scrollY(), y);
+  }
 });
 
 test("the Shopify upload can be reached with the keyboard", async () => {
@@ -595,6 +839,57 @@ test("a Windows contrast theme shows the focus and the chosen button", async () 
   await page.keyboard.press("Tab");
   await upload.focus();
   assert.equal((await look(page.locator("label").filter({ has: upload }))).outline, true);
+});
+
+test("a Windows contrast theme draws an edge around what lies over the page and filled buttons only", async () => {
+  const edge = (locator) =>
+    locator.evaluate((el) => {
+      const { borderTopWidth, borderTopStyle } = getComputedStyle(el);
+      return borderTopStyle === "none" ? 0 : parseFloat(borderTopWidth);
+    });
+  for (const forcedColors of ["active", "none"]) {
+    const drawn = forcedColors === "active" ? 1 : 0;
+    const { page } = await openPortfolio({ holdings: 1, forcedColors });
+    const add = page.getByRole("button", { name: "Add Holding" });
+    assert.equal(await edge(add), drawn);
+    await page.getByRole("banner").getByRole("button", { expanded: false }).first().click();
+    assert.equal(await edge(page.locator("#user-menu")), drawn);
+    // Plain text and icons get no frame.
+    assert.equal(await edge(page.getByRole("button", { name: "Sign Out" })), 0);
+    await page.keyboard.press("Escape");
+    await add.click();
+    const dialog = page.getByRole("dialog");
+    assert.equal(await edge(dialog), drawn);
+    assert.equal(await edge(dialog.getByRole("button", { name: "Add Holding" })), drawn);
+    assert.equal(await edge(dialog.getByRole("button", { name: "Close" })), 0);
+    await page.keyboard.press("Escape");
+
+    // The notice at the bottom and the box over the ring have one in every theme.
+    const ring = page.locator(".recharts-pie");
+    await ring.scrollIntoViewIfNeeded();
+    const share = page.locator(".recharts-tooltip-wrapper").filter({ hasText: "100.0%" }).locator("> div");
+    // The ring draws itself first.
+    for (let i = 0; i < 50 && !(await share.isVisible()); i += 1) {
+      const { x, y, width } = await ring.boundingBox();
+      await page.mouse.move(x + width / 2 + (i % 2) * 4, y + 10);
+      await page.waitForTimeout(100);
+    }
+    await visible(share);
+    assert.equal(await edge(share), 1);
+    await page.route("**/api/auth/sign-out", (route) => route.fulfill({ status: 503, json: {} }));
+    await page.getByRole("banner").getByRole("button", { expanded: false }).first().click();
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    const notice = page.getByRole("alert").filter({ hasText: /^We couldn't sign you out/ });
+    await visible(notice);
+    assert.equal(await edge(notice), 1);
+
+    const visitor = await app.newPage({ forcedColors });
+    await visitor.goto("/auth/signup");
+    assert.equal(await edge(visitor.getByRole("button", { name: "Create Account" })), drawn);
+    await visitor.goto("/prices", { waitUntil: "networkidle" });
+    // A chosen button is filled in the colour of the theme and keeps its size.
+    assert.equal(await edge(visitor.getByRole("button", { name: "CAD", exact: true })), 0);
+  }
 });
 
 test("the menu closes when the focus leaves it, so nothing is focused behind it", async () => {

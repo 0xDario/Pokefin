@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useLayoutEffect, type FocusEvent } from "r
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { needsSession } from "../lib/redirects";
 import { EarlyClickRecorder, replayEarlyClicks } from "./EarlyClicks";
 import { CurrencySwitch } from "./ProductPrices/controls/CurrencySelector";
 import SignInLink from "./SignInLink";
@@ -127,7 +128,12 @@ export default function Header() {
     setDropdownOpen(false);
     setMobileMenuOpen(false);
     // Still signed in: AuthNotice says so, and the page stays as it is.
-    if (!error) router.push("/");
+    if (error) return;
+    // Back must not return to a page that is no longer the visitor's. Such a
+    // page goes home by itself, too (useSessionGate): two times replace is one
+    // step in the history, whichever comes first.
+    if (needsSession(window.location.pathname)) router.replace("/");
+    else router.push("/");
   };
 
   const displayName = profile?.username || user?.email?.split("@")[0] || "User";
@@ -143,14 +149,19 @@ export default function Header() {
       className="sticky top-0 z-50 bg-white border-b border-slate-200 shadow-[0_1px_0_rgba(15,23,42,0.04)]"
     >
       <EarlyClickRecorder />
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="max-w-7xl mx-auto px-3 min-[300px]:px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
           {/* Logo */}
-          <div className="flex items-center gap-4 xl:gap-8">
-            <Link href="/" className="flex items-center gap-2 group">
-              <PokeballMark className="w-7 h-7 transition-transform group-hover:rotate-12" />
-              <span className="text-xl font-extrabold tracking-tight text-slate-900">
-                Pok<span className="text-[var(--pf-pokeball)]">é</span>fin
+          <div className="flex grow items-center gap-4 xl:gap-8">
+            {/* As wide as the mark, growing by what is left over: with large text
+                the name wraps below the edge, out of sight, and neither the menu
+                button leaves the screen nor do the links cover the currency. */}
+            <Link href="/" className="flex h-12 w-7 max-w-max grow flex-wrap gap-x-2 overflow-hidden group">
+              <PokeballMark className="w-7 h-12 transition-transform group-hover:rotate-12" />
+              <span className="flex h-12 items-center">
+                <span className="text-xl font-extrabold tracking-tight text-slate-900">
+                  Pok<span className="text-[var(--pf-pokeball)]">é</span>fin
+                </span>
               </span>
             </Link>
 
@@ -180,7 +191,7 @@ export default function Header() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 lg:gap-3">
+          <div className="flex shrink-0 items-center gap-2 lg:gap-3">
             {/* The box calculator has its own, which also converts what the
                 visitor typed. */}
             {!pathname?.startsWith("/box-calculator") && <CurrencySwitch compact />}

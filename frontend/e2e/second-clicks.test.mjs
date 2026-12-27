@@ -96,6 +96,81 @@ async function savesTwice(wait, contextOptions) {
   assert.equal(app.stack.sql(`select string_agg(is_public::text, ',') from public.box_recipes where user_id = '${user.id}'`), "false", where);
 }
 
+test("New keeps its place when the buttons for sharing appear", async () => {
+  for (const viewport of [PHONE.viewport, { width: 320, height: 640 }, { width: 1440, height: 900 }]) {
+    const { page, user } = await signedIn({ ...PHONE, viewport });
+    await page.goto("/box-calculator");
+    await page.getByLabel("Recipe name").fill("Mine alone");
+    await page.locator("select").first().selectOption({ index: 1 });
+    await page.getByRole("button", { name: "Add Packs" }).click();
+    const place = await centreOf(page.getByRole("button", { name: "New", exact: true }));
+    await page.getByRole("button", { name: "Save", exact: true }).tap();
+    await visible(page.getByRole("button", { name: "Make shareable" }));
+    await page.touchscreen.tap(...place);
+    // The next recipe has begun, and the one before is still private.
+    await page.waitForFunction(() => document.querySelector('[aria-label="Recipe name"]').value === "My Collection Box");
+    assert.equal(app.stack.sql(`select string_agg(is_public::text, ',') from public.box_recipes where user_id = '${user.id}'`), "false", `${viewport.width} px`);
+  }
+});
+
+test("the buttons for sharing do not appear on Show saved recipes either", async () => {
+  // 300 px is a phone of 375 px with the page enlarged to 125%.
+  for (const width of [300, 320, 344, 360, 390]) {
+    const { page, user } = await signedIn({ ...PHONE, viewport: { width, height: 740 } });
+    app.stack.sql(`
+      insert into public.box_recipes (user_id, name, retail_price, promo_value, packs, currency)
+      values ('${user.id}', 'Older box', 100, 0, '[{"set_id":1,"quantity":4}]', 'CAD')`);
+    await page.goto("/box-calculator");
+    await page.getByLabel("Recipe name").fill("Mine alone");
+    await page.locator("select").first().selectOption({ index: 1 });
+    await page.getByRole("button", { name: "Add Packs" }).click();
+    const place = await centreOf(page.getByRole("button", { name: "Show saved recipes (1)" }));
+    await page.getByRole("button", { name: "Save", exact: true }).tap();
+    await visible(page.getByRole("button", { name: "Make shareable" }));
+    await page.touchscreen.tap(...place);
+    // Below 320 px the link has moved down a little, and the tap hits nothing.
+    if (width >= 320) await visible(page.getByRole("button", { name: "Hide saved recipes" }));
+    // Time enough for a request that must not be sent.
+    await page.waitForTimeout(500);
+    assert.equal(app.stack.sql(`select string_agg(is_public::text, ',') from public.box_recipes where user_id = '${user.id}'`), "false,false", `${width} px`);
+  }
+});
+
+test("a double tap on Search does not press what is there on the page of results", async () => {
+  // The second time the taps come before the scripts of the first page.
+  for (const [from, scripts] of [["/", true], ["/", false], ["/product/99999", true]]) {
+    const page = await app.newPage(PHONE);
+    // However slow this machine is, the second tap comes in time.
+    await page.addInitScript(() => {
+      const click = JSON.parse(sessionStorage.getItem("lastClick"));
+      if (click) sessionStorage.setItem("lastClick", JSON.stringify({ ...click, at: performance.timeOrigin + performance.now() + 5000 }));
+    });
+    const volume = page.getByRole("button", { name: "Volume", exact: true });
+    await page.goto("/prices?q=booster", { waitUntil: "networkidle" });
+    const [x, y] = await centreOf(volume);
+
+    let blocked = !scripts;
+    await page.route("**/_next/static/chunks/*.js", (route) => (blocked ? route.abort() : route.continue()));
+    await page.goto(from, { waitUntil: "networkidle" });
+    await page.getByLabel("Search sealed products").fill("booster");
+    // At some widths Search is where a sort button is on the next page. Here always.
+    const search = page.getByRole("button", { name: "Search", exact: true });
+    await search.evaluate((button, [left, top]) => {
+      button.style.cssText = `position: fixed; left: ${left - 30}px; top: ${top - 15}px; width: 60px; height: 30px; z-index: 99; padding: 0`;
+    }, [x, y]);
+    blocked = false;
+    await page.touchscreen.tap(x, y);
+    await page.waitForURL("/prices?q=booster", { waitUntil: "commit" });
+    await visible(volume);
+    assert.equal(await page.evaluate(([left, top]) => document.elementFromPoint(left, top).closest("button")?.textContent, [x, y]), "Volume");
+    await page.touchscreen.tap(x, y);
+    await page.waitForLoadState("networkidle");
+    // A press that was remembered for later would show by now.
+    await page.waitForTimeout(300);
+    assert.equal(new URL(page.url()).search, "?q=booster", `from ${from}, scripts ${scripts}`);
+  }
+});
+
 test("quick taps on neighbours all count", async () => {
   const page = await app.newPage(PHONE);
   await page.goto("/product/1");

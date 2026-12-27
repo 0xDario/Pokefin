@@ -3,6 +3,7 @@ import { authMessage } from "./app/lib/authErrors";
 import { isSessionCookie } from "./app/lib/authCookies";
 import { isAuthoritativeSignedOut } from "./app/lib/authSession";
 import { createRequestSupabaseClient } from "./app/lib/requestSupabase";
+import { needsSession } from "./app/lib/redirects";
 import type { SessionNotice } from "./app/lib/sessionNotice";
 import { hasSupabaseEnv } from "./app/lib/supabaseEnv";
 import {
@@ -12,11 +13,6 @@ import {
   rateLimit,
   rateLimitKey,
 } from "./app/lib/rateLimit";
-
-const PROTECTED_PATTERNS: RegExp[] = [
-  /^\/account(?:\/|$)/,
-  /^\/portfolio(?:\/|$)/,
-];
 
 // Supabase sends an email link to the bare Site URL, not to /auth/callback,
 // whenever its redirect allow list does not accept the callback address.
@@ -70,7 +66,7 @@ export async function proxy(req: NextRequest) {
   // 2) Only the protected pages need a session here. Route handlers check and
   //    renew it themselves (createRouteSupabaseClient); doing it here as well
   //    renewed an expired session several times for one page.
-  if (!PROTECTED_PATTERNS.some((re) => re.test(path))) return NextResponse.next();
+  if (!needsSession(path)) return NextResponse.next();
 
   // 3) Fail closed if Supabase env vars are missing: we cannot verify the
   //    session, so deny rather than allow.

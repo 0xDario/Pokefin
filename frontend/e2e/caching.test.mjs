@@ -202,3 +202,52 @@ test("scrolling the catalog loads no product page; pointing at one loads just th
   await visible(page.getByRole("heading", { name: "Return Metrics" }));
   assert.deepEqual(fetched.filter((path) => path === href), []);
 });
+
+test("slow heavy queries leave the product pages complete that nobody opened before", async () => {
+  await fetch(`${BASE_URL}/product/1`);
+  // Everything that reads all products is too slow, and one answer never comes.
+  app.stack.breakRest((method, url) => {
+    if (url.includes("rpc/get_market_product_volume_metrics")) return "hang";
+    return /\/rpc\/|\/products\?/.test(url) ? "cancel" : null;
+  });
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  assert.equal((await fetch(`${BASE_URL}/market`)).status, 200);
+  for (const id of [30, 31, 32]) {
+    const from = Date.now();
+    const html = await text(`/product/${id}`);
+    assert.doesNotMatch(html, /could not be loaded/, `/product/${id}`);
+    assert.match(html, /Return Metrics/);
+    assert.ok(Date.now() - from < 2_500, `/product/${id} took ${Date.now() - from} ms`);
+  }
+  app.stack.breakRest();
+});
+
+// Last: from here on this server knows that its database does not answer.
+test("when the database hangs after a scrape, one visitor waits a little and the others get the last prices at once", async () => {
+  const pages = ["/", "/prices", "/market", "/analytics", "/compare", "/box-calculator", ...Array.from({ length: 12 }, (_, i) => `/product/${i + 10}`)];
+  await fetch(`${BASE_URL}/product/1`);
+  for (const path of pages) await fetch(`${BASE_URL}${path}`);
+  let asked = 0;
+  app.stack.breakRest(() => ((asked += 1), "hang"));
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+
+  let from = Date.now();
+  assert.match(await text("/product/1"), /C\$1,703\.69/);
+  assert.ok(Date.now() - from < 12_000, `the first waited ${Date.now() - from} ms`);
+
+  const askedByFirst = asked;
+  from = Date.now();
+  const answers = await Promise.all(pages.map((path) => fetch(`${BASE_URL}${path}`)));
+  assert.deepEqual(answers.map(({ status }) => status), pages.map(() => 200));
+  assert.ok(Date.now() - from < 8_000, `the others waited ${Date.now() - from} ms`);
+  assert.equal(asked, askedByFirst);
+
+  // The database is well again and the scraper reports, while this server still
+  // asks nothing. What it renders now must not stay up for long.
+  app.stack.breakRest();
+  scrape(11, 321.99);
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  const early = await fetch(`${BASE_URL}/product/11`);
+  assert.match(early.headers.get("cache-control"), /s-maxage=60\b/);
+  await early.text();
+});

@@ -22,14 +22,22 @@ const FIELD_BY_CODE: Partial<Record<AuthMessageKey, FieldName>> = {
 };
 
 /**
- * Ties a field to the message about it, so that a screen reader reads the
- * message again when the visitor goes back to the field. Spread it on the
- * input. `errorId`: the id of the form's <FormError>.
+ * Ties a field to its hint and to the message about it, so that a screen
+ * reader reads both when the visitor comes to the field. Spread it on the
+ * input. `errorId`: the id of the form's <FormError>. `hintId`: that of the
+ * rules below the field.
  */
-export function problemProps(problem: FormProblem | null, field: FieldName, errorId?: string) {
+export function problemProps(
+  problem: FormProblem | null,
+  field: FieldName,
+  { errorId = FORM_ERROR_ID, hintId }: { errorId?: string; hintId?: string } = {}
+) {
   const wrong = problem?.field ?? FIELD_BY_CODE[problem?.code as AuthMessageKey];
-  if (wrong !== field) return {};
-  return { "aria-invalid": true, "aria-describedby": errorId ?? FORM_ERROR_ID } as const;
+  if (wrong !== field) return { "aria-describedby": hintId };
+  return {
+    "aria-invalid": true,
+    "aria-describedby": hintId ? `${errorId} ${hintId}` : errorId,
+  } as const;
 }
 
 export const FORM_ERROR_ID = "form-error";

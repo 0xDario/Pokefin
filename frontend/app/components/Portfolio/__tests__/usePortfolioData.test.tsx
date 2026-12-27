@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { HoldingWithProduct, NewHoldingInput, PortfolioHistoryPoint } from "../types";
+import type { HoldingWithProduct, NewHoldingInput, PortfolioHistoryPoint, UpdateHolding } from "../types";
 
 const mockAuth = {
   user: { id: "user-1" },
@@ -24,7 +24,8 @@ import * as api from "../../../lib/portfolioApi";
 import { logCaughtError } from "../../../lib/logger";
 import { currencyWrapper } from "../../../lib/testing/currency";
 import { clearImportRun } from "../../../lib/importRun";
-import { forgetPortfolio } from "../../../lib/portfolioMemory";
+import { dropUnsavedChange, forgetPortfolio, type LeftChange } from "../../../lib/portfolioMemory";
+import { addSignature } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import { SESSION_NOTICES } from "../../../lib/sessionNotice";
 import { RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
@@ -614,4 +615,276 @@ describe("coming back to the tab", () => {
     await comeBack(RETURN_REFRESH_AGE_MS);
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("a save that outlives its page", () => {
+  const isGone = { kind: "edit", holding: holding(1) } as LeftChange;
+  /** Starts a save, leaves the page, and gives the answer when the test says so. */
+  async function leaveDuring(start: (page: ReturnType<typeof usePortfolioData>) => unknown, mock: jest.Mock) {
+    historyMock.mockResolvedValue([]);
+    const { result, unmount } = await ready();
+    let answer!: (value: unknown) => void;
+    let fail!: (reason: Error) => void;
+    mock.mockImplementationOnce(() => new Promise((resolve, reject) => { answer = resolve; fail = reject; }));
+    act(() => void start(result.current));
+    unmount();
+    return {
+      answer: (value?: unknown) => act(async () => answer(value)),
+      fail: (reason: Error) => act(async () => fail(reason)),
+    };
+  }
+  const ids = (page: { current: ReturnType<typeof usePortfolioData> }) => page.current.holdings.map(({ id, quantity }) => [id, quantity]);
+
+  it.each<[string, (page: ReturnType<typeof usePortfolioData>) => unknown, jest.Mock, unknown, unknown]>([
+    ["added", (page) => page.addHolding(NEW), addMock, holding(2), [[2, 1], [1, 1]]],
+    ["changed", (page) => page.updateHolding(1, { quantity: 9 }), updateMock, holding(1, { quantity: 9 }), [[1, 9]]],
+    ["deleted", (page) => page.deleteHolding(1), deleteMock, undefined, []],
+  ])("is on the page opened in the meantime: %s", async (_what, start, mock, saved, shown) => {
+    const save = await leaveDuring(start, mock);
+    // Read before the save was committed.
+    const { result, unmount } = await ready();
+    await save.answer(saved);
+    expect(ids(result)).toEqual(shown);
+    expect(mock).toHaveBeenCalledTimes(1);
+    // And on the next one from the start.
+    unmount();
+    fetchPortfolioMock.mockReturnValueOnce(new Promise(() => {}));
+    expect(ids(renderHook(() => usePortfolioData()).result)).toEqual(shown);
+  });
+
+  it("starts the load of that page again, which may have read the holdings too early", async () => {
+    const save = await leaveDuring((page) => page.addHolding(NEW), addMock);
+    const stale = deferred<unknown>();
+    fetchPortfolioMock.mockReturnValueOnce(stale.promise);
+    const { result } = renderHook(() => usePortfolioData());
+    await act(async () => {});
+    fetchPortfolioMock.mockResolvedValue(payload(holding(2), holding(1)));
+    await save.answer(holding(2));
+    await act(async () => stale.resolve(payload(holding(1))));
+    expect(ids(result)).toEqual([[2, 1], [1, 1]]);
+  });
+
+  it("does not bring back a holding that was seen and deleted before the answer to its add", async () => {
+    const save = await leaveDuring((page) => page.addHolding(NEW), addMock);
+    fetchPortfolioMock.mockResolvedValue(payload(holding(31), holding(1)));
+    const { result, unmount } = await ready();
+    await remove(result, 31);
+    await save.answer(holding(31));
+    expect(ids(result)).toEqual([[1, 1]]);
+    unmount();
+    fetchPortfolioMock.mockReturnValueOnce(new Promise(() => {}));
+    expect(ids(renderHook(() => usePortfolioData()).result)).toEqual([[1, 1]]);
+  });
+
+  it("is in the portfolio when the visitor comes back after the answer", async () => {
+    const save = await leaveDuring((page) => page.addHolding(NEW), addMock);
+    await save.answer(holding(2));
+    fetchPortfolioMock.mockReturnValueOnce(new Promise(() => {}));
+    expect(ids(renderHook(() => usePortfolioData()).result)).toEqual([[2, 1], [1, 1]]);
+  });
+
+  it("makes that page load again when the answer was lost, and says what is unclear", async () => {
+    const left: LeftChange = { ...isGone };
+    const save = await leaveDuring((page) => page.updateHolding(1, { quantity: 9 }, () => left), updateMock);
+    const { result } = await ready();
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1, { quantity: 9 })));
+    await save.fail(new PortfolioApiError("No connection", 0, "unclear"));
+    expect(ids(result)).toEqual([[1, 9]]);
+    expect(result.current.unsaved).toEqual([
+      { ...left, id: expect.any(Number), userId: "user-1", message: "No connection", reason: "unclear" },
+    ]);
+    act(() => dropUnsavedChange(result.current.unsaved[0].id));
+    expect(result.current.unsaved).toEqual([]);
+  });
+
+  it("keeps the words of the dialog for an add, and nothing while the dialog is there or the save worked", async () => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    const lost = new PortfolioApiError("No connection", 0, "unclear");
+    addMock.mockRejectedValueOnce(lost).mockResolvedValueOnce(holding(2)).mockRejectedValueOnce(lost);
+    await act(async () => void (await result.current.addHolding(NEW, () => null)));
+    await act(async () => void (await result.current.addHolding(NEW, () => isGone)));
+    expect(result.current.unsaved).toEqual([]);
+    await act(async () => void (await result.current.addHolding(NEW, () => isGone)));
+    expect(result.current.unsaved).toMatchObject([{ message: expect.stringMatching(/will not be added twice/) }]);
+  });
+
+  it("no longer says so once the same change was made again, but keeps the others", async () => {
+    historyMock.mockResolvedValue([]);
+    fetchPortfolioMock.mockResolvedValue(payload(holding(1), holding(2)));
+    const { result } = await ready();
+    const refused = new PortfolioApiError("Too many requests.", 429);
+    const attempt = (input: typeof NEW, key: string) => ({ kind: "add", attempt: { signature: addSignature(input), key } }) as LeftChange;
+    const edited = (id: number, updates: UpdateHolding) => ({ kind: "edit", holding: holding(id), updates }) as LeftChange;
+    const other = { ...NEW, quantity: 8 };
+    addMock.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValueOnce(holding(3));
+    updateMock.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValueOnce(holding(1, { quantity: 9 }));
+    deleteMock.mockRejectedValueOnce(refused);
+    await act(async () => {
+      const { addHolding, updateHolding, deleteHolding } = result.current;
+      await addHolding({ ...NEW, client_idempotency_key: "a" }, () => attempt(NEW, "a"));
+      await addHolding({ ...other, client_idempotency_key: "b" }, () => attempt(other, "b"));
+      await updateHolding(1, { quantity: 9 }, () => edited(1, { quantity: 9 }));
+      await updateHolding(2, { quantity: 9 }, () => edited(2, { quantity: 9 }));
+      await deleteHolding(1, () => ({ kind: "delete", holding: holding(1) }));
+    });
+    expect(result.current.unsaved).toHaveLength(5);
+    await act(async () => void (await result.current.addHolding({ ...NEW, client_idempotency_key: "c" })));
+    await act(async () => void (await result.current.updateHolding(1, { quantity: 9 })));
+    expect(result.current.unsaved).toMatchObject([
+      { attempt: { key: "b" } },
+      { kind: "edit", holding: { id: 2 } },
+      { kind: "delete", holding: { id: 1 } },
+    ]);
+  });
+
+  it.each<[string, UpdateHolding, UpdateHolding, number]>([
+    ["another field", { quantity: 9 }, { notes: "Gift" }, 1],
+    ["a part of it", { quantity: 9, notes: "Gift" }, { quantity: 9 }, 1],
+    ["all of it and more", { quantity: 9 }, { quantity: 8, notes: "Gift" }, 0],
+    [
+      "the price in the other currency",
+      { purchase_currency: "CAD", purchase_price_native: 9 },
+      { purchase_currency: "USD", purchase_price_usd: 7 },
+      0,
+    ],
+  ])("keeps an edit that failed until a later one has replaced it: %s", async (_what, failed, later, left) => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    updateMock.mockRejectedValueOnce(new PortfolioApiError("Too many requests.", 429)).mockResolvedValueOnce(holding(1));
+    const edit = { ...isGone, updates: failed } as LeftChange;
+    await act(async () => void (await result.current.updateHolding(1, failed, () => edit)));
+    await act(async () => void (await result.current.updateHolding(1, later)));
+    expect(result.current.unsaved).toHaveLength(left);
+  });
+
+  it("still says so when an earlier save of that holding is answered later", async () => {
+    historyMock.mockResolvedValue([]);
+    const { result } = await ready();
+    const slow = deferred<HoldingWithProduct>();
+    updateMock.mockReturnValueOnce(slow.promise).mockRejectedValueOnce(new PortfolioApiError("Too many requests.", 429));
+    act(() => void result.current.updateHolding(1, { quantity: 8 }));
+    await act(async () => void (await result.current.updateHolding(1, { quantity: 9 }, () => isGone)));
+    await act(async () => slow.resolve(holding(1, { quantity: 8 })));
+    expect(result.current.unsaved).toHaveLength(1);
+  });
+
+  describe("when two saves run at the same time", () => {
+    const lost = new PortfolioApiError("No connection", 0, "unclear");
+    type Page = ReturnType<typeof usePortfolioData>;
+    /** Both are sent, in this order, and end in the other one. */
+    async function overlapping(mock: jest.Mock, first: (page: Page) => unknown, second: (page: Page) => unknown) {
+      historyMock.mockResolvedValue([]);
+      const { result } = await ready();
+      const ends: Array<{ answer: (value: unknown) => void; fail: (reason: Error) => void }> = [];
+      mock.mockImplementation(() => new Promise((answer, fail) => ends.push({ answer, fail })));
+      act(() => {
+        first(result.current);
+        second(result.current);
+      });
+      return { result, ends };
+    }
+    const add = (key: string, quantity = 1) => (page: Page) => {
+      const input = { ...NEW, quantity, client_idempotency_key: key };
+      const left = { kind: "add", attempt: { signature: addSignature(input), key } } as LeftChange;
+      return page.addHolding(input, () => left);
+    };
+    const edit = (updates: UpdateHolding) => (page: Page) =>
+      page.updateHolding(1, updates, () => ({ ...isGone, updates }) as LeftChange);
+
+    // The notice would say that saving it again cannot add it twice. It would: the keys differ.
+    it.each<[string, [number, number], number, number]>([
+      ["the first one failed after the second", [1, 0], 1, 0],
+      ["the second one failed after the first", [0, 1], 1, 0],
+      ["another holding was added", [1, 0], 2, 1],
+    ])("does not offer to add a holding again that is in the list: %s", async (_what, [worked, failed], quantity, left) => {
+      const { result, ends } = await overlapping(addMock, add("a"), add("b", quantity));
+      await act(async () => ends[worked].answer(holding(2)));
+      await act(async () => ends[failed].fail(lost));
+      expect(result.current.unsaved).toHaveLength(left);
+    });
+
+    it("takes the offer back when the other one works after all", async () => {
+      const { result, ends } = await overlapping(addMock, add("a"), add("b"));
+      await act(async () => ends[1].fail(lost));
+      expect(result.current.unsaved).toHaveLength(1);
+      await act(async () => ends[0].answer(holding(2)));
+      expect(result.current.unsaved).toEqual([]);
+    });
+
+    it("does not take what the account before saved for a save of this one", async () => {
+      const { result, ends } = await overlapping(addMock, add("a"), () => {});
+      forgetPortfolio(); // another account signs in
+      act(() => void add("b")(result.current));
+      await act(async () => ends[1].fail(lost));
+      await act(async () => ends[0].answer(holding(2)));
+      expect(result.current.unsaved).toHaveLength(1);
+    });
+
+    it.each<[string, UpdateHolding, UpdateHolding, [number, number], number]>([
+      ["a newer edit replaced it", { quantity: 33 }, { quantity: 13 }, [1, 0], 0],
+      ["a newer edit of something else worked", { quantity: 33 }, { notes: "Gift" }, [1, 0], 1],
+      ["only an older edit worked", { quantity: 33 }, { quantity: 13 }, [0, 1], 1],
+    ])("says that an edit was not saved only while that matters: %s", async (_what, first, second, [worked, failed], left) => {
+      const { result, ends } = await overlapping(updateMock, edit(first), edit(second));
+      await act(async () => ends[worked].answer(holding(1)));
+      await act(async () => ends[failed].fail(lost));
+      expect(result.current.unsaved).toHaveLength(left);
+    });
+
+    it.each([
+      ["this tab", true, 0],
+      ["another one", false, 1],
+    ])("says that an edited holding is gone only when it was not deleted here: %s", async (_who, isHere, left) => {
+      // An id of its own: this tab remembers what it deleted.
+      const id = isHere ? 51 : 52;
+      fetchPortfolioMock.mockResolvedValue(payload(holding(id)));
+      historyMock.mockResolvedValue([]);
+      const { result } = await ready();
+      let fail!: (reason: Error) => void;
+      updateMock.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+      act(() => void result.current.updateHolding(id, { quantity: 9 }, () => isGone));
+      if (isHere) await remove(result, id);
+      await act(async () => fail(new PortfolioApiError("Already deleted.", 404, "gone")));
+      expect(result.current.unsaved).toHaveLength(left);
+    });
+  });
+
+  it("tells nobody else, and nothing after a sign-out", async () => {
+    const refused = new PortfolioApiError("Too many requests.", 429);
+    const start = (page: ReturnType<typeof usePortfolioData>) => page.addHolding(NEW, () => isGone);
+    await (await leaveDuring(start, addMock)).fail(refused);
+    mockAuth.user = { id: "user-2" };
+    try {
+      const other = await ready();
+      expect(other.result.current.unsaved).toEqual([]);
+      other.unmount();
+    } finally {
+      mockAuth.user = { id: "user-1" };
+    }
+    forgetPortfolio();
+    // Signs out while it is still being saved, and in again.
+    const save = await leaveDuring(start, addMock);
+    forgetPortfolio();
+    await save.fail(refused);
+    const { result } = await ready();
+    expect(result.current.unsaved).toEqual([]);
+  });
+});
+
+it("keeps the newer of two answers that arrive in the wrong order, and does not bring back a deleted holding", async () => {
+  historyMock.mockResolvedValue([]);
+  const { result } = await ready();
+  const first = deferred<HoldingWithProduct>();
+  const late = deferred<HoldingWithProduct>();
+  const at = (second: number, quantity: number) => holding(1, { quantity, updated_at: `2026-09-25T10:00:0${second}.1+00:00` });
+  updateMock.mockReturnValueOnce(first.promise).mockResolvedValueOnce(at(2, 50)).mockReturnValueOnce(late.promise);
+  act(() => void result.current.updateHolding(1, { quantity: 40 }));
+  await act(async () => void (await result.current.updateHolding(1, { quantity: 50 })));
+  await act(async () => first.resolve(at(1, 40)));
+  expect(result.current.holdings).toMatchObject([{ quantity: 50 }]);
+  act(() => void result.current.updateHolding(1, { quantity: 60 }));
+  await remove(result, 1);
+  await act(async () => late.resolve(at(3, 60)));
+  expect(result.current.holdings).toEqual([]);
 });

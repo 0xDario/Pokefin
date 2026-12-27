@@ -23,7 +23,7 @@ export default function GroupHeader({
   return (
     <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <div className="flex items-baseline gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-2">
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--pf-pokeball)] self-center" aria-hidden />
           <h2 className="text-lg md:text-xl font-bold text-slate-900 tracking-tight">
             {setName}

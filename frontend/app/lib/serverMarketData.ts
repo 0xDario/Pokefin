@@ -50,6 +50,8 @@ import {
 } from "./marketMath";
 import {
   createMarketDataSupabaseClient,
+  isDatabasePaused,
+  NOT_ASKED,
   type MarketDataSupabaseClient,
 } from "./marketDatabase";
 import { derivedFromPrice, resolvePrice } from "./priceGuard";
@@ -58,6 +60,11 @@ import { currentRead } from "./server/currentRead";
 
 /** How soon a page that had to render without some of its data tries again. */
 const RETRY_SECONDS = 5 * 60;
+/**
+ * The same when the database was not even asked, during a pause (PAUSE_MS). It
+ * may be well again by now, and the scraper hook may have come already.
+ */
+const RETRY_AFTER_PAUSE_SECONDS = 60;
 
 /*
  * Never call one of the cached functions at the bottom of this file from
@@ -79,6 +86,8 @@ const RETRY_SECONDS = 5 * 60;
 
 const inFlight = new Map<string, Promise<unknown>>();
 let failedReads = 0;
+/** Those that failed only because of a pause. */
+let skippedReads = 0;
 
 type DatabaseError = { code?: unknown; message?: unknown };
 
@@ -109,8 +118,9 @@ function sharedRead<T>(
 
   const started = read()
     .catch((cause: unknown) => {
-      failedReads += 1;
       const error = new MarketReadError(cause);
+      if (error.message.includes(NOT_ASKED)) skippedReads += 1;
+      else failedReads += 1;
       logSupabaseError(failureLabel, error);
       throw error;
     })
@@ -119,12 +129,17 @@ function sharedRead<T>(
   return started;
 }
 
-// Reading this inside a render caps that page's own ISR period at
-// RETRY_SECONDS; unstable_cache has no other way to say so.
+// Reading one of these inside a render caps that page's own ISR period at its
+// own period; unstable_cache has no other way to say so.
 const readRetryMarker = unstable_cache(
   async () => true,
   ["market-read-retry"],
   { revalidate: RETRY_SECONDS }
+);
+const readRetryAfterPauseMarker = unstable_cache(
+  async () => true,
+  ["market-read-retry-after-pause"],
+  { revalidate: RETRY_AFTER_PAUSE_SECONDS }
 );
 
 // Reading this inside a render puts the market-pages tag on that page and on
@@ -149,14 +164,41 @@ const markMarketPage = cache(
 async function readForPage<T>(readCache: () => Promise<T>): Promise<T> {
   // Both markers are only hints about the page; neither may replace the result.
   await markMarketPage().catch(() => {});
-  const failuresBefore = failedReads;
+  const failedBefore = failedReads;
+  const skippedBefore = skippedReads;
   try {
     return await readCache();
   } finally {
-    if (failedReads !== failuresBefore) {
-      await readRetryMarker().catch(() => {});
+    if (failedReads !== failedBefore) await readRetryMarker().catch(() => {});
+    if (skippedReads !== skippedBefore) await readRetryAfterPauseMarker().catch(() => {});
+  }
+}
+
+const tablesFirst = new Set<string>();
+
+/**
+ * Reads the tables when the database function fails. Not during a
+ * pause: nothing is asked then for a while (PAUSE_MS), and the older copy is
+ * shown at once. The next time the tables go first, or a function that is
+ * always too slow would leave the site with old figures for good.
+ */
+async function withFallback<T>(
+  key: string,
+  callFunction: () => Promise<T>,
+  readTables: () => Promise<T>
+): Promise<T> {
+  // During the pause the tables cannot be read either, so they keep their turn.
+  if ((await isDatabasePaused()) || !tablesFirst.delete(key)) {
+    try {
+      return await callFunction();
+    } catch (error) {
+      if (await isDatabasePaused()) {
+        tablesFirst.add(key);
+        throw error;
+      }
     }
   }
+  return readTables();
 }
 
 type FallbackSetStats = Omit<SetAnalyticsRow, "investScore" | "rank">;
@@ -864,24 +906,27 @@ async function fetchProductsWithFallbackReturns(): Promise<Product[]> {
  * other reads: the fallback gives the same numbers, so it is safe to keep.
  */
 async function fetchMarketProductSummaries(): Promise<Product[]> {
-  return sharedRead("summaries", "server_market_products_failed", async () => {
-    const supabase = createMarketDataSupabaseClient();
-    const { data, error } = await supabase.rpc("get_market_product_summaries");
+  return sharedRead("summaries", "server_market_products_failed", () =>
+    withFallback("summaries", fetchSummariesFromRpc, fetchProductsWithFallbackReturns)
+  );
+}
 
-    if (!error && data) {
-      const rows = data as MarketSummaryRow[];
-      if (rows.length >= API_MAX_ROWS) {
-        logCaughtError(
-          "market_summaries_row_limit_reached",
-          new Error(`Got ${rows.length} products; any beyond that are missing.`)
-        );
-      }
-      return rows.map(mapMarketSummaryRowToProduct);
-    }
-
+async function fetchSummariesFromRpc(): Promise<Product[]> {
+  const supabase = createMarketDataSupabaseClient();
+  const { data, error } = await supabase.rpc("get_market_product_summaries");
+  if (error || !data) {
     logSupabaseError("server_market_summaries_failed", error);
-    return fetchProductsWithFallbackReturns();
-  });
+    throw error ?? new Error("no summaries");
+  }
+
+  const rows = data as MarketSummaryRow[];
+  if (rows.length >= API_MAX_ROWS) {
+    logCaughtError(
+      "market_summaries_row_limit_reached",
+      new Error(`Got ${rows.length} products; any beyond that are missing.`)
+    );
+  }
+  return rows.map(mapMarketSummaryRowToProduct);
 }
 
 /**
@@ -1084,16 +1129,18 @@ const getCachedSetAnalyticsFromRpc = unstable_cache(
  * only when /stats or /analytics regenerates.
  */
 export async function getCachedSetAnalytics(): Promise<SetAnalyticsRow[]> {
-  try {
-    return await readForPage(getCachedSetAnalyticsFromRpc);
-  } catch {
-    const products = await getCachedMarketProductSummaries();
-    return sharedRead(
-      "set-analytics-fallback",
-      "server_set_analytics_fallback_failed",
-      () => fetchSetAnalyticsFallback(products)
-    );
-  }
+  return withFallback(
+    "set-analytics",
+    () => readForPage(getCachedSetAnalyticsFromRpc),
+    async () => {
+      const products = await getCachedMarketProductSummaries();
+      return sharedRead(
+        "set-analytics-fallback",
+        "server_set_analytics_fallback_failed",
+        () => fetchSetAnalyticsFallback(products)
+      );
+    }
+  );
 }
 
 const getCachedProductPriceHistoryRows = unstable_cache(

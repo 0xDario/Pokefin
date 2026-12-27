@@ -65,7 +65,7 @@ test("a holding can be added, edited and deleted", async () => {
 
   await page.getByTitle("Delete").click();
   const dialog = page.getByRole("dialog", { name: "Delete this holding?" });
-  await visible(dialog.getByText(/Destined Rivals .*\(Kangaskhan\) will be removed/));
+  await visible(dialog.getByText(/^5 × Destined Rivals .*\(Kangaskhan\), bought .+, will be removed/));
   await dialog.getByRole("button", { name: "Delete holding" }).click();
   await visible(page.getByText("No holdings yet"));
   assert.equal(holdingsOf(user.id), "");
@@ -707,7 +707,184 @@ test("tapping or clicking a chart draws no focus box, and the keyboard still sho
   // With the keyboard, the ring is the only sign of where you are.
   await page.getByRole("button", { name: "ALL", exact: true }).focus();
   await page.keyboard.press("Tab");
-  assert.deepEqual(await focused(page), { chart: true, outline: "auto" });
+  assert.deepEqual(await focused(page), { chart: true, outline: "solid" });
+});
+
+/** Holds the next save until the test lets it go. */
+async function holdSave(page) {
+  let letGo;
+  const go = new Promise((resolve) => { letGo = resolve; });
+  const sent = [];
+  await page.route("**/api/portfolio/holdings**", async (route) => {
+    sent.push(route.request().postDataJSON());
+    if (sent.length === 1) await (await go)(route);
+    else await route.continue();
+  });
+  return { sent, letGo };
+}
+const refuse = (route) => route.fulfill({ status: 503, json: { error: "Service temporarily unavailable. Please try again." } });
+
+test("a form closed while it saves: the page says what was not saved, and opens it again as it was", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 2, 50, daysAgo(3)], [1, 1, 500, today()], [1, 1, 500, today()], [1, 1, 500, today()], [1, 1, 500, today()]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  const edit = await holdSave(page);
+  const row = page.getByRole("button", { name: /^Edit 2 × .*Kangaskhan/ });
+  await row.click();
+  const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+  await dialog.getByLabel("Quantity").fill("40");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await dialog.getByText("Close", { exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  edit.letGo(refuse);
+  const notice = page.getByRole("alert").filter({ hasText: /^Your changes to this holding were not saved: 2 × .*\(Kangaskhan\), bought .+\. Service temporarily unavailable/ });
+  await visible(notice);
+  // The card is far down the list, and the notice still in sight, below the site's header.
+  const [top, header] = await Promise.all([notice, page.locator("[data-site-header]")].map((el) => el.boundingBox()));
+  assert.ok(await page.evaluate(() => window.scrollY) > 500);
+  assert.ok(top.y >= header.y + header.height && top.y + top.height < 844, JSON.stringify(top));
+  assert.equal(holdingsOf(user.id).split("\n")[0], "3:2");
+
+  const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label") ?? document.activeElement.textContent.trim());
+  const place = async (button) => Math.round((await button.boundingBox()).y);
+  const before = await place(row);
+  await page.getByRole("button", { name: "Open the form" }).click();
+  assert.equal(await notice.count(), 0);
+  assert.equal(await dialog.getByLabel("Quantity").inputValue(), "40");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await visible(page.getByText("Qty: 40"));
+  assert.equal(holdingsOf(user.id).split("\n")[0], "3:40");
+  // The visitor is still where the holding is.
+  const saved = page.getByRole("button", { name: /^Edit 40 × .*Kangaskhan/ });
+  assert.equal(await place(saved), before);
+  assert.match(await focused(), /^Edit 40 × .*Kangaskhan/);
+  await page.unroute("**/api/portfolio/holdings**");
+
+  // An add whose answer is lost, although it was saved.
+  const add = await holdSave(page);
+  const { form, save } = await fillAddForm(page, { quantity: "7" });
+  await save();
+  await page.keyboard.press("Escape");
+  await saved.scrollIntoViewIfNeeded();
+  add.letGo(async (route) => {
+    await route.fetch();
+    await route.abort("connectionreset");
+  });
+  await visible(page.getByRole("alert").filter({ hasText: /this holding may not have been added: 7 × Destined Rivals .*it will not be added twice/ }));
+  await page.getByRole("button", { name: "Open the form" }).click();
+  await form.getByRole("button", { name: "Add Holding" }).click();
+  await form.waitFor({ state: "detached" });
+  assert.ok(await page.evaluate(() => window.scrollY) > 500);
+  assert.equal(await focused(), "Add Holding");
+  assert.deepEqual(add.sent[1], add.sent[0]);
+  assert.equal(holdingsOf(user.id).split("\n").filter((h) => h === "3:7").length, 1);
+});
+
+test("a notice about a change that was not saved goes once the visitor has made it again", async () => {
+  const { page, user } = await openPortfolio();
+  const leave = async () => {
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+  };
+  const notice = (text) => page.getByRole("alert").filter({ hasText: text });
+
+  const add = await holdSave(page);
+  await (await fillAddForm(page, { quantity: "7" })).save();
+  await leave();
+  add.letGo(refuse);
+  await visible(notice(/^This holding was not added: 7 ×/));
+  // Not with the notice's own button. Another holding does not settle it.
+  await (await fillAddForm(page, { quantity: "4" })).save();
+  await visible(page.getByText("Holdings (1)"));
+  await visible(notice(/^This holding was not added: 7 ×/));
+  await (await fillAddForm(page, { quantity: "7" })).save();
+  await visible(page.getByText("Holdings (2)"));
+  assert.equal(await notice(/not added/).count(), 0);
+  assert.equal(holdingsOf(user.id), "3:4\n3:7");
+  await page.unroute("**/api/portfolio/holdings**");
+
+  const edit = await holdSave(page);
+  const change = async (field = "Quantity", value = "33") => {
+    await page.getByRole("button", { name: "Edit 7 ×" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Holding" });
+    await dialog.getByLabel(field).fill(value);
+    await dialog.getByRole("button", { name: "Save Changes" }).click();
+  };
+  await change();
+  await leave();
+  edit.letGo(refuse);
+  await visible(notice(/^Your changes to this holding were not saved: 7 ×/));
+  // Another field does not settle it either.
+  await change("Notes", "Top shelf");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await visible(page.getByText("Top shelf"));
+  await visible(notice(/^Your changes to this holding were not saved: 7 ×/));
+  await change();
+  await visible(page.getByText("Qty: 33"));
+  assert.equal(await notice(/not saved/).count(), 0);
+});
+
+test("a holding still being saved when the visitor leaves is there when they come back", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [1, 1, 500, today()]);
+  await page.reload();
+  await visible(page.getByText("Holdings (1)"));
+  const { letGo, sent } = await holdSave(page);
+  await (await fillAddForm(page)).save();
+  await page.keyboard.press("Escape");
+  await page.locator("header").getByRole("link", { name: "Prices" }).click();
+  await page.waitForURL("**/prices");
+  const loaded = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/portfolio");
+  await page.goBack();
+  await loaded;
+  await visible(page.getByText("Holdings (1)"));
+  letGo((route) => route.continue());
+  await visible(page.getByText("Holdings (2)"));
+  assert.equal(sent.length, 1);
+  assert.equal(holdingsOf(user.id), "1:1\n3:2");
+  assert.equal(await page.getByRole("main").getByRole("alert").count(), 0);
+});
+
+test("two purchases of one product are told apart, also in the question before deleting", async () => {
+  const { page, user } = await openPortfolio();
+  give(user, [3, 1, 50, "2026-06-01"], [3, 12, 50, "2025-08-15"]);
+  await page.reload();
+  for (const [quantity, date] of [[1, "Jun 1, 2026"], [12, "Aug 15, 2025"]]) {
+    const name = `${quantity} × Destined Rivals Premium Collection (Kangaskhan), bought ${date}`;
+    await visible(page.getByRole("button", { name: `Edit ${name}`, exact: true }));
+    await page.getByRole("button", { name: `Delete ${name}`, exact: true }).click();
+    await visible(page.getByRole("dialog").getByText(`${name}, will be removed from your portfolio.`));
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("on a phone set to large text, no amount runs out of its card", async () => {
+  const { page: desktop, user } = await openPortfolio();
+  give(user, [3, 1, 50, today()], [1, 60, 4500, today()]);
+  // Only a phone's browser has this setting.
+  const page = await app.newPage({
+    storageState: await desktop.context().storageState(), viewport: { width: 360, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  await page.goto("/portfolio");
+  await visible(page.getByText("Holdings (2)"));
+  await page.addStyleTag({ content: "body { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }" });
+  for (const width of [360, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    const labels = page.getByText(/^(Market Value|Gain\/Loss)$/);
+    assert.equal(await labels.first().evaluate((label) => getComputedStyle(label.nextElementSibling).fontSize), "32px");
+    const cut = await labels.evaluateAll((labels) =>
+      labels.flatMap((label) => {
+        const amount = label.nextElementSibling;
+        const card = amount.closest(".overflow-hidden").getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(amount);
+        const { left, right } = text.getBoundingClientRect();
+        return right > card.right || left < card.left ? [amount.textContent] : [];
+      })
+    );
+    assert.deepEqual(cut, [], `${width} px`);
+  }
 });
 
 test("migration 0051 can run twice, and only its trigger converts", () => {

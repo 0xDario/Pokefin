@@ -25,7 +25,7 @@ import {
 } from "./priceFreshness";
 import { logCaughtError } from "./logger";
 import { rankBySearch } from "./productSearch";
-import { roundToCents } from "./format";
+import { formatDateOnly, formatInteger, roundToCents } from "./format";
 import { USD_VIEW, currentPriceIn, purchasePriceIn, type MoneyView } from "./purchaseCurrency";
 import type {
   HoldingWithProduct,
@@ -213,14 +213,28 @@ export function calculateHoldingPerformance(
   };
 }
 
+/** A holding, or a product from the search. */
+type Named = {
+  products: {
+    variant: string | null;
+    sets: { name: string } | null;
+    product_types: { name: string; label: string | null } | null;
+  } | null;
+};
+
 /** "Surging Sparks Booster Box (Pokemon Center)": how the site names a held product. */
-export function holdingName(holding: HoldingWithProduct): string {
+export function holdingName(holding: Named): string {
   const { title, detail } = holdingNameParts(holding);
   return detail ? `${title} ${detail}` : title;
 }
 
+/** "12 × Surging Sparks Booster Box, bought Aug 15, 2025": one of several purchases of a product. */
+export function purchaseName(purchase: Named & Pick<HoldingWithProduct, "quantity" | "purchase_date">): string {
+  return `${formatInteger(purchase.quantity)} × ${holdingName(purchase)}, bought ${formatDateOnly(purchase.purchase_date)}`;
+}
+
 /** The set, and the type with its variant, for a name on two lines. */
-export function holdingNameParts({ products }: HoldingWithProduct): { title: string; detail: string } {
+export function holdingNameParts({ products }: Named): { title: string; detail: string } {
   const type = products?.product_types?.label || products?.product_types?.name || "";
   const variant = products?.variant ? `(${products.variant})` : "";
   return {

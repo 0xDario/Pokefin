@@ -32,6 +32,13 @@ INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, 
   SELECT 5, ${TODAY} - d, 'day', d FROM generate_series(0, 40) d;
 INSERT INTO public.product_sales_history (product_id, bucket_date, granularity, quantity_sold)
   SELECT p, ${TODAY} - d, 'day', 2 FROM generate_series(2, 3) p, generate_series(0, 70) d;
+-- 6: never priced. 7: its newest price is too old to be a current one.
+INSERT INTO public.sets (generation_id, code, name, release_date, expansion_type)
+  VALUES (1, 'OLD', 'Quiet Set', '2024-01-26', 'Main Series');
+INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES
+  (3, 1, NULL, 'https://example.com/6', NULL), (3, 2, 70, 'https://example.com/7', NULL);
+INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+  SELECT 7, 70 + d % 9, ${TODAY} - d + interval '4 hours' FROM generate_series(60, 420) d;
 `;
 
 let app;
@@ -340,7 +347,8 @@ test("a tap or a click on a price chart draws no box around it, the keyboard sti
     do await page.keyboard.press("Shift+Tab");
     while ((await focused(page)).chart);
     await page.keyboard.press("Tab");
-    assert.deepEqual(await focused(page), { chart: true, outline: "auto" }, path);
+    // Not "auto": Safari draws that one further out, where it is cut off at both sides.
+    assert.deepEqual(await focused(page), { chart: true, outline: "solid" }, path);
   }
 });
 
@@ -366,9 +374,11 @@ for (const width of [390, 1180]) {
     const page = await app.newPage({ viewport: { width, height: 720 } });
     await page.goto("/market", { waitUntil: "networkidle" });
     const buttons = page.getByRole("button", { name: /price chart/ });
-    for (const i of [0, 1, 2]) await buttons.nth(i).click();
+    // Not click(): it scrolls each button to the same spot, and there the quick
+    // second click of a double click must not press another one (SecondClickGuard).
+    for (const i of [0, 1, 2]) await buttons.nth(i).press("Enter");
     await visible(page.locator(".recharts-surface").nth(2));
-    await buttons.nth(1).click();
+    await buttons.nth(1).press("Enter");
     const link = page.locator('tbody a[href^="/product/"]').nth(3);
     await link.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 200));
     const place = async () => ({
@@ -427,7 +437,7 @@ test("Back from a product, and a reload, keep Market View's search and sorting",
   assert.deepEqual(problems.filter((text) => /hydrat|#4(18|23|25)\b/i.test(text)), []);
 
   await page.getByRole("banner").getByRole("link", { name: "Market View" }).first().click();
-  await visible(page.getByText("Found 5 products"));
+  await visible(page.getByText("Found 7 products"));
   assert.equal(await search.inputValue(), "");
 });
 
@@ -447,6 +457,81 @@ test("frozen columns sit edge to edge, and the chart stays in view", async () =>
   const chart = await page.locator(".recharts-surface").first().boundingBox();
   assert.ok(chart.x >= outer.x && chart.x + chart.width <= outer.x + outer.width, JSON.stringify({ outer, chart }));
 });
+
+for (const width of [390, 1280]) {
+  for (const [id, what] of [[5, "a young product"], [2, "a year of prices"], [7, "no current price"], [6, "no price ever"]]) {
+    test(`the rows below an opened chart move once (${what}, ${width} px)`, async () => {
+      const page = await app.newPage({ viewport: { width, height: 900 } });
+      // The history first, and then the script that draws it.
+      let sendHistory, sendScript;
+      const historyHeld = new Promise((resolve) => (sendHistory = resolve));
+      const scriptHeld = new Promise((resolve) => (sendScript = resolve));
+      await page.goto("/market", { waitUntil: "networkidle" });
+      await page.route("**/rest/v1/product_price_history*", (route) => historyHeld.then(() => route.continue()));
+      await page.route("**/*.js*", async (route) => {
+        const response = await route.fetch();
+        if ((await response.text()).includes("recharts-surface")) await scriptHeld;
+        await route.fulfill({ response });
+      });
+      const row = page.getByRole("row").filter({ has: page.locator(`a[href="/product/${id}"]`) });
+      await row.getByRole("button", { name: /^Show price chart/ }).click();
+      const area = page.locator("[data-height-key]");
+      const height = async () => (await area.boundingBox()).height;
+      await visible(area.getByText("Loading price history…"));
+      const first = await height();
+      sendHistory();
+      if (id === 6) {
+        await visible(area.getByText("There is no price history for this product yet."));
+        assert.equal(await height(), first);
+        return;
+      }
+      await visible(area.locator(".animate-pulse"));
+      assert.equal(await height(), first);
+      sendScript();
+      await visible(area.locator(".recharts-surface").first());
+      assert.ok(Math.abs((await height()) - first) <= 2, `${first} -> ${await height()}`);
+    });
+  }
+}
+
+for (const width of [280, 390]) {
+  test(`every range of a product's chart is on the screen (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true });
+    await page.goto("/product/1");
+    // Twice the text size of a phone's settings.
+    if (width === 390) await page.addStyleTag({ content: "main { -webkit-text-size-adjust: 200% }" });
+    for (const range of ["7D", "1Y"]) {
+      const { x, width: size } = await page.getByRole("radio", { name: range }).boundingBox();
+      assert.ok(x >= 0 && x + size <= width, `${range}: ${x} to ${x + size}`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  });
+}
+
+for (const width of [320, 390]) {
+  test(`pointing at the newest day never makes the page wider than the screen (${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
+    await page.goto("/product/2", { waitUntil: "networkidle" });
+    const chart = page.locator(".recharts-surface[role=application]");
+    await chart.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const plot = await chart.boundingBox();
+    const box = page.locator(".recharts-tooltip-wrapper");
+    const pointAt = (left) => page.mouse.move(plot.x + left, plot.y + 60);
+    // The box of the newest day has the time as well. Recharts first draws it
+    // where the narrower box of the day before had room.
+    await pointAt(plot.width * 0.9);
+    await visible(box.getByText("at today's rate"));
+    await page.waitForTimeout(500); // It glides there.
+    const { width: narrow } = await box.boundingBox();
+    await pointAt(plot.width - 12);
+    await visible(box.getByText(/\d:\d\d [AP]M/));
+    assert.ok((await box.boundingBox()).width > narrow + 40);
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const { x, width: size } = await box.boundingBox();
+    assert.ok(x >= plot.x && x + size <= plot.x + plot.width + 1, `${x} to ${x + size}`);
+  });
+}
 
 for (const width of [390, 1280]) {
   test(`the set stays beside its numbers on Set Analytics (${width} px)`, async () => {

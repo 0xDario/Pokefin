@@ -25,12 +25,15 @@ const mockAuth = {
 };
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
 
+import { PASSWORD_HINT, USERNAME_HINT } from "../../lib/validation";
 import { EMAIL_WAIT_MS } from "../useEmailWait";
 import ForgotPasswordPage from "../forgot-password/page";
 import SignUpPage from "../signup/page";
 
 const GOOD = "Correct-horse-battery-1";
 const LABELS = ["Username", "Email", "Password", "Confirm Password"];
+/** The rules that are printed below a field. */
+const HINTS: Record<string, string> = { Username: USERNAME_HINT, Password: PASSWORD_HINT };
 
 async function signUp(values: string[]) {
   render(<SignUpPage />);
@@ -62,10 +65,10 @@ it.each([
     const field = screen.getByLabelText(label);
     if (label === wrong) {
       expect(field).toBeInvalid();
-      expect(field).toHaveAccessibleDescription(message.textContent!);
+      expect(field).toHaveAccessibleDescription([message.textContent, HINTS[label]].filter(Boolean).join(" "));
     } else {
       expect(field).not.toHaveAttribute("aria-invalid");
-      expect(field).not.toHaveAttribute("aria-describedby");
+      expect(field).toHaveAccessibleDescription(HINTS[label] ?? "");
     }
   }
 });

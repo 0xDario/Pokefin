@@ -212,6 +212,44 @@ for (const width of [320, 390, 1440]) {
   });
 }
 
+for (const [view, width] of [["grouped", 640], ["grouped", 1024], ["type_grouped", 1024], ["flat", 640], ["flat", 1024]]) {
+  test(`an opened chart is as wide as its card, and so is what it says (${view}, ${width} px)`, async () => {
+    const page = await app.newPage({ viewport: { width, height: 1000 } });
+    await page.goto(`/prices?view=${view}`, { waitUntil: "networkidle" });
+    const opened = card(page, 1);
+    const button = opened.getByRole("button", { name: /^(Show full|Hide) chart/ });
+    await button.scrollIntoViewIfNeeded();
+    const place = await button.boundingBox();
+    const isInPlace = async () => {
+      const { x, y } = await button.boundingBox();
+      assert.deepEqual({ x, y }, { x: place.x, y: place.y });
+    };
+    await button.click();
+    const chart = opened.locator(".recharts-surface").first();
+    await visible(chart);
+    await isInPlace();
+    const tooltip = opened.locator(".recharts-tooltip-wrapper");
+    const scrolled = await page.evaluate(() => window.scrollY);
+    await chart.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const outer = await opened.boundingBox();
+    const plot = await chart.boundingBox();
+    // Its padding, and the mark of a chart with partial data.
+    assert.ok(plot.width >= outer.width - 60, JSON.stringify({ outer, plot }));
+    // Prices start in the middle of this range.
+    for (const share of [0.7, 0.85, 0.95]) {
+      await page.mouse.move(plot.x + plot.width * share, plot.y + 60);
+      await visible(tooltip.getByText("at today's rate"));
+      await page.waitForTimeout(500); // It glides there.
+      const box = await tooltip.boundingBox();
+      assert.ok(box.x >= outer.x && box.x + box.width <= outer.x + outer.width, JSON.stringify({ share, outer, box }));
+    }
+    await page.evaluate((top) => window.scrollTo(0, top), scrolled);
+    await button.click();
+    await chart.waitFor({ state: "detached" });
+    await isInPlace();
+  });
+}
+
 for (const view of ["grouped", "flat"]) {
   test(`${view} cards keep their height when their history arrives`, async () => {
     const page = await app.newPage();
@@ -515,3 +553,66 @@ test("a filtered link never shows the unfiltered catalog", async () => {
   assert.ok(history.length > 0);
   for (const url of history) assert.match(url, /product_id=(eq\.[56]&|in\.\([56](,[56])?\))/);
 });
+
+// A script gets lost on the way, once: the page has its results, but the part
+// that applies the filters never starts.
+for (const path of ["/prices?q=evolving", "/market?q=evolving"]) {
+  test(`${path} offers a reload when one of its scripts is lost`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    let lost = "";
+    await page.route("**/_next/static/chunks/*.js", async (route) => {
+      if (lost || !(await (await fetch(route.request().url())).text()).includes("data-url-pending")) return route.fallback();
+      lost = route.request().url();
+      return route.abort("connectionreset");
+    });
+    await page.goto(path);
+    assert.ok(lost);
+    const notice = page.getByText("The results could not be loaded.");
+    await page.locator("[data-url-pending]").waitFor();
+    await notice.waitFor({ state: "hidden" }); // not at once: some scripts come after all
+    await visible(notice);
+    await page.locator('a[href="/product/1"]').first().waitFor({ state: "hidden" });
+    // Asked for by the link: Safari would not ask for a script named in the page's <head> again.
+    const askedAgain = page.waitForRequest((request) => request.url() === lost && request.resourceType() === "fetch");
+    await page.getByRole("link", { name: "Reload the page" }).click();
+    await askedAgain;
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    await urlStays(page, path);
+    assert.equal(await notice.count(), 0);
+  });
+
+  test(`${path} offers a reload when one of its scripts gets no answer at all`, async () => {
+    const page = await app.newPage({ viewport: { width: 390, height: 844 } });
+    let stalled = false;
+    await page.route("**/_next/static/chunks/*.js", async (route) => {
+      if (stalled || !(await (await fetch(route.request().url())).text()).includes("data-url-pending")) return route.fallback();
+      stalled = true; // and nothing more: the page's "load" never comes
+    });
+    await page.clock.install();
+    await page.goto(path, { waitUntil: "commit" });
+    await page.locator("[data-url-pending]").waitFor();
+    const notice = page.getByText("The results could not be loaded.");
+    await page.clock.fastForward(10_000);
+    assert.equal(await notice.isVisible(), false); // a slow connection still brings it
+    await page.clock.fastForward(10_000);
+    await visible(notice);
+    assert.ok(stalled);
+    assert.equal(await page.evaluate(() => document.readyState), "interactive");
+    await page.getByRole("link", { name: "Reload the page" }).click();
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    await urlStays(page, path);
+  });
+
+  test(`${path} shows its results when the scripts come after that offer`, async () => {
+    const page = await app.newPage();
+    const release = await holdScripts(page);
+    await page.goto(path, { waitUntil: "commit" });
+    await page.locator("[data-url-pending]").waitFor();
+    await page.evaluate(() => document.querySelector("[data-url-pending]").setAttribute("data-url-pending", "late"));
+    const notice = page.getByText("The results could not be loaded.");
+    await visible(notice);
+    release();
+    await visible(page.getByText("Found 2 products", { exact: true }));
+    assert.equal(await notice.count(), 0);
+  });
+}

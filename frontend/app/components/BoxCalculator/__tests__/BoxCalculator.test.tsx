@@ -827,6 +827,22 @@ describe("the recipe of a visitor who has to sign in first (box-6)", () => {
     expect(name()).toHaveValue("My Collection Box");
   });
 
+  it.each(["Delete recipe Saved CAD box", "Stop sharing"])(
+    "takes a question that was left open along: %s",
+    (question) => {
+      hook.savedRecipes = [{ ...SAVED, shareCode: "d".repeat(32), isPublic: true }];
+      const { rerender } = render(<BoxCalculator />);
+      openSavedAndLoad();
+      fireEvent.click(screen.getByRole("button", { name: question }));
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      for (const id of [null, "u2"]) {
+        signedIn(id);
+        rerender(<BoxCalculator />);
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+  );
+
   it("survives storage that is blocked", () => {
     jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("denied", "SecurityError");
@@ -995,6 +1011,8 @@ describe("what a screen reader is told (keyboard-4)", () => {
     render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
     const heard = listen();
     add("2");
+    await wait(1000);
+    expect(heard.splice(0)).toEqual(["Surging Sparks: 2 packs."]);
     for (const text of ["1", "10", "10.5"]) {
       type(retail(), text);
       await wait(300);
@@ -1004,7 +1022,61 @@ describe("what a screen reader is told (keyboard-4)", () => {
     expect(heard).toEqual(["Good Deal. 30.0% below NAV."]);
     fireEvent.click(screen.getByRole("button", { name: "Decrease Surging Sparks quantity" }));
     await wait(1000);
-    expect(heard.at(-1)).toBe("Overpriced. 40.0% above NAV.");
+    expect(heard.at(-1)).toBe("Surging Sparks: 1 pack. Overpriced. 40.0% above NAV.");
+    // The figures are the same: only the way the price is written changes.
+    type(retail(), "10.50");
+    await wait(1000);
+    expect(heard).toHaveLength(2);
+  });
+
+  it("how many packs there are, once the pressing stops, and the verdict only when it changes", async () => {
+    render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+    const heard = listen();
+    const press = (change: string) =>
+      fireEvent.click(screen.getByRole("button", { name: `${change} Surging Sparks quantity` }));
+    add("4");
+    await wait(1000);
+    press("Increase");
+    press("Increase");
+    await wait(300);
+    press("Increase");
+    await wait(1000);
+    press("Decrease");
+    press("Increase");
+    await wait(1000);
+    expect(heard).toEqual(["Surging Sparks: 4 packs.", "Surging Sparks: 7 packs.", "Surging Sparks: 7 packs."]);
+  });
+
+  it("why the verdict went away, and nothing when the packs did", async () => {
+    render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+    add("2");
+    type(retail(), "10");
+    await wait(1000);
+    const heard = listen();
+    type(retail(), "");
+    await wait(1000);
+    expect(heard.splice(0)).toEqual(["Enter the retail price to see whether this box is a good deal."]);
+    type(retail(), "10");
+    await wait(1000);
+    expect(heard.splice(0)).toEqual(["Good Deal. 33.3% below NAV."]);
+    // The field says what is wrong with it.
+    type(retail(), "ten");
+    await wait(1000);
+    type(retail(), "10");
+    await wait(1000);
+    expect(heard.splice(0)).toEqual(["Good Deal. 33.3% below NAV."]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Surging Sparks" }));
+    await wait(1000);
+    expect(heard).toEqual([]);
+  });
+
+  it("nothing about packs of a recipe that made room for another", async () => {
+    render(<BoxCalculator />, { wrapper: currencyWrapper("CAD", 1.5) });
+    const heard = listen();
+    add("4");
+    openSavedAndLoad();
+    await wait(1000);
+    expect(heard).toEqual(["Overpriced. 900.0% above NAV."]);
   });
 
   it("that a recipe was saved, each time, that it is shared and that the link was copied", async () => {

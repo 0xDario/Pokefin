@@ -125,12 +125,12 @@ export default function SignUpPage() {
             maxLength={USERNAME_MAX_LENGTH}
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            {...problemProps(error, "username")}
+            {...problemProps(error, "username", { hintId: "username-hint" })}
             required
             className={fieldClass}
             placeholder="pokefan123"
           />
-          <p className="text-xs text-slate-500 mt-1">{USERNAME_HINT}</p>
+          <p id="username-hint" className="text-xs text-slate-500 mt-1">{USERNAME_HINT}</p>
         </div>
 
         <div>
@@ -161,12 +161,12 @@ export default function SignUpPage() {
             minLength={PASSWORD_MIN_LENGTH}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            {...problemProps(error, "password")}
+            {...problemProps(error, "password", { hintId: "password-hint" })}
             required
             className={fieldClass}
             placeholder="••••••••"
           />
-          <p className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
+          <p id="password-hint" className="text-xs text-slate-500 mt-1">{PASSWORD_HINT}</p>
         </div>
 
         <div>

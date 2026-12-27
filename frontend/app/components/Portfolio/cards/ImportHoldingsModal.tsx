@@ -7,6 +7,7 @@ import { formatInteger } from "../../../lib/format";
 import { processCollectrImport, type ProcessedImport } from "../../../lib/import";
 import { CSV_MAX_BYTES } from "../../../lib/importFile";
 import { logCaughtError } from "../../../lib/logger";
+import { isReloadNeeded } from "../../../lib/scriptNotLoaded";
 import Dialog from "../../ui/Dialog";
 import FormAlert from "../../ui/FormAlert";
 import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
@@ -19,6 +20,8 @@ import { useImportPreview, type SendRows } from "./import/useImportPreview";
 
 const MAX_MB = CSV_MAX_BYTES / 1024 / 1024;
 const CSV_TYPES = new Set(["text/csv", "application/vnd.ms-excel", "application/csv", "text/plain", ""]);
+
+const RELOAD_NEEDED = "We still couldn't load the product list. Reload the page, then add your file again.";
 
 const PRIMARY =
   "rounded-lg bg-[var(--pf-pokeball)] px-4 py-2 font-medium text-white transition-colors hover:bg-[var(--pf-pokeball-strong)] disabled:opacity-50";
@@ -107,7 +110,11 @@ export default function ImportHoldingsModal({
         setError(result.error);
       }
     } catch (err) {
-      setError("We couldn't load the product list to match your file. Please try again.");
+      setError(
+        isReloadNeeded(err)
+          ? RELOAD_NEEDED
+          : "We couldn't load the product list to match your file. Please try again."
+      );
       logCaughtError("collectr_match_failed", err);
     }
     setLoading(false);
@@ -200,6 +207,7 @@ export default function ImportHoldingsModal({
             <ImportUpload
               loading={loading}
               error={error}
+              reloadNeeded={error === RELOAD_NEEDED}
               text={text}
               onTextChange={setText}
               onFile={handleFile}

@@ -694,6 +694,27 @@ describe("an account that is gone", () => {
     expect(auth().signedOutHere).toBe(true);
     expect(screen.getByRole("status")).toHaveTextContent("have been deleted");
   });
+
+  it("is not said to the next person, who signed in in another tab", async () => {
+    const auth = await renderAuth();
+    act(() => auth().accountDeleted());
+    route("/api/auth/me", () => jsonResponse(200, { user: { id: "u2", email: "misty@example.com" }, profile: null }));
+    await act(async () => { await auth().refreshSession(); });
+    expect(status()).toHaveTextContent("authenticated");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("is not said next to a new registration", async () => {
+    const auth = await renderAuth();
+    act(() => auth().accountDeleted());
+    route("/api/auth/me", () => jsonResponse(200, { user: null, profile: null }));
+    route("/api/auth/sign-up", () => jsonResponse(400, { error: "Refused" }));
+    await act(async () => { await auth().signUp("misty@example.com", "pw", "misty"); });
+    expect(screen.getByRole("status")).toHaveTextContent("have been deleted");
+    route("/api/auth/sign-up", () => jsonResponse(200, { ok: true }));
+    await act(async () => { await auth().signUp("misty@example.com", "pw", "misty"); });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });
 
 describe("which account a request is for", () => {

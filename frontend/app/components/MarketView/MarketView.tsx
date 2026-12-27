@@ -29,13 +29,14 @@ import {
   useNavigationCount,
   watchLinkClicks,
 } from "../../lib/locationSearch";
-import { hideUnfilteredResults, readEnteredValues } from "../../lib/prerenderedControls";
+import { readEnteredValues } from "../../lib/prerenderedControls";
 import {
   filterProducts,
   getAvailableGenerations,
 } from "../ProductPrices/utils/filtering";
 import type { Product, VolumeMetricsSummary } from "../ProductPrices/types";
 import { EarlyClickRecorder, replayEarlyClicks, useHydrated } from "../EarlyClicks";
+import HideUnfilteredResults from "../HideUnfilteredResults";
 import LocationSearchSignal from "../LocationSearchSignal";
 import NoResults from "../NoResults";
 import ResultCount from "../ResultCount";
@@ -325,7 +326,7 @@ export default function MarketView({
 
         <div ref={resultsRef} suppressHydrationWarning className="space-y-4 md:space-y-6">
           {!hydrated && (
-            <script dangerouslySetInnerHTML={{ __html: hideUnfilteredResults(MARKET_URL_KEYS) }} />
+            <HideUnfilteredResults urlKeys={MARKET_URL_KEYS} />
           )}
 
           {ageFilter !== "all" && (
@@ -382,7 +383,6 @@ export default function MarketView({
                 type="button"
                 onClick={() => updateUrlState({ cols: showAllColumns ? "key" : "all" })}
                 className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
-                aria-pressed={showAllColumns}
               >
                 {showAllColumns ? "Show key columns" : "Show all columns"}
               </button>

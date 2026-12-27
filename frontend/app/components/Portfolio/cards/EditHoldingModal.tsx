@@ -5,6 +5,7 @@ import Dialog from "../../ui/Dialog";
 import FormAlert from "../../ui/FormAlert";
 import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
 import { holdingNameParts } from "../../../lib/portfolio";
+import type { LeftChange } from "../../../lib/portfolioMemory";
 import type { MoneyView } from "../../../lib/purchaseCurrency";
 import ProductThumb from "../shared/ProductThumb";
 import HoldingFields from "./HoldingFields";
@@ -13,6 +14,7 @@ import {
   formValuesOf,
   parseHoldingForm,
   withoutCorrected,
+  type EditDraft,
   type HoldingFormError,
   type HoldingFormValues,
 } from "./holdingForm";
@@ -23,20 +25,23 @@ interface EditHoldingModalProps {
   holding: HoldingWithProduct;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (holdingId: number, updates: UpdateHolding) => WriteResult;
+  /** `left` gives what to keep for the visitor when this dialog is gone, and null while it can show a failure itself. */
+  onSave: (holdingId: number, updates: UpdateHolding, left: () => LeftChange | null) => WriteResult;
   view: MoneyView;
+  /** An earlier attempt that failed after its dialog was closed. */
+  unsaved?: EditDraft & { message: string };
 }
 
-export default function EditHoldingModal({ holding, isOpen, onClose, onSave, view }: EditHoldingModalProps) {
+export default function EditHoldingModal({ holding, isOpen, onClose, onSave, view, unsaved }: EditHoldingModalProps) {
   // Mounted fresh (keyed by holding id) for every edit, so state is seeded
   // once from the holding instead of copied in by an effect.
   const [before] = useState(() => formValuesOf(holding));
-  const [values, setValues] = useState(before);
+  const [values, setValues] = useState(unsaved?.values ?? before);
   const [loading, setLoading] = useState(false);
   useFocusAfterBusy(loading);
-  const [error, setError] = useState<HoldingFormError | null>(null);
+  const [error, setError] = useState<HoldingFormError | null>(unsaved ? { field: null, message: unsaved.message } : null);
   const errorId = useId();
-  const failedAttemptsRef = useRef<HoldingFormValues[]>([]);
+  const failedAttemptsRef = useRef<HoldingFormValues[]>(unsaved?.failed ?? []);
   const quantityRef = useRef<HTMLInputElement>(null);
 
   // Closing the dialog unmounts it, also while a save is still running. The
@@ -65,10 +70,13 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
     }
 
     setLoading(true);
-    const problem = await onSave(holding.id, updates);
+    const failed = [...failedAttemptsRef.current, values];
+    const problem = await onSave(holding.id, updates, () =>
+      mountedRef.current ? null : { kind: "edit", holding, values, failed, updates }
+    );
     setLoading(false);
     if (problem) {
-      failedAttemptsRef.current.push(values);
+      failedAttemptsRef.current = failed;
       setError({ field: null, message: problem });
     } else if (mountedRef.current) onClose();
   };
@@ -114,7 +122,8 @@ export default function EditHoldingModal({ holding, isOpen, onClose, onSave, vie
             onClick={onClose}
             className="px-4 py-2 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
           >
-            Cancel
+            {/* Closing does not stop a save that is on its way. */}
+            {loading ? "Close" : "Cancel"}
           </button>
           <button
             type="submit"
