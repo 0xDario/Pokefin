@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { BASE_URL, PASSWORD, startApp, visible } from "./app.mjs";
+import { installTranslator, lostTexts, translate } from "./translate.mjs";
 
 const SECRET = "e2e-revalidate-secret-e2e-revalidate-secret";
 const SEED = `${readFileSync(new URL("./seed.sql", import.meta.url), "utf8")}
@@ -36,8 +38,9 @@ async function scrape(factor, rate) {
 }
 beforeEach(() => scrape(1, 1.38));
 
-async function open(path, options) {
+async function open(path, { translated = false, ...options } = {}) {
   const page = await app.newPage(options);
+  if (translated) await installTranslator(page);
   await page.clock.install();
   await page.goto(path);
   await page.waitForLoadState("networkidle");
@@ -168,6 +171,36 @@ test("a tab that is older than the release keeps the uploaded file too, and othe
   await visible(seller.getByRole("row").filter({ hasText: "SKU-1" }).first());
   assert.deepEqual(dialogs, []);
 });
+
+for (const path of ["/", "/prices?view=flat", "/market", "/analytics", "/product/1"]) {
+  test(`a page that the browser translated shows the newest figures like a new one (${path})`, async (t) => {
+    const page = await open(path, { translated: true });
+    await translate(page);
+    // Everything on it that a scraper run and a new product can change.
+    app.stack.sql(`UPDATE public.products SET last_updated = last_updated - interval '1 day';
+      INSERT INTO public.products (set_id, product_type_id, usd_price, url, variant) VALUES (1, 3, 250, 'https://example.com/new', 'Brand new');
+      INSERT INTO public.product_price_history (product_id, usd_price, recorded_at)
+        SELECT p.id, 250 + d, (now() AT TIME ZONE 'utc')::date - d + interval '4 hours'
+        FROM public.products p, generate_series(0, 40) d WHERE p.variant = 'Brand new';`);
+    t.after(() => app.stack.sql(`DELETE FROM public.product_price_history h USING public.products p WHERE p.id = h.product_id AND p.variant = 'Brand new';
+      DELETE FROM public.products WHERE variant = 'Brand new';
+      UPDATE public.products SET last_updated = last_updated + interval '1 day';`));
+    await scrape(1.1, 1.5);
+    await page.clock.fastForward(HOUR);
+    await comeBack(page);
+
+    // Screen readers also hear that the count has changed; a new page has nothing to tell them.
+    const isSpoken = (line) => /^\d+ products found$/.test(line);
+    const words = async (it) => (await it.locator("main").innerText()).split(/\n+/).map((line) => line.trim()).filter((line) => line && !isSpoken(line));
+    const fresh = await open(path);
+    // Either of them can still be drawing a chart.
+    const both = async () => [await words(page), await words(fresh)];
+    for (let i = 0; i < 20 && !isDeepStrictEqual(...(await both())); i += 1) await fresh.waitForTimeout(500);
+    assert.deepEqual(await lostTexts(page), []);
+    assert.deepEqual(...(await both()));
+    assert.equal(await isSameDocument(page), true);
+  });
+}
 
 test("without a connection the page stays as it is, and catches up later", async () => {
   const page = await open("/compare");
