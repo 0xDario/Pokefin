@@ -10,8 +10,8 @@ jest.mock("next/navigation", () => ({
 jest.mock("../shared/ProductImage", () => ({ __esModule: true, default: () => null }));
 jest.mock("../shared/LazyPriceChart", () => ({
   __esModule: true,
-  default: ({ range, onDrawn }: { range: string; onDrawn?: () => void }) => (
-    <button data-testid="full-chart" onClick={onDrawn}>{range}</button>
+  default: ({ data, range, onDrawn }: { data: { usd_price: number }[]; range: string; onDrawn?: () => void }) => (
+    <button data-testid="full-chart" data-end={data.at(-1)?.usd_price} onClick={onDrawn}>{range}</button>
   ),
 }));
 
@@ -118,6 +118,30 @@ describe.each(["flat", "grouped"] as const)("%s card: the full-chart button", (v
     expect(screen.getByTestId("full-chart")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Hide chart: Test Set 1 Booster Box$/ }));
     expect(screen.queryByTestId("full-chart")).toBeNull();
+  });
+
+  it("ends the chart, the line and the returns at the price of the card, also when a newer one is loaded", () => {
+    const history = pricesFrom([7, 80], [1, 100], [0, 120]);
+    const card = (usd_price: number, { recorded_at }: PriceHistoryEntry) => (
+      <ProductCard
+        {...props}
+        product={{ ...makeProduct(), usd_price, price_recorded_at: recorded_at }}
+        history={history}
+        chartTimeframe="7D"
+      />
+    );
+    const { container, rerender } = render(card(100, history[1]));
+    fireEvent.click(screen.getByRole("button", { name: /^Show full chart/ }));
+    const points = () => container.querySelector("polyline")!.getAttribute("points")!.trim().split(/\s+/).length;
+    expect(points()).toBe(2);
+    expect(screen.getByTestId("full-chart")).toHaveAttribute("data-end", "100");
+    expect(container).toHaveTextContent("7D: +25.00%");
+
+    // The page stays open and takes the newer price.
+    rerender(card(120, history[2]));
+    expect(points()).toBe(3);
+    expect(screen.getByTestId("full-chart")).toHaveAttribute("data-end", "120");
+    expect(container).toHaveTextContent("7D: +50.00%");
   });
 
   it.each(["prices", "home"] as const)("is open again when the visitor comes back to it on %s, until it is closed", (page) => {

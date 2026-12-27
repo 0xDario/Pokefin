@@ -53,6 +53,17 @@ describe("buildMarketRow", () => {
     expect(row.returns).toEqual({ ...NO_RETURNS, "7D": 5, "3M": -3 });
   });
 
+  it("ends the history and the returns with the price of the row", () => {
+    const newer = [...history, { usd_price: 240, recorded_at: "2026-09-26T00:06:00Z" }];
+    for (const price_recorded_at of ["2026-09-25T00:00:00Z", "2026-09-25"]) {
+      const row = buildMarketRow(makeProduct({ price_recorded_at }), newer, volume, identity, TODAY);
+      expect(row.history).toEqual(history);
+      expect(row.returns).toEqual({ ...NO_RETURNS, "3M": 20 });
+    }
+    // Without a current price there is nothing to agree with.
+    expect(buildMarketRow(makeProduct({ usd_price: null }), newer, volume, identity, TODAY).history).toBe(newer);
+  });
+
   it("converts prices but not percentages", () => {
     const row = buildMarketRow(makeProduct(), history, volume, (usd) => usd * 1.5, TODAY);
     expect(row.price).toBe(180);

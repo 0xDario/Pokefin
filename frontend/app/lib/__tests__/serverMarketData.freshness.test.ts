@@ -30,6 +30,7 @@ jest.mock("next/cache", () => ({
   unstable_cache: (fn: (...args: unknown[]) => unknown) => fn,
 }));
 
+import type { Product } from "../../components/ProductPrices/types";
 import { logCaughtError, logSupabaseError } from "../logger";
 import {
   fetchNewestPricedAtForProducts,
@@ -346,7 +347,7 @@ describe("history metrics", () => {
     // Newest first in the table: the order has to come from the query.
     mockDatabase(products.flatMap(({ id }) => historyOf(id).reverse()), products);
 
-    const metrics = await getCachedHistoryMetrics();
+    const metrics = await getCachedHistoryMetrics(products as unknown as Product[]);
 
     expect(Object.keys(metrics)).toHaveLength(330);
     for (const id of [1, 50, 51, 330]) {
@@ -362,10 +363,12 @@ describe("history metrics", () => {
   });
 
   it("stops after a last full page, and gives a product without prices no figures", async () => {
-    mockDatabase([], Array.from({ length: 50 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 })));
-    const metrics = await getCachedHistoryMetrics();
-    expect(Object.keys(metrics)).toHaveLength(50);
-    expect(metrics[50]).toEqual({ cagr: null, maxDrawdown: null, volatility30d: null, last7Days: [] });
+    const products = Array.from({ length: 50 }, (_, i) => ({ ...PRODUCT_ROW, id: i + 1 }));
+    mockDatabase([priced(1, 449.95, 50)], products);
+    const metrics = await getCachedHistoryMetrics(products as unknown as Product[]);
+    expect(metrics).toEqual({
+      50: { cagr: null, maxDrawdown: null, volatility30d: null, last7Days: [449.95] },
+    });
     expect(queries).toHaveLength(2);
   });
 });
