@@ -147,6 +147,8 @@ const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 export const RETURN_REFRESH_AGE_MS = 5 * 60_000;
 /** Several changes in a row, such as deleting duplicates, load the chart once. */
 export const CHART_AFTER_CHANGE_MS = 1_000;
+/** From then on, somebody who waits for the holdings gets them at the rate that the page has. */
+export const RATE_PATIENCE_MS = 2_000;
 
 type CoreState =
   | {
@@ -298,18 +300,32 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     // Also for a visitor who comes from a page that was open for hours: the
     // rate came with that one.
     const withRate = bringsRate.current || isOld(figuresLoadedAt());
+    const newRate = withRate ? loadExchangeRate() : null;
+    let patience: ReturnType<typeof setTimeout> | undefined;
+    const noPatience = new Promise<null>((resolve) => {
+      // A load that nobody waits for takes as long as it takes: both change together.
+      if (isQuietLoad.current && getKeptPortfolio(userId) !== null) return;
+      patience = setTimeout(resolve, RATE_PATIENCE_MS, null);
+    });
     Promise.all([
       fetchPortfolio(controller.signal, accountHeaders()),
-      withRate ? loadExchangeRate() : null,
+      newRate && Promise.race([newRate, noPatience]),
     ]).then(
       ([data, rate]) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
         bringsRate.current = false;
         setRefreshing(false);
-        const isPartial = (withRate && rate === null) || data.holdings.some((h) => h.products?.price_unavailable);
-        loadedAt.current = isPartial ? 0 : Date.now();
+        const answeredAt = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
+        loadedAt.current = withRate && rate === null ? 0 : answeredAt;
         if (rate) takeExchangeRate(rate);
+        else {
+          void newRate?.then((late) => {
+            if (late === null || controller.signal.aborted) return;
+            loadedAt.current = answeredAt;
+            takeExchangeRate(late);
+          });
+        }
         setCore({
           userId,
           status: "ready",
@@ -339,7 +355,10 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         );
       }
     );
-    return () => controller.abort();
+    return () => {
+      clearTimeout(patience);
+      controller.abort();
+    };
   }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession, takeExchangeRate]);
 
   // A tab left open takes the newest holdings, prices and exchange rate.

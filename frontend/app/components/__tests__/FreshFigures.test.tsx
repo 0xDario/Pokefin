@@ -1,11 +1,12 @@
 import { act, render, screen } from "@testing-library/react";
 import { CurrencyProvider, useCurrency } from "../../context/CurrencyContext";
-import { FIGURES_MAX_AGE_MS, figuresLoadedAt, figuresRenewed, retryGapMs } from "../../lib/pageAge";
+import { FIGURES_MAX_AGE_MS, figuresLoadedAt, serverPagesRenewed, retryGapMs } from "../../lib/pageAge";
 import { showNewestProducts, useWithNewestPrices } from "../../lib/newestProducts";
 import type { Product } from "../ProductPrices/types";
 import { ScriptNotLoadedError } from "../../lib/scriptNotLoaded";
 import { resetSellerSessionForTests, updateSellerSession } from "../../compare/sellerSession";
 import { clearImportRun, startImportRun } from "../../lib/importRun";
+import { endLeaving, startLeaving } from "../../lib/leaving";
 import { forgetPortfolio, portfolioOf, type LeftChange } from "../../lib/portfolioMemory";
 import FreshFigures from "../FreshFigures";
 
@@ -75,7 +76,8 @@ beforeEach(() => {
   mockProducts.mockResolvedValue([product(200, "Name of today")]);
   mockRate.mockResolvedValue({ rate: 1.5, date: "2026-12-28" });
   showNewestProducts(null);
-  figuresRenewed();
+  serverPagesRenewed();
+  endLeaving();
   sleep(retryGapMs(false));
   renders.length = 0;
 });
@@ -233,6 +235,80 @@ describe("in a tab that is older than the release", () => {
     sleep(RETRY_GAP_MS);
     await comeBack();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not swallow a link that was just pressed, and the page behind it has its own turn", async () => {
+    mockPathname = "/product/3";
+    let arrive!: (value: unknown) => void;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => { arrive = resolve; }));
+    const { rerender } = render(site());
+    sleep(HOUR);
+    await comeBack();
+    startLeaving("/market");
+    await act(async () => arrive(answer(NEWER)));
+    expect(reload).not.toHaveBeenCalled();
+    // From the browser's memory: an answer of the server would come with a new document.
+    mockPathname = "/market";
+    rerender(site());
+    await wait(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("has the page's turn also when the link was answered before /build-id", async () => {
+    mockPathname = "/prices";
+    const { rerender } = render(site());
+    sleep(HOUR);
+    let arrive!: (value: unknown) => void;
+    mockProducts.mockReturnValueOnce(new Promise((resolve) => { arrive = resolve; }));
+    await comeBack();
+    await wait(0);
+    mockPathname = "/product/3";
+    rerender(site());
+    expect(reload).not.toHaveBeenCalled();
+    await act(async () => arrive([product(200)]));
+    await wait(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads after a link that led nowhere, and not into the search of the home page", async () => {
+    mockPathname = "/";
+    render(site());
+    sleep(HOUR);
+    const form = document.body.appendChild(document.createElement("form"));
+    form.action = "/prices";
+    form.dispatchEvent(new Event("submit", { bubbles: true }));
+    form.remove();
+    await comeBack();
+    expect(reload).not.toHaveBeenCalled();
+    sleep(RETRY_GAP_MS);
+    await comeBack();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // Next still has the pages from before, and shows them at the new rate.
+  it.each([["at once", 0], ["later", 20 * 60_000]])("loads a page anew that Back brings up %s after the prices were renewed", async (_when, ms) => {
+    const { rerender } = render(site());
+    sleep(HOUR);
+    await comeBack();
+    await wait(0);
+    expect(screen.getByText("Box C$300.00")).toBeInTheDocument();
+    sleep(ms);
+    mockPathname = "/product/3";
+    rerender(site());
+    await wait(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads nothing twice when Back leads from one renewed page to another", async () => {
+    const { rerender } = render(site());
+    sleep(HOUR);
+    await comeBack();
+    await wait(0);
+    mockPathname = "/box-calculator";
+    rerender(site());
+    await wait(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it.each([["/compare", 1], ["/portfolio", 0]])("never reloads %s when the visitor has gone there meanwhile", async (path, reads) => {

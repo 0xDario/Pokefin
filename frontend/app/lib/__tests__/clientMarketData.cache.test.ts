@@ -182,8 +182,8 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     // The page has just taken newer prices: this history ends on the old one.
     current = history(150);
     jest.advanceTimersByTime(1_000);
-    const { figuresRenewed } = await import("../pageAge");
-    figuresRenewed();
+    const { serverPagesRenewed } = await import("../pageAge");
+    serverPagesRenewed();
     const renewed = fetchProductHistoryClient(1, "1M");
     await jest.advanceTimersByTimeAsync(100);
     expect((await renewed)[0].usd_price).toBe(150);
@@ -194,7 +194,7 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     const old = fetchProductHistoryClient(1, "1Y");
     await jest.advanceTimersByTimeAsync(100);
     current = history(160);
-    figuresRenewed();
+    serverPagesRenewed();
     const both = [fetchProductHistoryClient(1, "1Y"), fetchProductHistoryClient(1, "1Y")];
     await jest.advanceTimersByTimeAsync(100);
     answerLate(history(150));
@@ -207,7 +207,7 @@ describe("fetchMarketProductsClient cache lifetime", () => {
     jest.advanceTimersByTime(60 * 60 * 1000);
     const queued = fetchProductHistoryClient(1, "1Y");
     jest.advanceTimersByTime(1);
-    figuresRenewed();
+    serverPagesRenewed();
     const joined = fetchProductHistoryClient(1, "1Y");
     await jest.advanceTimersByTimeAsync(100);
     for (const asked of [queued, joined]) expect((await asked)[0].usd_price).toBe(170);

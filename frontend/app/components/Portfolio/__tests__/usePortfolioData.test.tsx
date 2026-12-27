@@ -31,7 +31,7 @@ import { dropUnsavedChange, forgetPortfolio, type LeftChange } from "../../../li
 import { addSignature } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import { SESSION_NOTICES } from "../../../lib/sessionNotice";
-import { CHART_AFTER_CHANGE_MS, RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
+import { CHART_AFTER_CHANGE_MS, RATE_PATIENCE_MS, RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
 
 const { PortfolioApiError } = api;
 const fetchPortfolioMock = api.fetchPortfolio as jest.Mock;
@@ -744,6 +744,40 @@ describe("coming back to the tab", () => {
       expect([...new Set(totals)]).toEqual([32]);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it.each([
+    ["the page opens", async () => {}],
+    ["the visitor tries again after a failure", async (result: { current: ReturnType<typeof usePortfolioData> }) => {
+      await act(() => jest.advanceTimersByTimeAsync(0));
+      expect(result.current.error).not.toBeNull();
+      act(() => result.current.refresh());
+    }],
+  ])("shows the holdings without a slow rate when %s, and takes the rate when it comes", async (when, start) => {
+    jest.useFakeTimers({ now: figuresLoadedAt() + FIGURES_MAX_AGE_MS });
+    try {
+      historyMock.mockResolvedValue([]);
+      const slow = deferred<{ rate: number; date: string }>();
+      mockRate.mockReturnValue(slow.promise);
+      if (when !== "the page opens") fetchPortfolioMock.mockRejectedValueOnce(new Error("down"));
+      const { result } = renderHook(() => usePortfolioData(), { wrapper: currencyWrapper("CAD", 1.5) });
+      await start(result);
+      await act(() => jest.advanceTimersByTimeAsync(RATE_PATIENCE_MS - 1));
+      expect(result.current.loading).toBe(true);
+      await act(() => jest.advanceTimersByTimeAsync(1));
+      expect(result.current).toMatchObject({ loading: false, error: null, summary: { total_current_value: 30 } });
+      await act(async () => slow.resolve({ rate: 1.6, date: "2026-12-28" }));
+      expect(result.current.summary.total_current_value).toBe(32);
+      // It is complete now: coming back at once loads nothing more.
+      const loads = fetchPortfolioMock.mock.calls.length;
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(fetchPortfolioMock).toHaveBeenCalledTimes(loads);
+    } finally {
+      jest.useRealTimers();
     }
   });
 
