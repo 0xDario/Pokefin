@@ -268,6 +268,13 @@ const AVERAGE = {
   "1Y": { days: 98, name: "14-week average" },
 } as const;
 
+/**
+ * How far the average may widen the price scale, as a share of what the prices
+ * themselves span. It also knows the days before the range: one wrong price
+ * there would else press the price line flat. Further out it is cut off.
+ */
+const ROOM_FOR_AVERAGE = 0.25;
+
 /** Its name when there never were that many days: each point averages all the prices up to it. */
 const AVERAGE_SO_FAR = "Average so far";
 
@@ -516,13 +523,14 @@ const PriceChart = memo(function PriceChart({
 
   // Calculate min and max for better Y-axis domain
   const priceStats = useMemo(() => {
-    const prices = displayData
-      .flatMap((d) => [d.price, d.trend])
-      .filter((p): p is number => p !== null);
+    const prices = displayData.flatMap(({ price }) => (price === null ? [] : [price]));
     if (prices.length === 0) return null;
 
-    const rawMin = Math.min(...prices);
-    const rawMax = Math.max(...prices);
+    const [lowest, highest] = [Math.min(...prices), Math.max(...prices)];
+    const averages = displayData.flatMap(({ trend }) => (trend === null ? [] : [trend]));
+    const room = (highest - lowest) * ROOM_FOR_AVERAGE;
+    const rawMin = Math.max(lowest - room, Math.min(lowest, ...averages));
+    const rawMax = Math.min(highest + room, Math.max(highest, ...averages));
     const span = rawMax - rawMin;
     const minSpan = Math.max(Math.abs(rawMax) * 0.02, 1); // avoid collapsed domains
     // Under 5 cents there is no room for four ticks a cent apart.
@@ -703,6 +711,8 @@ const PriceChart = memo(function PriceChart({
               {/* Y-Axis with price labels */}
               <YAxis
                 domain={yAxis.domain}
+                // Cuts the average off. Else Recharts widens the domain for it.
+                allowDataOverflow
                 ticks={yAxis.ticks}
                 interval={0}
                 tick={{ fill: "#64748b", fontSize: 11 }}

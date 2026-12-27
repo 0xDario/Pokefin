@@ -12,6 +12,7 @@ import React from "react";
 let drawn: Point[] = [];
 let axisLabels: string[] = [];
 let priceTicks: number[] = [];
+let priceScale: { domain: number[]; allowDataOverflow?: boolean };
 let markers: string[] = [];
 let markerAnchor: string | undefined;
 let chartWidth = 1000;
@@ -36,8 +37,8 @@ jest.mock("recharts", () => {
       axisLabels = drawn.map(({ day }) => tickFormatter(day));
       return null;
     },
-    YAxis: ({ yAxisId, ticks }: { yAxisId?: string; ticks: number[] }) => {
-      if (!yAxisId) priceTicks = ticks;
+    YAxis: ({ yAxisId, ticks, domain, allowDataOverflow }: { yAxisId?: string; ticks: number[] } & typeof priceScale) => {
+      if (!yAxisId) [priceTicks, priceScale] = [ticks, { domain, allowDataOverflow }];
       return null;
     },
     Area: Empty, Bar: Empty, Line: Empty, Tooltip: Empty, CartesianGrid: Empty,
@@ -397,4 +398,23 @@ it("makes up no price scale when there are only sales", () => {
   render(<PriceChart data={HISTORY.slice(0, -95)} range="7D" salesHistory={[daily(day(1), 4)]} />);
   expect(priceTicks).toEqual([]);
   expect(screen.getByText("No recent prices")).toBeInTheDocument();
+});
+
+describe("the price scale", () => {
+  it.each(RANGES)("belongs to the prices of %s, also with one wrong price on the day before", (range) => {
+    const dayBefore = 550 - RETURN_WINDOW_DAYS[range] - 2;
+    render(<PriceChart data={HISTORY.with(dayBefore, { ...HISTORY[dayBefore], usd_price: 9_000 })} range={range} />);
+    const prices = drawn.map(({ price }) => price!);
+    const [min, max] = priceScale.domain;
+    expect((Math.max(...prices) - Math.min(...prices)) / (max - min)).toBeGreaterThan(0.6);
+    expect(Math.max(...drawn.map(({ trend }) => trend!))).toBeGreaterThan(max);
+    // Without this Recharts widens the scale by itself.
+    expect(priceScale.allowDataOverflow).toBe(true);
+  });
+
+  it("has room for an average that starts a little below every price of the range", () => {
+    render(<PriceChart data={HISTORY.map((entry, i) => ({ ...entry, usd_price: 100 + i }))} range="1M" />);
+    expect(drawn[0]).toMatchObject({ trend: drawn[0].price! - 2 });
+    expect(priceScale.domain[0]).toBeLessThan(drawn[0].trend!);
+  });
 });
