@@ -199,7 +199,7 @@ export default function Header() {
             {/* Desktop Auth */}
             <div className="hidden lg:flex items-center">
               {signedIn && user ? (
-                <div className="relative" ref={dropdownRef}>
+                <div data-account className="relative" ref={dropdownRef}>
                   <button
                     ref={dropdownButtonRef}
                     type="button"
@@ -350,7 +350,7 @@ export default function Header() {
 
           <div className="pt-4 pb-4 border-t border-slate-200 px-4">
             {signedIn && user ? (
-              <div className="space-y-1">
+              <div data-account className="space-y-1">
                 <div className="flex items-center px-3 mb-3">
                   <div className="w-10 h-10 shrink-0 rounded-full bg-gradient-to-br from-[var(--pf-pokeball)] to-[var(--pf-pokeball-strong)] flex items-center justify-center text-white font-bold">
                     {displayName.charAt(0).toUpperCase()}

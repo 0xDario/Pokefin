@@ -103,6 +103,16 @@ describe("requests that renew an expired session", () => {
     expect((await withSession("/api/auth/me", -10, { ip: "198.51.100.9" })).status).toBe(200);
   });
 
+  it("share it with the codes of email links, which cost the auth service the same", async () => {
+    const code = "/auth/callback?code=5b1a3e34-62f5-4f1e-9c0d-0f3b6a1f7e11";
+    for (let i = 0; i < RATE_LIMITS.renewal.limit; i++) expect((await proxy(req(code))).status).toBe(200);
+    expect((await proxy(req(code))).status).toBe(429);
+    expect((await withSession("/api/auth/me", -10)).status).toBe(429);
+    // A link that has failed already carries no code.
+    expect((await proxy(req("/auth/callback?error=access_denied"))).status).toBe(200);
+    expect((await proxy(req(code, "GET", "198.51.100.9"))).status).toBe(200);
+  });
+
   it("never cost anybody the page, which then asks for itself", async () => {
     await useUp("/api/auth/me");
     const res = await withSession("/portfolio", -10);
@@ -117,6 +127,16 @@ describe("requests that renew an expired session", () => {
     // The route still sees which cookies to remove, but no session to renew.
     expect(res.headers.get("x-middleware-request-cookie")).toBe(`${COOKIE}=-`);
   });
+});
+
+it("lets one address check only a few email tokens, which the auth service counts for everybody together", async () => {
+  for (let i = 0; i < RATE_LIMITS.emailToken.limit; i++) {
+    expect((await proxy(req("/auth/confirm", "POST"))).status).toBe(200);
+  }
+  expect((await proxy(req("/auth/confirm", "POST"))).status).toBe(429);
+  // Opening the link only shows the button.
+  expect((await proxy(req("/auth/confirm"))).status).toBe(200);
+  expect((await proxy(req("/auth/confirm", "POST", "198.51.100.9"))).status).toBe(200);
 });
 
 it("counts the email links apart from everything else", async () => {

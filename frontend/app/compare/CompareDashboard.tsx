@@ -268,7 +268,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   };
 
   return (
-    <main ref={mainRef} className="min-h-screen bg-[var(--pf-bg)]">
+    <main ref={mainRef} data-personal={upload !== null || undefined} className="min-h-screen bg-[var(--pf-bg)]">
       <EarlyClickRecorder />
       <div className="mx-auto max-w-[96rem] space-y-6 px-4 py-6 sm:px-6 lg:px-8 print:px-0">
         <div>

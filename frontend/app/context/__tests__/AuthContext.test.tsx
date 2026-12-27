@@ -23,6 +23,14 @@ jest.mock("../../lib/supabase", () => {
   throw new Error("AuthContext must not import app/lib/supabase (anonymous browser client)");
 });
 
+let mockPath = "/portfolio";
+jest.mock("next/navigation", () => ({ usePathname: () => mockPath }));
+/** Where the visitor is: for the provider, and in the address bar. */
+function openPath(path: string) {
+  mockPath = path;
+  window.history.replaceState(null, "", path);
+}
+
 type Auth = ReturnType<typeof useAuth>;
 
 const fetchMock = jest.fn();
@@ -1230,7 +1238,9 @@ describe("context surface", () => {
 
 // Safari shows a page as it was when Back leads to it, without loading it.
 describe("a page that comes back from the browser's memory", () => {
-  const isHidden = () => document.documentElement.style.visibility === "hidden";
+  beforeEach(() => openPath("/portfolio"));
+  const isHidden = () => document.documentElement.getAttribute("data-unconfirmed") === "page";
+  const cover = () => screen.queryByRole("dialog");
   const fire = (name: "pagehide" | "pageshow", persisted = true) =>
     act(async () => { window.dispatchEvent(Object.assign(new Event(name), { persisted })); });
   /** Leaves the page with an account on it, and comes back within the 30 s of the last check. */
@@ -1270,23 +1280,126 @@ describe("a page that comes back from the browser's memory", () => {
     expect(auth().sessionNotice).toBe("session_ended");
   });
 
-  it("shows nobody while there is no answer, and keeps asking", async () => {
+  /** The first check after the return is lost. */
+  async function comeBackWithoutAnswer(run: (auth: () => Auth) => Promise<void>) {
     fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
     const auth = await renderAuth();
     const answer = await comeBack();
     jest.useFakeTimers();
     try {
       await answer(jsonResponse(503, {}));
-      expect(isHidden()).toBe(false);
-      expect(status()).toHaveTextContent("unknown");
-      expect(auth().loading).toBe(false);
-      expect(screen.getByTestId("user")).toHaveTextContent("no-user");
-      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
-      await act(async () => { await jest.advanceTimersByTimeAsync(UNKNOWN_RETRY_DELAYS_MS[0]); });
+      expect(isHidden()).toBe(true);
+      expect(cover()).toHaveTextContent("We couldn't confirm that you're signed in.");
+      // The page behind the cover keeps what was typed: it is not told of anything.
+      expect(status()).toHaveTextContent("authenticated");
       expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+      await run(auth);
     } finally {
       jest.useRealTimers();
     }
+  }
+  const nextTry = () =>
+    act(async () => { await jest.advanceTimersByTimeAsync(UNKNOWN_RETRY_DELAYS_MS[0]); });
+
+  it("stays covered while there is no answer, keeps asking, and is as it was for the same account", () =>
+    comeBackWithoutAnswer(async () => {
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      await nextTry();
+      expect(isHidden()).toBe(false);
+      expect(cover()).toBeNull();
+      expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+    }));
+
+  it("waits quietly once more when the visitor leaves and comes back again", () =>
+    comeBackWithoutAnswer(async () => {
+      fetchMock.mockImplementation(() => new Promise(() => {}));
+      await fire("pagehide");
+      await fire("pageshow");
+      expect(isHidden()).toBe(true);
+      expect(cover()).not.toHaveTextContent("We couldn't confirm");
+    }));
+
+  it("asks again when the visitor says so", () =>
+    comeBackWithoutAnswer(async () => {
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+      expect(isHidden()).toBe(false);
+    }));
+
+  it.each([
+    ["nobody", { user: null, profile: null, hadSession: false }, "no-user"],
+    ["another account", { user: { id: "u2", email: "misty@example.com" }, profile: null }, "misty@example.com"],
+  ])("shows %s when a later answer says so", (_who, body, shown) =>
+    comeBackWithoutAnswer(async (auth) => {
+      fetchMock.mockImplementation(async () => jsonResponse(200, body));
+      await nextTry();
+      expect(isHidden()).toBe(false);
+      expect(screen.getByTestId("user")).toHaveTextContent(shown);
+      expect(auth().sessionNotice).toBeNull();
+    }));
+
+  it("is not opened by an answer from before it was left", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    let answer!: (res: unknown) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await fire("pagehide");
+    await act(async () => answer(jsonResponse(200, ME_SIGNED_IN)));
+    expect(isHidden()).toBe(true);
+    await fire("pageshow");
+    expect(isHidden()).toBe(true);
+    await act(async () => answer(jsonResponse(200, ME_SIGNED_IN)));
+    expect(isHidden()).toBe(false);
+  });
+
+  const holdsBackTheHeader = () => document.documentElement.hasAttribute("data-unconfirmed");
+
+  it.each([
+    ["/prices", false, false],
+    ["/product/3", false, false],
+    ["/account", false, true],
+    ["/auth/login", false, true],
+    ["/compare", false, false],
+    ["/compare", true, true],
+    ["/box-calculator", false, false],
+    ["/box-calculator", true, true],
+  ])("%s (with somebody's file or recipe: %s) is covered: %s", async (path, isPersonal, isCovered) => {
+    openPath(path);
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    const page = document.body.appendChild(document.createElement("main"));
+    if (isPersonal) page.setAttribute("data-personal", "true");
+    let answer!: (res: unknown) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    for (const event of ["pagehide", "pageshow"] as const) {
+      await fire(event);
+      expect(isHidden()).toBe(isCovered);
+      expect(holdsBackTheHeader()).toBe(true);
+    }
+    expect(cover() !== null).toBe(isCovered);
+    await act(async () => answer(jsonResponse(200, ME_SIGNED_IN)));
+    expect(isHidden()).toBe(false);
+    expect(holdsBackTheHeader()).toBe(false);
+    page.remove();
+  });
+
+  it("covers the account's pages when the visitor goes there before there is an answer", async () => {
+    openPath("/prices");
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const tree = () => <AuthProvider><TestConsumer /></AuthProvider>;
+    const { rerender } = render(tree());
+    await flush();
+    fetchMock.mockImplementation(async () => jsonResponse(503, {}));
+    await fire("pagehide");
+    await fire("pageshow");
+    await flush();
+    expect(isHidden()).toBe(false);
+    expect(holdsBackTheHeader()).toBe(true);
+    openPath("/portfolio");
+    rerender(tree());
+    expect(isHidden()).toBe(true);
+    expect(cover()).toHaveTextContent("We couldn't confirm that you're signed in.");
   });
 
   it("does not wait for a check from before it was left", async () => {

@@ -978,6 +978,7 @@ export default function BoxCalculator({ initialPackData }: BoxCalculatorProps = 
 
   return (
     <div
+      data-personal={edited || savedRecipes.length > 0 || undefined}
       className="max-w-4xl mx-auto space-y-6"
       onFocus={(event) => (lastFocused.current = event.target)}
     >

@@ -11,6 +11,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { usePathname } from "next/navigation";
 import type { AuthError, User } from "@supabase/supabase-js";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER } from "../lib/accountHeader";
 import { AUTH_MESSAGES } from "../lib/authErrors";
@@ -19,6 +20,8 @@ import { withTimeLimit } from "../lib/requests";
 import type { SessionNotice } from "../lib/sessionNotice";
 import { NETWORK_ERROR_MESSAGE } from "../lib/userMessages";
 import AuthNotice, { type AuthNoticeContent } from "./AuthNotice";
+import SessionCover, { emptyToolAt, holdBack, showsAccountData } from "./SessionCover";
+import SessionProblem from "./SessionProblem";
 
 /**
  * "unknown": no authoritative answer yet (boot, or every check so far failed
@@ -268,13 +271,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const heard = useRef<{ id: string | null; signedOut: boolean } | undefined>(undefined);
   // The visitor just signed in, and no check has got an answer since.
   const justSignedIn = useRef(false);
-  // The page was left with an account on it, and stays hidden until a check has
-  // settled. A new object each time, so that every return ends with a render.
-  const isReturning = useRef(false);
-  const [page, setPage] = useState({ isHidden: false });
+  // The page was left with an account on it ("left"), and shows none of it from
+  // when it comes back ("returned") until a check has an answer. Otherwise null.
+  const absence = useRef<"left" | "returned" | null>(null);
+  // The same for the screen. A new object each time, so that every return ends
+  // with a render. `emptyTool`: see SessionCover.
+  const [page, setPage] = useState<{
+    isUnconfirmed: boolean;
+    checkFailed?: boolean;
+    emptyTool?: string | null;
+  }>({ isUnconfirmed: false });
+  const pathname = usePathname() ?? "";
+  const isCovered = page.isUnconfirmed && showsAccountData(pathname, page.emptyTool ?? null);
   useLayoutEffect(() => {
-    if (!page.isHidden) document.documentElement.style.visibility = "";
-  }, [page]);
+    holdBack(isCovered ? "page" : page.isUnconfirmed ? "header" : null);
+  }, [page, isCovered]);
   // Bumped by sign-in / sign-up / sign-out so an older in-flight
   // /api/auth/me answer cannot overwrite the new state.
   const generation = useRef(0);
@@ -289,18 +300,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const passwordChangeUnclear = useRef<string | null>(null);
   const [notice, setNotice] = useState<AuthNoticeContent | null>(null);
 
+  /** The server said who is signed in, so the page can show it. */
+  const uncover = useCallback(() => {
+    // An answer from before the page was left says nothing about now.
+    if (absence.current !== "returned") return;
+    absence.current = null;
+    setPage({ isUnconfirmed: false });
+  }, []);
+
   const apply = useCallback((incoming: IncomingAuth) => {
     const prev = shown.current;
     const next = nextSnapshot(prev, incoming);
     shown.current = next;
     setSnapshot(next);
+    if (next.user === null) uncover();
     if (next.status !== prev.status || next.user?.id !== prev.user?.id) {
       const signedOut = prev.user !== null && next.user === null && next.sessionNotice === null;
       channel.current?.postMessage(signedOut ? SIGNED_OUT : (next.user?.id ?? null));
       const outdated = next.user ? [...SAYS_SIGNED_IN, ACCOUNT_DELETED] : SAYS_SIGNED_IN;
       setNotice((said) => (said && outdated.includes(said.text) ? null : said));
     }
-  }, []);
+  }, [uncover]);
 
   const showAccountDeleted = useCallback(() => {
     apply({ user: null, profile: null, signedOutHere: true });
@@ -329,12 +349,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       heard.current = undefined;
       justSignedIn.current = false;
       setTooManyRequests(false);
+      uncover();
     };
     const showSignedOut = (hadSession: boolean) => {
       const reported = heard.current?.id === null ? heard.current : undefined;
       const cookieRefused = justSignedIn.current && !hadSession && !reported;
       // Signing out takes the cookie away, and a page in memory is not told of it.
-      const signedOut = reported ? reported.signedOut : isReturning.current && !hadSession;
+      const signedOut = reported ? reported.signedOut : absence.current !== null && !hadSession;
       answered();
       apply({ user: null, profile: null, sessionNotice: signedOut || cookieRefused ? null : notice });
       if (cookieRefused) setNotice({ tone: "alert", text: COOKIES_BLOCKED });
@@ -347,7 +368,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { status, user, profile } = shown.current;
       const isIncomplete = user !== null && profile === undefined;
       if (isIncomplete) apply({ user, profileUnavailable: true });
-      if (status !== "unknown" && !isContradicted && !isIncomplete) return;
+      const isUnconfirmed = absence.current !== null;
+      if (status !== "unknown" && !isContradicted && !isIncomplete && !isUnconfirmed) return;
       const delays = UNKNOWN_RETRY_DELAYS_MS;
       const delay = delays[Math.min(failedChecks.current, delays.length - 1)];
       failedChecks.current += 1;
@@ -359,11 +381,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // `status`: of an answer that says nothing about the session.
     const unanswered = (status?: number) => {
       setTooManyRequests(status === 429);
-      // Nobody knows who uses the browser by now.
-      if (isReturning.current) {
-        shown.current = INITIAL_SNAPSHOT;
-        setSnapshot(INITIAL_SNAPSHOT);
-      }
+      setPage((page) => (page.isUnconfirmed ? { ...page, checkFailed: true } : page));
       failed();
     };
     const replaced = new AbortController();
@@ -411,6 +429,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         heard.current = undefined;
         justSignedIn.current = false;
         setTooManyRequests(false);
+        uncover();
         if (shown.current.profile === undefined) failed();
         else answered();
         return;
@@ -429,7 +448,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (inFlight.current === request) inFlight.current = null;
     });
     return request;
-  }, [apply, showAccountDeleted]);
+  }, [apply, uncover, showAccountDeleted]);
 
   const refreshSession = useCallback(
     (): Promise<boolean> =>
@@ -472,23 +491,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // A browser can keep a page that is left in memory, and show it on Back as it
     // was (Safari does by default). It hears of nothing meanwhile: somebody can
     // have signed out, and another person be sitting there. Hidden when it is
-    // left, or it would show for a moment first. It stays laid out: the visitor
-    // keeps the place on the page and what was typed.
+    // left, or it would show for a moment first.
     const onPageHide = ({ persisted }: PageTransitionEvent) => {
       if (!persisted || shown.current.user === null) return;
-      isReturning.current = true;
-      document.documentElement.style.visibility = "hidden";
+      absence.current = "left";
+      const path = window.location.pathname;
+      const emptyTool = emptyToolAt(path);
+      holdBack(showsAccountData(path, emptyTool) ? "page" : "header");
+      setPage({ isUnconfirmed: true, emptyTool });
     };
     const onPageShow = ({ persisted }: PageTransitionEvent) => {
       if (!persisted) return;
-      if (isReturning.current) setPage({ isHidden: true });
+      if (absence.current) {
+        absence.current = "returned";
+        // Leaving can break off a check. That is no failure to tell of.
+        setPage((page) => ({ ...page, checkFailed: false }));
+      }
       // A check from before the page was left may never get its answer.
-      const running = inFlight.current;
-      if (running) replaceCheck.current();
-      void (running ?? startRefresh()).then(() => {
-        isReturning.current = false;
-        setPage({ isHidden: false });
-      });
+      if (inFlight.current) replaceCheck.current();
+      else void startRefresh();
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
@@ -743,8 +764,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         invalidatePending();
         const { user } = shown.current;
         if (user?.id === saved.id) apply({ user, profile: saved });
-        // The dropped check was also the one to look into this report.
-        if (heard.current) void startRefresh();
+        // The dropped check was also the one to look into this report, or this return.
+        if (heard.current || absence.current) void startRefresh();
       }
       return { error: null };
     },
@@ -796,10 +817,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider value={value}>
       {children}
-      {page.isHidden && (
-        <div className="visible fixed inset-0 z-[60] flex items-center justify-center bg-white">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--pf-pokeball)]" />
-        </div>
+      {isCovered && (
+        <SessionCover>
+          {page.checkFailed && (
+            <SessionProblem tooManyRequests={tooManyRequests} onRetry={refreshSession} />
+          )}
+        </SessionCover>
       )}
       {/* Keyed: a new text is announced only as a new element. */}
       {notice && <AuthNotice key={notice.text} {...notice} onDismiss={() => setNotice(null)} />}

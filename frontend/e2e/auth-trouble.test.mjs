@@ -598,6 +598,48 @@ test("a session check that is never answered ends, and a new one starts when the
   await visible(page.getByRole("heading", { name: "Account Settings" }));
 });
 
+// Safari keeps the page that is left in memory. Chromium does not do that here, so the test says so.
+test("a page that Back brings from memory waits for the session, and keeps what was typed", async () => {
+  const { page, user } = await signedInPage("/portfolio");
+  const url = "**/api/auth/me";
+  const lose = (route) => route.abort();
+  const comeBack = () =>
+    page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+
+  await page.getByRole("button", { name: "Add Holding" }).first().click();
+  const quantity = page.getByRole("dialog").getByLabel("Quantity");
+  await quantity.fill("7");
+  await page.route(url, lose);
+  await comeBack();
+  await visible(unavailable(page));
+  assert.equal(await quantity.isVisible(), false);
+  // Escape does not lift the cover, and the button works above the open form.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await visible(unavailable(page));
+  await page.unroute(url, lose);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await visible(quantity);
+  assert.equal(await quantity.inputValue(), "7");
+  assert.equal(await quantity.evaluate((field) => field === document.activeElement), true);
+
+  // Nothing on this page belongs to the account, except the name in the header.
+  await page.goto("/prices");
+  const name = page.locator("header").getByText(user.username);
+  await visible(name);
+  await page.route(url, lose);
+  await comeBack();
+  await name.waitFor({ state: "hidden" });
+  await visible(page.getByRole("heading", { level: 1 }));
+  assert.equal(await signedOutHeader(page).count(), 0);
+  await page.unroute(url, lose);
+  // It asks again by itself.
+  await visible(name);
+});
+
 test("what is entered before the page's scripts have arrived is kept", async () => {
   const user = await app.createUser();
   const early = async (path, values) => {

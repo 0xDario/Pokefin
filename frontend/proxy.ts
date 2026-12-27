@@ -67,9 +67,17 @@ export async function proxy(req: NextRequest) {
     if (!result.success) return tooManyRequests(path, result.resetSeconds);
   }
 
+  if (path === "/auth/confirm" && req.method === "POST") {
+    const result = count("emailToken");
+    if (!result.success) return tooManyRequests(path, result.resetSeconds);
+  }
+
   // 2) An expired session costs a call to the auth service, from a budget that
-  //    all visitors share, whoever wrote the cookie.
-  if ((needsSession(path) || path.startsWith("/api/")) && (await needsRenewal(req.cookies.getAll()))) {
+  //    all visitors share, whoever wrote the cookie. So does the code of an
+  //    email link, whoever made it up.
+  const exchangesCode = path === "/auth/callback" && Boolean(req.nextUrl.searchParams.get("code"));
+  const mayRenew = needsSession(path) || path.startsWith("/api/");
+  if (exchangesCode || (mayRenew && (await needsRenewal(req.cookies.getAll())))) {
     const result = count("renewal");
     if (!result.success) {
       // The page is the same for everybody. It asks for the session itself, and

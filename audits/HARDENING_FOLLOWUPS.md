@@ -156,14 +156,17 @@ the known tradeoff for shipping without an external account.
 
 Requests that carry an expired session cookie have a limit of their own, 20
 per minute and IP for `/api/*`, `/account` and `/portfolio` together, because
-each makes our server ask Supabase for a new session. Supabase counts those
+each makes our server ask Supabase for a new session. `/auth/callback` with a
+code counts there too: it costs Supabase the same. Supabase counts those
 requests per calling address, which is our server's, for all visitors together,
 along with sign-ins: 30 at once, then 30 a minute by default. Above our limit
 `/account` and `/portfolio` still open and ask for the session themselves, and
-signing out works in the browser without Supabase.
+signing out works in the browser without Supabase. The button behind an email
+link (`POST /auth/confirm`) has 5 per minute and IP, because Supabase checks 30
+tokens at once and then 6 a minute, again for all visitors together.
 
 **Owner action (optional):** in Supabase under Authentication, Rate Limits,
-raise "token refreshes" and "sign-ups and sign-ins" well above the defaults, so
+raise "token refreshes", "token verifications" and "sign-ups and sign-ins" well above the defaults, so
 that a rush or somebody with several addresses cannot use them up. Our own
 limits and the captcha stand in front of them.
 

@@ -67,13 +67,17 @@ export const RATE_LIMITS = {
   // Per-IP limit shared by every other /api/* request. It protects one server
   // process against a flood, and a family or a shop shares one address.
   general: { limit: 180, windowMs: 60_000 },
-  // The email links. The auth service counts these for all visitors together.
+  // Opening an email link. What asks the auth service has a smaller limit below.
   emailLink: { limit: 60, windowMs: 60_000 },
-  // Requests that make our server renew an expired session. The auth service
-  // counts those for all visitors together, along with sign-ins: 30 at once,
-  // then 30 a minute (its default). One address must not use that up. A window
-  // of restored tabs needs few: the first answers bring the others the new session.
+  // Requests that make our server renew an expired session, or exchange the code
+  // of an email link for one. The auth service counts those for all visitors
+  // together, along with sign-ins: 30 at once, then 30 a minute (its default).
+  // One address must not use that up. A window of restored tabs needs few: the
+  // first answers bring the others the new session.
   renewal: { limit: 20, windowMs: 60_000 },
+  // The button behind an email link. The auth service counts the tokens that it
+  // checks for all visitors together: 30 at once, then 6 a minute (its default).
+  emailToken: { limit: 5, windowMs: 60_000 },
   // Credential and account endpoints. proxy.ts keys this class per path,
   // so each endpoint has its own budget per IP. 10 (not 5) so a Turnstile
   // solve plus two typos and a retry does not lock a real user out.
