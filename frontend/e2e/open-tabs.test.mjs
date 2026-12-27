@@ -44,6 +44,8 @@ async function open(path, { translated = false, ...options } = {}) {
   await page.clock.install();
   await page.goto(path);
   await page.waitForLoadState("networkidle");
+  // The figures count as loaded when the page's scripts start. On a slow machine that is later.
+  await page.waitForFunction(() => Object.keys(document.querySelector("header a") ?? {}).some((key) => key.startsWith("__reactProps")));
   // Gone when the document was loaded again.
   await page.evaluate(() => (window.sameDocument = true));
   page.asked = [];
