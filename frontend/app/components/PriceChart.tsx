@@ -269,11 +269,12 @@ const AVERAGE = {
 } as const;
 
 /**
- * How far the average may widen the price scale, as a share of what the prices
- * themselves span. It also knows the days before the range: one wrong price
- * there would else press the price line flat. Further out it is cut off.
+ * The average also counts the days before the range, so the price scale makes
+ * room for it, up to this many times what the prices span. That leaves the price
+ * line a third of the height. When the average needs more, for which one wrong
+ * price is enough, the prices alone decide, and it is cut off at the edge.
  */
-const ROOM_FOR_AVERAGE = 0.25;
+const MAX_STRETCH_FOR_AVERAGE = 2.5;
 
 /** Its name when there never were that many days: each point averages all the prices up to it. */
 const AVERAGE_SO_FAR = "Average so far";
@@ -526,11 +527,11 @@ const PriceChart = memo(function PriceChart({
     const prices = displayData.flatMap(({ price }) => (price === null ? [] : [price]));
     if (prices.length === 0) return null;
 
-    const [lowest, highest] = [Math.min(...prices), Math.max(...prices)];
-    const averages = displayData.flatMap(({ trend }) => (trend === null ? [] : [trend]));
-    const room = (highest - lowest) * ROOM_FOR_AVERAGE;
-    const rawMin = Math.max(lowest - room, Math.min(lowest, ...averages));
-    const rawMax = Math.min(highest + room, Math.max(highest, ...averages));
+    const withAverage = [...prices, ...displayData.flatMap(({ trend }) => (trend === null ? [] : [trend]))];
+    const spanOf = (values: number[]) => Math.max(...values) - Math.min(...values);
+    const shown = spanOf(withAverage) <= spanOf(prices) * MAX_STRETCH_FOR_AVERAGE ? withAverage : prices;
+    const rawMin = Math.min(...shown);
+    const rawMax = Math.max(...shown);
     const span = rawMax - rawMin;
     const minSpan = Math.max(Math.abs(rawMax) * 0.02, 1); // avoid collapsed domains
     // Under 5 cents there is no room for four ticks a cent apart.

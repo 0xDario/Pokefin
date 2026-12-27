@@ -401,20 +401,39 @@ it("makes up no price scale when there are only sales", () => {
 });
 
 describe("the price scale", () => {
-  it.each(RANGES)("belongs to the prices of %s, also with one wrong price on the day before", (range) => {
+  const drawWithPriceBefore = (range: (typeof RANGES)[number], factor: number) => {
     const dayBefore = 550 - RETURN_WINDOW_DAYS[range] - 2;
-    render(<PriceChart data={HISTORY.with(dayBefore, { ...HISTORY[dayBefore], usd_price: 9_000 })} range={range} />);
+    const wrong = { ...HISTORY[dayBefore], usd_price: HISTORY[dayBefore].usd_price * factor };
+    return render(<PriceChart data={HISTORY.with(dayBefore, wrong)} range={range} />);
+  };
+  /** Of the height of the plot. */
+  const priceLineShare = () => {
     const prices = drawn.map(({ price }) => price!);
     const [min, max] = priceScale.domain;
-    expect((Math.max(...prices) - Math.min(...prices)) / (max - min)).toBeGreaterThan(0.6);
-    expect(Math.max(...drawn.map(({ trend }) => trend!))).toBeGreaterThan(max);
+    return (Math.max(...prices) - Math.min(...prices)) / (max - min);
+  };
+
+  it.each(RANGES)("leaves the prices of %s a third of the height, whatever was recorded on the day before", (range) => {
+    for (const factor of [0.1, 0.9, 1.1, 3.4, 100]) {
+      const { unmount } = drawWithPriceBefore(range, factor);
+      expect(priceLineShare()).toBeGreaterThan(0.33);
+      unmount();
+    }
     // Without this Recharts widens the scale by itself.
     expect(priceScale.allowDataOverflow).toBe(true);
   });
 
-  it("has room for an average that starts a little below every price of the range", () => {
-    render(<PriceChart data={HISTORY.map((entry, i) => ({ ...entry, usd_price: 100 + i }))} range="1M" />);
-    expect(drawn[0]).toMatchObject({ trend: drawn[0].price! - 2 });
-    expect(priceScale.domain[0]).toBeLessThan(drawn[0].trend!);
+  it.each(["7D", "1M"] as const)("cuts off an average that one wrong price before %s has pulled away", (range) => {
+    drawWithPriceBefore(range, 3.4);
+    expect(priceLineShare()).toBeCloseTo(1 / 1.2);
+    expect(drawn[0].trend).toBeGreaterThan(priceScale.domain[1]);
+  });
+
+  it("shows the whole average after a real rise just before the week", () => {
+    const week = [249.8, 253.2, 254.4, 255.1, 255.9, 256.4, 255.1, 255.6, 255.6, 255];
+    render(<PriceChart data={[...HISTORY.slice(0, 540), ...week.map((usd_price, i) => ({ ...HISTORY[540 + i], usd_price }))]} range="7D" />);
+    const averages = drawn.map(({ trend }) => trend!);
+    expect(averages[0]).toBeLessThan(254);
+    expect(priceScale.domain[0]).toBeLessThan(Math.min(...averages));
   });
 });
