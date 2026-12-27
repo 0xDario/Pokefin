@@ -31,7 +31,8 @@ export interface MarketColumn {
   sort?: { value: (row: MarketRow) => SortValue; first: SortDirection };
   /**
    * What the figure is called in a phone row, while the table is sorted by
-   * it. Omitted where a phone row shows it anyway.
+   * it. Without one the row shows the 1M return: product, set and price are in
+   * every row, and the release date is left to the "Sort by" list.
    */
   phoneLabel?: string;
 }

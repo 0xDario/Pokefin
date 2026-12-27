@@ -13,8 +13,9 @@ const LATE_AT_LAST_MS = 20_000;
  * names it in advance (<link rel="preload">). A plain link when that is not possible.
  * On the window and in the capture phase, because React can be running with only
  * this part of the page missing, and then keeps the click from getting here.
+ * The new page starts where the visitor was before the offer came.
  */
-const RELOAD_WITH_SCRIPTS = `function(event){if(!event.target.closest("[data-url-late] a"))return;var limit=AbortSignal.timeout(10000);Promise.all(Array.from(document.querySelectorAll('script[src^="/_next/"]:not([nomodule]),link[rel="preload"][as="script"]'),function(s){return fetch(s.src||s.href,{cache:"reload",signal:limit}).then(function(r){return r.blob()}).catch(function(){})})).then(function(){location.reload()});event.preventDefault();e.setAttribute("data-url-pending","")}`;
+const RELOAD_WITH_SCRIPTS = `function(event){if(!event.target.closest("[data-url-late] a[href='']"))return;var limit=AbortSignal.timeout(10000);Promise.all(Array.from(document.querySelectorAll('script[src^="/_next/"]:not([nomodule]),link[rel="preload"][as="script"]'),function(s){return fetch(s.src||s.href,{cache:"reload",signal:limit}).then(function(r){return r.blob()}).catch(function(){})})).then(function(){location.reload()});event.preventDefault();e.setAttribute("data-url-pending","");scrollTo(0,y)}`;
 
 /**
  * The text of an inline script that hides the element it is in when the URL
@@ -27,10 +28,11 @@ const RELOAD_WITH_SCRIPTS = `function(event){if(!event.target.closest("[data-url
  * (that waits for slow scripts, and comes after a failed one too), or when even
  * that takes too long, the element offers a reload instead. A lost script alone
  * is no reason: Next asks for some of them again. React may still come after the
- * offer, and takes it away.
+ * offer, and takes it away. The offer makes the page short again, so it is
+ * brought into view for somebody who was further down.
  */
 export function hideUnfilteredResults(urlKeys: readonly string[]): string {
-  return `(function(e,q){if(!${JSON.stringify(urlKeys)}.some(function(k){return q.has(k)}))return;e.setAttribute("data-url-pending","");function late(){if(e.hasAttribute("data-url-pending"))e.setAttribute("data-url-pending","late")}addEventListener("click",${RELOAD_WITH_SCRIPTS},true);setTimeout(late,${LATE_AT_LAST_MS});addEventListener("load",function(){setTimeout(late,${LATE_AFTER_LOAD_MS})})})(document.currentScript.parentElement,new URLSearchParams(location.search))`;
+  return `(function(e,q,y){if(!${JSON.stringify(urlKeys)}.some(function(k){return q.has(k)}))return;e.setAttribute("data-url-pending","");function late(){if(e.getAttribute("data-url-pending")!=="")return;y=scrollY;e.setAttribute("data-url-pending","late");if(e.getBoundingClientRect().top<0)e.scrollIntoView()}addEventListener("click",${RELOAD_WITH_SCRIPTS},true);setTimeout(late,${LATE_AT_LAST_MS});addEventListener("load",function(){setTimeout(late,${LATE_AFTER_LOAD_MS})})})(document.currentScript.parentElement,new URLSearchParams(location.search),0)`;
 }
 
 /**

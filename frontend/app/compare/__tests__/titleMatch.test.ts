@@ -1,6 +1,6 @@
 import { createTitleMatcher } from "../titleMatch";
 import { marketProductName } from "../marketProducts";
-import { CATALOGUE } from "../testing/catalogue";
+import { CATALOGUE, marketProduct } from "../testing/catalogue";
 
 const match = createTitleMatcher(CATALOGUE);
 
@@ -206,6 +206,8 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   ["Sword & Shield Ultra-Premium Collection", null, /fits several products/],
   ["Sword & Shield Ultra-Premium Collection - Pikachu", null, /could not tell which Sword & Shield Ultra-Premium/],
   ["Sword & Shield Booster Box damaged", 24, /also says "damaged"/],
+  ["Evolvng Skies Booster Box - Sealed Product", 18, /does not name the set exactly/],
+  ["Booster Box Products", null, /could not find a set/],
   // Not in the catalogue.
   ["Obsidian Flames Booster Box", null, /We do not track a Booster Box for Obsidian Flames/],
   ["Obsidian Flames ETB", null, /We do not track an Elite Trainer Box for/],
@@ -218,6 +220,21 @@ it.each<[title: string, suggestion: number | null, reason: RegExp]>([
   expect(result.kind).toBe(/several|part of|more than one|says|exactly|does not say|could not tell/.test(result.reason) ? "doubtful" : "none");
   expect(result.product?.id ?? null).toBe(suggestion);
   expect(result.reason).toMatch(reason);
+});
+
+it.each([
+  ["Scarlet & Violet Booster Box - Sealed Product", /also says "product"/],
+  ["Scarlet & Violet Booster Box Products", /also says "products"/],
+  ["Scarlet & Violet Booster Box x2 sets", /case or several units/],
+])("still suggests the era's first set for %p", (title, reason) => {
+  // More boxes of the era than the visitor is offered: they could push it out.
+  const boxes = ["MEW", "OBF", "PAR", "PRE", "JTG", "WHT", "BLK", "PAF", "SFA"].map((code, i) =>
+    marketProduct(900 + i, code, "booster_box")
+  );
+  const result = createTitleMatcher([...CATALOGUE, ...boxes])(title);
+  expect(result.product?.id).toBe(17);
+  expect(result.reason).toMatch(reason);
+  expect(result.candidates[0].id).toBe(17);
 });
 
 // Both orders, every way to write the two products, every sign between them.

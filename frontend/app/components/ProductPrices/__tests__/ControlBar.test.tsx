@@ -43,3 +43,19 @@ it("opens the panel, and Done closes it and returns focus to the trigger", () =>
   expect(panel).toHaveClass("grid-rows-[0fr]", "invisible");
   expect(trigger).toHaveFocus();
 });
+
+it("does the same on Enter in the search field, and says Search on a phone's keyboard", () => {
+  const { trigger, panel } = renderBar();
+  const search = screen.getByRole("textbox", { name: "Search products" });
+  expect(search).toHaveAttribute("enterkeyhint", "search");
+  fireEvent.click(trigger);
+  search.focus();
+  // Enter that takes over a word from an input method is part of typing.
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  // False: the key does not go on to the trigger, which would open the panel again.
+  expect(fireEvent.keyDown(search, { key: "Enter" })).toBe(false);
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(panel).toHaveClass("invisible");
+  expect(trigger).toHaveFocus();
+});

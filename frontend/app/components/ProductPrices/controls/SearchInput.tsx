@@ -1,6 +1,8 @@
 interface SearchInputProps {
   value: string;
   onChange: (value: string) => void;
+  /** Enter: the visitor has typed everything. */
+  onEnter: () => void;
   placeholder?: string;
   ariaLabel?: string;
 }
@@ -8,6 +10,7 @@ interface SearchInputProps {
 export default function SearchInput({
   value,
   onChange,
+  onEnter,
   placeholder = "Name, set or code",
   ariaLabel = "Search products",
 }: SearchInputProps) {
@@ -28,11 +31,18 @@ export default function SearchInput({
       </svg>
       <input
         type="text"
+        enterKeyHint="search"
         data-url-key="q"
         aria-label={ariaLabel}
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          // Not the Enter that takes over a word from an input method.
+          if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+          e.preventDefault(); // or it also presses what gets the focus next
+          onEnter();
+        }}
         className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-500 focus:outline-hidden focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] transition-colors"
       />
     </div>
