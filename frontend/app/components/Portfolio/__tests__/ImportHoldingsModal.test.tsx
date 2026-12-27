@@ -708,6 +708,27 @@ describe("leaving the list", () => {
     else expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["Back to the list", () => press("Back to the list")],
+    ["Escape", () => fireEvent.keyDown(question()!, { key: "Escape" })],
+  ])("from the notice on the page opens the list again with %s", async (_way, stay) => {
+    const { onClose, check } = open();
+    await preview({ ...SPARKS, cost: "0" });
+    await typeCost();
+    let answer!: (holdings: HoldingWithProduct[] | null) => void;
+    check.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await press("Import 1 row");
+    await press("Close");
+    await act(async () => answer(null));
+    await press("Close this message");
+    expect(screen.getAllByRole("dialog")).toEqual([question()]);
+    await stay();
+    expect(question()).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Import from Collectr" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Cost Each (CAD)")).toHaveValue("250");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("asks about a chosen product and about changed ticks too", async () => {
     open();
     await preview(SPARKS, { ...SPARKS, name: "Surging Sparks Booster Box Case" });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { decodeCsvBytes } from "../../../compare/shopifyCsv";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { formatInteger } from "../../../lib/format";
@@ -148,8 +149,10 @@ export default function ImportHoldingsModal({
     if (await preview.run()) setStep("complete");
   };
 
+  // At once: while the question is open, the page behind it cannot take the focus.
+  const closeQuestion = () => flushSync(() => setLeaving(null));
   const go = (to: "back" | "close") => {
-    setLeaving(null);
+    closeQuestion();
     if (to === "back") setStep("upload");
     else onClose();
   };
@@ -253,7 +256,11 @@ export default function ImportHoldingsModal({
           confirmLabel="Discard changes"
           cancelLabel="Back to the list"
           onConfirm={() => go(leaving)}
-          onDismiss={() => setLeaving(null)}
+          onDismiss={() => {
+            closeQuestion();
+            // Asked from the notice on the page.
+            if (!isOpen) onShow();
+          }}
         >
           <p>What you changed in this list is not saved, so it is lost when you leave.</p>
         </ConfirmDialog>
