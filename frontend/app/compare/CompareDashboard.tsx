@@ -119,7 +119,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   // The store's prices are CAD, so without a rate that is what they stay in.
   const displayCurrency = exchangeRate === null ? "CAD" : currency;
   const market = useMarketProducts(initialMarketProducts);
-  const { upload, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, shownRows, sorts } = useSellerSession();
+  const { upload, wasSignedOut, picks, acceptedTogether, search, thresholdPct, usdColumnOn, tab, shownRows, sorts } = useSellerSession();
   const [choosing, setChoosing] = useState<number | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -281,7 +281,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
 
         <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-6">
           <div className="grid gap-6 lg:grid-cols-2">
-            <UploadBox upload={upload} />
+            <UploadBox upload={upload} wasSignedOut={wasSignedOut} picks={picks} />
             <div className="space-y-4">
               <div>
                 <ExchangeRate />

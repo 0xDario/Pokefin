@@ -14,6 +14,7 @@ import {
   getCurrentMarketProductSummaries,
 } from "../../serverMarketData";
 import {
+  PRICE_WAIT_AFTER_WRITE_MS,
   getOrCreatePortfolio,
   insertHolding,
   insertImportedHoldings,
@@ -202,6 +203,29 @@ describe("insertHolding", () => {
   it("returns the code of any other error", async () => {
     queue({ error: { code: "23514" } });
     expect(await insertHolding(supabase, 7, INPUT)).toEqual({ status: "error", code: "23514" });
+  });
+});
+
+describe("the price in the answer to a save", () => {
+  afterEach(() => jest.useRealTimers());
+
+  it("is waited for a second at most, and the page's as long as ever", async () => {
+    queue({ data: row() }, { data: row({ quantity: 3 }) }, { data: PORTFOLIO }, { data: [row()] });
+    await insertHolding(supabase, 7, INPUT);
+    await updateHolding(supabase, 7, 5, { quantity: 3 });
+    await loadPortfolioPayload(supabase, "user-1");
+    expect(summariesMock.mock.calls).toEqual([[PRICE_WAIT_AFTER_WRITE_MS], [PRICE_WAIT_AFTER_WRITE_MS], [undefined]]);
+  });
+
+  it("does not hold up the save of a product we no longer follow either", async () => {
+    jest.useFakeTimers();
+    newestMock.mockReturnValue(new Promise(() => {}));
+    queue({ data: row() });
+    const saved = insertHolding(supabase, 7, INPUT);
+    await jest.advanceTimersByTimeAsync(PRICE_WAIT_AFTER_WRITE_MS);
+    expect(await Promise.race([saved, "still waiting"])).toMatchObject({
+      status: "inserted", holding: { products: { usd_price: null, price_unavailable: true } },
+    });
   });
 });
 

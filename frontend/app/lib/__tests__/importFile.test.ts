@@ -85,7 +85,7 @@ describe("rows (F003)", () => {
 describe("costs", () => {
   it.each([
     ["1,234.56", 1234.56], ["1,234", 1234], ["$352.07", 352.07], ["US$ 1,000.50", 1000.5], ["C$99", 99], ["352.07 CAD", 352.07],
-    ["352,07", 352.07], ["1.234,56", 1234.56], ["1 234,56 $", 1234.56], [".5", 0.5],
+    ["0,125", 0.125], ["0.125", 0.125], ["012,345", null], ["352,07", 352.07], ["1.234,56", 1234.56], ["1 234,56 $", 1234.56], [".5", 0.5],
     ["", null], ["free", null], ["-5", null], ["2000000", null], ["€50", null], ["1,2,3", null], ["1.2.3", null], ["Infinity", null],
   ])("reads %j as %s", (cost, expected) => {
     expect(first({ cost, price: "" }).cost).toBe(expected);
@@ -146,4 +146,11 @@ describe("dates", () => {
       { date: "2025-06-25", dateReadings: null },
     ]);
   });
+});
+
+it("refuses a file with a quotation mark that is never closed, whatever its separator, and names the row", () => {
+  const text = collectrCsv({}, { notes: "opened" }, {}, {}).replace("opened", '"opened');
+  const error = expect.stringMatching(/^Row 3 has a quotation mark \("\) that is never closed/);
+  expect(readCollectrFile(text)).toEqual({ ok: false, error });
+  expect(readCollectrFile(text.replaceAll("; ; ; ;", "").replaceAll(",", ";"))).toEqual({ ok: false, error });
 });

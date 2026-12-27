@@ -62,6 +62,8 @@ interface UsePortfolioDataReturn {
   history: PortfolioHistoryPoint[];
   /** True only until there is a portfolio to show: from the first load, or from the last visit to this page. */
   loading: boolean;
+  /** True while the holdings are from before an import, until they are loaded again or that fails. */
+  loadingImported: boolean;
   /** True while the chart's history for the current timeframe and holdings is loading. */
   historyLoading: boolean;
   /** Why the chart for the current timeframe could not be loaded, or null. */
@@ -81,8 +83,12 @@ interface UsePortfolioDataReturn {
   /** The order of the holdings. */
   sort: HoldingSort;
   setSort: (sort: HoldingSort) => void;
-  /** Re-fetch portfolio + holdings in the background (after an import, or "Try Again"). */
-  refresh: () => void;
+  /**
+   * Re-fetch portfolio + holdings in the background (after an import, or "Try Again").
+   * Resolves to the holdings, or to null when they could not be loaded. Never, when the
+   * page is left before that.
+   */
+  refresh: () => Promise<HoldingWithProduct[] | null>;
   addHolding: (input: NewHoldingInput, left?: () => LeftChange | null) => WriteResult;
   updateHolding: (holdingId: number, updates: UpdateHolding, left?: () => LeftChange | null) => WriteResult;
   deleteHolding: (holdingId: number, left?: () => LeftChange | null) => WriteResult;
@@ -111,7 +117,7 @@ const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
 };
 
 const UNCLEAR_ADD_MESSAGE =
-  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice.";
+  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice. To change something, close this form and check your holdings first.";
 /** What to say when a write is stopped. By default, that nothing was changed. */
 type StopTexts = { session?: SessionNotice; account?: string };
 /** An import can have saved a part, now or in an earlier attempt. */
@@ -142,7 +148,16 @@ export const RETURN_REFRESH_AGE_MS = 5 * 60_000;
 export const CHART_AFTER_CHANGE_MS = 1_000;
 
 type CoreState =
-  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean; busy: boolean; isQuiet: boolean }
+  | {
+      userId: string;
+      status: "ready";
+      data: PortfolioPayload;
+      outdated: boolean;
+      busy: boolean;
+      isQuiet: boolean;
+      /** The useImportEndings() of the last load that ended. Null: loaded before an import that this page missed. */
+      endings: number | null;
+    }
   | { userId: string; status: "error"; errorText: string };
 
 /** The most recent settled history request, success or failure. */
@@ -228,11 +243,21 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const { user, accountHeaders, accountChanged, sessionEnded, refreshSession } = useAuth();
   const { currency, exchangeRate, exchangeRateDate, takeExchangeRate } = useCurrency();
   const userId = user?.id ?? null;
+  const importRun = useImportRun(userId);
+  const importEndings = useImportEndings();
 
   // From the last visit to this page, while the holdings load again.
   const [kept] = useState(() => getKeptPortfolio(userId));
   const [core, setCore] = useState<CoreState | null>(
-    kept && { userId: kept.userId, status: "ready", data: kept.data, outdated: false, busy: false, isQuiet: true }
+    kept && {
+      userId: kept.userId,
+      status: "ready",
+      data: kept.data,
+      outdated: false,
+      busy: false,
+      isQuiet: true,
+      endings: importRun?.end ? null : importEndings,
+    }
   );
   const [reloadToken, setReloadToken] = useState(0);
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
@@ -242,6 +267,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const [sort, setSort] = useState<HoldingSort>(kept?.sort ?? NEWEST_FIRST);
   const loadInFlight = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
+  /** Who asked for a refresh, and waits for the load that ends it. */
+  const waiting = useRef<Array<(holdings: HoldingWithProduct[] | null) => void>>([]);
   /** When the last load with all its prices ended, and when one was last started by a return to the tab. */
   const loadedAt = useRef(0);
   const returnedAt = useRef(0);
@@ -251,13 +278,14 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const isQuietLoad = useRef(kept !== null);
   /** It replaces figures that have been on screen for a while, so the exchange rate has to come with it. */
   const bringsRate = useRef(false);
-  const importRun = useImportRun(userId);
-  const importEndings = useImportEndings();
   const unsaved = useUnsavedChanges(userId);
 
   useEffect(() => {
     if (userId === null) return;
     const controller = new AbortController();
+    const answerWaiting = (loaded: HoldingWithProduct[] | null) => {
+      for (const answer of waiting.current.splice(0)) answer(loaded);
+    };
     loadInFlight.current = true;
     // Also for a visitor who comes from a page that was open for hours: the
     // rate came with that one.
@@ -274,8 +302,17 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         const isPartial = (withRate && rate === null) || data.holdings.some((h) => h.products?.price_unavailable);
         loadedAt.current = isPartial ? 0 : Date.now();
         if (rate) takeExchangeRate(rate);
-        setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
+        setCore({
+          userId,
+          status: "ready",
+          data,
+          outdated: false,
+          busy: false,
+          isQuiet: isQuietLoad.current,
+          endings: importEndings,
+        });
         isQuietLoad.current = false;
+        answerWaiting(data.holdings);
       },
       (err: unknown) => {
         if (controller.signal.aborted) return;
@@ -290,9 +327,10 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         }
         setCore((prev) =>
           prev?.status === "ready" && prev.userId === userId
-            ? { ...prev, outdated: true, busy: isBusy(err) }
+            ? { ...prev, outdated: true, busy: isBusy(err), endings: importEndings }
             : { userId, status: "error", errorText: loadErrorMessage(err) }
         );
+        answerWaiting(null);
       }
     );
     return () => controller.abort();
@@ -420,6 +458,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     setRefreshing(true);
     isQuietLoad.current = false;
     setReloadToken((token) => token + 1);
+    return new Promise<HoldingWithProduct[] | null>((resolve) => waiting.current.push(resolve));
   }, []);
 
   // A refresh that is still running may have read the database before this
@@ -540,6 +579,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       ? (cachedPoints ?? previousPoints ?? lastForPortfolio?.points ?? NO_HISTORY)
       : NO_HISTORY,
     loading: userId !== null && current === null,
+    loadingImported: current?.status === "ready" && current.endings !== importEndings,
     historyLoading,
     historyError: hasHoldings && !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
     retryHistory,

@@ -94,17 +94,20 @@ describe("a row", () => {
   });
 });
 
-it("counts single cards and other games instead of listing them", () => {
+it("counts single cards, other languages and other games instead of listing them", () => {
   const { items, leftOut } = match(
     { name: "Charizard ex", number: "199/165", rarity: "Special Illustration Rare" },
     { name: "Boxed Pikachu", number: "12", rarity: "Promo" },
     { name: "Graded Mew", grade: "PSA 10" },
     { name: "Booster Box", set: "Lorcana", category: "Disney Lorcana" },
+    { name: "Terastal Fest ex Booster Box", set: "Terastal Fest ex", category: "Pokemon Japan" },
+    { name: "Surging Sparks Booster Box", set: "Surging Sparks", category: "Pokémon (Chinese)" },
+    { name: "Umbreon ex", number: "217/187", category: "Pokemon Japan" },
     { name: "Surging Sparks Booster Box", set: "Surging Sparks", category: "Pokémon", portfolio: "Main" },
     { name: "Mini Tin" }
   );
-  expect(leftOut).toEqual({ cards: 3, otherGames: 1 });
-  expect(items.map(({ productName, id }) => [productName, id])).toEqual([["Surging Sparks Booster Box", 4], ["Mini Tin", 5]]);
+  expect(leftOut).toEqual({ cards: 4, otherLanguages: 2, otherGames: 1 });
+  expect(items.map(({ productName, id }) => [productName, id])).toEqual([["Surging Sparks Booster Box", 7], ["Mini Tin", 8]]);
   expect(new Set(items.map(({ key }) => key)).size).toBe(2);
 });
 
@@ -123,7 +126,11 @@ describe("processCollectrImport", () => {
 
   it("says so when the file has only cards, and does not load the products for a file it cannot read", async () => {
     expect(await processCollectrImport(collectrCsv({ name: "Mew", number: "1" }), null)).toEqual({
-      ok: false, error: expect.stringContaining("no sealed Pokémon products"),
+      ok: false, error: expect.stringContaining("no sealed Pokémon products."),
+    });
+    // Not "no sealed Pokémon products": there is one.
+    expect(await processCollectrImport(collectrCsv({ category: "Pokemon Japan" }), null)).toEqual({
+      ok: false, error: expect.stringMatching(/^This file has no sealed Pokémon products in English\. Pokéfin does not track other languages,/),
     });
     catalogue.mockClear();
     expect(await processCollectrImport("a,b\nc,d", null)).toMatchObject({ ok: false });

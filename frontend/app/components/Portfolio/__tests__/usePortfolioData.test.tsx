@@ -238,7 +238,7 @@ it.each([
   fetchPortfolioMock.mockRejectedValueOnce(failure);
   const { result } = await ready();
   expect(result.current.error).toBe(message);
-  act(() => result.current.refresh());
+  act(() => void result.current.refresh());
   expect(result.current.loading).toBe(true);
   await waitFor(() => expect(result.current.portfolio).not.toBeNull());
   expect(result.current.error).toBeNull();
@@ -309,7 +309,7 @@ it("does not lose a change made while a background refresh is running", async ()
   const stale = deferred<unknown>();
   fetchPortfolioMock.mockReturnValueOnce(stale.promise);
   fetchPortfolioMock.mockResolvedValue(payload(holding(2), holding(1)));
-  act(() => result.current.refresh());
+  act(() => void result.current.refresh());
   await save(result, holding(2));
   // The refresh read the database before holding 2 was saved.
   await act(async () => stale.resolve(payload(holding(1))));
@@ -328,11 +328,15 @@ it("keeps what is shown when a refresh fails, and says that it may be old", asyn
   historyMock.mockResolvedValue([]);
   const { result } = await ready();
   fetchPortfolioMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
-  await act(async () => result.current.refresh());
+  const answers: unknown[] = [];
+  const refresh = () => act(async () => void result.current.refresh().then((loaded) => answers.push(loaded)));
+  await refresh();
   expect(result.current).toMatchObject({ error: null, outdated: true, busy: false, loading: false });
   expect(result.current.holdings).toHaveLength(1);
-  await act(async () => result.current.refresh());
+  await refresh();
   expect(result.current.outdated).toBe(false);
+  // The import waits for these before it sends anything.
+  expect(answers).toEqual([null, result.current.holdings]);
 });
 
 describe("a write that fails", () => {
@@ -366,7 +370,7 @@ describe("a write that fails", () => {
     const result = await failWith(new PortfolioApiError("No connection", 0, "unclear"));
     fetchPortfolioMock.mockResolvedValue(payload(holding(2), holding(1)));
     await act(async () =>
-      expect(await result.current.addHolding(NEW)).toMatch(/may already be saved.* will not be added twice/)
+      expect(await result.current.addHolding(NEW)).toMatch(/may already be saved.* will not be added twice\. To change something, close this form and check your holdings first\.$/)
     );
     expect(fetchPortfolioMock).toHaveBeenCalledTimes(2);
     expect(result.current.holdings).toHaveLength(2);
@@ -429,6 +433,40 @@ describe("an import", () => {
     // It would be refused as well, and replace the notice.
     expect(fetchPortfolioMock).not.toHaveBeenCalled();
     expect(mockAuth.accountChanged).toHaveBeenCalledWith(expect.stringMatching(/rows saved before that are in the account you started with/));
+  });
+
+  it("says that the holdings are on their way until the load after it has ended", async () => {
+    fetchPortfolioMock.mockResolvedValue(payload());
+    const result = await ready();
+    expect(result.current.loadingImported).toBe(false);
+    importMock.mockResolvedValue([]);
+    const run = async () => {
+      const load = Promise.withResolvers<unknown>();
+      fetchPortfolioMock.mockReturnValueOnce(load.promise);
+      await act(async () => { await result.current.importHoldings(rows, jest.fn()); });
+      expect(result.current).toMatchObject({ loading: false, loadingImported: true });
+      return load;
+    };
+    const failed = await run();
+    await act(async () => failed.reject(new PortfolioApiError("x", 0, "unclear")));
+    expect(result.current).toMatchObject({ loadingImported: false, outdated: true });
+    const worked = await run();
+    await act(async () => worked.resolve(payload(holding(1))));
+    expect(result.current).toMatchObject({ loadingImported: false, holdings: [{ id: 1 }] });
+  });
+
+  it("that ended while the page was away is not missing from the kept, empty portfolio", async () => {
+    fetchPortfolioMock.mockResolvedValue(payload());
+    const first = renderHook(() => usePortfolioData());
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    first.unmount();
+    fetchPortfolioMock.mockReturnValue(new Promise(() => {}));
+    const before = renderHook(() => usePortfolioData());
+    expect(before.result.current).toMatchObject({ loading: false, loadingImported: false });
+    importMock.mockResolvedValue([]);
+    await act(async () => { await before.result.current.importHoldings(rows, jest.fn()); });
+    before.unmount();
+    expect(renderHook(() => usePortfolioData()).result.current).toMatchObject({ loading: false, loadingImported: true });
   });
 
   it("goes on after the page is left, and is known to the next one", async () => {

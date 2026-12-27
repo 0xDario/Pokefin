@@ -3,7 +3,7 @@ jest.mock("../portfolio", () => ({ getAllProducts: jest.fn() }));
 import type { HoldingWithProduct } from "../../components/Portfolio/types";
 import { matchRows, type ImportItem } from "../import";
 import { readCollectrFile } from "../importFile";
-import { findInPortfolio, isNoteCut, isReady, portfoliosOf, rowProblems, rowValues, toHolding } from "../importRows";
+import { findInPortfolio, isCorrected, isNoteCut, isReady, portfoliosOf, rowProblems, rowValues, toHolding } from "../importRows";
 import { collectrCsv } from "../testing/collectr";
 import { REAL_CATALOGUE } from "../testing/realCatalogue";
 import { NOTES_MAX_LEN, maxPurchaseDateKey } from "../validation";
@@ -71,12 +71,21 @@ it.each<[Fields, object, RegExp[]]>([
   expect(isReady(rowValues(row, edit))).toBe(expected.length === 0);
 });
 
+it("tells a correction from a price that arrived by itself", () => {
+  const row = item();
+  expect(isCorrected(row)).toBe(false);
+  expect(isCorrected(row, { product: { ...row.product!, usd_price: 1 } })).toBe(false);
+  for (const edit of [{ product: null }, { product: REAL_CATALOGUE.find(({ id }) => id !== row.product!.id) }, { quantity: "3" }, { cost: "" }, { date: "2025-01-01" }]) {
+    expect(isCorrected(row, edit)).toBe(true);
+  }
+});
+
 describe("rows that are in the portfolio already", () => {
   const RIVALS_BOX = item().product!.id;
   const holding = (change: Partial<HoldingWithProduct> = {}) =>
     ({ product_id: RIVALS_BOX, quantity: 10, purchase_price_usd: 352.068, purchase_date: "2025-06-08", notes: "Imported from Collectr", ...change }) as HoldingWithProduct;
   const search = (rows: ImportItem[], holdings: HoldingWithProduct[], imported: number[] = [], before: number[] = []) =>
-    findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set(before), isAnswered: true } : null })), holdings);
+    findInPortfolio(rows.map((row) => ({ id: row.id, isOff: false, values: rowValues(row), sent: imported.includes(row.id) ? { before: new Set(before), isAnswered: true } : null })), holdings);
   const find = (...args: Parameters<typeof search>) => [...search(...args).found];
 
   it("are found by product, quantity, cost and date", () => {
@@ -285,6 +294,99 @@ describe("rows that are in the portfolio already", () => {
   it("keep their holding while the one this import saved is not loaded yet", () => {
     const rows = [{ cost: "10", quantity: "1", date: "" }, { cost: "10", quantity: "1" }];
     expect(inAnyOrder(rows, [holding({ id: 1, quantity: 1, purchase_price_usd: 10 })], [0], [1])).toEqual(["0 saved", "1 same"]);
+  });
+});
+
+describe("a file that is imported in parts", () => {
+  const MAIN = { portfolio: "Main" };
+  const VAULT = { portfolio: "Vault" };
+  const ETB = { name: "Destined Rivals Elite Trainer Box", cost: "110", quantity: "2" };
+  const CENTER_ETB = item({ name: "Destined Rivals Pokemon Center Elite Trainer Box" }).product!;
+  let nextId = 1;
+  /** What the portfolio holds after importing these rows, with what was changed since. */
+  const holdingOf = (row: ImportItem, change: Partial<HoldingWithProduct> = {}): HoldingWithProduct => {
+    const { product, quantity, cost, date } = rowValues(row);
+    const products = REAL_CATALOGUE.find(({ id }) => id === (change.product_id ?? product!.id));
+    return {
+      id: nextId++, product_id: product!.id, products, quantity, purchase_price_usd: cost, purchase_date: date,
+      notes: "Imported from Collectr", ...change,
+    } as HoldingWithProduct;
+  };
+  const held = (fields: Fields, change?: Partial<HoldingWithProduct>) => holdingOf(item(fields), change);
+  const search = (rows: ImportItem[], holdings: HoldingWithProduct[], off: string[] = []) =>
+    findInPortfolio(rows.map((row) => ({ id: row.id, values: rowValues(row), sent: null, isOff: off.includes(row.portfolio) })), holdings);
+
+  const box = { cost: "185", quantity: "1", date: "2025-06-01" };
+  const later = { cost: "240", quantity: "6", date: "2025-08-02" };
+  const bundle = { name: "Destined Rivals Booster Bundle", cost: "40", quantity: "3", date: "2025-07-01" };
+  const undated = { ...box, date: "" };
+
+  /** `file` are the rows, `off` the portfolios switched off. The answer is what the rows that are on say, in file order. */
+  it.each<[string, Fields[], HoldingWithProduct[], string[], Array<string | null>]>([
+    // The other portfolio has the same products, bought on other days.
+    ["Main imported, both on", [{ ...MAIN, ...box }, { ...VAULT, ...later }], [held(box)], [], ["same", null]],
+    ["Main imported, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...later }], [held(box)], ["Main"], [null]],
+    ["Main imported, Main off, Vault first in the file", [{ ...VAULT, ...later }, { ...MAIN, ...box }], [held(box)], ["Main"], [null]],
+    ["both imported, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...later }], [held(box), held(later)], ["Main"], ["same"]],
+    ["Main imported and one more bought since, Main off", [{ ...MAIN, ...box, quantity: "2" }, { ...VAULT, ...later }], [held(box)], ["Main"], [null]],
+    // Rows that are equal in both.
+    ["equal rows, both on, one imported", [{ ...MAIN, ...box }, { ...VAULT, ...box }], [held(box)], [], ["same", null]],
+    ["equal rows, one imported, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...box }], [held(box)], ["Main"], ["same"]],
+    ["equal rows, one imported, Vault off", [{ ...MAIN, ...box }, { ...VAULT, ...box }], [held(box)], ["Vault"], ["same"]],
+    ["equal rows, both imported, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...box }], [held(box), held(box)], ["Main"], ["same"]],
+    ["equal rows, one imported and edited here, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...box }], [held(box, { quantity: 4 })], ["Main"], ["changed"]],
+    ["equal rows, one imported and edited here, Vault off", [{ ...MAIN, ...box }, { ...VAULT, ...box }], [held(box, { quantity: 4 })], ["Vault"], ["changed"]],
+    ["equal rows without dates, one imported, Main off", [{ ...MAIN, ...undated }, { ...VAULT, ...undated }], [held(undated, { purchase_date: "2025-05-05" })], ["Main"], ["same"]],
+    ["a row without a date, and the holding of a dated one, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...undated }], [held(box)], ["Main"], [null]],
+    ["the same, imported today", [{ ...MAIN, ...box, date: maxPurchaseDateKey() }, { ...VAULT, ...undated }], [held(undated)], ["Main"], ["same"]],
+    // A holding that was edited after the import still belongs to its row.
+    ["Main edited here, Main off", [{ ...MAIN, ...box }, { ...VAULT, ...later }], [held(box, { quantity: 2, purchase_price_usd: 180 })], ["Main"], [null]],
+    ["Vault edited here, Main off and never imported", [{ ...MAIN, ...box }, { ...VAULT, ...later }], [held(later, { quantity: 7 })], ["Main"], ["changed"]],
+    // The product was corrected at the first import, or by hand since.
+    ["corrected to another product", [ETB, bundle], [held(ETB, { product_id: CENTER_ETB.id })], [], ["otherProduct", null]],
+    ["added by hand under another product", [ETB], [held(ETB, { product_id: CENTER_ETB.id, notes: null })], [], ["otherProduct"]],
+    ["corrected, in a file with that product too", [ETB, { ...ETB, name: "Destined Rivals Pokemon Center Elite Trainer Box" }], [held(ETB, { product_id: CENTER_ETB.id })], [], [null, "same"]],
+    ["two equal purchases on one day, one of them corrected", [ETB, ETB], [held(ETB, { product_id: CENTER_ETB.id })], [], ["otherProduct", null]],
+    ["two equal purchases on one day, both corrected", [ETB, ETB], [held(ETB, { product_id: CENTER_ETB.id }), held(ETB, { product_id: CENTER_ETB.id })], [], ["otherProduct", "otherProduct"]],
+    ["two equal purchases on one day, one corrected and one not", [ETB, ETB], [held(ETB, { product_id: CENTER_ETB.id }), held(ETB)], [], ["same", "otherProduct"]],
+    ["another product on another day", [ETB], [held(ETB, { product_id: CENTER_ETB.id, purchase_date: "2025-06-09" })], [], [null]],
+    ["another product at another cost", [ETB], [held(ETB, { product_id: CENTER_ETB.id, purchase_price_usd: 111 })], [], [null]],
+    ["another product in another quantity", [ETB], [held(ETB, { product_id: CENTER_ETB.id, quantity: 3 })], [], [null]],
+    ["a product of another set", [ETB], [held(ETB, { product_id: other.id })], [], [null]],
+    ["another product, and no date in the file", [{ ...ETB, date: "" }], [held({ ...ETB, date: "" }, { product_id: CENTER_ETB.id })], [], [null]],
+    ["the holding of a row in a portfolio that is off", [{ ...MAIN, ...box }, { ...VAULT, ...ETB, ...box }], [held(box)], ["Main"], [null]],
+    ["a corrected product in a portfolio that is off", [{ ...MAIN, ...ETB }, { ...VAULT, ...bundle }], [held(ETB, { product_id: CENTER_ETB.id })], ["Main"], [null]],
+  ])("%s", (_, fields, holdings, off, expected) => {
+    const rows = items(...fields);
+    const { found } = search(rows, holdings, off);
+    expect(rows.filter(({ portfolio }) => !off.includes(portfolio)).map(({ id }) => found.get(id) ?? null)).toEqual(expected);
+  });
+
+  it("names the holding with the other product, and does not count it as one of the row's product", () => {
+    const mine = held(ETB, { product_id: CENTER_ETB.id });
+    const [row] = items(ETB);
+    const { otherProduct, held: others } = search([row], [mine, held(ETB, { purchase_date: "2025-01-01", quantity: 5, notes: null })]);
+    expect([...otherProduct]).toEqual([[row.id, mine]]);
+    expect(others.size).toBe(0);
+  });
+
+  it("recognises all 1,000 holdings, and none of the rows that were left out", () => {
+    const day = (n: number) => new Date(Date.UTC(2022, 0, 1 + n)).toISOString().slice(0, 10);
+    const products = [{}, { name: ETB.name }, { name: bundle.name }];
+    const lot = (n: number): Fields => ({ ...products[n % 3], cost: String(50 + n), quantity: String(1 + (n % 7)), date: day(n % 900) });
+    const main = Array.from({ length: 1000 }, (_, n) => ({ ...lot(n), ...MAIN }));
+    const vault = Array.from({ length: 1000 }, (_, n) => ({ ...lot(n), cost: String(2000 + n), date: day((n * 7) % 900), ...VAULT }));
+    const mine = items(...main).map((row) => holdingOf(row));
+    // Before: the rows of Vault took the holdings of Main as soon as Main was off.
+    for (const file of [[...main, ...vault], [...vault, ...main]]) {
+      const rows = items(...file);
+      const startedAt = performance.now();
+      const { found } = search(rows, mine, ["Main"]);
+      expect(performance.now() - startedAt).toBeLessThan(1_000);
+      expect(rows.filter(({ id }) => found.has(id)).map(({ portfolio }) => portfolio)).toEqual(main.map(() => "Main"));
+      const again = search(rows, mine, ["Vault"]).found;
+      expect(rows.filter(({ id, portfolio }) => portfolio === "Main" && again.get(id) === "same")).toHaveLength(1000);
+    }
   });
 });
 

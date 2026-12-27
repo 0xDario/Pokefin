@@ -33,8 +33,14 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
+/** Whichever page of the site it shows by then. */
+const askBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault();
+
 function show(run: ImportRun): void {
   runs.set(run.userId, run);
+  // Only while there is something to stop. Adding it twice adds it once.
+  if ([...runs.values()].some(({ end }) => end === null)) window.addEventListener("beforeunload", askBeforeLeaving);
+  else window.removeEventListener("beforeunload", askBeforeLeaving);
   notify();
 }
 

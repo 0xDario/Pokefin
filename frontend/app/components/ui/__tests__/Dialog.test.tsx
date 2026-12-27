@@ -175,6 +175,21 @@ it("tells the parent when the browser closed it", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+it("opens again when the browser closed it but the parent keeps it open, to ask first", () => {
+  const { dialog, onClose } = renderOpen();
+  act(() => dialog.close());
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(dialog).toHaveAttribute("open");
+  expect(dialog).toContainElement(document.activeElement as HTMLElement);
+});
+
+it("stays open on the second click of a double-click", () => {
+  const { dialog, onClose } = renderOpen();
+  fireEvent.pointerDown(dialog);
+  fireEvent.click(dialog, { detail: 2 });
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 it("does not report a close the parent asked for", () => {
   const { rerender, dialog, onClose } = renderOpen();
   rerender(

@@ -4,10 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { decodeCsvBytes } from "../../../compare/shopifyCsv";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { formatInteger } from "../../../lib/format";
+import { whyNotCsv } from "../../../lib/csv";
 import { processCollectrImport, type ProcessedImport } from "../../../lib/import";
 import { CSV_MAX_BYTES } from "../../../lib/importFile";
 import { logCaughtError } from "../../../lib/logger";
 import { isReloadNeeded } from "../../../lib/scriptNotLoaded";
+import ConfirmDialog from "../../ui/ConfirmDialog";
 import Dialog from "../../ui/Dialog";
 import FormAlert from "../../ui/FormAlert";
 import { useFocusAfterBusy } from "../../ui/useFocusAfterBusy";
@@ -16,10 +18,9 @@ import ImportNotice from "./import/ImportNotice";
 import ImportPreview from "./import/ImportPreview";
 import ImportSummary from "./import/ImportSummary";
 import ImportUpload from "./import/ImportUpload";
-import { useImportPreview, type SendRows } from "./import/useImportPreview";
+import { useImportPreview, type LoadHoldings, type SendRows } from "./import/useImportPreview";
 
 const MAX_MB = CSV_MAX_BYTES / 1024 / 1024;
-const CSV_TYPES = new Set(["text/csv", "application/vnd.ms-excel", "application/csv", "text/plain", ""]);
 
 const RELOAD_NEEDED = "We still couldn't load the product list. Reload the page, then add your file again.";
 
@@ -41,7 +42,7 @@ interface ImportHoldingsModalProps {
   /** The last attempt to load the holdings failed. */
   outdated: boolean;
   /** Load the holdings again. */
-  refresh: () => void;
+  refresh: LoadHoldings;
   onImport: SendRows;
 }
 
@@ -63,17 +64,19 @@ export default function ImportHoldingsModal({
 }: ImportHoldingsModalProps) {
   const { preferredCurrency, exchangeRate } = useCurrency();
   const [step, setStep] = useState<Step>("upload");
+  /** Where the visitor wants to go while the list has corrections that would be lost. */
+  const [leaving, setLeaving] = useState<"back" | "close" | null>(null);
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ProcessedImport | null>(null);
-  const preview = useImportPreview(data, holdings, exchangeRate, onImport);
+  const preview = useImportPreview(data, holdings, exchangeRate, refresh, onImport);
   // The answer got lost, but the holdings show that all rows arrived.
   if (step === "preview" && preview.isAllSaved) {
     setStep("complete");
     preview.clearFailure();
   }
-  useFocusAfterBusy(loading);
+  useFocusAfterBusy(loading || preview.isChecking);
   const uploadButtonRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -99,7 +102,7 @@ export default function ImportHoldingsModal({
     setLoading(true);
     setError(null);
     // The portfolio may have changed in another tab since the page loaded.
-    refresh();
+    void refresh();
     try {
       const result = await processCollectrImport(content, exchangeRate);
       if (result.ok) {
@@ -123,28 +126,34 @@ export default function ImportHoldingsModal({
 
   const handleFile = async (file: File) => {
     setError(null);
-    if (!CSV_TYPES.has(file.type) && !file.name.toLowerCase().endsWith(".csv")) {
-      setError("This is not a CSV file. If it is a spreadsheet, save it as CSV first, then choose that file.");
-      return;
-    }
     if (file.size > CSV_MAX_BYTES) {
       setError(`This file is too large (${(file.size / 1024 / 1024).toFixed(1)} MB). The maximum is ${MAX_MB} MB.`);
       return;
     }
-    let content: string;
+    let bytes: Uint8Array;
     try {
-      content = decodeCsvBytes(new Uint8Array(await file.arrayBuffer()));
+      bytes = new Uint8Array(await file.arrayBuffer());
     } catch (err) {
       setError("Your browser could not open the file. Check that it still exists, then choose it again.");
       logCaughtError("collectr_file_unreadable", err);
       return;
     }
-    await process(content);
+    // By its content: phones give a CSV file all sorts of types.
+    const notCsv = whyNotCsv(bytes);
+    if (notCsv) setError(notCsv);
+    else await process(decodeCsvBytes(bytes));
   };
 
   const handleImport = async () => {
     if (await preview.run()) setStep("complete");
   };
+
+  const go = (to: "back" | "close") => {
+    setLeaving(null);
+    if (to === "back") setStep("upload");
+    else onClose();
+  };
+  const leave = (to: "back" | "close") => (view === "preview" && preview.isChanged ? setLeaving(to) : go(to));
 
   const footer = {
     upload: (
@@ -159,11 +168,20 @@ export default function ImportHoldingsModal({
           <FormAlert message={preview.failure} className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700" />
         )}
         <div className="flex justify-end gap-3">
-          <button type="button" onClick={() => setStep("upload")} className={SECONDARY}>
+          <button
+            type="button"
+            onClick={() => leave("back")}
+            disabled={preview.isChecking}
+            className={`${SECONDARY} disabled:opacity-50`}
+          >
             Back
           </button>
-          <button type="button" onClick={handleImport} disabled={preview.ticked === 0} className={PRIMARY}>
-            {`Import ${formatInteger(preview.ticked)} ${preview.ticked === 1 ? "row" : "rows"}`}
+          <button type="button" onClick={handleImport} disabled={preview.isChecking || preview.ticked === 0} className={PRIMARY}>
+            {preview.isChecking
+              ? "Checking your portfolio…"
+              : preview.isRetry
+                ? "Try again"
+                : `Import ${formatInteger(preview.ticked)} ${preview.ticked === 1 ? "row" : "rows"}`}
           </button>
         </div>
       </div>
@@ -190,20 +208,20 @@ export default function ImportHoldingsModal({
 
   return (
     <>
-      {!isOpen && <ImportNotice view={view} preview={preview} onShow={onShow} onClose={onClose} />}
+      {!isOpen && <ImportNotice view={view} preview={preview} onShow={onShow} onClose={() => leave("close")} />}
       <Dialog
         open={isOpen}
-        onClose={view === "importing" ? onHide : onClose}
+        onClose={view === "importing" || preview.isChecking ? onHide : () => leave("close")}
         // The dialog changes its size under the pointer, and a click beside it would
-        // drop what the visitor corrected, or hide how the import ended.
-        closeOnBackdrop={view === "upload"}
+        // hide how the import ended.
+        closeOnBackdrop={view === "upload" || (view === "preview" && !preview.isChecking)}
         title="Import from Collectr"
         size="lg"
         initialFocusRef={uploadButtonRef}
         footer={footer}
       >
         {/* "relative" keeps the visually hidden texts of the rows inside the scroll area. */}
-        <div ref={bodyRef} tabIndex={-1} className="relative p-4 focus:outline-hidden">
+        <div ref={bodyRef} tabIndex={-1} inert={preview.isChecking} className="relative p-4 focus:outline-hidden">
           {view === "upload" && (
             <ImportUpload
               loading={loading}
@@ -229,6 +247,17 @@ export default function ImportHoldingsModal({
           {view === "complete" && <ImportSummary result={preview.result} />}
         </div>
       </Dialog>
+      {leaving && view === "preview" && (
+        <ConfirmDialog
+          title="Discard these changes?"
+          confirmLabel="Discard changes"
+          cancelLabel="Back to the list"
+          onConfirm={() => go(leaving)}
+          onDismiss={() => setLeaving(null)}
+        >
+          <p>What you changed in this list is not saved, so it is lost when you leave.</p>
+        </ConfirmDialog>
+      )}
     </>
   );
 }

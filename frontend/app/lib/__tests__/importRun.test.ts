@@ -1,5 +1,21 @@
 import { act, renderHook } from "@testing-library/react";
 import { clearImportRun, startImportRun, useImportRun } from "../importRun";
+import { PortfolioApiError } from "../portfolioApi";
+
+it("has the browser ask before the site is left, only while an import runs", () => {
+  const isAsked = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(isAsked()).toBe(false);
+  const first = startImportRun("a", 300);
+  const second = startImportRun("b", 300);
+  first.answered([{ index: 0, status: "imported" }]);
+  expect(isAsked()).toBe(true);
+  first.ended(null);
+  expect(isAsked()).toBe(true);
+  second.ended(new PortfolioApiError("offline", 0, "unclear"));
+  expect(isAsked()).toBe(false);
+  clearImportRun("a");
+  clearImportRun("b");
+});
 
 it("keeps the imports of two accounts apart, also when the first one is answered late", () => {
   const first = renderHook(() => useImportRun("a")).result;
