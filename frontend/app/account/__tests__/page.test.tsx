@@ -17,7 +17,7 @@ jest.mock("@marsidev/react-turnstile", () => {
   };
 });
 
-const PROFILE = { id: "u1", username: "ash", email: "ash@example.com" };
+const PROFILE = { id: "u1", username: "ash" as string | null, email: "ash@example.com" };
 const makeAuth = () => ({
   sessionStatus: "authenticated" as "unknown" | "anonymous" | "authenticated",
   loading: false,
@@ -98,6 +98,27 @@ it("saves the trimmed username", async () => {
   expect(mockAuth.updateUsername).toHaveBeenCalledTimes(1);
   expect(mockAuth.updateUsername).toHaveBeenCalledWith("ash_k");
   expect(screen.getByText("Username updated.")).toBeInTheDocument();
+});
+
+it("answers when the username is already the saved one, and takes nothing back", async () => {
+  render(<AccountPage />);
+  await submit("ash ");
+  expect(screen.getByRole("status")).toHaveTextContent("This is already your username.");
+  expect(field()).toHaveValue("ash");
+  expect(mockAuth.updateUsername).not.toHaveBeenCalled();
+});
+
+it("says why there is no username, once the profile is known", () => {
+  const reason = "You have no username yet. If you chose one when you signed up, somebody else has it now.";
+  mockAuth.profile = null;
+  const { rerender } = render(<AccountPage />);
+  expect(screen.queryByText(reason)).toBeNull();
+  mockAuth = { ...mockAuth, profile: { ...PROFILE, username: null } };
+  rerender(<AccountPage />);
+  expect(screen.getByText(reason)).toBeInTheDocument();
+  mockAuth = { ...mockAuth, profile: PROFILE };
+  rerender(<AccountPage />);
+  expect(screen.queryByText(reason)).toBeNull();
 });
 
 it("keeps what was typed while a save was running", async () => {
@@ -370,6 +391,25 @@ describe("export and deletion (WP15)", () => {
     await confirmDeletion();
     expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
     expect(sent()).toEqual(["DELETE /api/account/delete", "GET /api/account/deletion"]);
+  });
+
+  it("asks as well when our server got no clear answer from the database", async () => {
+    fetchMock.mockResolvedValueOnce(failure(500, "x")).mockResolvedValueOnce(answers({ deleted: true }));
+    await confirmDeletion();
+    expect(mockAuth.accountDeleted).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual(["DELETE /api/account/delete", "GET /api/account/deletion"]);
+  });
+
+  it("does not call that a failure for sure once the session is gone", async () => {
+    fetchMock.mockResolvedValueOnce(failure(500, "x")).mockResolvedValueOnce(answers({ deleted: null }));
+    const dialog = await confirmDeletion();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("We couldn't delete your account.");
+    fetchMock.mockResolvedValueOnce(failure(401, "Unauthorized"));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete account" }));
+    });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("couldn't confirm that your account was deleted");
+    expect(mockAuth.sessionEnded).not.toHaveBeenCalled();
   });
 
   // Another tab can sign in to another account at that very moment.

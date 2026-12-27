@@ -103,3 +103,47 @@ describe("sending a new password", () => {
     expect(title()).toBe("Set new password");
   });
 });
+
+describe("the owner of a new account", () => {
+  const profile = { username: "ash" as string | null };
+  const open = (props: object = {}, id = "n1") => {
+    mockAuth = { ...signedInAs(id), profile, updatePassword: jest.fn().mockResolvedValue({ error: null }) };
+    return render(<ResetPasswordForm recoveryUserId={id} newAccountId={id} linkFailure={null} {...props} />);
+  };
+
+  it("reads why to choose a password, and what the username is", () => {
+    open();
+    expect(title()).toBe("Choose your password");
+    expect(screen.getByText(/Your email address is confirmed\..*more than once/)).toBeInTheDocument();
+    expect(screen.getByText("The username is ash. You can change it in Account Settings afterwards.")).toBeInTheDocument();
+  });
+
+  it("is told when there is no username", () => {
+    profile.username = null;
+    open();
+    expect(screen.getByText(/^This account has no username yet\./)).toBeInTheDocument();
+    profile.username = "ash";
+  });
+
+  it("gets a new link when the last one was opened too long ago", () => {
+    open({ recoveryUserId: null });
+    expect(title()).toBe("Choose your password");
+    expect(screen.queryByLabelText("New Password")).toBeNull();
+    expect(screen.getByRole("link", { name: "Request New Link" })).toBeInTheDocument();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["/", "Go to your portfolio", "/portfolio"],
+    ["/box-calculator?recipe=abc", "Go back to where you were", "/box-calculator?recipe=abc"],
+  ])("goes on from there (%s)", async (returnTo, name, href) => {
+    open({ returnTo }, `n-${name}`);
+    for (const label of ["New Password", "Confirm New Password"]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: "Different-horse-battery-2" } });
+    }
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Update Password" }));
+    });
+    expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
+  });
+});

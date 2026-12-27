@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createRouteSupabaseClient } from "../../../lib/routeSupabase";
 import { rejectIfBodyTooLarge, rejectIfCsrfFails } from "../../../lib/csrf";
 import { logSupabaseError } from "../../../lib/logger";
-import { EMAIL_LIMIT_EVENT, authMessage, isEmailLimit, mapAuthError } from "../../../lib/authErrors";
+import { EMAIL_LIMIT_EVENT, authMessage, isEmailLimit, isSendingFailure, mapAuthError } from "../../../lib/authErrors";
 import { authCallbackUrl } from "../../../lib/siteUrl";
 
 const EMAIL_MAX_LENGTH = 254;
@@ -64,6 +64,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
     logSupabaseError("forgot_password_failed", error);
+    if (isSendingFailure(error)) return NextResponse.json({ ok: true });
     const mapped = mapAuthError(error, "forgot_password");
     return NextResponse.json(mapped.body, { status: mapped.status });
   }

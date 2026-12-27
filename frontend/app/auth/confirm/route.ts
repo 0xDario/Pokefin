@@ -11,6 +11,7 @@ import {
   emailLinkCookie,
   isEmailLinkCookie,
 } from "../../lib/authCookies";
+import { askForPassword, isPasswordInDoubt, replacePassword } from "../../lib/authPassword";
 import {
   EMAIL_LINK_PATH,
   RESET_PASSWORD_PATH,
@@ -37,6 +38,9 @@ import { createRequestSupabaseClient } from "../../lib/requestSupabase";
  * link previews open every link, and would use the token up before the visitor
  * does. It also keeps the token out of the address bar, the history and the
  * page statistics. The button POSTs here, which uses the token.
+ *
+ * A confirmation leads to the page where the visitor signed up, or first to the
+ * form for a new password when somebody else may have set the one the account has.
  */
 const seeOther = (request: NextRequest, path: string) =>
   NextResponse.redirect(new URL(path, request.url), 303);
@@ -90,16 +94,21 @@ export async function POST(request: NextRequest) {
   // The token is still good, so the same button can be pressed again.
   if (failure === "unavailable") return seeOther(request, openLinkPath(id, "unavailable"));
 
+  const mustChoose = !error && link.type === "email" && data.user && isPasswordInDoubt(data.user, request);
+  if (mustChoose) await replacePassword(supabase);
+
   const response = seeOther(
     request,
     failure
       ? failedLinkPath(link.type, failure)
-      : link.type === "recovery"
+      : link.type === "recovery" || mustChoose
         ? RESET_PASSWORD_PATH
         : safeReturnToPath(request.cookies.get(RETURN_COOKIE)?.value)
   );
   response.cookies.set(emailLinkCookie(id), "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
-  if (!failure && link.type === "email") {
+  if (mustChoose && data.user) {
+    askForPassword(response, data.user);
+  } else if (!failure && link.type === "email") {
     response.cookies.set(RETURN_COOKIE, "", { ...hardenCookieOptions({ path: "/auth" }), maxAge: 0 });
     response.cookies.set(CONFIRMED_COOKIE, data.user?.id ?? "", {
       ...hardenCookieOptions({ path: CONFIRMED_COOKIE_PATH }),
