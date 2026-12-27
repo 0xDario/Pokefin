@@ -8,6 +8,7 @@ import Header from "./components/Header";
 import Footer from "./components/Footer";
 import SecondClickGuard from "./components/SecondClickGuard";
 import EmptyPageRescue from "./components/EmptyPageRescue";
+import CancelledLoadRescue from "./components/CancelledLoadRescue";
 import { getCachedExchangeRate } from "./lib/serverMarketData";
 import { OG_LOCALE, PUBLIC_ORIGIN, SITE_NAME } from "./lib/site";
 import { Analytics } from "@vercel/analytics/next";
@@ -83,6 +84,7 @@ export default async function RootLayout({
       >
         <SecondClickGuard />
         <EmptyPageRescue />
+        <CancelledLoadRescue />
         <AuthProvider>
           <UploadPrivacy />
           <CurrencyProvider initialRate={exchangeRate}>

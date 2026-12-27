@@ -61,13 +61,13 @@ export default function ImportHoldingsModal({
   refresh,
   onImport,
 }: ImportHoldingsModalProps) {
-  const { currency, exchangeRate } = useCurrency();
+  const { preferredCurrency, exchangeRate } = useCurrency();
   const [step, setStep] = useState<Step>("upload");
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ProcessedImport | null>(null);
-  const preview = useImportPreview(data, holdings, { currency, exchangeRate }, onImport);
+  const preview = useImportPreview(data, holdings, exchangeRate, onImport);
   // The answer got lost, but the holdings show that all rows arrived.
   if (step === "preview" && preview.isAllSaved) {
     setStep("complete");
@@ -104,7 +104,8 @@ export default function ImportHoldingsModal({
       const result = await processCollectrImport(content, exchangeRate);
       if (result.ok) {
         setData(result.data);
-        preview.reset();
+        // Once: what the visitor sees must not change while the preview is open.
+        preview.reset(result.data.currency?.value ?? preferredCurrency);
         setStep("preview");
       } else {
         setError(result.error);

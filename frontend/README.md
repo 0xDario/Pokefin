@@ -28,7 +28,7 @@ Five pages (`/`, `/prices`, `/market`, `/stats`, `/analytics`) are prerendered a
 pnpm build:stub
 ```
 
-It starts `scripts/supabase-stub.mjs` (answers every Supabase REST call with an empty result) on a free local port, runs `next build` against it, stops it, and prints which Supabase endpoints the build called. No Supabase project, secrets or `.env.local` are needed, but the build still downloads the Geist fonts from Google Fonts (`next/font/google`), so it needs internet access. The resulting `.next/` has empty pages: never deploy it, and do not expect market data from `next start` after it. The script wipes `.next/cache/fetch-cache` before and after so stub results cannot leak into a later real build.
+It starts `scripts/supabase-stub.mjs` (answers every Supabase REST call with an empty result) on a free local port, runs `next build` against it, stops it, and prints which Supabase endpoints the build called. No Supabase project, secrets or `.env.local` are needed, but the build still downloads the Geist fonts from Google Fonts (`next/font/google`), so it needs internet access. The resulting `.next/` has empty pages: never deploy it, and do not expect market data from `next start` after it. The script wipes `.next/cache/fetch-cache` before and after so stub results cannot leak into a later real build. `pnpm build` wipes that folder first as well: Vercel keeps `.next/cache` between builds, and prices from an earlier one would count as fresh for a day.
 
 `SUPABASE_STUB_FIXTURE=catalog pnpm build:stub` serves two made-up products instead of an empty catalog. Use it to check that a prerendered page contains real markup, for example that `.next/server/app/prices.html` has product cards outside its `<script>` tags. Never deploy that build either.
 

@@ -89,7 +89,10 @@ describe("CompareDashboard tables", () => {
     const rowOf = (sku: string) => screen.getByText(sku).closest("tr") as HTMLElement;
     expect(rowOf("SKU-A")).toHaveTextContent("Destined Rivals Booster Box, matched by SKU.");
     expect(rowOf("MY-1")).toHaveTextContent("Destined Rivals Booster Bundle, matched by title.");
-    expect(within(rowOf("MY-1")).getByRole("link")).toHaveAttribute("href", "/product/102");
+    // In this tab the file and the choices would be at stake.
+    const link = within(rowOf("MY-1")).getByRole("link", { name: "Destined Rivals Booster Bundle (opens in a new tab)" });
+    expect(link).toHaveAttribute("href", "/product/102");
+    expect(link).toHaveAttribute("target", "_blank");
   });
 
   it("shows every amount in US dollars for a visitor who chose USD", async () => {
@@ -141,6 +144,12 @@ describe("CompareDashboard tables", () => {
     expect(within(table).getByText("US$100.00")).toBeInTheDocument();
     expect(within(table).getAllByText("N/A")).toHaveLength(2);
     expect(screen.getByText(/could not get the exchange rate/)).toHaveAttribute("role", "status");
+    // A zero would say that no price is too low.
+    for (const label of ["Below Threshold", "Above Threshold", "Within Threshold"]) {
+      expect(tile(label)).toHaveTextContent(`${label}\u2014`);
+    }
+    expect(tile("Compared")).toHaveTextContent("2");
+    expect(tile("Missing Cost")).toHaveTextContent("1");
   });
 
   it("prints no sign on a gap that rounds to zero", async () => {
@@ -461,6 +470,14 @@ describe("what a screen reader is told", () => {
     expect(heard).toHaveLength(2);
   });
 
+  it("nothing about a threshold while there is no rate to compare with", async () => {
+    await upload(CSV, currencyWrapper("CAD", null));
+    const heard = listen();
+    threshold("10");
+    await wait(1000);
+    expect(heard).toEqual([]);
+  });
+
   it("nothing about a threshold while there is no file", async () => {
     render(<Site />);
     const heard = listen();
@@ -473,10 +490,15 @@ describe("what a screen reader is told", () => {
 describe("the uploaded file", () => {
   it("is asked about before the page is left once there are choices to lose", async () => {
     const leave = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
-    await upload(CSV);
+    const view = await upload(CSV);
     expect(leave()).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Change the product for Beta Bundle" }));
     fireEvent.click(screen.getByRole("button", { name: "Leave this row out" }));
+    expect(leave()).toBe(true);
+    // The choices are kept while the seller looks at another page, so that one asks too.
+    view.rerender(<Site page="home" />);
+    expect(leave()).toBe(true);
+    view.rerender(<Site />);
     expect(leave()).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Remove the file" }));
     expect(leave()).toBe(false);

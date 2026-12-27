@@ -138,15 +138,6 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
   const settledSearches = useDeferredValue(searches);
   useEarlyInput(searchRef, searchFor);
 
-  // A reload or a closed tab forgets the file and every choice made for it.
-  const hasChoices = Object.keys(picks).length > 0;
-  useEffect(() => {
-    if (!hasChoices) return;
-    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
-  }, [hasChoices]);
-
   const matchRows = useMemo(
     () => (market.products ? createRowMatcher(market.products) : null),
     [market.products]
@@ -347,7 +338,7 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
           cause={thresholdPct}
           about={comparedRows}
           text={
-            upload && market.products
+            upload && market.products && exchangeRate !== null
               ? `${formatInteger(summaryStats.below)} below, ${formatInteger(summaryStats.above)} above and ${formatInteger(summaryStats.ok)} within the threshold.`
               : ""
           }
@@ -355,9 +346,9 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5 md:gap-4">
           {[
             { label: "Compared", value: summaryStats.total },
-            { label: "Below Threshold", value: summaryStats.below },
-            { label: "Above Threshold", value: summaryStats.above },
-            { label: "Within Threshold", value: summaryStats.ok },
+            { label: "Below Threshold", value: summaryStats.below, needsRate: true },
+            { label: "Above Threshold", value: summaryStats.above, needsRate: true },
+            { label: "Within Threshold", value: summaryStats.ok, needsRate: true },
             { label: "Missing Cost", value: summaryStats.missingCost },
           ].map((item) => (
             <div
@@ -369,7 +360,9 @@ export default function CompareDashboard({ initialMarketProducts }: CompareDashb
               </p>
               <p className="mt-2 text-2xl font-semibold text-slate-900">
                 {/* Zero would be a result. Before a comparison there is none. */}
-                {upload && market.products ? formatInteger(item.value) : "\u2014"}
+                {upload && market.products && !(item.needsRate && exchangeRate === null)
+                  ? formatInteger(item.value)
+                  : "\u2014"}
               </p>
             </div>
           ))}
