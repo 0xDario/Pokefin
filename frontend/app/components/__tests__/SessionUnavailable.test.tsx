@@ -1,5 +1,18 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+
+let mockTooMany = false;
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ tooManyRequests: mockTooMany }) }));
+
 import SessionUnavailable from "../SessionUnavailable";
+
+it.each([
+  [false, "We couldn't confirm that you're signed in. Check your connection and try again."],
+  [true, "Too many requests. Please wait a minute and try again."],
+])("says what helps (too many requests: %s)", (tooMany, text) => {
+  mockTooMany = tooMany;
+  render(<SessionUnavailable onRetry={jest.fn()} />);
+  expect(screen.getByRole("alert")).toHaveTextContent(text);
+});
 
 it("keeps the keyboard on Try again while it tries, and tries once at a time", async () => {
   let finish = () => {};

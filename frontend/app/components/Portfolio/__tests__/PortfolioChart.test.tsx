@@ -13,7 +13,7 @@ it.each([true, false])("says there is no data only once loading is done (loading
 });
 
 describe("when the chart request failed", () => {
-  const show = (error: "failed" | "session-expired") => {
+  const show = (error: "failed" | "session-expired" | "busy") => {
     const onRetry = jest.fn();
     const onTimeframeChange = jest.fn();
     render(<PortfolioChart view={USD_VIEW} summary={SUMMARY} data={[]} error={error} onRetry={onRetry} timeframe="1Y" onTimeframeChange={onTimeframeChange} />);
@@ -28,6 +28,13 @@ describe("when the chart request failed", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "1M" }));
     expect(onTimeframeChange).toHaveBeenCalledWith("1M");
+  });
+
+  it("asks for patience after too many requests", () => {
+    const { onRetry } = show("busy");
+    expect(screen.getByRole("alert")).toHaveTextContent("Too many requests. Please wait a minute and try again.");
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   it("asks for a new sign-in when the session has expired", () => {

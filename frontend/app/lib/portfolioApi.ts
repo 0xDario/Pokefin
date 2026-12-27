@@ -9,7 +9,7 @@ import { ACCOUNT_CHANGED_CODE } from "./accountHeader";
 import { AUTH_MESSAGES } from "./authErrors";
 import { IMPORT_MAX_ROWS_PER_REQUEST, type ImportRowResult } from "./portfolioInput";
 import { withTimeLimit } from "./requests";
-import { BLOCKED_REQUEST_MESSAGE, NETWORK_ERROR_MESSAGE } from "./userMessages";
+import { BLOCKED_REQUEST_MESSAGE, NETWORK_ERROR_MESSAGE, TOO_MANY_REQUESTS_MESSAGE } from "./userMessages";
 
 /**
  * Browser-side client for the /api/portfolio route handlers.
@@ -61,7 +61,7 @@ async function readFailure(res: Response, fallback: string): Promise<PortfolioAp
   if (status === 401) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, status, "signedOut");
   if (status === 403) return new PortfolioApiError(BLOCKED_REQUEST_MESSAGE, status);
   if (status === 429) {
-    return new PortfolioApiError("Too many requests. Please wait a minute and try again.", status);
+    return new PortfolioApiError(TOO_MANY_REQUESTS_MESSAGE, status);
   }
   const body = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null;
   const message = typeof body?.error === "string" ? body.error : fallback;

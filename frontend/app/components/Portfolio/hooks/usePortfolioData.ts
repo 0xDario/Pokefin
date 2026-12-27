@@ -71,6 +71,8 @@ interface UsePortfolioDataReturn {
   error: string | null;
   /** A later load failed: what is shown may be out of date. */
   outdated: boolean;
+  /** The last load was refused because of too many requests: trying again helps after a minute. */
+  busy: boolean;
   /** True while the load that refresh() started runs. */
   refreshing: boolean;
   timeframe: PortfolioTimeframe;
@@ -133,9 +135,11 @@ const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 export const RETURN_REFRESH_AGE_MS = 5 * 60_000;
 /** And when that fails, not again on every focus. */
 const RETURN_RETRY_GAP_MS = 30_000;
+/** Several changes in a row, such as deleting duplicates, load the chart once. */
+export const CHART_AFTER_CHANGE_MS = 1_000;
 
 type CoreState =
-  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean; isQuiet: boolean }
+  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean; busy: boolean; isQuiet: boolean }
   | { userId: string; status: "error"; errorText: string };
 
 /** The most recent settled history request, success or failure. */
@@ -175,9 +179,13 @@ const without =
   (list) =>
     list.filter(({ id }) => id !== holdingId);
 
-/** Fixed strings only: never show a thrown error's own text to the user. */
+const isBusy = (err: unknown) => err instanceof PortfolioApiError && err.status === 429;
+
+/** Fixed strings only: a PortfolioApiError has them, any other error's text is never shown. */
 function loadErrorMessage(err: unknown): string {
   if (err instanceof PortfolioApiError && err.status === 401) return AUTH_MESSAGES.sessionExpired;
+  // Too many requests, or no connection: it says what helps.
+  if (err instanceof PortfolioApiError && (err.status === 429 || err.status === 0)) return err.message;
   if (err instanceof PortfolioApiError && err.status === 503) {
     return "Service temporarily unavailable. Please try again.";
   }
@@ -213,7 +221,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   // From the last visit to this page, while the holdings load again.
   const [kept] = useState(() => getKeptPortfolio(userId));
   const [core, setCore] = useState<CoreState | null>(
-    kept && { userId: kept.userId, status: "ready", data: kept.data, outdated: false, isQuiet: true }
+    kept && { userId: kept.userId, status: "ready", data: kept.data, outdated: false, busy: false, isQuiet: true }
   );
   const [reloadToken, setReloadToken] = useState(0);
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
@@ -226,6 +234,8 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   /** When the last load with all its prices ended, and when one was last started by a return to the tab. */
   const loadedAt = useRef(0);
   const returnedAt = useRef(0);
+  /** When the visitor last changed a holding. */
+  const changedAt = useRef(0);
   /** The running load was started by a return to the tab or the page, so the page must not show it. */
   const isQuietLoad = useRef(kept !== null);
   const importRun = useImportRun(userId);
@@ -242,7 +252,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         loadInFlight.current = false;
         setRefreshing(false);
         loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
-        setCore({ userId, status: "ready", data, outdated: false, isQuiet: isQuietLoad.current });
+        setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
         isQuietLoad.current = false;
       },
       (err: unknown) => {
@@ -258,7 +268,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         }
         setCore((prev) =>
           prev?.status === "ready" && prev.userId === userId
-            ? { ...prev, outdated: true }
+            ? { ...prev, outdated: true, busy: isBusy(err) }
             : { userId, status: "error", errorText: loadErrorMessage(err) }
         );
       }
@@ -317,7 +327,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   useEffect(() => {
     if (portfolioId === null || holdings.length === 0 || cacheHit) return;
     const controller = new AbortController();
-    fetchPortfolioHistory(TIMEFRAME_DAYS[timeframe], controller.signal, accountHeaders()).then(
+    const load = () => fetchPortfolioHistory(TIMEFRAME_DAYS[timeframe], controller.signal, accountHeaders()).then(
       (points) => {
         if (controller.signal.aborted) return;
         setLastHistory({ portfolioId, timeframe, holdings, attempt: historyAttempt, points, error: null });
@@ -345,11 +355,18 @@ export function usePortfolioData(): UsePortfolioDataReturn {
           holdings,
           attempt: historyAttempt,
           points: [],
-          error: err instanceof PortfolioApiError && err.status === 401 ? "session-expired" : "failed",
+          error: err instanceof PortfolioApiError && err.status === 401 ? "session-expired" : isBusy(err) ? "busy" : "failed",
         });
       }
     );
-    return () => controller.abort();
+    const wait = changedAt.current + CHART_AFTER_CHANGE_MS - Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (wait > 0) timer = setTimeout(load, wait);
+    else void load();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [portfolioId, timeframe, holdings, cacheHit, historyAttempt, accountHeaders, accountChanged]);
 
   const lastForPortfolio =
@@ -395,6 +412,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
 
   const changeHoldings = useCallback(
     (change: HoldingsChange) => {
+      changedAt.current = Date.now();
       setCore((prev) =>
         prev?.status === "ready"
           ? { ...prev, isQuiet: false, data: { ...prev.data, holdings: change(prev.data.holdings) } }
@@ -508,6 +526,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     retryHistory,
     error: current?.status === "error" ? current.errorText : null,
     outdated: current?.status === "ready" && current.outdated,
+    busy: current?.status === "ready" && current.busy,
     refreshing,
     timeframe,
     setTimeframe,

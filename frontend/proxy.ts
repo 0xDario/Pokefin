@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { authMessage } from "./app/lib/authErrors";
 import { isSessionCookie } from "./app/lib/authCookies";
-import { isAuthoritativeSignedOut } from "./app/lib/authSession";
+import { isAuthoritativeSignedOut, needsRenewal } from "./app/lib/authSession";
 import { createRequestSupabaseClient } from "./app/lib/requestSupabase";
 import { needsSession } from "./app/lib/redirects";
 import type { SessionNotice } from "./app/lib/sessionNotice";
@@ -12,6 +12,7 @@ import {
   clientIp,
   rateLimit,
   rateLimitKey,
+  type RouteClass,
 } from "./app/lib/rateLimit";
 
 // Supabase sends an email link to the bare Site URL, not to /auth/callback,
@@ -55,24 +56,51 @@ export async function proxy(req: NextRequest) {
 
   // 1) Rate limit credential endpoints, /api/* and the email links before
   //    any auth work. Static /auth/* pages are not limited (F077).
+  const ip = clientIp(req);
+  const count = (routeClass: RouteClass) => {
+    const { limit, windowMs } = RATE_LIMITS[routeClass];
+    return rateLimit(rateLimitKey(routeClass, path, ip), limit, windowMs);
+  };
   const routeClass = classifyRoute(path);
   if (routeClass) {
-    const { limit, windowMs } = RATE_LIMITS[routeClass];
-    const ip = clientIp(req);
-    const result = rateLimit(rateLimitKey(routeClass, path, ip), limit, windowMs);
+    const result = count(routeClass);
     if (!result.success) return tooManyRequests(path, result.resetSeconds);
   }
 
-  // 2) Only the protected pages need a session here. Route handlers check and
+  if (path === "/auth/confirm" && req.method === "POST") {
+    const result = count("emailToken");
+    if (!result.success) return tooManyRequests(path, result.resetSeconds);
+  }
+
+  // 2) An expired session costs a call to the auth service, from a budget that
+  //    all visitors share, whoever wrote the cookie. So does the code of an
+  //    email link, whoever made it up.
+  const exchangesCode = path === "/auth/callback" && Boolean(req.nextUrl.searchParams.get("code"));
+  const mayRenew = needsSession(path) || path.startsWith("/api/");
+  if (exchangesCode || (mayRenew && (await needsRenewal(req.cookies.getAll())))) {
+    const result = count("renewal");
+    if (!result.success) {
+      // The page is the same for everybody. It asks for the session itself, and
+      // says what to do when that is refused as well.
+      if (needsSession(path)) return NextResponse.next();
+      if (path !== "/api/auth/sign-out") return tooManyRequests(path, result.resetSeconds);
+      // Signing out has to work in this browser even now, as in an outage. The
+      // route removes the cookies by their names.
+      for (const { name } of req.cookies.getAll()) if (isSessionCookie(name)) req.cookies.set(name, "-");
+      return NextResponse.next({ request: req });
+    }
+  }
+
+  // 3) Only the protected pages need a session here. Route handlers check and
   //    renew it themselves (createRouteSupabaseClient); doing it here as well
   //    renewed an expired session several times for one page.
   if (!needsSession(path)) return NextResponse.next();
 
-  // 3) Fail closed if Supabase env vars are missing: we cannot verify the
+  // 4) Fail closed if Supabase env vars are missing: we cannot verify the
   //    session, so deny rather than allow.
   if (!hasSupabaseEnv()) return new NextResponse("Service unavailable", { status: 503 });
 
-  // 4) Refresh the session. Rotated cookies are collected by the helper and
+  // 5) Refresh the session. Rotated cookies are collected by the helper and
   //    written onto whichever response we return, so a rotation is never lost
   //    on the login redirect (audit session-cookie F-5).
   // Signing out takes the cookie away, so whoever still has one did not sign

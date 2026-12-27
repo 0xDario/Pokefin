@@ -6,6 +6,7 @@ import {
   CONFIRMED_COOKIE,
   CONFIRMED_COOKIE_PATH,
   expireSessionCookies,
+  isSessionCookie,
 } from "../../../lib/authCookies";
 import { PROFILE_READ_LIMIT_MS } from "../../../lib/authLimits";
 import { isAccountGone, isAuthoritativeSignedOut } from "../../../lib/authSession";
@@ -22,7 +23,9 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
  * cookie-backed server client (review F001).
  *
  * Contract relied on by AuthContext:
- *   200 { user: null, profile: null }        authoritative: not signed in
+ *   200 { user: null, profile: null, hadSession }  authoritative: not signed in.
+ *                                            hadSession: a session cookie was still there,
+ *                                            so the visitor did not sign out in this browser
  *   200 { ..., accountGone: true }           same, because the account was deleted
  *   200 { user, profile }                    signed in (profile may be null if no row)
  *   200 { user, profile: null, profileError: true }  signed in, profile read failed
@@ -32,6 +35,9 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
  * never returns tokens.
  */
 export async function GET() {
+  const cookieStore = await cookies();
+  // Read now: the check removes the cookie of an ended session.
+  const hadSession = cookieStore.getAll().some(({ name }) => isSessionCookie(name));
   const supabase = await createRouteSupabaseClient();
 
   let user: User | null = null;
@@ -51,11 +57,11 @@ export async function GET() {
   if (!user) {
     if (isAccountGone(userError)) {
       // Or every later visit would be told again.
-      expireSessionCookies(await cookies());
+      expireSessionCookies(cookieStore);
       return NextResponse.json({ user: null, profile: null, accountGone: true }, { headers: NO_STORE });
     }
     if (isAuthoritativeSignedOut(userError)) {
-      return NextResponse.json({ user: null, profile: null }, { headers: NO_STORE });
+      return NextResponse.json({ user: null, profile: null, hadSession }, { headers: NO_STORE });
     }
     logSupabaseError("auth_me_unavailable", userError as { message?: unknown; code?: unknown; name?: unknown });
     return NextResponse.json(
@@ -64,7 +70,6 @@ export async function GET() {
     );
   }
 
-  const cookieStore = await cookies();
   const justConfirmed = cookieStore.get(CONFIRMED_COOKIE)?.value === user.id;
   if (justConfirmed) {
     cookieStore.set(CONFIRMED_COOKIE, "", {

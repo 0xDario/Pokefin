@@ -49,6 +49,7 @@ export default function PortfolioDashboard() {
     retryHistory,
     error,
     outdated,
+    busy,
     refreshing,
     timeframe,
     setTimeframe,
@@ -233,7 +234,9 @@ export default function PortfolioDashboard() {
           focusNext={importButtonRef}
           text={
             outdated
-              ? "We couldn't refresh your holdings, so this page may be out of date."
+              ? busy
+                ? "Too many requests, so this page may be out of date. Please wait a minute and try again."
+                : "We couldn't refresh your holdings, so this page may be out of date."
               : summary.unavailable_prices_count === summary.holdings_count
                 ? "Current prices could not be loaded, so values and gains are missing."
                 : "Some current prices could not be loaded, so some values are missing."

@@ -23,6 +23,14 @@ jest.mock("../../lib/supabase", () => {
   throw new Error("AuthContext must not import app/lib/supabase (anonymous browser client)");
 });
 
+let mockPath = "/portfolio";
+jest.mock("next/navigation", () => ({ usePathname: () => mockPath }));
+/** Where the visitor is: for the provider, and in the address bar. */
+function openPath(path: string) {
+  mockPath = path;
+  window.history.replaceState(null, "", path);
+}
+
 type Auth = ReturnType<typeof useAuth>;
 
 const fetchMock = jest.fn();
@@ -111,6 +119,10 @@ describe("transient failures never sign the user out (F063)", () => {
   it.each([
     ["network error", () => Promise.reject(new TypeError("Failed to fetch"))],
     ["503", async () => jsonResponse(503, { error: "Session check unavailable" })],
+    // Our route never says these: they come from something in between.
+    ["401", async () => jsonResponse(401, { error: "Unauthorized" })],
+    ["a firewall's 403", async () => ({ ok: false, status: 403, json: async () => { throw new Error("html"); } })],
+    ["an answer that is not ours", async () => jsonResponse(200, { status: "ok" })],
     ["429", async () => ({ ok: false, status: 429, json: async () => { throw new Error("text/plain"); } })],
   ])("keeps the signed-in state on %s during a focus refresh", async (_label, failure) => {
     fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
@@ -125,15 +137,6 @@ describe("transient failures never sign the user out (F063)", () => {
     expect(screen.getByTestId("status")).toHaveTextContent("authenticated");
     expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
     expect(screen.getByTestId("profile")).toHaveTextContent("ash");
-  });
-
-  it("clears the session on an authoritative 401", async () => {
-    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
-    await renderAndSettle();
-    fetchMock.mockImplementationOnce(async () => jsonResponse(401, { error: "Unauthorized" }));
-    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
-    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
-    expect(screen.getByTestId("user")).toHaveTextContent("no-user");
   });
 
   it("stays unknown (not anonymous) when the very first check fails", async () => {
@@ -260,17 +263,31 @@ describe("boot", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([401, 403])("treats %d as signed out", async (code) => {
+  it.each([401, 402, 403, 429, 503])("stays unknown on %d, and knows whether waiting helps", async (code) => {
     fetchMock.mockImplementation(async () => jsonResponse(code, { error: "no" }));
-    await renderAndSettle();
-    expect(status()).toHaveTextContent("anonymous");
-  });
-
-  it.each([503, 429])("stays unknown on %d", async (code) => {
-    fetchMock.mockImplementation(async () => jsonResponse(code, { error: "no" }));
-    await renderAndSettle();
+    const auth = await renderAuth();
     expect(status()).toHaveTextContent("unknown");
     expect(screen.getByTestId("user")).toHaveTextContent("no-user");
+    expect(auth().tooManyRequests).toBe(code === 429);
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await act(async () => { await auth().refreshSession(); });
+    expect(auth().tooManyRequests).toBe(false);
+  });
+
+  // Firefox, with all cookies blocked.
+  it("works in a browser that denies the channel to the other tabs", async () => {
+    const scope = globalThis as { BroadcastChannel?: unknown };
+    const saved = scope.BroadcastChannel;
+    scope.BroadcastChannel = class { constructor() { throw new DOMException("The operation is insecure.", "SecurityError"); } };
+    try {
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      const { unmount } = render(<AuthProvider><TestConsumer /></AuthProvider>);
+      await flush();
+      expect(status()).toHaveTextContent("authenticated");
+      unmount();
+    } finally {
+      scope.BroadcastChannel = saved;
+    }
   });
 });
 
@@ -382,6 +399,52 @@ describe("signIn", () => {
     expect(result.error?.message).toBe("Incorrect email or password.");
     expect(status()).toHaveTextContent("anonymous");
   });
+
+  const NO_SESSION = { user: null, profile: null, hadSession: false };
+  const signInAnd = async (me: unknown) => {
+    const auth = await renderAuth();
+    route("/api/auth/sign-in", () => jsonResponse(200, { user: ME_SIGNED_IN.user }), me);
+    await act(async () => { await auth().signIn("a@b.co", "pw"); });
+    await flush();
+    return auth;
+  };
+
+  it("says so when the browser did not keep the session", async () => {
+    const auth = await signInAnd(NO_SESSION);
+    expect(status()).toHaveTextContent("anonymous");
+    expect(auth().sessionNotice).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("your browser blocks cookies. Allow cookies for this site");
+    // Trying again takes it away until the answer is there.
+    route("/api/auth/sign-in", () => jsonResponse(200, { user: ME_SIGNED_IN.user }));
+    await act(async () => { await auth().signIn("a@b.co", "pw"); });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("finds that out from the first check that gets an answer", async () => {
+    const auth = await renderAuth();
+    route("/api/auth/sign-in", () => jsonResponse(200, { user: ME_SIGNED_IN.user }));
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "/api/auth/sign-in" ? jsonResponse(200, { user: ME_SIGNED_IN.user }) : jsonResponse(503, {})
+    );
+    await act(async () => { await auth().signIn("a@b.co", "pw"); });
+    await flush();
+    expect(status()).toHaveTextContent("authenticated");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fetchMock.mockImplementation(async () => jsonResponse(200, NO_SESSION));
+    await act(async () => { await auth().refreshSession(); });
+    expect(screen.getByRole("alert")).toHaveTextContent("your browser blocks cookies");
+  });
+
+  it.each([
+    ["the session ended", [], { ...NO_SESSION, hadSession: true }],
+    ["the visitor was signed in for a while", [ME_SIGNED_IN], NO_SESSION],
+  ])("does not blame cookies when %s", async (_name, before, last) => {
+    const auth = await signInAnd(before[0] ?? last);
+    fetchMock.mockImplementation(async () => jsonResponse(200, last));
+    await act(async () => { await auth().refreshSession(); });
+    expect(status()).toHaveTextContent("anonymous");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
 
 describe("signUp", () => {
@@ -421,10 +484,17 @@ describe("signOut", () => {
 
   it("is not what happened when the server ends the session", async () => {
     const auth = await renderAuth();
-    route("/api/auth/me", () => Promise.resolve(jsonResponse(401, { error: "Unauthorized" })));
+    route("/api/auth/me", () => jsonResponse(200, { user: null, profile: null, hadSession: true }));
     await act(async () => { await auth().refreshSession(); });
     expect(status()).toHaveTextContent("anonymous");
     expect(auth().signedOutHere).toBe(false);
+    expect(auth().sessionNotice).toBe("session_ended");
+  });
+
+  it("is not what happened when the browser lost the cookie either", async () => {
+    const auth = await renderAuth();
+    route("/none", () => null, { user: null, profile: null, hadSession: false });
+    await act(async () => { await auth().refreshSession(); });
     expect(auth().sessionNotice).toBe("session_ended");
   });
 
@@ -665,11 +735,18 @@ describe("updateUsername", () => {
     expect(screen.getByTestId("profile")).toHaveTextContent("ash_k");
   });
 
-  it("signs out on 401", async () => {
-    expect(await save(() => jsonResponse(401, { error: "Unauthorized" }))).toBe(
-      "Your session has expired. Please sign in again."
-    );
-    expect(status()).toHaveTextContent("anonymous");
+  it.each([
+    ["signs out on 401 when the session has ended", { user: null, profile: null, hadSession: false }, "anonymous"],
+    ["asks before it believes a 401", ME_SIGNED_IN, "authenticated"],
+  ])("%s", async (_name, me, after) => {
+    const auth = await renderAuth();
+    route("/api/profile", () => jsonResponse(401, { error: "Unauthorized" }), me);
+    let result: { error: string | null } | undefined;
+    await act(async () => { result = await auth().updateUsername("ash_k"); });
+    await flush();
+    expect(result!.error).toBe("Your session has expired. Please sign in again.");
+    expect(status()).toHaveTextContent(after);
+    expect(auth().sessionNotice).toBe(after === "anonymous" ? "nothing_changed" : null);
   });
 });
 
@@ -831,12 +908,12 @@ describe("other tabs", () => {
     act(() => channel.onmessage!({ data: "u1" }));
     expect(meCalls()).toBe(1);
 
-    fetchMock.mockImplementation(async () => jsonResponse(200, { user: null, profile: null }));
+    fetchMock.mockImplementation(async () => jsonResponse(200, { user: null, profile: null, hadSession: false }));
     act(() => channel.onmessage!({ data: null }));
     await flush();
     expect(meCalls()).toBe(2);
     expect(status()).toHaveTextContent("anonymous");
-    // The session ended, and the other tab noticed first.
+    // The session ended, and the other tab noticed first, which took the cookie away.
     expect(auth().signedOutHere).toBe(false);
     expect(auth().sessionNotice).toBe("session_ended");
     expect(channel.postMessage).toHaveBeenLastCalledWith(null);
@@ -867,7 +944,7 @@ describe("other tabs", () => {
   });
 
   // A dozen tabs that open or follow a sign-in together report one after the
-  // other. Restarting on each report used up the limit of 60 requests a minute.
+  // other. Restarting on each report used up the limit of requests a minute.
   it("cost one check here, however many of them report the same", async () => {
     let answer!: (res: ReturnType<typeof jsonResponse>) => void;
     fetchMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
@@ -1156,5 +1233,200 @@ describe("context surface", () => {
   it("throws if used outside an AuthProvider", () => {
     jest.spyOn(console, "error").mockImplementation(() => {});
     expect(() => render(<TestConsumer />)).toThrow("useAuth must be used within an AuthProvider");
+  });
+});
+
+// Safari shows a page as it was when Back leads to it, without loading it.
+describe("a page that comes back from the browser's memory", () => {
+  beforeEach(() => openPath("/portfolio"));
+  const isHidden = () => document.documentElement.getAttribute("data-unconfirmed") === "page";
+  const cover = () => screen.queryByRole("dialog");
+  const fire = (name: "pagehide" | "pageshow", persisted = true) =>
+    act(async () => { window.dispatchEvent(Object.assign(new Event(name), { persisted })); });
+  /** Leaves the page with an account on it, and comes back within the 30 s of the last check. */
+  async function comeBack() {
+    let answer!: (res: unknown) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await fire("pagehide");
+    expect(isHidden()).toBe(true);
+    now += 5_000;
+    await fire("pageshow");
+    expect(meCalls()).toBe(2);
+    expect(isHidden()).toBe(true);
+    return (res: unknown) => act(async () => answer(res));
+  }
+
+  it("asks at once, and shows no account until it has the answer", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    await (await comeBack())(jsonResponse(200, ME_SIGNED_IN));
+    expect(isHidden()).toBe(false);
+    expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+  });
+
+  it("does not show whoever signed out meanwhile, and does not call it an ended session", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    await (await comeBack())(jsonResponse(200, { user: null, profile: null, hadSession: false }));
+    expect(isHidden()).toBe(false);
+    expect(status()).toHaveTextContent("anonymous");
+    expect(auth().sessionNotice).toBeNull();
+  });
+
+  it("does say so when the session ended by itself", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    await (await comeBack())(jsonResponse(200, { user: null, profile: null, hadSession: true }));
+    expect(auth().sessionNotice).toBe("session_ended");
+  });
+
+  /** The first check after the return is lost. */
+  async function comeBackWithoutAnswer(run: (auth: () => Auth) => Promise<void>) {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const auth = await renderAuth();
+    const answer = await comeBack();
+    jest.useFakeTimers();
+    try {
+      await answer(jsonResponse(503, {}));
+      expect(isHidden()).toBe(true);
+      expect(cover()).toHaveTextContent("We couldn't confirm that you're signed in.");
+      // The page behind the cover keeps what was typed: it is not told of anything.
+      expect(status()).toHaveTextContent("authenticated");
+      expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+      await run(auth);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+  const nextTry = () =>
+    act(async () => { await jest.advanceTimersByTimeAsync(UNKNOWN_RETRY_DELAYS_MS[0]); });
+
+  it("stays covered while there is no answer, keeps asking, and is as it was for the same account", () =>
+    comeBackWithoutAnswer(async () => {
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      await nextTry();
+      expect(isHidden()).toBe(false);
+      expect(cover()).toBeNull();
+      expect(screen.getByTestId("user")).toHaveTextContent("ash@example.com");
+    }));
+
+  it("waits quietly once more when the visitor leaves and comes back again", () =>
+    comeBackWithoutAnswer(async () => {
+      fetchMock.mockImplementation(() => new Promise(() => {}));
+      await fire("pagehide");
+      await fire("pageshow");
+      expect(isHidden()).toBe(true);
+      expect(cover()).not.toHaveTextContent("We couldn't confirm");
+    }));
+
+  it("asks again when the visitor says so", () =>
+    comeBackWithoutAnswer(async () => {
+      fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+      await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+      expect(isHidden()).toBe(false);
+    }));
+
+  it.each([
+    ["nobody", { user: null, profile: null, hadSession: false }, "no-user"],
+    ["another account", { user: { id: "u2", email: "misty@example.com" }, profile: null }, "misty@example.com"],
+  ])("shows %s when a later answer says so", (_who, body, shown) =>
+    comeBackWithoutAnswer(async (auth) => {
+      fetchMock.mockImplementation(async () => jsonResponse(200, body));
+      await nextTry();
+      expect(isHidden()).toBe(false);
+      expect(screen.getByTestId("user")).toHaveTextContent(shown);
+      expect(auth().sessionNotice).toBeNull();
+    }));
+
+  it("is not opened by an answer from before it was left", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    let answer!: (res: unknown) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    await fire("pagehide");
+    await act(async () => answer(jsonResponse(200, ME_SIGNED_IN)));
+    expect(isHidden()).toBe(true);
+    await fire("pageshow");
+    expect(isHidden()).toBe(true);
+    await act(async () => answer(jsonResponse(200, ME_SIGNED_IN)));
+    expect(isHidden()).toBe(false);
+  });
+
+  const holdsBackTheHeader = () => document.documentElement.hasAttribute("data-unconfirmed");
+
+  it.each([
+    ["/prices", false, false],
+    ["/product/3", false, false],
+    ["/account", false, true],
+    ["/auth/login", false, true],
+    ["/compare", false, false],
+    ["/compare", true, true],
+    ["/box-calculator", false, false],
+    ["/box-calculator", true, true],
+  ])("%s (with somebody's file or recipe: %s) is covered: %s", async (path, isPersonal, isCovered) => {
+    openPath(path);
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await renderAndSettle();
+    const page = document.body.appendChild(document.createElement("main"));
+    if (isPersonal) page.setAttribute("data-personal", "true");
+    let answer!: (res: unknown) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    for (const event of ["pagehide", "pageshow"] as const) {
+      await fire(event);
+      expect(isHidden()).toBe(isCovered);
+      expect(holdsBackTheHeader()).toBe(true);
+    }
+    expect(cover() !== null).toBe(isCovered);
+    await act(async () => answer(jsonResponse(200, ME_SIGNED_IN)));
+    expect(isHidden()).toBe(false);
+    expect(holdsBackTheHeader()).toBe(false);
+    page.remove();
+  });
+
+  it("covers the account's pages when the visitor goes there before there is an answer", async () => {
+    openPath("/prices");
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    const tree = () => <AuthProvider><TestConsumer /></AuthProvider>;
+    const { rerender } = render(tree());
+    await flush();
+    fetchMock.mockImplementation(async () => jsonResponse(503, {}));
+    await fire("pagehide");
+    await fire("pageshow");
+    await flush();
+    expect(isHidden()).toBe(false);
+    expect(holdsBackTheHeader()).toBe(true);
+    openPath("/portfolio");
+    rerender(tree());
+    expect(isHidden()).toBe(true);
+    expect(cover()).toHaveTextContent("We couldn't confirm that you're signed in.");
+  });
+
+  it("does not wait for a check from before it was left", async () => {
+    await renderAndSettle();
+    fetchMock.mockImplementation((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(new DOMException("x", "AbortError"))))
+    );
+    await focusAfter(FOCUS_REFRESH_MIN_INTERVAL_MS + 1_000);
+    expect(meCalls()).toBe(2);
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await fire("pageshow");
+    await flush();
+    expect(meCalls()).toBe(3);
+    expect(status()).toHaveTextContent("authenticated");
+  });
+
+  it("is not hidden from a visitor without an account, nor when it is loaded anew", async () => {
+    await renderAndSettle();
+    await fire("pagehide");
+    expect(isHidden()).toBe(false);
+    await fire("pageshow", false);
+    expect(meCalls()).toBe(1);
+    fetchMock.mockImplementation(async () => jsonResponse(200, ME_SIGNED_IN));
+    await fire("pageshow");
+    await flush();
+    expect(status()).toHaveTextContent("authenticated");
+    await fire("pagehide", false);
+    expect(isHidden()).toBe(false);
   });
 });

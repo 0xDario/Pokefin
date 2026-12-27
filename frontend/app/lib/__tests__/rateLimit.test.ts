@@ -71,9 +71,9 @@ describe("classifyRoute", () => {
   it("never refuses a sign-out", () => {
     expect(classifyRoute("/api/auth/sign-out")).toBeNull();
   });
-  it("classifies the email links as general", () => {
-    expect(classifyRoute("/auth/callback")).toBe("general");
-    expect(classifyRoute("/auth/confirm")).toBe("general");
+  it("gives the email links a budget of their own", () => {
+    expect(classifyRoute("/auth/callback")).toBe("emailLink");
+    expect(classifyRoute("/auth/confirm")).toBe("emailLink");
   });
   it("does not limit the static auth pages", () => {
     for (const p of ["/auth/login", "/auth/signup", "/auth/forgot-password", "/auth/reset-password"]) {

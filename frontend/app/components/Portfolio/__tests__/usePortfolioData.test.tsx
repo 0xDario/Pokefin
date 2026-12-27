@@ -28,7 +28,7 @@ import { dropUnsavedChange, forgetPortfolio, type LeftChange } from "../../../li
 import { addSignature } from "../cards/holdingForm";
 import type { ImportRowResult } from "../../../lib/portfolioInput";
 import { SESSION_NOTICES } from "../../../lib/sessionNotice";
-import { RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
+import { CHART_AFTER_CHANGE_MS, RETURN_REFRESH_AGE_MS, usePortfolioData } from "../hooks/usePortfolioData";
 
 const { PortfolioApiError } = api;
 const fetchPortfolioMock = api.fetchPortfolio as jest.Mock;
@@ -173,8 +173,31 @@ it("serves a range already viewed from cache until the holdings change", async (
   expect(result.current.historyLoading).toBe(false);
   expect(requests).toHaveLength(2);
   await save(result, holding(2));
-  expect(requests).toHaveLength(3);
+  await waitFor(() => expect(requests).toHaveLength(3), { timeout: 2 * CHART_AFTER_CHANGE_MS });
   expect(requests[2].days).toBe(30);
+});
+
+it("loads the chart once after several changes in a row", async () => {
+  fetchPortfolioMock.mockResolvedValue(payload(...[51, 52, 53, 54].map((id) => holding(id))));
+  const requests = manualHistory();
+  const { result } = await ready();
+  await act(async () => requests[0].resolve([point("a")]));
+  jest.useFakeTimers();
+  try {
+    for (const id of [51, 52, 53]) {
+      await remove(result, id);
+      act(() => void jest.advanceTimersByTime(CHART_AFTER_CHANGE_MS - 100));
+    }
+    expect(requests).toHaveLength(1);
+    // The old chart stays, dimmed.
+    expect(result.current).toMatchObject({ historyLoading: true, history: [point("a")] });
+    act(() => void jest.advanceTimersByTime(100));
+    expect(requests).toHaveLength(2);
+    await act(async () => requests[1].resolve([point("b")]));
+    expect(result.current).toMatchObject({ historyLoading: false, history: [point("b")] });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it("keeps the chosen range on screen while a changed holding loads it again", async () => {
@@ -202,6 +225,8 @@ it("does not cache an empty result", async () => {
 it.each([
   [new PortfolioApiError("x", 401, "signedOut"), "Your session has expired. Please sign in again."],
   [new PortfolioApiError("x", 503), "Service temporarily unavailable. Please try again."],
+  [new PortfolioApiError("Too many requests. Please wait a minute.", 429), "Too many requests. Please wait a minute."],
+  [new PortfolioApiError("Check your connection.", 0, "unclear"), "Check your connection."],
   [new Error("boom"), "Failed to load portfolio"],
 ])("shows a fixed message for %p and recovers on refresh", async (failure, message) => {
   historyMock.mockResolvedValue([]);
@@ -218,6 +243,7 @@ it.each([
   [new Error("timeout"), "failed"],
   [new PortfolioApiError("x", 500), "failed"],
   [new PortfolioApiError("x", 401), "session-expired"],
+  [new PortfolioApiError("x", 429), "busy"],
 ])("reports %p on the history request, and a retry recovers", async (failure, reported) => {
   historyMock.mockRejectedValueOnce(failure);
   const { result } = await ready();
@@ -253,9 +279,10 @@ it("ends on the chosen range when a delete overlaps a range change", async () =>
   const { result } = await ready();
   await remove(result, 1);
   act(() => result.current.setTimeframe("1Y"));
-  expect(requests.map((r) => [r.days, r.signal.aborted])).toEqual([[30, true], [30, true], [365, false]]);
-  await act(async () => requests[2].resolve([point("year")]));
-  await act(async () => requests[1].resolve([point("month")]));
+  await waitFor(() => expect(requests).toHaveLength(2), { timeout: 2 * CHART_AFTER_CHANGE_MS });
+  expect(requests.map((r) => [r.days, r.signal.aborted])).toEqual([[30, true], [365, false]]);
+  await act(async () => requests[1].resolve([point("year")]));
+  await act(async () => requests[0].resolve([point("month")]));
   expect(result.current.history).toEqual([point("year")]);
   expect(result.current.historyLoading).toBe(false);
   expect(fetchPortfolioMock).toHaveBeenCalledTimes(1);
@@ -297,7 +324,7 @@ it("keeps what is shown when a refresh fails, and says that it may be old", asyn
   const { result } = await ready();
   fetchPortfolioMock.mockRejectedValueOnce(new PortfolioApiError("x", 0, "unclear"));
   await act(async () => result.current.refresh());
-  expect(result.current).toMatchObject({ error: null, outdated: true, loading: false });
+  expect(result.current).toMatchObject({ error: null, outdated: true, busy: false, loading: false });
   expect(result.current.holdings).toHaveLength(1);
   await act(async () => result.current.refresh());
   expect(result.current.outdated).toBe(false);

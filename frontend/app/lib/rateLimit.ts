@@ -64,8 +64,20 @@ export function rateLimit(
 }
 
 export const RATE_LIMITS = {
-  // Per-IP limit shared by every other /api/* request and the email links.
-  general: { limit: 60, windowMs: 60_000 },
+  // Per-IP limit shared by every other /api/* request. It protects one server
+  // process against a flood, and a family or a shop shares one address.
+  general: { limit: 180, windowMs: 60_000 },
+  // Opening an email link. What asks the auth service has a smaller limit below.
+  emailLink: { limit: 60, windowMs: 60_000 },
+  // Requests that make our server renew an expired session, or exchange the code
+  // of an email link for one. The auth service counts those for all visitors
+  // together, along with sign-ins: 30 at once, then 30 a minute (its default).
+  // One address must not use that up. A window of restored tabs needs few: the
+  // first answers bring the others the new session.
+  renewal: { limit: 20, windowMs: 60_000 },
+  // The button behind an email link. The auth service counts the tokens that it
+  // checks for all visitors together: 30 at once, then 6 a minute (its default).
+  emailToken: { limit: 5, windowMs: 60_000 },
   // Credential and account endpoints. proxy.ts keys this class per path,
   // so each endpoint has its own budget per IP. 10 (not 5) so a Turnstile
   // solve plus two typos and a retry does not lock a real user out.
@@ -75,7 +87,7 @@ export const RATE_LIMITS = {
 export type RouteClass = keyof typeof RATE_LIMITS;
 
 // Exact paths, not a prefix: /api/auth/me is called on every page load
-// and window focus (AuthContext.tsx:75-118) and must stay "general".
+// and window focus (AuthContext.tsx) and must stay "general".
 const SENSITIVE_PATHS = new Set([
   "/api/auth/sign-in",
   "/api/auth/sign-up",
@@ -95,9 +107,7 @@ export function classifyRoute(pathname: string): RouteClass | null {
   // Signing out must work even after a busy minute: a refused sign-out leaves
   // the account open on a shared computer.
   if (path === "/api/auth/sign-out") return null;
-  // Single-use email links: keep a per-IP ceiling, but never share a bucket
-  // with page loads.
-  if (path === "/auth/callback" || path === "/auth/confirm") return "general";
+  if (path === "/auth/callback" || path === "/auth/confirm") return "emailLink";
   if (path.startsWith("/api/")) return "general";
   // /auth/login, /auth/signup, /auth/forgot-password, /auth/reset-password
   // are static pages. Limiting their HTML GETs and RSC prefetches only
@@ -107,9 +117,8 @@ export function classifyRoute(pathname: string): RouteClass | null {
 
 /**
  * Bucket key. Sensitive buckets are per path so a burst on one endpoint
- * (for example sign-up) cannot starve another (sign-in). General buckets
- * stay per IP so the 60/min budget is not multiplied by the number of
- * /api routes.
+ * (for example sign-up) cannot starve another (sign-in). The others
+ * stay per IP, so that a budget is not multiplied by the number of routes.
  */
 export function rateLimitKey(routeClass: RouteClass, pathname: string, ip: string): string {
   return routeClass === "sensitive"

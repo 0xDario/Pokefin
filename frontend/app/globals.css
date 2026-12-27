@@ -269,6 +269,15 @@ table {
   animation: pf-appear 0s 120ms backwards;
 }
 
+/* The page came back from the browser's memory, and nobody knows yet whether its
+   account is still signed in (SessionCover.tsx). Chrome shows a modal dialog
+   even on a hidden page, unless told otherwise. */
+[data-unconfirmed] [data-account],
+[data-unconfirmed="page"],
+[data-unconfirmed="page"] dialog:not([data-session-cover]) {
+  visibility: hidden;
+}
+
 /* A modal <dialog> makes the page inert but does not stop it scrolling
    under the backdrop. Lock the root scroller while any dialog is open. The
    gutter keeps the space of a classic scroll bar, so the page behind does not
