@@ -6,6 +6,7 @@ import ProductImage from "./components/ProductPrices/shared/ProductImage";
 import { ExchangeRateNote, ReturnsCurrencyNote } from "./components/ProductPrices/controls/CurrencySelector";
 import Price from "./components/Price";
 import RecentlyReleased from "./components/dashboard/RecentlyReleased";
+import ScrollRow from "./components/dashboard/ScrollRow";
 import {
   getCachedMarketProductSummaries,
   getCachedVolumeMetrics,
@@ -236,14 +237,14 @@ export default async function Home() {
           <p className="-mt-2 mb-3 text-xs text-slate-600">
             Without booster packs, where a few cents is a large percentage. <ReturnsCurrencyNote />
           </p>
-          <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
+          <ScrollRow name="Top Movers" className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
             {gainers.map((product) => (
               <MoverCard key={`gain-${product.id}`} product={product} />
             ))}
             {losers.map((product) => (
               <MoverCard key={`lose-${product.id}`} product={product} />
             ))}
-          </div>
+          </ScrollRow>
         </section>
       )}
 

@@ -402,3 +402,42 @@ test("charts that did not load say so, and one press loads them all", async () =
     await again.first().waitFor({ state: "detached" });
   }
 });
+
+test("Back to the home page finds the opened charts, and the card where it was tapped", async () => {
+  for (const width of [390, 1280]) {
+    const page = await app.newPage({ viewport: { width, height: 844 } });
+    await page.goto("/", { waitUntil: "networkidle" });
+    const cards = page.locator(".pf-card-flat");
+    await cards.first().getByRole("button", { name: "Show full chart" }).click();
+    await visible(cards.first().locator(".recharts-surface").first());
+    const opened = await cards.first().getByRole("link").first().getAttribute("href");
+    const movers = page.locator("section").filter({ has: page.getByRole("heading", { name: /^Top Movers/ }) }).locator(".overflow-x-auto");
+    if (width === 390) await movers.evaluate((row) => { row.scrollLeft = 100; });
+    // The last card is in another row, or far to the right in the same one.
+    const link = cards.last().getByRole("link").nth(1);
+    await link.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
+    const place = async () => {
+      const { x, y } = await link.boundingBox();
+      return { x: Math.round(x), y: Math.round(y), open: await page.getByRole("button", { name: "Hide chart" }).count(),
+        movers: await movers.evaluate((row) => row.scrollLeft) };
+    };
+    const before = await place();
+    assert.deepEqual([before.open, before.movers], [1, width === 390 ? 100 : 0]);
+    await link.click();
+    await page.waitForURL("**/product/*");
+    await page.goBack();
+    await cards.first().locator(".recharts-surface").first().waitFor({ state: "attached" });
+    await page.waitForTimeout(500);
+    assert.deepEqual(await place(), before);
+
+    // /prices has open charts of its own.
+    const sameProduct = page.locator(".pf-card-grid > *").filter({ has: page.locator(`a[href="${opened}"]`) });
+    await page.locator('main a[href^="/prices?sort=change"]').first().click();
+    await page.waitForURL("**/prices?*");
+    await sameProduct.scrollIntoViewIfNeeded();
+    await visible(sameProduct.getByRole("button", { name: /^(Show full|Hide) chart/ }));
+    assert.equal(await page.getByRole("button", { name: "Hide chart" }).count(), 0);
+    await page.context().close();
+  }
+});

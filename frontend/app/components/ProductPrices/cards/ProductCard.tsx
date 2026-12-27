@@ -27,7 +27,7 @@ import { getDaysForTimeframe } from "../../../lib/marketData";
 import { rangePoints, releaseDateUtcMs, toDailyPoints } from "../../../lib/marketMath";
 import { hasCurrentPrice } from "../../../lib/priceGuard";
 import type { CardHeights } from "../utils/cardHeights";
-import { isChartOpen, rememberChart } from "../utils/openCharts";
+import { type CardPage, isChartOpen, rememberChart } from "../utils/openCharts";
 
 interface ProductCardProps {
   product: Product;
@@ -55,8 +55,8 @@ interface ProductCardProps {
   onLoadChart: (productId: number, timeframe: ChartTimeframe) => void;
   /** Heights from an earlier visit to the page, for the time this card is off screen. */
   cardHeights?: CardHeights;
-  /** Whether an opened chart is open again when the visitor comes back to the page. */
-  remembersChart?: boolean;
+  /** The page that opens this card's chart again when the visitor comes back to it. */
+  page?: CardPage;
 }
 
 // Color the card's left edge by the return over the picked range, like the
@@ -165,6 +165,7 @@ function FullChart({
   releaseDate,
   returns,
   priceWithheld,
+  onDrawn,
 }: {
   productName: string;
   history: PriceHistoryEntry[];
@@ -173,6 +174,7 @@ function FullChart({
   releaseDate?: string;
   returns?: ProductReturnMetrics | null;
   priceWithheld: boolean;
+  onDrawn: () => void;
 }) {
   return (
     <div role="group" aria-label={productName} className="relative">
@@ -183,6 +185,7 @@ function FullChart({
           releaseDate={releaseDate}
           returns={returns}
           priceWithheld={priceWithheld}
+          onDrawn={onDrawn}
         />
       </div>
       {loading && (
@@ -235,12 +238,13 @@ const ProductCard = memo(function ProductCard({
   unitsSold30d = null,
   onLoadChart,
   cardHeights,
-  remembersChart = false,
+  page,
 }: ProductCardProps) {
-  const [showFullChart, setShowFullChart] = useState(() => remembersChart && isChartOpen(product.id));
+  const [showFullChart, setShowFullChart] = useState(() => page !== undefined && isChartOpen(page, product.id));
+  const [isChartDrawn, setIsChartDrawn] = useState(false);
   const toggleFullChart = () => {
     setShowFullChart(!showFullChart);
-    if (remembersChart) rememberChart(product.id, !showFullChart);
+    if (page) rememberChart(page, product.id, !showFullChart);
   };
   const cardRef = useRef<HTMLDivElement>(null);
   // Latest timeframe for the observer callback, so the observer is created
@@ -287,7 +291,8 @@ const ProductCard = memo(function ProductCard({
   const accentClass = getAccentClass(product.returns?.[chartTimeframe]);
 
   // The same product has another height in each layout.
-  const heightKey = `${viewMode === "flat" ? "flat" : showSetAsPrimary ? "type" : "set"}:${product.id}`;
+  const layout = viewMode === "flat" ? "flat" : showSetAsPrimary ? "type" : "set";
+  const heightKey = `${page === "home" ? "home" : layout}:${product.id}`;
   const knownHeight = cardHeights?.get(heightKey);
   const heightStyle =
     knownHeight === undefined
@@ -295,8 +300,9 @@ const ProductCard = memo(function ProductCard({
       : ({
           "--pf-card-height": `${knownHeight}px`,
           // A chart that is still open from the last visit takes a moment to
-          // come back. The cards below keep their place meanwhile.
-          minHeight: showFullChart ? knownHeight : undefined,
+          // come back. The cards below keep their place until then, and no
+          // longer: in another range the chart has another height.
+          minHeight: showFullChart && !isChartDrawn && !historyFailed ? knownHeight : undefined,
         } as CSSProperties);
 
   // Load history when the card comes near the viewport. Re-entering the
@@ -356,6 +362,7 @@ const ProductCard = memo(function ProductCard({
       releaseDate={product.sets?.release_date}
       returns={product.returns}
       priceWithheld={!hasCurrentPrice(product)}
+      onDrawn={() => setIsChartDrawn(true)}
     />
   );
 

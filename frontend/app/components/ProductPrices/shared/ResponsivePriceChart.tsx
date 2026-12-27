@@ -17,6 +17,8 @@ interface ResponsivePriceChartProps {
   /** The product's returns and price state, so the chart agrees with them (see PriceChart). */
   returns?: ProductReturnMetrics | null;
   priceWithheld?: boolean;
+  /** Called when the chart takes the place of the grey box. */
+  onDrawn?: () => void;
 }
 
 /**
@@ -29,19 +31,22 @@ export default function ResponsivePriceChart({
   releaseDate,
   returns,
   priceWithheld,
+  onDrawn,
 }: ResponsivePriceChartProps) {
   return (
     <div className={className}>
       <LazyChart heightClassName={PLACEHOLDER_HEIGHT_CLASSES}>
         {({ PriceChart }) => (
-          <PriceChart
-            data={data}
-            range={range}
-            heightClassName={CHART_HEIGHT_CLASSES}
-            releaseDate={releaseDate}
-            returns={returns}
-            priceWithheld={priceWithheld}
-          />
+          <div ref={onDrawn}>
+            <PriceChart
+              data={data}
+              range={range}
+              heightClassName={CHART_HEIGHT_CLASSES}
+              releaseDate={releaseDate}
+              returns={returns}
+              priceWithheld={priceWithheld}
+            />
+          </div>
         )}
       </LazyChart>
     </div>
