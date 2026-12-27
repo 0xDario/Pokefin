@@ -75,6 +75,29 @@ test("a confirmation link opened on another device signs in there", async () => 
   assert.equal(await phone.getByLabel("Password").count(), 0);
 });
 
+test("a browser that does not keep the opened link is told that it may block cookies", async () => {
+  const hint = (page) => page.getByText("If you see this page every time, your browser blocks cookies.");
+  const user = await app.createUser("erika");
+  const link = await requestReset(user.email);
+  const page = await app.newPage();
+  await page.goto(link);
+  await visible(page.getByRole("button", { name: "Choose a new password" }));
+  // As with blocked cookies: the address names the link, no cookie holds it.
+  await page.context().clearCookies();
+  await page.reload();
+  await visible(page.getByRole("heading", { name: "Open the link again" }));
+  await visible(hint(page));
+
+  // The other browser that the text suggests: the link is not used up.
+  const other = await app.newPage();
+  await other.goto(link);
+  await visible(other.getByRole("button", { name: "Choose a new password" }));
+  // Nobody came here from a link.
+  await other.goto("/auth/open-link");
+  await visible(other.getByRole("heading", { name: "Open the link again" }));
+  assert.equal(await hint(other).count(), 0);
+});
+
 test("the links the owner can send from the dashboard sign in as well", async () => {
   const member = await app.createUser("karen");
   await app.stack.asOwner("POST", "magiclink", { email: member.email });
