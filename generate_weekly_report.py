@@ -40,12 +40,11 @@ OUT_DIR = os.path.join(HERE, "reports")
 # lookback windows: label -> (days back, how far BEFORE the target we will
 # reach for a baseline). The tolerance is one-sided on purpose: the baseline
 # must sit on or before target, never after it, so a "1y" figure can never be
-# computed from a shorter span than its label claims. Both reference
-# implementations do the same — get_market_product_metrics() in
-# migrations/20260506_market_performance_functions.sql and getReturnPercent()
-# in frontend/app/components/MarketView/returns.ts — so matching them keeps the
-# newspaper and the website from disagreeing about the same product.
-WINDOWS = [("1m", 30, 12), ("3m", 90, 18), ("6m", 180, 20), ("1y", 365, 25)]
+# computed from a shorter span than its label claims. The website does the same
+# with the same numbers, in get_market_product_returns() (migrations/0054) and
+# returnAnchorToleranceDays() (frontend/app/lib/marketMath.ts), so the newspaper
+# and the website never disagree about the same product. A test compares them.
+WINDOWS = [("1m", 30, 7), ("3m", 90, 14), ("6m", 180, 14), ("1y", 365, 14)]
 PRICE_FLOOR = 15.0          # ignore trivially cheap items in "top product" lists
 MIN_CAT_SAMPLE = 3          # categories/sets need at least this many products
 SETS_SHOWN = 9              # rows in the set table

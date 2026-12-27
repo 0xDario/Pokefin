@@ -492,5 +492,14 @@ All probes should return the expected 401/403/429/redirect results.
   rotated to ECC P-256 and the standby can be safely retired.
 - **Review `/privacy` page copy** for legal accuracy and add a contact
   email/handle (currently points at the GitHub repo).
+- **Before the catalogue nears 1,000 active products** (328 on 2026-12-27): the
+  database API answers with 1,000 rows at most, and the site reads the market
+  functions in one call each. From the 1,001st product on, those scraped longest
+  ago would be missing on every page, and their own pages would answer 404.
+  `fetchSummariesFromRpc()` in `serverMarketData.ts` logs
+  `market_summaries_row_limit_reached` when it happens; the other calls
+  (`fetchVolumeMetrics`, `clientMarketData.ts`, `compare_prices.py`) say
+  nothing. One jsonb result, as `get_daily_exchange_rates()` has it, is better
+  than pages, because every page would run the whole function again.
 - **CI**: confirm the new GitHub Actions workflow runs on the next PR
   (tsc + lint + jest + npm audit + pip-audit + trufflehog).
