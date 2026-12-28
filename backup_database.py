@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -52,7 +53,7 @@ REPO = Path(__file__).resolve().parent
 LOG = REPO / "backup.log"
 DUMPS = Path.home() / "pokefin-dumps"
 SETTINGS = Path.home() / ".config/pokefin/backup.json"
-STATE = Path.home() / ".config/pokefin/backup-state.json"
+ALARM = Path.home() / ".config/pokefin/backup-alarm"  # an empty file, as old as the last email about a failure
 
 # One exact version, because every version brings its own Docker image of 3 GB.
 # "supabase@3" would fetch a new one every few weeks, and none would ever go. Take a
@@ -70,6 +71,7 @@ DUE = timedelta(days=6, hours=12)  # less than 7 days, or every backup would com
 KEEP = timedelta(weeks=10)  # /privacy promises 90 days, and the computer may be off for a while
 CRON_TIME = "40 6 * * *"  # between two runs of the scraper
 COMMAND = shlex.quote(str(REPO / "run_backup.sh"))
+GRACE = 10  # seconds in which a program that is stopped can tidy up
 
 RESEND = {"host": "smtp.resend.com", "port": 465, "user": "resend", "from": "Pokéfin <noreply@pokefin.ca>"}
 
@@ -126,6 +128,17 @@ def reason_in(output: str) -> str:
     return (errors or lines or [""])[0][:600]
 
 
+def stop(process: subprocess.Popen) -> None:
+    """Ends a program and what it started itself: npx starts Node.js, which starts the dump."""
+    for name in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError):  # until nobody is left
+            os.killpg(process.pid, name)
+            for _ in range(GRACE * 10):
+                process.poll()
+                os.killpg(process.pid, 0)
+                time.sleep(0.1)
+
+
 def run(command: list[str], environment: dict[str, str], minutes: float = 5, stdin: bytes = b"", cwd: Path | None = None) -> bytes:
     """What a program prints. It gets the environment it needs, and not the secrets in ours."""
     kept = {name: os.environ[name] for name in ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR") if name in os.environ}
@@ -137,14 +150,11 @@ def run(command: list[str], environment: dict[str, str], minutes: float = 5, std
     try:
         output, errors = process.communicate(stdin, timeout=minutes * 60)
     except subprocess.TimeoutExpired:
+        stop(process)
         raise BackupError(f"{command[0]} was still busy after {minutes:g} minutes and was stopped") from None
-    finally:
-        # Also what it started itself: npx starts Node.js, which starts the dump.
-        for stop in (signal.SIGTERM, signal.SIGKILL):
-            if process.poll() is None:
-                os.killpg(process.pid, stop)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.wait(10)
+    except BaseException:  # Ctrl-C, or see cut_off()
+        stop(process)
+        raise
     if process.returncode:
         printed = (errors or output).decode(errors="replace")
         write_log(printed)
@@ -298,8 +308,8 @@ def tell(mail: dict | None, subject: str, text: str) -> bool:
 def last_email() -> datetime | None:
     """When the owner was told that the backup fails. None when it works, or when nobody was told yet."""
     try:
-        return datetime.fromisoformat(json.loads(STATE.read_text(encoding="utf-8"))["mailed"])
-    except (OSError, ValueError, KeyError):
+        return datetime.fromtimestamp(ALARM.stat().st_mtime, timezone.utc)
+    except OSError:
         return None
 
 
@@ -307,7 +317,7 @@ def failed(reason: str, settings: dict, now: datetime) -> None:
     """On the second day on which it fails the owner gets an email, and then one a week."""
     say(f"No backup: {reason}", error=True)
     newest = next((made for made, _ in backups()), None)
-    # The age of the newest backup says which day it is. A note could not be made on a full disk.
+    # The age of the newest backup says which day it is.
     if newest and now - newest < DUE + timedelta(days=1):
         return
     mailed = last_email()
@@ -326,14 +336,15 @@ If you have changed the database password, run ./run_backup.sh --setup instead.
 You get the next email in a week, or when it works again.
 """
     if tell(settings.get("mail"), f"Pokéfin: no backup since {newest:%Y-%m-%d}" if newest else "Pokéfin: there is no backup", text):
-        with contextlib.suppress(OSError):
-            save(STATE, {"mailed": now.isoformat()})
+        with contextlib.suppress(OSError):  # an empty file still fits on a full disk
+            ALARM.touch()
+            os.utime(ALARM, (now.timestamp(), now.timestamp()))
 
 
 def worked(settings: dict, name: str, content: str) -> None:
     text = f"{name} was made just now, with {content}. There is nothing left for you to do.\n"
     if last_email() and (not settings.get("mail") or tell(settings["mail"], "Pokéfin: the backup works again", text)):
-        STATE.unlink(missing_ok=True)  # else the next backup says it
+        ALARM.unlink(missing_ok=True)  # else the next backup says it
 
 
 # --------------------------------------------------------------------------- #
@@ -409,6 +420,7 @@ def ask_for_database(old: dict | None, environment: dict[str, str]) -> dict:
             database = {"host": host, "port": int(port), "user": unquote(user), "name": name, "password": unquote(password)}
             question, last_time = "Password", None
             if password == "[YOUR-PASSWORD]":
+                print("  And now the password.")
                 continue
         elif database:
             database = database | {"password": typed}
@@ -422,10 +434,11 @@ def ask_for_database(old: dict | None, environment: dict[str, str]) -> dict:
             return database
         except BackupError as problem:
             print(f"  {problem}")
-            if "circuit breaker" in str(problem).lower():
-                print("  Supabase locks the door for two minutes after wrong passwords. Wait, then try again.")
+            if "circuit" in str(problem).lower():  # "Circuit breaker open", or ECIRCUITBREAKER
+                print("  After ten wrong passwords Supabase lets nobody in for two minutes. Wait, then try again.")
             elif "password authentication failed" in str(problem):
-                print("  The password is wrong. After a second wrong one Supabase locks the door for two minutes.")
+                print("  Supabase does not take this password. If you set it only just now, wait a minute and try\n"
+                      "  it again.")
             else:
                 print("  If this is another project now: in Supabase press \"Connect\", copy the string of the\n"
                       "  session pooler and paste it here as it is.")
@@ -441,12 +454,13 @@ def ask_for_passphrase(old: str | None, environment: dict[str, str]) -> str:
     while True:
         typed = hidden("Passphrase", old)
         if not newest:
-            if len(typed) < 16:
+            passphrase = typed.strip()  # a blank that was pasted with it would be missing on the bad day
+            if len(passphrase) < 16:
                 print("  Too short. Take at least 16 characters.")
-            elif typed != old and hidden("The same again") != typed:
+            elif typed != old and hidden("The same again").strip() != passphrase:
                 print("  These two are not the same.")
             else:
-                return typed
+                return passphrase
             continue
         if not newest.exists():  # deleted meanwhile, as it says below
             return ask_for_passphrase(None, environment)
@@ -467,11 +481,15 @@ def ask_for_mail(old: dict | None) -> dict | None:
                   "user": os.environ["SMTP_USER"], "password": os.environ["SMTP_PASS"],
                   "from": os.environ["REPORT_EMAIL_FROM"]}
         print(f"   (Sent through {server['host']}, like the weekly report.)")
+    last_time = old["to"] if old else ""
     while True:
-        address = input(f"  Your email address (Enter: {old['to'] if old else 'no emails'}): ").strip() or (old or {}).get("to")
-        if not address:
+        address = input(f"  Your email address ({f'Enter: {last_time}, ' if old else ''}or no): ").strip() or last_time
+        if address.lower() == "no":
             print("  No emails. A failure is only in backup.log then.")
             return None
+        if not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", address):
+            print("  That is not an email address.")
+            continue
         mail = {"to": address, **server}
         if "password" not in mail:
             mail["password"] = hidden("API key of Resend, starts with re_", (old or {}).get("password")).strip()
@@ -589,6 +607,6 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):  # Ctrl-C, Ctrl-D
         print("\nStopped.")
         sys.exit(130)

@@ -124,16 +124,17 @@ psql "$NEW" -X -q -v ON_ERROR_STOP=1 -f restore/after_restore.sql
 **Expect** a few minutes of waiting, `exit code 0`, and then a small table in which
 every line says `OK`.
 
-- Another exit code: the last line names the error, and nothing was stored. "already
-  exists" or "duplicate key" means that the project was not empty. Correct the
-  cause and run the first command again.
+- Another exit code: the line above it names the error, and nothing was stored. (An
+  error below it only follows from that one.) "already exists" or "duplicate key" means
+  that the project was not empty. Correct the cause and run the first command again.
 - `after_restore.sql` can be run as often as you like. If you are not sure whether
   you did, run it.
 
 If migrations were applied after the backup was made, apply them now, in the order
 that README.md gives under "Database", and run `after_restore.sql` once more. Section 7
 of `audits/HARDENING_FOLLOWUPS.md` has the day on which each one was applied: take those
-from the day of the backup or later. One that is already in the backup does no harm.
+from the day of the backup or later. One that is already in the backup does no harm. If
+one of them did the damage, leave it out.
 
 ```bash
 psql "$NEW" -X -v ON_ERROR_STOP=1 -f migrations/<file>

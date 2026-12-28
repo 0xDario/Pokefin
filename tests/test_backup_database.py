@@ -66,7 +66,7 @@ class Computer:
     def __init__(self, home, monkeypatch):
         self.home, self.repo, self.dumps = home, home / "pokefin", home / "pokefin-dumps"
         self.settings_file = home / ".config/pokefin/backup.json"
-        self.state_file = home / ".config/pokefin/backup-state.json"
+        self.alarm = home / ".config/pokefin/backup-alarm"
         (self.repo / "restore").mkdir(parents=True)
         for name in ("run_backup.sh", "load_env.sh", "backup_database.py", "send_weekly_email.py", "secrets_loader.py",
                      "restore/catalogue.sql"):
@@ -138,6 +138,14 @@ def unpack(path):
     (path.parent / "opened.tar.gz").write_bytes(opened.stdout)
     with tarfile.open(path.parent / "opened.tar.gz") as archive:
         return {member.name: archive.extractfile(member).read().decode() for member in archive if member.isfile()}
+
+
+def runs(pid):
+    """A process that has ended counts as gone, also when nobody has collected it yet."""
+    try:
+        return Path(f"/proc/{pid.strip()}/stat").read_text().rpartition(") ")[2][0] not in "ZX"
+    except FileNotFoundError:
+        return False
 
 
 class TestOneBackup:
@@ -220,7 +228,15 @@ class TestOneBackup:
         (computer.home / "hang").write_text("")
         with pytest.raises(computer.module.BackupError, match="still busy after 0.02 minutes"):
             computer.module.run(["npx"], {"PATH": f"{computer.bin}:/usr/bin:/bin"}, minutes=0.02)
-        assert not Path(f"/proc/{computer.read('hanging').strip()}").exists()
+        assert not runs(computer.read("hanging"))
+
+    def test_what_it_started_is_stopped_too_even_when_it_does_not_want_to(self, computer, monkeypatch):
+        """The first program ends at once, and the one it started takes no notice."""
+        monkeypatch.setattr(computer.module, "GRACE", 1)
+        (computer.bin / "npx").write_text('#!/bin/bash\n(trap "" TERM; echo $BASHPID > "$HOME/stubborn"; while :; do sleep 0.1; done) &\nwait\n')
+        with pytest.raises(computer.module.BackupError, match="still busy"):
+            computer.module.run(["npx"], {"PATH": f"{computer.bin}:/usr/bin:/bin"}, minutes=0.02)
+        assert not runs(computer.read("stubborn"))
 
     def busy(self, computer, before=lambda: None):
         """A run in the middle of its work."""
@@ -237,8 +253,8 @@ class TestOneBackup:
 
     def ended(self, computer, run):
         assert run.wait(20) == 143
-        assert computer.files() == [] and not computer.state_file.exists()
-        assert not Path(f"/proc/{computer.read('hanging').strip()}").exists()
+        assert computer.files() == [] and not computer.alarm.exists()
+        assert not runs(computer.read("hanging"))
 
     @pytest.mark.parametrize("signals", [[signal.SIGTERM], [signal.SIGHUP], [signal.SIGTERM, signal.SIGHUP]])
     def test_a_shutdown_or_a_closed_window_leaves_nothing_unencrypted(self, computer, signals):
@@ -370,7 +386,7 @@ class TestTheOwnerHearsOfIt:
         self.days(computer, 1)
         computer.module.worked(settings, "x.tar.gz.gpg", "40 products")
         assert [mail[1] for mail in computer.mails][1:] == ["Pokéfin: the backup works again"]
-        assert not computer.state_file.exists()
+        assert not computer.alarm.exists()
 
     def test_the_good_news_is_kept_until_the_mail_server_takes_it(self, computer):
         settings = computer.set_up()
@@ -380,7 +396,7 @@ class TestTheOwnerHearsOfIt:
         settings["mail"]["password"] = "re_right"
         computer.module.worked(settings, "y.tar.gz.gpg", "40 products")
         assert [mail[1] for mail in computer.mails][1:] == ["Pokéfin: the backup works again"]
-        assert not computer.state_file.exists()
+        assert not computer.alarm.exists()
 
     def test_it_goes_to_resend_through_port_465(self, computer):
         import send_weekly_email
@@ -402,10 +418,10 @@ class TestTheOwnerHearsOfIt:
         computer.made(timedelta(days=3))
         for minutes in (0, 5):
             computer.module.failed("the network is down", settings, NOW + timedelta(minutes=minutes))
-        assert computer.mails == [] and not computer.state_file.exists()
+        assert computer.mails == [] and not computer.alarm.exists()
 
     def test_a_full_disk(self, computer, monkeypatch):
-        """Nothing can be written down, so the email comes every day."""
+        """Nothing can be written or printed. An empty file still fits."""
         def full(*_):
             raise OSError(28, "No space left on device")
 
@@ -417,7 +433,10 @@ class TestTheOwnerHearsOfIt:
         monkeypatch.setattr(computer.module, "save", full)
         monkeypatch.setattr(computer.module, "LOG", Path("/dev/full"))
         monkeypatch.setattr(sys, "stderr", Full())  # cron keeps what a job prints in /tmp
-        assert self.days(computer, 0, 1, 2, 3) == [0, 1, 1, 1]
+        assert self.days(computer, 0, 1, 2, 3) == [0, 1, 0, 0]
+        computer.alarm.unlink()
+        monkeypatch.setattr(Path, "touch", full)  # not even that: better too many emails than none
+        assert self.days(computer, 1, 2) == [1, 1]
 
     def test_a_folder_that_cannot_be_used(self, computer, capsys):
         """The errors before the first program starts count too."""
@@ -474,7 +493,7 @@ class TestTheOwnerHearsOfIt:
 
     def test_without_an_address_it_only_logs(self, computer):
         computer.module.failed("the network is down", computer.set_up(mail=None), NOW)
-        assert "the network is down" in computer.read("pokefin/backup.log") and not computer.state_file.exists()
+        assert "the network is down" in computer.read("pokefin/backup.log") and not computer.alarm.exists()
 
     def test_a_mistake_in_the_program_is_reported_too(self, computer, capsys, monkeypatch):
         computer.set_up()
@@ -529,12 +548,12 @@ class TestSetup:
         assert computer.read("crontab") == f"# {line}40 6 * * * /old/pokefin/run_backup.sh\n{line}"
 
     @pytest.mark.parametrize("typed", [
-        ["", "wrong", PASSWORD],
+        ["", "wrong", PASSWORD + " "],
         ["postgresql://postgres.new:p%40ss%20w%2F%25rd%24x@aws-1-ca-central-1.pooler.supabase.com:5432/postgres"],
         ["postgresql://postgres.new:[YOUR-PASSWORD]@aws-1-ca-central-1.pooler.supabase.com:5432/postgres", PASSWORD],
     ])
     def test_ways_to_give_the_database_password(self, computer, monkeypatch, typed):
-        assert self.answer(computer, monkeypatch, *typed, PASSPHRASE, PASSPHRASE, "") == 0
+        assert self.answer(computer, monkeypatch, *typed, PASSPHRASE, PASSPHRASE, "no") == 0
         database = json.loads(computer.settings_file.read_text())["database"]
         assert database["password"] == PASSWORD
         assert (database["user"], database["host"]) == (
@@ -543,21 +562,21 @@ class TestSetup:
     def test_a_new_project_does_not_get_the_old_password(self, computer, monkeypatch):
         computer.set_up(mail=None)
         monkeypatch.setenv("SUPABASE_URL", "https://newone.supabase.co")
-        assert self.answer(computer, monkeypatch, "", PASSWORD, "", "") == 0
+        assert self.answer(computer, monkeypatch, "", PASSWORD, "", "no") == 0
         assert json.loads(computer.settings_file.read_text())["database"]["user"] == "postgres.newone"
 
     def test_without_the_scrapers_settings_it_asks_for_the_whole_string(self, computer, monkeypatch, capsys):
         monkeypatch.delenv("SUPABASE_URL")
         monkeypatch.setitem(sys.modules, "secretsFile", None)
         string = "postgresql://postgres.abcdef:[YOUR-PASSWORD]@pooler:5432/postgres"
-        assert self.answer(computer, monkeypatch, PASSWORD, string, PASSWORD, PASSPHRASE, PASSPHRASE, "") == 0
+        assert self.answer(computer, monkeypatch, PASSWORD, string, PASSWORD, PASSPHRASE, PASSPHRASE, "no") == 0
         assert "That is not a connection string" in capsys.readouterr().out
 
     def test_the_passphrase_has_to_open_the_backup_that_is_there(self, computer, monkeypatch, capsys):
         computer.set_up(mail=None)
         assert computer.module.main(["--now"]) == 0
         computer.settings_file.unlink()
-        assert self.answer(computer, monkeypatch, PASSWORD, "a typing mistake in it", PASSPHRASE + " ", "") == 0
+        assert self.answer(computer, monkeypatch, PASSWORD, "a typing mistake in it", PASSPHRASE + " ", "no") == 0
         assert "It does not open" in capsys.readouterr().out
         assert json.loads(computer.settings_file.read_text())["passphrase"] == PASSPHRASE
 
@@ -568,14 +587,44 @@ class TestSetup:
             (computer.dumps / "2026-12-28.tar.gz.gpg").unlink()
             return PASSPHRASE
 
-        assert self.answer(computer, monkeypatch, PASSWORD, "lost", delete_it_and_choose_a_new_one, PASSPHRASE, PASSPHRASE, "") == 0
+        assert self.answer(computer, monkeypatch, PASSWORD, "lost", delete_it_and_choose_a_new_one, PASSPHRASE, PASSPHRASE, "no") == 0
         assert "delete it, and choose a new passphrase here" in capsys.readouterr().out
         assert json.loads(computer.settings_file.read_text())["passphrase"] == PASSPHRASE
 
     def test_a_new_passphrase_is_long_and_typed_twice(self, computer, monkeypatch, capsys):
-        assert self.answer(computer, monkeypatch, PASSWORD, "short", PASSPHRASE, PASSPHRASE + "x", PASSPHRASE, PASSPHRASE, "") == 0
+        assert self.answer(computer, monkeypatch, PASSWORD, "short", PASSPHRASE, PASSPHRASE + "x", PASSPHRASE, PASSPHRASE, "no") == 0
         said = capsys.readouterr().out
         assert "Too short" in said and "These two are not the same" in said
+
+    def test_a_blank_that_was_pasted_with_a_new_passphrase_is_not_part_of_it(self, computer, monkeypatch):
+        assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE + " ", PASSPHRASE + " ", "no") == 0
+        assert json.loads(computer.settings_file.read_text())["passphrase"] == PASSPHRASE
+
+    def test_only_a_clear_no_switches_the_emails_off(self, computer, monkeypatch, capsys):
+        """Enter comes easily once too often, after a passphrase that nobody sees."""
+        assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE, PASSPHRASE, "", "owner@", "owner@example.com", "re_right") == 0
+        assert capsys.readouterr().out.count("That is not an email address") == 2
+        assert json.loads(computer.settings_file.read_text())["mail"]["to"] == "owner@example.com"
+        assert self.answer(computer, monkeypatch, "", "", "No") == 0
+        assert json.loads(computer.settings_file.read_text())["mail"] is None
+
+    @pytest.mark.parametrize("sent, advice", [
+        ("FATAL:  password authentication failed for user", "wait a minute"),
+        ("FATAL:  Circuit breaker open: too many failed attempts", "for two minutes"),
+        ("FATAL:  (ECIRCUITBREAKER) too many authentication failures", "for two minutes"),
+        ("FATAL:  Tenant or user not found", "press \"Connect\"")])
+    def test_the_advice_fits_the_refusal(self, computer, monkeypatch, capsys, sent, advice):
+        real = (computer.bin / "psql").read_text()
+        (computer.bin / "psql").write_text(f"#!/bin/bash\necho 'psql: error: {sent}' >&2; exit 2\n")
+
+        def the_password_after_it_works_again():
+            (computer.bin / "psql").write_text(real)
+            return PASSWORD
+
+        assert self.answer(computer, monkeypatch, "x", the_password_after_it_works_again, PASSPHRASE, PASSPHRASE, "no") == 0
+        said = capsys.readouterr().out
+        assert sent in said and advice in said
+        assert sum(words in said for words in ("wait a minute", "for two minutes", "press \"Connect\"")) == 1
 
     def test_a_key_that_does_not_work_is_asked_for_again(self, computer, monkeypatch, capsys):
         assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE, PASSPHRASE, "a@example.com", "re_wrong",
@@ -592,17 +641,23 @@ class TestSetup:
 
     def test_when_the_first_backup_fails_cron_tries_again(self, computer, monkeypatch, capsys):
         (computer.home / "broken").write_text("error: no network")
-        assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE, PASSPHRASE, "") == 1
+        assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE, PASSPHRASE, "no") == 1
         said = capsys.readouterr().out
         assert "That did not work" in said and "Done" not in said
         assert "run_backup.sh" in computer.read("crontab") and computer.settings_file.exists()
 
     def test_a_crontab_that_cannot_be_read_is_left_alone(self, computer, monkeypatch, capsys):
         (computer.bin / "crontab").write_text('#!/bin/bash\n[ "$1" = -l ] || : > "$HOME/overwritten"\necho "not allowed" >&2; exit 1\n')
-        assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE, PASSPHRASE, "") == 1
+        assert self.answer(computer, monkeypatch, PASSWORD, PASSPHRASE, PASSPHRASE, "no") == 1
         assert not (computer.home / "overwritten").exists() and len(computer.files()) == 1
         said = capsys.readouterr().out
         assert f"40 6 * * * {computer.repo}/run_backup.sh >/dev/null" in said and "Done" not in said
+
+    def test_ctrl_d_ends_it_like_ctrl_c(self, computer):
+        done = subprocess.run([str(computer.repo / "run_backup.sh"), "--setup"], stdin=subprocess.DEVNULL,
+                              start_new_session=True, capture_output=True, text=True, timeout=30)  # without a terminal
+        assert done.returncode == 130 and done.stdout.endswith("\nStopped.\n") and "Traceback" not in done.stderr
+        assert not computer.settings_file.exists()
 
     def test_a_missing_program_is_named_before_any_question(self, computer, monkeypatch, capsys):
         (computer.bin / "docker").unlink()
