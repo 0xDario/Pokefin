@@ -1,6 +1,6 @@
-# Rebuilding Pokéfin from a dump
+# Rebuilding Pokéfin from a backup
 
-For the day the database is gone: from a dump to a running site, step by step.
+For the day the database is gone: from a backup to a running site, step by step.
 You need about two hours. Do the steps in order and check each one before you
 go on. Do not skip step 5 when you are in a hurry: without it nobody can sign up.
 
@@ -14,48 +14,55 @@ go on. Do not skip step 5 when you are in a hurry: without it nobody can sign up
   makes no backups on its free plan.)
 - The project is gone or locked, or you want to move to a new one: go on.
 
-## Before the bad day: make a dump
+## Before the bad day: the weekly backup
 
-Without a dump nothing on this page works. Make one every week, and always just
-before a migration. It takes a few minutes.
+Without a backup nothing on this page works. The computer that runs the scraper
+makes one every week: `run_backup.sh`, which cron starts once a day. Each backup is
+one encrypted file in `~/pokefin-dumps`, such as `2026-12-28-0640.tar.gz.gpg`, and
+is deleted after 12 weeks. When the backup fails two days in a row, you get an email.
 
-You need this repository, Node.js, Docker (running) and `psql`
-(`brew install libpq && brew link --force libpq` on a Mac,
-`sudo apt install postgresql-client` on Ubuntu).
+**Set it up** once, and again on a new computer or when you have changed the
+database password. You need this repository, Node.js, Docker (running), `psql` and
+`gpg` (`sudo apt install postgresql-client gnupg` on Ubuntu,
+`brew install libpq gnupg && brew link --force libpq` on a Mac). Then:
 
-1. In the Supabase dashboard press "Connect" and copy the connection string of
-   the **session pooler** (port 5432). Put the database password into it. If you do
-   not have it, set a new one under Database, Settings: the site and the scraper do
-   not use it. Take letters and digits only, because symbols break the string.
-2. In the folder of this repository:
+```bash
+./run_backup.sh --setup
+```
 
-   ```bash
-   read -rs OLD       # paste the string, press Enter. Nothing appears.
-   repo=$PWD; umask 077
-   mkdir -p ~/pokefin-dumps/$(date +%F) && cd ~/pokefin-dumps/$(date +%F)
-   npx supabase@3 db dump --remote="$OLD" --role-only -f roles.sql
-   npx supabase@3 db dump --remote="$OLD" --keep-comments -f schema.sql
-   npx supabase@3 db dump --remote="$OLD" --data-only --use-copy -f data.sql
-   psql "$OLD" -XAt -v ON_ERROR_STOP=1 -f "$repo/restore/catalogue.sql" > catalogue.txt
-   ls -l; cd "$repo"
-   ```
+It asks for three things, tries each one at once, and makes the first backup:
 
-**Expect** four files. `roles.sql` is tiny, `schema.sql` about 100 kB, `data.sql`
-15 MB or more, and `catalogue.txt` has more than 700 lines.
+1. The database password. If you do not have it, set a new one in Supabase under
+   Database, Settings: the site and the scraper do not use it.
+2. The passphrase of the backups. **Keep it in your password manager.** The computer
+   knows it too, but on the bad day that may be gone as well, and without the
+   passphrase nobody can open a backup.
+3. Your email address and the key of the email server (Resend).
 
-The files hold the members' email addresses and scrambled passwords. Keep a copy
-on a second, encrypted disk, and never put them into this repository.
+The answers are in `~/.config/pokefin/backup.json`, which only you can read.
 
-No Docker? With the Postgres tools of version 17 or later installed, run the three
-`npx` lines with `--dry-run` in place of `-f <file>`, and add
-`| bash > <file>` at the end.
+**Before a migration** make one at once: `./run_backup.sh --now`.
 
-### What a dump does not contain
+**Is it working?** `./run_backup.sh` names the newest backup and makes one if it is
+due. The whole story is in `backup.log`.
+
+**A second copy** does not hurt. This brings the folder on another computer up to date.
+It also deletes there what is older than 12 weeks, because `/privacy` promises that
+nothing stays longer than 90 days:
+
+```bash
+rsync -a --delete --include='*.gpg' --exclude='*' you@scraper-computer:pokefin-dumps/ ~/pokefin-dumps/
+```
+
+A backup holds the members' email addresses and scrambled passwords. Never put one
+into this repository, not even encrypted.
+
+### What a backup does not contain
 
 | What | Where it comes from on the bad day |
 |---|---|
 | Three triggers on Supabase's own table `auth.users`, and the rights that the migrations took away | `after_restore.sql`, in step 3 |
-| Product pictures (Supabase Storage; the dump has only a list of them) | The scraper fetches them again from TCGplayer (step 7) |
+| Product pictures (Supabase Storage; the backup has only a list of them) | The scraper fetches them again from TCGplayer (step 7) |
 | Settings of Auth: addresses, email server, password rules, captcha, limits | By hand, step 5. The values are in `audits/HARDENING_FOLLOWUPS.md`, section 2 |
 | Email templates | `frontend/emails/` (step 5) |
 | Keys of the project | New ones, from the new project (steps 6 and 7) |
@@ -63,6 +70,7 @@ No Docker? With the Postgres tools of version 17 or later installed, run the thr
 | Login for the email server | Your email provider |
 | Variables in Vercel | They stay in Vercel. Two change (step 6). `frontend/.env.example` lists all |
 | The settings file of the scraper, `~/.config/pokefin/env` | It stays on the laptop. Two lines change (step 7). If the laptop is gone too: README.md, "Setup" |
+| The settings of the backup, `~/.config/pokefin/backup.json` | `./run_backup.sh --setup` asks for them again (step 7) |
 | The domain | Unchanged. It points to Vercel, not to Supabase |
 
 Keep the email server's login and the Turnstile secret in your password manager.
@@ -86,12 +94,22 @@ psql "$NEW" -XAt -c "select count(*) from pg_tables where schemaname = 'public'"
 
 **Expect** `0`. A larger number: this is not the new, empty project. Stop.
 
-## 3. Load the dump
+## 3. Load the backup
 
-With the date of your newest dump:
+Open the newest one, with its name in place of the one here. It asks for the
+passphrase:
 
 ```bash
-DUMP=~/pokefin-dumps/2026-12-27
+ls ~/pokefin-dumps
+gpg -d ~/pokefin-dumps/2026-12-28-0640.tar.gz.gpg | tar xz -C ~/pokefin-dumps
+DUMP=~/pokefin-dumps/2026-12-28-0640; ls -l $DUMP
+```
+
+**Expect** four files. `roles.sql` is tiny, `schema.sql` about 100 kB, `data.sql`
+15 MB or more, and `catalogue.txt` about 60 kB. Then, in the folder of this
+repository:
+
+```bash
 psql "$NEW" -X --single-transaction -v ON_ERROR_STOP=1 -o /dev/null \
   -f $DUMP/roles.sql -f $DUMP/schema.sql \
   -c 'SET session_replication_role = replica' -f $DUMP/data.sql; echo "exit code $?"
@@ -107,7 +125,7 @@ every line says `OK`.
 - `after_restore.sql` can be run as often as you like. If you are not sure whether
   you did, run it.
 
-If migrations were added after the dump was made, apply them now, in the order
+If migrations were added after the backup was made, apply them now, in the order
 that README.md gives under "Database", and run `after_restore.sql` once more:
 
 ```bash
@@ -125,7 +143,7 @@ psql "$NEW" -XAt -v ON_ERROR_STOP=1 -f restore/catalogue.sql | diff $DUMP/catalo
 the new one, a line with `>` is new.
 
 - `extension:` and `role: authenticator` lines belong to Supabase. They may differ.
-- `rows:` lines differ when somebody used the site while the dump was made, or when
+- `rows:` lines differ when somebody used the site while the backup was made, or when
   you do this step after step 7.
 - `right:` or `trigger:` lines: run `restore/after_restore.sql` again.
 - Everything that you added in step 3 with a migration shows up too.
@@ -142,15 +160,16 @@ first table has the value of every setting.
 
 1. Authentication, URL Configuration: the Site URL `https://pokefin.ca` and the
    redirect URLs.
-2. Authentication, Emails, SMTP Settings: your email server. Without it Supabase
-   writes only to the members of your own Supabase team, so nobody else can sign up.
+2. Authentication, Emails, SMTP Settings: your email server (Resend; the values are in
+   the same table, the key is in your password manager). Without it Supabase writes
+   only to the members of your own Supabase team, so nobody else can sign up.
 3. Authentication, Emails, Templates: the four files of `frontend/emails/`, as in
    section 2a.
 4. Authentication, Attack Protection: turn the captcha on, choose Turnstile, paste
    the secret from Cloudflare.
 5. Authentication, Providers, Email: "Confirm email" on, at least 12 characters with
    lower case, upper case, digits and symbols.
-6. Authentication, Rate Limits: raise the number of emails per hour.
+6. Authentication, Rate Limits: the numbers from the same table.
 
 ## 6. Point the site at the new project
 
@@ -164,7 +183,7 @@ Then Deployments, the newest one, "Redeploy". The values are built into the site
 without a new deployment nothing changes.
 
 **Expect** https://www.pokefin.ca/prices to show the products, with prices of the day
-the dump was made.
+the backup was made.
 
 ## 7. Point the scraper at the new project
 
@@ -177,11 +196,11 @@ and `SUPABASE_SERVICE_ROLE_KEY` to the new project's **secret** key. Then:
 
 **Expect** about 20 minutes and `exit code 0`. Prices, sales and exchange rates are
 current again. Each product's picture is fetched on its first visit of a day: a
-product that already had a price from today when the dump was made gets its picture
+product that already had a price from today when the backup was made gets its picture
 tomorrow. Until then the site shows a placeholder where the old project's picture no
 longer loads.
 
-If the dump is older than a day, fill the days in between:
+If the backup is older than a day, fill the days in between:
 
 ```bash
 set -a && source ~/.config/pokefin/env && set +a
@@ -190,22 +209,25 @@ python backfill_historical_prices.py --gaps-only
 python backfill_sales_volume.py
 ```
 
+Then let the weekly backup take the new project: `./run_backup.sh --setup`.
+
 ## 8. Try it as a visitor
 
 1. Sign up with an address you have not used before, open the link in the email and
    look at Account Settings. **Expect** the username you chose. If it is empty, step 3
    was not finished: run `restore/after_restore.sql`, and delete this account.
 2. Sign out, and sign in with your old account and your old password. **Expect** your
-   portfolio, as it was when the dump was made.
+   portfolio, as it was when the backup was made.
 3. Ask for a new password with "Forgot your password?". **Expect** an email whose link
    opens the form.
 4. Open a product and look at its chart.
 
 Everybody has to sign in once more. The old passwords work. What members entered
-after the dump was made is lost: tell them which day that is.
+after the backup was made is lost: tell them which day that is. An account that was
+deleted after that day is back: if somebody asks, delete it again.
 
-Leave the old project alone for a week if it still exists. Then delete it, and make a
-dump of the new one.
+Delete the unpacked files (`rm -r $DUMP`). Leave the old project alone for a week if
+it still exists, and then delete it.
 
 ---
 

@@ -171,7 +171,9 @@ ends it at once.
 **Cron.** One line runs it every 4 hours:
 `0 */4 * * * /home/you/pokefin/run_scraper.sh >/dev/null`. The script writes its
 own `scraper.log`, and prints a line with the reason to stderr when a run fails,
-so on a host that can send mail, cron then mails failures only.
+so on a host that can send mail, cron then mails failures only. The weekly backup of
+the database has a line of its own, which `./run_backup.sh --setup` adds
+([restore/README.md](restore/README.md)).
 
 **Exit code.** `run_scraper.sh` exits 1 when someone should look at
 `scraper.log`. The line `update_prices finished with problems` gives the reason:
@@ -428,6 +430,16 @@ SMTP_PASS='...'                          # the SMTP key
 
 Keep the single quotes: without them a space or a symbol cuts the value off.
 
+For Resend, which also sends the site's own emails since 2026-12-28:
+
+```sh
+REPORT_EMAIL_FROM='Pokefin Weekly <noreply@pokefin.ca>'
+SMTP_HOST='smtp.resend.com'
+SMTP_PORT='465'
+SMTP_USER='resend'                       # this word, for everybody
+SMTP_PASS='...'                          # an API key with "Sending access"
+```
+
 For Amazon SES instead, only the first three change:
 
 ```sh
@@ -496,8 +508,9 @@ To test without waiting for Friday:
 ## 🗄 Database
 
 **Lost the database, or moving to a new Supabase project?** Follow
-[restore/README.md](restore/README.md). It also says how to make the dump that you
-need for it, so read its first part before the bad day.
+[restore/README.md](restore/README.md). The backup that you need for it is made every
+week by `run_backup.sh`, on the computer that runs the scraper. The guide's first part
+says how to set that up, so read it before the bad day.
 
 Schema reference lives in `schema.sql` (context only — not meant to be run).
 
@@ -505,7 +518,7 @@ Migrations are hand-written SQL in `migrations/`, applied via the Supabase SQL
 editor or MCP, and tracked in `audits/HARDENING_FOLLOWUPS.md`.
 
 They are applied **incrementally to the live project**. This directory is not a
-from-scratch bootstrap and cannot rebuild the database on its own (a dump and
+from-scratch bootstrap and cannot rebuild the database on its own (a backup and
 `restore/` can):
 
 - Nothing here creates the core tables (`products`, `sets`, `product_types`,

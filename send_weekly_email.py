@@ -166,6 +166,19 @@ def build_body(summary: dict | None, pdf_name: str) -> tuple[str, str]:
     return text, html_body
 
 
+def deliver(msg: EmailMessage, host: str, port: int, user: str, password: str) -> dict:
+    """Hands a message to the provider. Returns the recipients it refused, if it took others."""
+    context = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, context=context, timeout=60) as s:
+            s.login(user, password)
+            return s.send_message(msg)
+    with smtplib.SMTP(host, port, timeout=60) as s:
+        s.starttls(context=context)
+        s.login(user, password)
+        return s.send_message(msg)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("usage: send_weekly_email.py <pdf-path> [summary-json]",
@@ -224,20 +237,9 @@ def main(argv: list[str]) -> int:
 
     host = os.environ["SMTP_HOST"]
     port = int(os.environ.get("SMTP_PORT", "587"))
-    user = os.environ["SMTP_USER"]
-    password = os.environ["SMTP_PASS"]
-    context = ssl.create_default_context()
 
     try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, context=context, timeout=60) as s:
-                s.login(user, password)
-                refused = s.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=60) as s:
-                s.starttls(context=context)
-                s.login(user, password)
-                refused = s.send_message(msg)
+        refused = deliver(msg, host, port, os.environ["SMTP_USER"], os.environ["SMTP_PASS"])
     except (smtplib.SMTPException, OSError) as exc:
         # The provider's rejection text is the useful part — a sender that is
         # not verified, or a sandboxed SES account, both say so here.

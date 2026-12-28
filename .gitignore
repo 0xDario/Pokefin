@@ -24,6 +24,10 @@ page_source.html
 .scraper.lock
 scraper.log
 
+# Weekly backup (run_backup.sh): its log, and in case somebody copies a backup here
+backup.log
+*.gpg
+
 # Backfill checkpoint files (per-run resume state)
 backfill_sales_checkpoint_*.json
 checkpoint_*.json

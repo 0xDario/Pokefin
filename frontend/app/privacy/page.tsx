@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "How Pokéfin collects, uses, and protects your data.",
 };
 
-const LAST_UPDATED = "2026-12-27";
+const LAST_UPDATED = "2026-12-28";
 
 // Where privacy requests go. The owner should replace this with a mailto:
 // link (see the WP15 owner actions); a public issue is the fallback channel.
@@ -98,6 +98,11 @@ export default function PrivacyPage() {
           sign up, sign in, ask for an email or change your password).
         </li>
         <li>
+          <strong>Resend</strong> (sends our emails, such as the link that
+          confirms your address or sets a new password, and so sees your email
+          address).
+        </li>
+        <li>
           <strong>Sentry</strong> (error reporting, when configured;
           PII is scrubbed before events leave the server).
         </li>
@@ -108,10 +113,18 @@ export default function PrivacyPage() {
         Personal data is retained for as long as your account exists. When
         you delete your account, all per-user rows (profile, portfolios,
         holdings, lots, box recipes) and your entries in the sign-in log are
-        removed in one step. The list of account events is kept for security
+        removed from the database in one step. The list of account events is kept for security
         purposes, including one that records the deletion. It holds your user
         id, the type of event and the time, not your email address or
         anything you saved.
+      </p>
+      {/* backup_database.py deletes them after 12 weeks (KEEP). */}
+      <p className="mt-3">
+        Once a week we make an encrypted backup of the database, in case it is
+        ever lost. What you delete on the site is still in the backups made
+        before that day. Each backup is deleted within 90 days. The operator
+        keeps them, not another company, and only uses them to restore the
+        database.
       </p>
 
       <h2 className="mt-8 mb-2 text-xl font-semibold">Your rights</h2>
