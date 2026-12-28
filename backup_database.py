@@ -55,7 +55,9 @@ SETTINGS = Path.home() / ".config/pokefin/backup.json"
 STATE = Path.home() / ".config/pokefin/backup-state.json"
 
 # One exact version, because every version brings its own Docker image of 3 GB.
-# "supabase@3" would fetch a new one every few weeks, and none would ever go.
+# "supabase@3" would fetch a new one every few weeks, and none would ever go. Take a
+# newer one when the backup fails with "server version mismatch": then Supabase has
+# moved the database to the next major version of Postgres.
 CLI = "supabase@3.8.0"
 PARTS = {
     "roles.sql": ["--role-only"],
@@ -65,9 +67,9 @@ PARTS = {
 POOLER = "aws-0-us-east-2.pooler.supabase.com"
 
 DUE = timedelta(days=6, hours=12)  # less than 7 days, or every backup would come a day later than the last
-KEEP = timedelta(weeks=12)  # /privacy promises 90 days (frontend/app/privacy/page.tsx)
-ALWAYS_KEPT = 4  # also when they are older, because then no newer ones are being made
+KEEP = timedelta(weeks=10)  # /privacy promises 90 days, and the computer may be off for a while
 CRON_TIME = "40 6 * * *"  # between two runs of the scraper
+COMMAND = shlex.quote(str(REPO / "run_backup.sh"))
 
 RESEND = {"host": "smtp.resend.com", "port": 465, "user": "resend", "from": "Pokéfin <noreply@pokefin.ca>"}
 
@@ -85,9 +87,12 @@ def say(message: str, error: bool = False) -> None:
     """To the terminal and backup.log. An error also goes to stderr, which cron mails."""
     line = f"{datetime.now():%Y-%m-%d %H:%M:%S} - {'ERROR: ' if error else ''}{message}"
     write_log(line)
-    print(line, flush=True)
-    if error:
-        print(f"Pokefin backup: {message} (log: {LOG})", file=sys.stderr, flush=True)
+    # Printing fails too when the disk is full, because cron collects what a job prints in /tmp.
+    with contextlib.suppress(OSError):
+        print(line, flush=True)
+    with contextlib.suppress(OSError):
+        if error:
+            print(f"Pokefin backup: {message} (log: {LOG})", file=sys.stderr, flush=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -261,7 +266,8 @@ def backups() -> list[tuple[datetime, Path]]:
 
 
 def tidy(now: datetime) -> None:
-    for made, path in backups()[ALWAYS_KEPT:]:
+    """Deletes old backups, but never the newest one: then no others are being made."""
+    for made, path in backups()[1:]:
         if now - made > KEEP:
             path.unlink()
             say(f"Deleted {path.name}, which is older than {KEEP.days // 7} weeks")
@@ -289,23 +295,26 @@ def tell(mail: dict | None, subject: str, text: str) -> bool:
     return True
 
 
-def read_state() -> dict[str, str]:
+def last_email() -> datetime | None:
+    """When the owner was told that the backup fails. None when it works, or when nobody was told yet."""
     try:
-        return json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        return datetime.fromisoformat(json.loads(STATE.read_text(encoding="utf-8"))["mailed"])
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def failed(reason: str, settings: dict, now: datetime) -> None:
-    """Notes a failed backup. On the second day the owner gets an email, and then one a week."""
+    """On the second day on which it fails the owner gets an email, and then one a week."""
     say(f"No backup: {reason}", error=True)
-    state = read_state()
-    since = datetime.fromisoformat(state.setdefault("failing_since", now.isoformat()))
-    mailed = state.get("mailed")
-    if now - since > timedelta(hours=20) and (not mailed or now - datetime.fromisoformat(mailed) > DUE):
-        newest = next((f"{made:%Y-%m-%d}" for made, _ in backups()), None)
-        text = f"""The weekly backup of the Pokéfin database has not worked since {since:%Y-%m-%d}.
-{f"The newest good one is from {newest}." if newest else "There is no good one yet."}
+    newest = next((made for made, _ in backups()), None)
+    # The age of the newest backup says which day it is. A note could not be made on a full disk.
+    if newest and now - newest < DUE + timedelta(days=1):
+        return
+    mailed = last_email()
+    if mailed and now - mailed < DUE:
+        return
+    text = f"""The weekly backup of the Pokéfin database does not work.
+{f"The newest good one is from {newest:%Y-%m-%d}, {(now - newest).days} days ago." if newest else "There is no good one."}
 
 The reason: {reason}
 
@@ -316,16 +325,15 @@ It is tried again every day. To try it yourself, on {socket.gethostname()}:
 If you have changed the database password, run ./run_backup.sh --setup instead.
 You get the next email in a week, or when it works again.
 """
-        if tell(settings.get("mail"), f"Pokéfin: no backup since {newest or since.date()}", text):
-            state["mailed"] = now.isoformat()
-    save(STATE, state)
+    if tell(settings.get("mail"), f"Pokéfin: no backup since {newest:%Y-%m-%d}" if newest else "Pokéfin: there is no backup", text):
+        with contextlib.suppress(OSError):
+            save(STATE, {"mailed": now.isoformat()})
 
 
 def worked(settings: dict, name: str, content: str) -> None:
-    if read_state().get("mailed"):
-        tell(settings.get("mail"), "Pokéfin: the backup works again",
-             f"{name} was made just now, with {content}. There is nothing left for you to do.\n")
-    STATE.unlink(missing_ok=True)
+    text = f"{name} was made just now, with {content}. There is nothing left for you to do.\n"
+    if last_email() and (not settings.get("mail") or tell(settings["mail"], "Pokéfin: the backup works again", text)):
+        STATE.unlink(missing_ok=True)  # else the next backup says it
 
 
 # --------------------------------------------------------------------------- #
@@ -341,18 +349,19 @@ def save(path: Path, content: dict) -> None:
 
 
 def back_up(settings: dict, at_once: bool) -> int:
-    DUMPS.mkdir(exist_ok=True)
-    with open(DUMPS / ".lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("Another backup is being made right now.")
-            return 0
-        now = datetime.now(timezone.utc)
-        # Unencrypted files of a backup that was cut off, for example by a power cut.
-        for leftover in DUMPS.glob(".work-*"):
-            shutil.rmtree(leftover, ignore_errors=True)
-        try:
+    now = datetime.now(timezone.utc)
+    try:
+        DUMPS.mkdir(exist_ok=True)
+        with open(DUMPS / ".lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Another backup is being made right now.")
+                return 0
+            # Unencrypted files of a backup that was cut off, for example by a power cut.
+            for leftover in DUMPS.glob(".work-*"):
+                shutil.rmtree(leftover, ignore_errors=True)
+            tidy(now)
             newest = next(iter(backups()), None)
             if newest and now - newest[0] < DUE and not at_once:
                 print(f"The newest backup, {newest[1].name}, is less than a week old. (--now makes another one.)")
@@ -360,13 +369,12 @@ def back_up(settings: dict, at_once: bool) -> int:
                 path, content = make_backup(settings, now)
                 say(f"Backup {path.name}, {path.stat().st_size / 1e6:.1f} MB: {content}. Opened again and compared.")
                 worked(settings, path.name, content)
-            tidy(now)
-        except Exception as problem:  # whatever it is, the owner has to hear of it
-            if not isinstance(problem, BackupError):
-                say(traceback.format_exc())
-                problem = f"{type(problem).__name__}: {problem}"
-            failed(str(problem), settings, now)
-            return 1
+    except Exception as problem:  # whatever it is, the owner has to hear of it
+        if not isinstance(problem, BackupError):
+            say(traceback.format_exc())
+            problem = f"{type(problem).__name__}: {problem}"
+        failed(str(problem), settings, now)
+        return 1
     return 0
 
 
@@ -440,6 +448,8 @@ def ask_for_passphrase(old: str | None, environment: dict[str, str]) -> str:
             else:
                 return typed
             continue
+        if not newest.exists():  # deleted meanwhile, as it says below
+            return ask_for_passphrase(None, environment)
         for passphrase in dict.fromkeys((typed, typed.strip())):
             with contextlib.suppress(BackupError):
                 open_backup(newest, passphrase, environment)
@@ -475,17 +485,29 @@ def ask_for_mail(old: dict | None) -> dict | None:
             print(f"  That did not work: {problem}")
 
 
+def crontab() -> list[str] | None:
+    """The lines that cron has for this user. None when it does not tell."""
+    try:
+        listed = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    if listed.returncode and "no crontab" not in listed.stderr:  # "no crontab for <user>": there is none yet
+        return None
+    return listed.stdout.splitlines()
+
+
+def is_scheduled(lines: list[str] | None) -> bool:
+    """At whatever time: the owner may have changed it. A line for another folder does not count."""
+    return any(COMMAND in line and not line.lstrip().startswith("#") for line in lines or [])
+
+
 def add_to_cron() -> bool:
-    line = f"{CRON_TIME} {shlex.quote(str(REPO / 'run_backup.sh'))} >/dev/null"
-    listed = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    lines = listed.stdout.splitlines()
-    if any("run_backup.sh" in old and not old.lstrip().startswith("#") for old in lines):
+    lines, line = crontab(), f"{CRON_TIME} {COMMAND} >/dev/null"
+    if is_scheduled(lines):
         return True
-    # "no crontab for <user>" is the answer when there is none yet.
-    if listed.returncode == 0 or "no crontab" in listed.stderr:
-        if subprocess.run(["crontab", "-"], input="\n".join([*lines, line, ""]), text=True).returncode == 0:
-            return True
-    print(f"The line for cron could not be added. Run \"crontab -e\" and add it yourself:\n{line}")
+    if lines is not None and subprocess.run(["crontab", "-"], input="\n".join([*lines, line, ""]), text=True).returncode == 0:
+        return True
+    print(f"\nThe line for cron could not be added. Run \"crontab -e\" and add it yourself:\n{line}")
     return False
 
 
@@ -506,10 +528,11 @@ def setup() -> int:
         "environment": environment,
     })
 
+    # Before the backup, because a window that is closed meanwhile ends the setup.
+    scheduled = add_to_cron()
     print("\n4. The first backup, started the way cron does it.\n", flush=True)
     bare = {"HOME": str(Path.home()), "LOGNAME": getpass.getuser(), "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin"}
-    first = subprocess.Popen(["/bin/sh", "-c", f"{shlex.quote(str(REPO / 'run_backup.sh'))} --now"], env=bare,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+    first = subprocess.Popen(["/bin/sh", "-c", f"{COMMAND} --now"], env=bare, stdin=subprocess.DEVNULL, start_new_session=True)
     try:
         first.wait()
     except KeyboardInterrupt:  # it has no terminal, so it did not see the Ctrl-C
@@ -517,10 +540,10 @@ def setup() -> int:
         first.wait()
         raise
     if first.returncode:
-        print("\nThat did not work, so nothing is scheduled yet. When the cause is gone, run the setup again:\n"
-              "it remembers your answers.")
+        print("\nThat did not work. When the cause is gone, run the setup again: it remembers your answers.")
         return 1
-    if not add_to_cron():
+    if not scheduled:
+        print("\nThe backup works. Only the line for cron is missing, see above.")
         return 1
     print(f"\nDone. cron looks every day whether a backup is due and makes one a week. They are in {DUMPS},\n"
           f"and each one is deleted after {KEEP.days // 7} weeks.")
@@ -534,9 +557,17 @@ def read_settings() -> dict | None:
         return None
 
 
+def cut_off(*_) -> None:
+    """The computer shuts down, or the window was closed. Ends like after an error, so that nothing unencrypted stays."""
+    for name in (signal.SIGTERM, signal.SIGHUP):  # both come at a shutdown
+        signal.signal(name, signal.SIG_IGN)
+    sys.exit(143)
+
+
 def main(argv: list[str]) -> int:
-    # When the computer shuts down: end like after an error, so that nothing unencrypted stays.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(name) != signal.SIG_IGN:  # nohup
+            signal.signal(name, cut_off)
     parser = argparse.ArgumentParser(prog="run_backup.sh", description="The weekly backup of the database.")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--setup", action="store_true", help="ask for the passwords, make the first backup, add the line to cron")
@@ -549,7 +580,10 @@ def main(argv: list[str]) -> int:
     if not settings:
         say("It is not set up yet. Run ./run_backup.sh --setup", error=True)
         return 1
-    return back_up(settings, at_once=chosen.now)
+    code = back_up(settings, at_once=chosen.now)
+    if sys.stdin.isatty() and not is_scheduled(crontab()):
+        print("But cron has no line that starts it every day. Run ./run_backup.sh --setup")
+    return code
 
 
 if __name__ == "__main__":

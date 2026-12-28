@@ -77,7 +77,7 @@ These are configured in the project dashboard (not in code):
 | Minimum password length and requirements | Auth → Configuration → Password Security | 12, with lowercase, uppercase, digits and symbols (app enforces the same rule since WP02: `app/lib/validation.ts` `passwordProblem`; change both together) | Done | L-2 |
 | Require current password on password change | Auth → Providers → Email (or Sign In / Providers → Email) | On; fallback: "Secure password change". `/api/auth/update-password` now checks the current password itself, so this is a second lock, for anyone who calls Supabase directly | Pending (WP02 owner action 6) | F078 |
 | Rate limits | Auth → Rate Limits | Defaults are conservative — verify. "Rate limit for sending emails" counts for the whole site, and every sign-up and reset link needs one (see section 2b). The others count per address, and to Supabase all visitors have our server's. Emails: 100 an hour. In 5 minutes: 1500 sign-ins and token refreshes, 300 token verifications, 300 sign-ups, recoveries and resends | Done (2026-12-28) | H-5 |
-| Email server | Auth → Emails → SMTP Settings | Resend: sender `noreply@pokefin.ca`, name `Pokéfin`, host `smtp.resend.com`, port `465`, user `resend`, password: an API key with "Sending access". `pokefin.ca` is verified there through its DNS at Cloudflare. The free plan sends 100 emails a day. With Supabase's own server the whole site gets 2 emails an hour | Done (2026-12-28) | |
+| Email server | Auth → Emails → SMTP Settings | Resend: sender `noreply@pokefin.ca`, name `Pokéfin`, host `smtp.resend.com`, port `465`, user `resend`, password: an API key with "Sending access". The weekly backup has its own copy of the key: after a change, run `./run_backup.sh --setup`. `pokefin.ca` is verified there through its DNS at Cloudflare. The free plan sends 100 emails a day. With Supabase's own server the whole site gets 2 emails an hour | Done (2026-12-28) | |
 | Email confirmation | Auth → Providers | Email confirmation enabled | Done | M-2 |
 | Email templates | Auth → Email Templates | "Confirm signup" and "Reset password" as in section 2a, so that the links work on every device | Done (2026-12-24) | auth-1 |
 | Email templates for what you send yourself | Auth → Email Templates | "Magic Link" and "Invite user" as in section 2a. The buttons "Send magic link" and "Invite user" in the dashboard send them | Done (2026-12-28) | newcomer-4 |
@@ -236,7 +236,7 @@ that needs no code change.
   until migration `0024`, because `0011` declared it `STABLE` while it
   inserts the `data_exported` audit row. No export succeeded before `0024`.
 - Backups (since 2026-12-28): `run_backup.sh` makes an encrypted one every week and
-  deletes each after 12 weeks. `/privacy` promises 90 days, so change both together
+  deletes each after 10 weeks. `/privacy` promises 90 days, so change both together
   (`tests/test_backup_database.py` compares them). It names Resend, which sends the
   site's emails, as a sub-processor.
 - `auth_events` table populated by a trigger on `auth.users` (created

@@ -11,18 +11,21 @@ go on. Do not skip step 5 when you are in a hurry: without it nobody can sign up
 - The Supabase project still opens and only its data is wrong: look under
   Database, Backups. If there is a backup, restore it there. That brings back
   everything in the database, and none of the steps below are needed. (Supabase
-  makes no backups on its free plan.)
-- The project is gone or locked, or you want to move to a new one: go on.
+  makes no backups on its free plan. Then go on, and in step 3 take the newest
+  backup from before the damage.)
+- The project is gone or locked: go on.
+- You want to move to a new project: run `./run_backup.sh --now` first, so that
+  nothing that was entered this week is lost. Then go on.
 
 ## Before the bad day: the weekly backup
 
 Without a backup nothing on this page works. The computer that runs the scraper
 makes one every week: `run_backup.sh`, which cron starts once a day. Each backup is
 one encrypted file in `~/pokefin-dumps`, such as `2026-12-28-0640.tar.gz.gpg`, and
-is deleted after 12 weeks. When the backup fails two days in a row, you get an email.
+is deleted after 10 weeks. When the backup fails two days in a row, you get an email.
 
 **Set it up** once, and again on a new computer or when you have changed the
-database password. You need this repository, Node.js, Docker (running), `psql` and
+database password or the key of the email server. You need this repository, Node.js, Docker (running), `psql` and
 `gpg` (`sudo apt install postgresql-client gnupg` on Ubuntu,
 `brew install libpq gnupg && brew link --force libpq` on a Mac). Then:
 
@@ -43,15 +46,16 @@ The answers are in `~/.config/pokefin/backup.json`, which only you can read.
 
 **Before a migration** make one at once: `./run_backup.sh --now`.
 
-**Is it working?** `./run_backup.sh` names the newest backup and makes one if it is
-due. The whole story is in `backup.log`.
+**Is it working?** `./run_backup.sh` names the newest backup, makes one if it is due,
+and says so if cron does not start it every day. The whole story is in `backup.log`.
 
-**A second copy** does not hurt. This brings the folder on another computer up to date.
-It also deletes there what is older than 12 weeks, because `/privacy` promises that
-nothing stays longer than 90 days:
+**A second copy** on another computer does not hurt. The second line deletes what is
+older than 10 weeks there. Nothing else does, and `/privacy` promises that no backup
+stays longer than 90 days, so run both at least every two weeks or delete the folder:
 
 ```bash
-rsync -a --delete --include='*.gpg' --exclude='*' you@scraper-computer:pokefin-dumps/ ~/pokefin-dumps/
+rsync -a --include='*.gpg' --exclude='*' you@scraper-computer:pokefin-dumps/ ~/pokefin-dumps/
+find ~/pokefin-dumps -name '*.gpg' -mtime +70 -delete
 ```
 
 A backup holds the members' email addresses and scrambled passwords. Never put one
@@ -85,10 +89,11 @@ Do not create anything in it: the dump needs it empty.
 
 Press "Connect" and copy the string of the **session pooler** (port 5432), with the
 new password in it. Then, in the folder of this repository, up to date
-(`git pull`):
+(`git pull`), run these two lines. The first one waits: paste the string, of which
+you see nothing, and press Enter.
 
 ```bash
-read -rs NEW                                  # paste the string, press Enter
+read -rs NEW
 psql "$NEW" -XAt -c "select count(*) from pg_tables where schemaname = 'public'"
 ```
 
@@ -96,8 +101,8 @@ psql "$NEW" -XAt -c "select count(*) from pg_tables where schemaname = 'public'"
 
 ## 3. Load the backup
 
-Open the newest one, with its name in place of the one here. It asks for the
-passphrase:
+Open the newest one, or if the data was damaged, the newest one from before that, with
+its name in place of the one here. It asks for the passphrase:
 
 ```bash
 ls ~/pokefin-dumps
@@ -125,11 +130,12 @@ every line says `OK`.
 - `after_restore.sql` can be run as often as you like. If you are not sure whether
   you did, run it.
 
-If migrations were added after the backup was made, apply them now, in the order
-that README.md gives under "Database", and run `after_restore.sql` once more:
+If migrations were applied after the backup was made, apply them now, in the order
+that README.md gives under "Database", and run `after_restore.sql` once more. Section 7
+of `audits/HARDENING_FOLLOWUPS.md` has the day on which each one was applied: take those
+from the day of the backup or later. One that is already in the backup does no harm.
 
 ```bash
-git log --since=2026-12-27 --diff-filter=A --name-only --format= -- migrations   # which ones
 psql "$NEW" -X -v ON_ERROR_STOP=1 -f migrations/<file>
 ```
 
@@ -224,7 +230,9 @@ Then let the weekly backup take the new project: `./run_backup.sh --setup`.
 
 Everybody has to sign in once more. The old passwords work. What members entered
 after the backup was made is lost: tell them which day that is. An account that was
-deleted after that day is back: if somebody asks, delete it again.
+deleted after that day is back, with its old password. Say that in the same message, so
+that its owner can delete it again on `/account`. (Not you in the dashboard: that leaves
+the email address in the sign-in log.)
 
 Delete the unpacked files (`rm -r $DUMP`). Leave the old project alone for a week if
 it still exists, and then delete it.

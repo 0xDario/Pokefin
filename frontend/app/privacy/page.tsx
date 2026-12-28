@@ -107,6 +107,10 @@ export default function PrivacyPage() {
           PII is scrubbed before events leave the server).
         </li>
       </ul>
+      <p className="mt-3">
+        These companies can store and process data outside Canada, including in
+        the United States, where the law of that country applies to it.
+      </p>
 
       <h2 className="mt-8 mb-2 text-xl font-semibold">Retention</h2>
       <p>
@@ -118,12 +122,13 @@ export default function PrivacyPage() {
         id, the type of event and the time, not your email address or
         anything you saved.
       </p>
-      {/* backup_database.py deletes them after 12 weeks (KEEP). */}
+      {/* backup_database.py deletes them after 10 weeks (KEEP). */}
       <p className="mt-3">
         Once a week we make an encrypted backup of the database, in case it is
         ever lost. What you delete on the site is still in the backups made
-        before that day. Each backup is deleted within 90 days. The operator
-        keeps them, not another company, and only uses them to restore the
+        before that day. Each backup is deleted within 90 days. Only if no newer
+        one could be made does the last one stay longer. The operator keeps the
+        backups, not another company, and only uses them to restore the
         database.
       </p>
 
