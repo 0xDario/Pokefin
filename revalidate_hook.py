@@ -36,6 +36,9 @@ SKIPPED = "skipped"  # not configured
 FAILED = "failed"  # this time; the next run tries again
 REFUSED = "refused"  # and will be until somebody corrects the settings
 _REFUSAL_STATUSES = {401, 403, 404}
+# What the website answers while it has no secret (frontend/app/api/revalidate/route.ts).
+# With a 503, like an outage, which passes by itself.
+_SITE_HAS_NO_SECRET = "Revalidation is not configured"
 
 
 def should_revalidate_site(rate_stored: bool, prices_ok: bool, updated_count: int,
@@ -66,9 +69,13 @@ def trigger_site_revalidation(session=None) -> str:
     try:
         url = os.environ.get("REVALIDATE_URL", "").strip()
         secret = os.environ.get("REVALIDATE_SECRET", "").strip()
-        if not url or not secret:
-            logger.info("Site revalidation skipped: REVALIDATE_URL or REVALIDATE_SECRET is not set.")
+        if not url and not secret:
+            logger.info("Site revalidation skipped: REVALIDATE_URL and REVALIDATE_SECRET are not set.")
             return SKIPPED
+        if not url or not secret:
+            missing = "REVALIDATE_SECRET" if url else "REVALIDATE_URL"
+            logger.error(f"Site revalidation refused: {missing} is not set. It takes both REVALIDATE_* settings.")
+            return REFUSED
         # requests refuses such a value with a message that quotes it.
         if not (secret.isascii() and secret.isprintable()):
             logger.error(
@@ -103,6 +110,13 @@ def trigger_site_revalidation(session=None) -> str:
             logger.error(
                 f"Site revalidation refused: HTTP {status}; check that REVALIDATE_URL is right "
                 "and that REVALIDATE_SECRET is the same here and in Vercel."
+            )
+            return REFUSED
+        if status == 503 and _SITE_HAS_NO_SECRET in response.text:
+            logger.error(
+                "Site revalidation refused: the website has no REVALIDATE_SECRET, or one shorter "
+                "than 32 characters, and shows new prices up to two hours late. Set the value from "
+                "here in Vercel, for Production, and redeploy."
             )
             return REFUSED
         logger.warning(f"Site revalidation failed: HTTP {status}")

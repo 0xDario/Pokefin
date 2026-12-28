@@ -30,6 +30,8 @@ it("fails closed with 503 when the secret is unset", async () => {
   delete process.env.REVALIDATE_SECRET;
   const res = await post({ "x-revalidate-secret": SECRET });
   expect(res.status).toBe(503);
+  // revalidate_hook.py tells the owner by these words, because an outage is a 503 too.
+  expect(await res.json()).toEqual({ error: "Revalidation is not configured" });
   expect(revalidateTagMock).not.toHaveBeenCalled();
 });
 
