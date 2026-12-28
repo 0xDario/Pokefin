@@ -71,6 +71,7 @@ import {
   getCurrentMarketProductSummaries,
 } from "../serverMarketData";
 import { SCRAPE_REVALIDATED_TAGS } from "../cacheTags";
+import { getHistoryMetrics } from "../marketMath";
 import { NOT_ASKED } from "../marketDatabase";
 
 const nextCache = jest.requireMock("next/cache") as {
@@ -201,7 +202,7 @@ describe("how long entries live", () => {
     }
     const keys = caches.flatMap(({ keyParts }) => keyParts);
     // Entries under the earlier names have another shape and must not be read.
-    expect(keys).toEqual(expect.arrayContaining(["product-detail-rows-2", "market-history-metrics-2"]));
+    expect(keys).toEqual(expect.arrayContaining(["product-detail-rows-2", "market-history-metrics-3"]));
   });
 });
 
@@ -210,7 +211,7 @@ describe("the tag that lets the scraper hook drop a page", () => {
     ["the exchange rate", getCachedExchangeRate],
     ["the catalog", getCachedMarketProductSummaries],
     ["volume metrics", getCachedVolumeMetrics],
-    ["history metrics", getCachedHistoryMetrics],
+    ["history metrics", () => getCachedHistoryMetrics([])],
     ["set analytics", getCachedSetAnalytics],
     ["a product", () => getCachedProductDetail(1)],
     ["an unknown product", () => getCachedProductDetail(999)],
@@ -254,6 +255,73 @@ describe("product detail", () => {
       error: null,
     }));
     expect((await getCachedProductDetail(1))?.siblings.map(({ id }) => id)).toEqual([9, 4, 5]);
+  });
+
+  describe("when the history already has a price that the catalog does not", () => {
+    // 10 yesterday and 5 today, after a year around 7: every figure shows where it ends.
+    const day = (daysAgo: number, time = "09:00:00") =>
+      `${new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10)}T${time}`;
+    const rows = Array.from({ length: 381 }, (_, i) => ({
+      product_id: 1,
+      usd_price: i === 380 ? 5 : i === 379 ? 10 : 6 + (i % 3),
+      recorded_at: day(380 - i, "00:06:31.52"),
+    }));
+    const upToYesterday = rows.slice(0, -1).map(({ usd_price, recorded_at }) => ({ usd_price, recorded_at }));
+    const catalog = (fields: object) =>
+      rpcMock.mockImplementation(async (name: string) => ({
+        data: name === "get_market_product_summaries" ? [{ ...summaryRow(1), return_7d: 25, ...fields }] : [],
+        error: null,
+      }));
+    const readHistory = () => {
+      fromMock.mockImplementation((table: string) =>
+        query({
+          data:
+            table === "product_price_history" ? rows
+            : table === "products" ? [{ id: 1, year: rows, first: rows }]
+            : [],
+          error: null,
+        })
+      );
+    };
+
+    it("ends the product page's history at the price that it shows", async () => {
+      catalog({ price_recorded_at: day(1, "00:04:10") });
+      readHistory();
+      const detail = await getCachedProductDetail(1);
+      expect(detail?.product).toMatchObject({ usd_price: 10, price_recorded_at: day(1, "00:04:10") });
+      expect(detail?.product.returns?.["7D"]).toBe(25);
+      expect(detail?.history).toEqual(upToYesterday);
+    });
+
+    it("ends the figures of Market View there too", async () => {
+      catalog({ price_recorded_at: day(1, "00:04:10") });
+      readHistory();
+      const figures = async () => (await getCachedHistoryMetrics(await getCachedMarketProductSummaries()))[1];
+      const before = await figures();
+      expect(before).toEqual({ ...getHistoryMetrics(upToYesterday, rows[0]), last7Days: expect.any(Array) });
+      expect(before.last7Days.at(-1)).toBe(10);
+      expect(before.cagr).toBeGreaterThan(0);
+
+      // The hook has come: the same copy of the figures, and the new price.
+      catalog({ usd_price: 5, price_recorded_at: day(0, "00:06:31.52") });
+      nextCache.__stale.add("market-product-summaries");
+      const after = await figures();
+      expect(after).toEqual({ ...getHistoryMetrics(rows, rows[0]), last7Days: expect.any(Array) });
+      expect(after.last7Days.at(-1)).toBe(5);
+      expect(after.cagr).toBeLessThan(0);
+    });
+
+    it.each([
+      ["a withheld price", { usd_price: null, price_recorded_at: day(1), return_7d: null }],
+      ["a price without a date", { price_recorded_at: undefined }],
+    ])("leaves the history whole for %s, and dates it by its newest row", async (_name, fields) => {
+      catalog(fields);
+      readHistory();
+      const detail = await getCachedProductDetail(1);
+      expect(detail?.history).toHaveLength(381);
+      expect(detail?.product.price_recorded_at).toBe(rows[380].recorded_at);
+      expect((await getCachedHistoryMetrics([detail!.product]))[1].last7Days.at(-1)).toBe(5);
+    });
   });
 
   it("makes no per-product queries for an unknown id", async () => {
@@ -349,10 +417,11 @@ describe("failed reads", () => {
     expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
     expect(nextCache.__reads).toContain(RETRY_AFTER_PAUSE);
     expect(nextCache.__reads).not.toContain(RETRY);
-    const periods = [RETRY_AFTER_PAUSE, RETRY].map(
-      (key) => nextCache.__registry.find(({ keyParts }) => keyParts[0] === key)?.options.revalidate
+    const options = [RETRY_AFTER_PAUSE, RETRY].map(
+      (key) => nextCache.__registry.find(({ keyParts }) => keyParts[0] === key)?.options
     );
-    expect(periods).toEqual([60, 300]);
+    // The tag tells api/refresh which pages to make again when the database is back.
+    expect(options).toEqual([60, 300].map((revalidate) => ({ revalidate, tags: ["incomplete-pages"] })));
   });
 
   it("does not cache a failed volume read", async () => {
@@ -363,24 +432,42 @@ describe("failed reads", () => {
   });
 
   it("does not cache a failed history-metrics read, and has the page retry soon", async () => {
+    const products = await getCachedMarketProductSummaries();
     fromMock.mockImplementation(onlyTable("products", TIMEOUT));
-    expect(await getCachedHistoryMetrics()).toEqual({});
+    expect(await getCachedHistoryMetrics(products)).toEqual({});
     expect(nextCache.__reads).toContain(RETRY);
     fromMock.mockImplementation(
-      onlyTable("products", { data: [{ id: 7, year: HISTORY, first: HISTORY }], error: null })
+      onlyTable("products", { data: [{ id: 2, year: HISTORY, first: HISTORY }], error: null })
     );
-    expect(await getCachedHistoryMetrics()).toEqual({
-      7: { cagr: null, maxDrawdown: null, volatility30d: null, last7Days: expect.any(Array) },
+    expect(await getCachedHistoryMetrics(products)).toEqual({
+      2: { cagr: null, maxDrawdown: null, volatility30d: null, last7Days: expect.any(Array) },
     });
   });
 
-  it("computes set analytics outside any cache callback when the RPC fails", async () => {
+  it("computes the set figures from the tables when their function fails, and keeps them", async () => {
     rpcMock.mockImplementation(failingRpc("get_set_analytics"));
-    const rows = await getCachedSetAnalytics();
-    expect(rows.map((row) => [row.key, row.productCount])).toEqual([["S:Set", 2]]);
+    const read = async () => (await getCachedSetAnalytics()).map((row) => [row.key, row.productCount]);
+    expect(await read()).toEqual([["S:Set", 2]]);
     expect(nextCache.__nested).toEqual([]);
-    expect(rpcMock).toHaveBeenCalledWith("get_market_product_summaries");
-    expect(nextCache.__reads).toContain(RETRY);
+    rpcMock.mockClear();
+    expect(await read()).toEqual([["S:Set", 2]]);
+    expect(rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("does not show the last good set figures for good while their function fails", async () => {
+    const catalogWithReturn = (return_90d: number) => async (name: string) =>
+      name === "get_market_product_summaries"
+        ? { data: [{ ...summaryRow(1), return_90d }], error: null }
+        : TIMEOUT;
+    rpcMock.mockImplementation(async () => ({ data: [{ key: "S:Set", avg90: 14.16, rank: 8 }], error: null }));
+    expect(await getCachedSetAnalytics()).toMatchObject([{ avg90: 14.16, rank: 8 }]);
+    // Every scrape marks the entry stale. The previous one is still there.
+    nextCache.__stale.add("set-analytics");
+    for (const change of [-4.46, -14.02]) {
+      rpcMock.mockImplementation(catalogWithReturn(change));
+      expect(await getCachedSetAnalytics()).toMatchObject([{ key: "S:Set", avg90: change, rank: 1 }]);
+    }
+    expect(nextCache.__nested).toEqual([]);
   });
 });
 

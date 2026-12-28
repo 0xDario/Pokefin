@@ -24,7 +24,6 @@ import {
   getDaysOfSupply,
   getDaysOnSale30d,
   isListingsSnapshotFresh,
-  isPriceFresh,
   getPriorUnitsSold30d,
   getPulseMissingReason,
   getPulseSignal,
@@ -37,8 +36,8 @@ import {
   getCachedMarketProductSummaries,
   getCachedProductDetail,
 } from "../../lib/serverMarketData";
-import { derivedFromPrice, hasCurrentPrice } from "../../lib/priceGuard";
-import { formatDateOnly, formatInteger, formatRecordedDate } from "../../lib/format";
+import { derivedFromPrice, hasCurrentPrice, missingPriceNote } from "../../lib/priceGuard";
+import { formatDateOnly, formatInteger } from "../../lib/format";
 import ProductDetailChart from "./ProductDetailChart";
 import {
   buildProductJsonLd,
@@ -52,9 +51,9 @@ import {
 } from "./productMeta";
 
 // ISR (review F147). Each product page is rendered on its first request, then
-// served from the CDN until the scraper hook (POST /api/revalidate) reports a
-// run, or until this daily backstop. After twice this time the copy is no longer
-// served at all (PAGE_EXPIRE_SECONDS).
+// served from the CDN until there are new prices (server/expireMarketData.ts), or
+// until this daily backstop. After twice this time the copy is no longer served
+// at all (PAGE_EXPIRE_SECONDS).
 // Must stay a number literal: Next reads segment config statically.
 // serverMarketData.ts lowers it: to an hour while REVALIDATE_SECRET is not set,
 // and to minutes when a page had to render without some of its data.
@@ -264,17 +263,7 @@ export default async function ProductPage({
               reason the listings guard keeps its snapshot date. */}
           {!hasCurrentPrice(product) && (
             <p className="mt-1 text-xs text-slate-500">
-              {isPriceFresh(product.price_recorded_at)
-                ? // Recorded recently, so it is not old: the scraper stored it and
-                  // then could not update the product. Its next run repairs that.
-                  "The latest price is still being checked. It should be back within a few hours."
-                : product.price_recorded_at
-                ? `No current price, last recorded ${formatRecordedDate(
-                    product.price_recorded_at
-                  )}`
-                : product.price_recorded_at === null
-                ? "No current price: this product has never been priced"
-                : "No current price"}
+              {missingPriceNote(product.price_recorded_at)}
             </p>
           )}
 
@@ -439,7 +428,7 @@ export default async function ProductPage({
           salesHistory={salesHistory}
           returns={product.returns}
           maxDrawdown1Y={maxDrawdown}
-          priceWithheld={!hasCurrentPrice(product)}
+          product={{ usd_price: product.usd_price, price_recorded_at: product.price_recorded_at }}
         />
       </section>
 

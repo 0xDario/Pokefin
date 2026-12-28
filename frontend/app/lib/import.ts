@@ -38,7 +38,7 @@ export type ImportItem = CollectrRow & {
 export type ProcessedImport = {
   items: ImportItem[];
   /** Rows the preview does not list, because Pokéfin does not track such things. */
-  leftOut: { cards: number; otherGames: number };
+  leftOut: { cards: number; otherLanguages: number; otherGames: number };
   /** False when no product has a price: then the prices could not be loaded. */
   hasPrices: boolean;
   /** The currency of the costs as far as the file shows it, and how we know. */
@@ -52,7 +52,9 @@ const SUGGESTIONS_MAX = 3;
 const plain = (text: string) =>
   text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z]+/g, " ").trim();
 
-const isPokemon = ({ category }: CollectrRow) => /^(?:pokemon(?: tcg| english)?)?$/.test(plain(category));
+const isPokemon = ({ category }: CollectrRow) => /^(?:pokemon\b.*)?$/.test(plain(category));
+/** "Pokemon Japan" is not sent to the matcher: a set can have the same name in both languages. */
+const isEnglish = ({ category }: CollectrRow) => /^(?:pokemon(?: tcg| english)?)?$/.test(plain(category));
 
 /** TCGplayer's drawer for everything without a set. It names no set, so it says nothing. */
 const isNoSet = (set: string) => /^(?:miscellaneous cards products|other|none|n a)$/.test(plain(set));
@@ -95,7 +97,7 @@ export function matchRows(
   const matchTitle = createTitleMatcher(products.map((product) => ({ ...product, sku: null })));
   const known = new Map<string, TitleMatch>();
   const items: ImportItem[] = [];
-  const leftOut = { cards: 0, otherGames: 0 };
+  const leftOut = { cards: 0, otherLanguages: 0, otherGames: 0 };
 
   rows.forEach((row, id) => {
     if (!isPokemon(row)) {
@@ -104,6 +106,10 @@ export function matchRows(
     }
     if (row.looksLikeCard && !NAMES_SEALED.test(row.productName)) {
       leftOut.cards += 1;
+      return;
+    }
+    if (!isEnglish(row)) {
+      leftOut.otherLanguages += 1;
       return;
     }
     const title = titleOf(row);
@@ -172,7 +178,9 @@ export async function processCollectrImport(text: string, usdToCad: number | nul
     return {
       ok: false,
       error:
-        "This file has no sealed Pokémon products. Pokéfin does not track single cards or other games, so there is nothing to import.",
+        leftOut.otherLanguages > 0
+          ? "This file has no sealed Pokémon products in English. Pokéfin does not track other languages, single cards or other games, so there is nothing to import."
+          : "This file has no sealed Pokémon products. Pokéfin does not track single cards or other games, so there is nothing to import.",
     };
   }
   const { currency: named } = read.file;

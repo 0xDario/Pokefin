@@ -74,7 +74,7 @@ it("says that the page did not load when the visitor stays, and offers two ways 
   wait(300);
   stopLoad();
   expect(container).not.toHaveTextContent("outline");
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("This page did not load");
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("This page has not loaded");
   expect(screen.getByRole("link", { name: "Open in a new tab" })).toHaveAttribute("href", `${window.location.origin}/product/7?from=set`);
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(reload).toHaveBeenCalledTimes(2);

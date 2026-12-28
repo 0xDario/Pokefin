@@ -5,6 +5,7 @@ import type {
   ProductVolumeMetrics,
   VolumeMetricsSummary,
 } from "../components/ProductPrices/types";
+import { recordedDayKey } from "./marketMath";
 import { hasCurrentPrice } from "./priceGuard";
 
 /**
@@ -38,11 +39,12 @@ function roundReturns(returns: ProductReturnMetrics): ProductReturnMetrics {
 
 /**
  * Drops sku, sets.id, sets.generation_id and generations.id (never read on
- * these pages) and price_recorded_at for priced products, and rounds the six
- * returns to 2 dp (they are displayed with toFixed(2)).
+ * these pages) and rounds the six returns to 2 dp (they are displayed with
+ * toFixed(2)).
  *
- * price_recorded_at is kept when the product has NO current price:
+ * price_recorded_at is kept whole when the product has NO current price:
  * ProductCard's StalePriceNote (WP07) prints "last recorded <date>" from it.
+ * Of a price that is shown only its day is kept, for historyUpToPrice.
  */
 export function toCatalogProduct(product: Product): Product {
   const projected: Product = {
@@ -53,9 +55,10 @@ export function toCatalogProduct(product: Product): Product {
   };
   if (product.variant !== undefined) projected.variant = product.variant;
   if (product.image_url !== undefined) projected.image_url = product.image_url;
-  if (!hasCurrentPrice(product) && product.price_recorded_at !== undefined) {
-    projected.price_recorded_at = product.price_recorded_at;
-  }
+  const recordedAt = hasCurrentPrice(product)
+    ? recordedDayKey(product.price_recorded_at) ?? undefined
+    : product.price_recorded_at;
+  if (recordedAt !== undefined) projected.price_recorded_at = recordedAt;
   if (product.sets !== undefined) {
     const sets = product.sets;
     projected.sets =

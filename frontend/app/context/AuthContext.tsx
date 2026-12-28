@@ -648,6 +648,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Without one, the answer got lost on the way; the check below finds the session.
       const signedInUser = body?.user ?? null;
       invalidatePending();
+      // The late answer to a check of the account before would delete the new session's cookie.
+      replaceCheck.current();
       justSignedIn.current = true;
       setNotice(null);
       if (signedInUser) apply({ user: signedInUser, profile: undefined });

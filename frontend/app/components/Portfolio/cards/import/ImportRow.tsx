@@ -6,11 +6,12 @@ import { useCurrency } from "../../../../context/CurrencyContext";
 import type { Currency } from "../../../../lib/currency";
 import { formatDateOnly, formatInteger, formatMoney } from "../../../../lib/format";
 import { isNoteCut, isUnitUnclear, type RowEdit } from "../../../../lib/importRows";
+import { holdingName } from "../../../../lib/portfolio";
 import ProductSearchSelect from "../../shared/ProductSearchSelect";
 import ProductThumb from "../../shared/ProductThumb";
 import type { ProductSearchResult } from "../../types";
 import { dateLimits, priceText } from "../holdingForm";
-import { scrollInstead } from "../HoldingFields";
+import { scrollInstead } from "../../../ui/scrollInstead";
 import type { PreviewRow } from "./useImportPreview";
 
 const FIELD =
@@ -30,7 +31,7 @@ const Picture = ({ product }: { product: ProductSearchResult }) => (
 );
 
 /** What the visitor should know before ticking the row. */
-function remarks({ item, edit, values, problems, inPortfolio, held, outcome, canTick }: PreviewRow): string[] {
+function remarks({ item, edit, values, problems, inPortfolio, otherProduct, held, outcome, canTick }: PreviewRow): string[] {
   const list = [...problems];
   if (values.product && item.unitDoubt && isUnitUnclear(item, edit)) {
     list.push(`${item.unitDoubt} Tick the row if it is right as it is.`);
@@ -45,6 +46,11 @@ function remarks({ item, edit, values, problems, inPortfolio, held, outcome, can
       canTick
         ? `This product${what}. Tick this row to add it as well, or change the holding in your portfolio instead.`
         : "It seems to be in your portfolio already. In that case, leave this row as it is."
+    );
+  }
+  if (otherProduct !== null) {
+    list.push(
+      `You already have ${formatInteger(otherProduct.quantity)} × ${holdingName(otherProduct)}, bought on the same day at the same cost. Tick this row only if it is another purchase.`
     );
   }
   if (held !== null) {

@@ -4,6 +4,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import type { Currency } from "../../lib/currency";
 import { formatInteger, formatMoney } from "../../lib/format";
 import { QUANTITY_MAX, RECIPE_PACKS_MAX } from "../../lib/validation";
+import { scrollInstead } from "../ui/scrollInstead";
 import type { useBoosterPackPrices } from "./hooks/useBoosterBoxPrices";
 import { useEarlyInput } from "./hooks/useEarlyInput";
 import { packAmounts } from "./nav";
@@ -177,6 +178,7 @@ export default function PackEditor({
               setProblem(null);
             }}
             onBlur={() => setQuantity(String(parseQuantity(quantity)))}
+            onWheel={scrollInstead}
             className="w-20 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:ring-2 focus:ring-[var(--pf-pokeblue)] focus:border-[var(--pf-pokeblue)] focus:outline-hidden"
           />
           <button

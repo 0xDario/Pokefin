@@ -60,14 +60,14 @@ it.each([
   ["the session has ended, which removes its cookie", ["sb-x-auth-token.0"], true],
 ])("returns an authoritative anonymous answer when %s", async (_name, names, hadSession) => {
   mockCookies = names;
-  mockGetUser.mockImplementation(async () => {
-    mockCookies = [];
-    return { data: { user: null }, error: new AuthSessionMissingError() };
-  });
+  mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthSessionMissingError() });
   const res = await GET();
   expect(res.status).toBe(200);
   expect(res.headers.get("cache-control")).toBe("no-store");
   expect(await res.json()).toEqual({ user: null, profile: null, hadSession });
+  expect(mockSetCookie.mock.calls.map(([name, value]) => [name, value])).toEqual(
+    hadSession ? names.map((name) => [name, ""]) : []
+  );
   expect(mockFrom).not.toHaveBeenCalled();
 });
 

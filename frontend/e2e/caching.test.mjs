@@ -70,6 +70,117 @@ test("new prices appear everywhere once the scraper reports, and not before", as
   for (const [path, price] of [...pages, ["/box-calculator", "12.34"]]) assert.ok((await text(path)).includes(price), path);
 });
 
+test("a run that never reports is found within minutes", async () => {
+  const check = async () => (await (await fetch(`${BASE_URL}/api/refresh`)).json()).refreshed;
+  // The first call after a release always has everything read again, and once more after 10 s.
+  assert.equal(await check(), true);
+  await new Promise((resolve) => setTimeout(resolve, 10_500));
+  const pages = [["/prices", "888.88"], ["/market", "888.88"], ["/product/15", "C$1,226.65"]];
+  for (const [path] of pages) await text(path);
+  scrape(15, 888.88);
+  app.stack.sql("UPDATE public.products SET last_updated = now() AT TIME ZONE 'utc' WHERE id = 15");
+  for (const [path, price] of pages) assert.ok(!(await text(path)).includes(price), path);
+
+  assert.equal(await check(), true);
+  for (const [path, price] of pages) assert.ok((await text(path)).includes(price), path);
+  // Nothing new since then, so the stored pages stay.
+  assert.equal(await check(), false);
+  assert.equal((await fetch(`${BASE_URL}/product/15`)).headers.get("x-nextjs-cache"), "HIT");
+});
+
+test("a page that was in the making when the scraper reports does not keep the old price", async () => {
+  await fetch(`${BASE_URL}/prices`);
+  scrape(13, 777.77);
+  // The page takes the price from the last report, and its own history arrives only after the new one.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const started = new Promise((resolve) => {
+    app.stack.breakRest(async (_method, url) => {
+      if (!/product_price_history.*product_id=eq\.13\b/.test(url)) return;
+      resolve();
+      await held;
+    });
+  });
+  try {
+    const early = text("/product/13");
+    await started;
+    assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+    release();
+    await early;
+  } finally {
+    app.stack.breakRest();
+    release();
+  }
+  const isNew = async () => (await text("/product/13")).includes("C$1,073.32");
+  for (let i = 0; i < 40 && !(await isNew()); i += 1) await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.ok(await isNew());
+});
+
+test("while the scraper runs, the price, the returns and the end of the chart belong together", async () => {
+  const today = "(now() AT TIME ZONE 'utc')::date";
+  // Shortly after midnight UTC: 100 a week ago, 110 yesterday, nothing from today yet.
+  app.stack.sql(`DELETE FROM public.product_price_history WHERE product_id = 7 AND recorded_at::date = ${today};
+    UPDATE public.product_price_history SET usd_price = CASE WHEN recorded_at::date = ${today} - 1 THEN 110 ELSE 100 END WHERE product_id = 7;
+    UPDATE public.products SET usd_price = 110 WHERE id = 7;`);
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  // The route expires everything once more after 10 s. In production the next run is hours away.
+  await new Promise((resolve) => setTimeout(resolve, 10_500));
+  // Nobody has opened the product or Market View since then.
+  await fetch(`${BASE_URL}/prices`);
+  app.stack.sql(`INSERT INTO public.product_price_history (product_id, usd_price, recorded_at) VALUES (7, 165, ${today} + interval '6 minutes');
+    UPDATE public.products SET usd_price = 165 WHERE id = 7;`);
+
+  const page = await app.newPage();
+  const look = async (price, change) => {
+    const chart = page.locator("p.sr-only", { hasText: new RegExp(`^From C\\$138\\.00 .* to ${price.replace(/[$.]/g, "\\$&")} on `) });
+    await page.goto("/product/7");
+    await page.getByRole("radio", { name: "7D" }).click();
+    await chart.waitFor({ state: "attached" });
+    assert.equal(await heroPrice(page), price);
+    await visible(page.getByText(`7D return: ${change}`));
+
+    await page.goto("/prices?chart=7D");
+    const card = page.locator("[data-height-key]").filter({ hasText: /Variant 3(?!\d)/ });
+    await card.scrollIntoViewIfNeeded();
+    await card.getByRole("button", { name: "Show full chart" }).click();
+    await chart.waitFor({ state: "attached" });
+    await visible(card.getByText(price, { exact: true }));
+    await visible(card.getByText(`7D return: ${change}`));
+
+    await page.goto("/market");
+    const row = page.locator("tbody tr").filter({ has: page.locator('a[href="/product/7"]') });
+    await visible(row.getByText(price).first());
+    await row.getByRole("button", { name: /price chart/ }).click();
+    await chart.waitFor({ state: "attached" });
+  };
+  await look("C$151.80", "+10.00%");
+  assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  await look("C$227.70", "+65.00%");
+});
+
+test("the set figures follow the prices while their database function fails", async () => {
+  const change = async () => (await text("/analytics")).replace(/<script[\s\S]*?<\/script>/g, "").match(/[+-]\d+\.\d\d%/)?.[0];
+  const scrapeAll = async (factor) => {
+    app.stack.sql(`CREATE TABLE IF NOT EXISTS public.e2e_first AS SELECT id, usd_price FROM public.products;
+      UPDATE public.product_price_history h SET usd_price = f.usd_price * CASE WHEN h.recorded_at::date = (now() AT TIME ZONE 'utc')::date THEN ${factor} ELSE 1 END
+        FROM public.e2e_first f WHERE f.id = h.product_id;
+      UPDATE public.products p SET usd_price = f.usd_price * ${factor} FROM public.e2e_first f WHERE f.id = p.id;`);
+    assert.equal((await hook({ "x-revalidate-secret": SECRET })).status, 200);
+  };
+  await scrapeAll(1.1);
+  assert.equal(await change(), "+10.00%");
+  app.stack.sql("ALTER FUNCTION public.get_set_analytics() RENAME TO get_set_analytics_away;");
+  try {
+    for (const [factor, shown] of [[1.2, "+20.00%"], [1.3, "+30.00%"]]) {
+      await scrapeAll(factor);
+      assert.equal(await change(), shown);
+    }
+  } finally {
+    app.stack.sql("ALTER FUNCTION public.get_set_analytics_away() RENAME TO get_set_analytics;");
+    await scrapeAll(1);
+  }
+});
+
 /** Open a product the way visitors do: search the catalog, point at the card, click it. */
 async function clickThrough(page, name, href) {
   await page.goto("/prices");

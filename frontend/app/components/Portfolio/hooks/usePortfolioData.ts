@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import { useCurrency } from "../../../context/CurrencyContext";
 import { AUTH_MESSAGES } from "../../../lib/authErrors";
@@ -16,6 +16,7 @@ import {
   type LeftChange,
   type UnsavedChange,
 } from "../../../lib/portfolioMemory";
+import { figuresLoadedAt, isOld, retryGapMs, watchPage } from "../../../lib/pageAge";
 import { calculatePortfolioSummary } from "../../../lib/portfolio";
 import {
   addHolding as sendNewHolding,
@@ -61,6 +62,8 @@ interface UsePortfolioDataReturn {
   history: PortfolioHistoryPoint[];
   /** True only until there is a portfolio to show: from the first load, or from the last visit to this page. */
   loading: boolean;
+  /** True while the holdings are from before an import, until they are loaded again or that fails. */
+  loadingImported: boolean;
   /** True while the chart's history for the current timeframe and holdings is loading. */
   historyLoading: boolean;
   /** Why the chart for the current timeframe could not be loaded, or null. */
@@ -88,12 +91,16 @@ interface UsePortfolioDataReturn {
   /** Changes that failed after their dialog was closed or the page was left. */
   unsaved: readonly UnsavedChange[];
   /**
-   * Save the rows of an import. `onAnswer` gets the results as they arrive. A
+   * Save the `total` rows of an import. They may have been saved in another tab or
+   * on another device since the list was made, so `choose` first gets the holdings
+   * as they are now. It returns what to send, or the reason to send nothing, for a
+   * visitor whose dialog is gone. `onAnswer` gets the results as they arrive. A
    * failure can leave a part of the rows saved, so the holdings are loaded again
-   * in any case. It goes on when the page is left: see `importRun`.
+   * once rows were sent. All of it goes on when the page is left: see `importRun`.
    */
   importHoldings: (
-    rows: NewHoldingInput[],
+    total: number,
+    choose: (latest: HoldingWithProduct[]) => NewHoldingInput[] | string,
     onAnswer: (results: ImportRowResult[]) => void
   ) => Promise<PortfolioApiError | null>;
   /** This account's last import, also one that was started before the page was left. */
@@ -110,7 +117,7 @@ const TIMEFRAME_DAYS: Record<PortfolioTimeframe, number | "all"> = {
 };
 
 const UNCLEAR_ADD_MESSAGE =
-  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice.";
+  "We got no clear answer, so this may already be saved. Save it again without changes: it will not be added twice. To change something, close this form and check your holdings first.";
 /** What to say when a write is stopped. By default, that nothing was changed. */
 type StopTexts = { session?: SessionNotice; account?: string };
 /** An import can have saved a part, now or in an earlier attempt. */
@@ -119,6 +126,7 @@ const IMPORT_STOPPED: StopTexts = {
   account:
     "You signed in to another account in this browser, so your import stopped. Any rows saved before that are in the account you started with. This page now shows the other account.",
 };
+const IMPORT_NOT_CHECKED = "We couldn't check your portfolio for rows you already have.";
 type WriteOptions = {
   left?: (failure: PortfolioApiError) => LeftChange | null;
   stopped?: StopTexts;
@@ -131,15 +139,28 @@ type WriteOptions = {
 };
 const WRITE_FAILED_MESSAGE = "Something went wrong. Please try again.";
 
-/** Coming back to the tab loads the portfolio again when the last good load is older than this. */
+/**
+ * Coming back to the tab loads the portfolio again when the last good load is
+ * older than this: it can have been changed on another device. While the page
+ * just stays on screen, it is only the prices that get old (isOld).
+ */
 export const RETURN_REFRESH_AGE_MS = 5 * 60_000;
-/** And when that fails, not again on every focus. */
-const RETURN_RETRY_GAP_MS = 30_000;
 /** Several changes in a row, such as deleting duplicates, load the chart once. */
 export const CHART_AFTER_CHANGE_MS = 1_000;
+/** From then on, somebody who waits for the holdings gets them at the rate that the page has. */
+export const RATE_PATIENCE_MS = 2_000;
 
 type CoreState =
-  | { userId: string; status: "ready"; data: PortfolioPayload; outdated: boolean; busy: boolean; isQuiet: boolean }
+  | {
+      userId: string;
+      status: "ready";
+      data: PortfolioPayload;
+      outdated: boolean;
+      busy: boolean;
+      isQuiet: boolean;
+      /** The useImportEndings() of the last load that ended. Null: loaded before an import that this page missed. */
+      endings: number | null;
+    }
   | { userId: string; status: "error"; errorText: string };
 
 /** The most recent settled history request, success or failure. */
@@ -179,6 +200,25 @@ const without =
   (list) =>
     list.filter(({ id }) => id !== holdingId);
 
+/** Imported when it is needed: it is not among the page's first scripts. null: keep the one on screen. */
+const loadExchangeRate = () =>
+  import("../../../lib/exchangeRate").then(
+    ({ fetchLatestExchangeRateClient }) => fetchLatestExchangeRateClient(),
+    () => null
+  );
+
+/** The holdings before an import. Without them nothing is sent, so a lost answer is not "unclear" here. */
+async function fetchLatestHoldings(account: Record<string, string>): Promise<HoldingWithProduct[]> {
+  try {
+    return (await fetchPortfolio(undefined, account)).holdings;
+  } catch (err) {
+    const known = err instanceof PortfolioApiError ? err : null;
+    if (known?.reason === "signedOut" || known?.reason === "accountChanged") throw known;
+    logCaughtError("portfolio_import_check_failed", err);
+    throw new PortfolioApiError(IMPORT_NOT_CHECKED, known?.status ?? 0);
+  }
+}
+
 const isBusy = (err: unknown) => err instanceof PortfolioApiError && err.status === 429;
 
 /** Fixed strings only: a PortfolioApiError has them, any other error's text is never shown. */
@@ -195,9 +235,10 @@ function loadErrorMessage(err: unknown): string {
 /**
  * Two independent loads, each cancelled by its effect cleanup:
  *  - portfolio + holdings: one GET /api/portfolio per user, repeated only by
- *    refresh(), when an import ends, and when the visitor comes back to the tab
- *    after a while. A timeframe click never refetches them (F144). Back on this
- *    page, the last answer is shown until the new one is there (portfolioMemory).
+ *    refresh(), when an import ends, when the visitor comes back to the tab
+ *    after a while, and every hour while the page is on screen. A timeframe
+ *    click never refetches them (F144). Back on this page, the last answer is
+ *    shown until the new one is there (portfolioMemory).
  *  - history: keyed on portfolio id, timeframe and the holdings array it is
  *    computed from. Aborting the previous request means a slow 1Y response can
  *    never land after a later 7D one (F053). A range already computed for the
@@ -215,13 +256,23 @@ function loadErrorMessage(err: unknown): string {
  */
 export function usePortfolioData(): UsePortfolioDataReturn {
   const { user, accountHeaders, accountChanged, sessionEnded, refreshSession } = useAuth();
-  const { currency, exchangeRate, exchangeRateDate } = useCurrency();
+  const { currency, exchangeRate, exchangeRateDate, takeExchangeRate } = useCurrency();
   const userId = user?.id ?? null;
+  const importRun = useImportRun(userId);
+  const importEndings = useImportEndings();
 
   // From the last visit to this page, while the holdings load again.
   const [kept] = useState(() => getKeptPortfolio(userId));
   const [core, setCore] = useState<CoreState | null>(
-    kept && { userId: kept.userId, status: "ready", data: kept.data, outdated: false, busy: false, isQuiet: true }
+    kept && {
+      userId: kept.userId,
+      status: "ready",
+      data: kept.data,
+      outdated: false,
+      busy: false,
+      isQuiet: true,
+      endings: importRun?.end ? null : importEndings,
+    }
   );
   const [reloadToken, setReloadToken] = useState(0);
   const [lastHistory, setLastHistory] = useState<HistoryResult | null>(null);
@@ -238,21 +289,56 @@ export function usePortfolioData(): UsePortfolioDataReturn {
   const changedAt = useRef(0);
   /** The running load was started by a return to the tab or the page, so the page must not show it. */
   const isQuietLoad = useRef(kept !== null);
-  const importRun = useImportRun(userId);
-  const importEndings = useImportEndings();
+  /** It replaces figures that have been on screen for a while, so the exchange rate has to come with it. */
+  const bringsRate = useRef(false);
   const unsaved = useUnsavedChanges(userId);
+  const loadingImported = core?.status === "ready" && core.userId === userId && core.endings !== importEndings;
+  /** Somebody waits for what an import saved, also when a quiet load was running. */
+  const isForImport = useEffectEvent(() => loadingImported);
 
   useEffect(() => {
     if (userId === null) return;
     const controller = new AbortController();
     loadInFlight.current = true;
-    fetchPortfolio(controller.signal, accountHeaders()).then(
-      (data) => {
+    if (isForImport()) isQuietLoad.current = false;
+    // Also for a visitor who comes from a page that was open for hours: the
+    // rate came with that one.
+    const withRate = bringsRate.current || isOld(figuresLoadedAt());
+    const newRate = withRate ? loadExchangeRate() : null;
+    let patience: ReturnType<typeof setTimeout> | undefined;
+    const noPatience = new Promise<null>((resolve) => {
+      // A load that nobody waits for takes as long as it takes: both change together.
+      if (isQuietLoad.current && getKeptPortfolio(userId) !== null) return;
+      patience = setTimeout(resolve, RATE_PATIENCE_MS, null);
+    });
+    Promise.all([
+      fetchPortfolio(controller.signal, accountHeaders()),
+      newRate && Promise.race([newRate, noPatience]),
+    ]).then(
+      ([data, rate]) => {
         if (controller.signal.aborted) return;
         loadInFlight.current = false;
+        bringsRate.current = false;
         setRefreshing(false);
-        loadedAt.current = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
-        setCore({ userId, status: "ready", data, outdated: false, busy: false, isQuiet: isQuietLoad.current });
+        const answeredAt = data.holdings.some((h) => h.products?.price_unavailable) ? 0 : Date.now();
+        loadedAt.current = withRate && rate === null ? 0 : answeredAt;
+        if (rate) takeExchangeRate(rate);
+        else {
+          void newRate?.then((late) => {
+            if (late === null || controller.signal.aborted) return;
+            loadedAt.current = answeredAt;
+            takeExchangeRate(late);
+          });
+        }
+        setCore({
+          userId,
+          status: "ready",
+          data,
+          outdated: false,
+          busy: false,
+          isQuiet: isQuietLoad.current,
+          endings: importEndings,
+        });
         isQuietLoad.current = false;
       },
       (err: unknown) => {
@@ -268,39 +354,39 @@ export function usePortfolioData(): UsePortfolioDataReturn {
         }
         setCore((prev) =>
           prev?.status === "ready" && prev.userId === userId
-            ? { ...prev, outdated: true, busy: isBusy(err) }
+            ? { ...prev, outdated: true, busy: isBusy(err), endings: importEndings }
             : { userId, status: "error", errorText: loadErrorMessage(err) }
         );
       }
     );
-    return () => controller.abort();
-  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession]);
+    return () => {
+      clearTimeout(patience);
+      controller.abort();
+    };
+  }, [userId, reloadToken, importEndings, accountHeaders, accountChanged, refreshSession, takeExchangeRate]);
 
-  // A tab left open keeps its holdings and prices, while the exchange rate and
-  // the session are renewed around them. Dialogs keep what they hold.
+  // A tab left open takes the newest holdings, prices and exchange rate.
+  // Dialogs keep what they hold.
   useEffect(() => {
     if (userId === null) return;
     let isGone = false;
-    const onReturn = async () => {
+    const look = async (isReturn: boolean) => {
+      if (loadInFlight.current) return;
       const now = Date.now();
-      if (document.visibilityState !== "visible" || navigator.onLine === false || loadInFlight.current) return;
-      if (now - loadedAt.current < RETURN_REFRESH_AGE_MS || now - returnedAt.current < RETURN_RETRY_GAP_MS) return;
+      const isDue = isReturn ? now - loadedAt.current >= RETURN_REFRESH_AGE_MS : isOld(loadedAt.current);
+      if (!isDue || now - returnedAt.current < retryGapMs(isReturn)) return;
       returnedAt.current = now;
       // First the session check that a return starts anyway: both would renew an old session.
       await refreshSession();
       if (isGone || loadInFlight.current) return;
       isQuietLoad.current = true;
+      bringsRate.current = true;
       setReloadToken((token) => token + 1);
     };
-    const start = () => void onReturn();
-    window.addEventListener("focus", start);
-    window.addEventListener("online", start);
-    document.addEventListener("visibilitychange", start);
+    const stop = watchPage((isReturn) => void look(isReturn));
     return () => {
       isGone = true;
-      window.removeEventListener("focus", start);
-      window.removeEventListener("online", start);
-      document.removeEventListener("visibilitychange", start);
+      stop();
     };
   }, [userId, refreshSession]);
 
@@ -496,14 +582,30 @@ export function usePortfolioData(): UsePortfolioDataReturn {
     [write]
   );
   const importHoldings = useCallback(
-    async (rows: NewHoldingInput[], onAnswer: (results: ImportRowResult[]) => void) => {
+    async (
+      total: number,
+      choose: (latest: HoldingWithProduct[]) => NewHoldingInput[] | string,
+      onAnswer: (results: ImportRowResult[]) => void
+    ) => {
       if (userId === null) return new PortfolioApiError(AUTH_MESSAGES.sessionExpired, 401, "signedOut");
-      const run = startImportRun(userId, rows.length);
+      const run = startImportRun(userId, total);
       const report = (results: ImportRowResult[]) => {
         run.answered(results);
         onAnswer(results);
       };
-      const failure = await write((account) => importHoldingRows(rows, account, report), null, { stopped: IMPORT_STOPPED });
+      const send = async (account: Record<string, string>) => {
+        const latest = await fetchLatestHoldings(account);
+        const page = portfolioOf(userId);
+        page.change((list) => latest.reduce((all, holding) => withAdded(holding)(all), list));
+        const rows = choose(latest);
+        if (typeof rows === "string") {
+          page.reload();
+          throw new PortfolioApiError(rows, 0);
+        }
+        run.sends(rows.length);
+        if (rows.length > 0) await importHoldingRows(rows, account, report);
+      };
+      const failure = await write(send, null, { stopped: IMPORT_STOPPED });
       run.ended(failure);
       return failure;
     },
@@ -521,6 +623,7 @@ export function usePortfolioData(): UsePortfolioDataReturn {
       ? (cachedPoints ?? previousPoints ?? lastForPortfolio?.points ?? NO_HISTORY)
       : NO_HISTORY,
     loading: userId !== null && current === null,
+    loadingImported,
     historyLoading,
     historyError: hasHoldings && !cacheHit && lastIsCurrent ? lastForPortfolio.error : null,
     retryHistory,

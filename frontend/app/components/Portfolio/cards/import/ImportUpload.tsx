@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, type RefObject } from "react";
+import { CSV_ACCEPT } from "../../../../lib/csv";
 import FormAlert from "../../../ui/FormAlert";
 
 interface ImportUploadProps {
@@ -41,7 +42,7 @@ export default function ImportUpload({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv,text/csv"
+          accept={CSV_ACCEPT}
           onChange={(event) => {
             const file = event.target.files?.[0];
             // Otherwise choosing a corrected file under the same name is no change.

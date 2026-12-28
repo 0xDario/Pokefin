@@ -1,3 +1,5 @@
+import { formatRecordedDate } from "./format";
+import { recordedDayKey } from "./marketMath";
 import { isPriceFresh } from "./marketPulse";
 
 /**
@@ -137,4 +139,55 @@ export function hasCurrentPrice(
 ): boolean {
   if ("hasCurrentPrice" in source) return source.hasCurrentPrice;
   return source.usd_price !== null && source.usd_price !== undefined;
+}
+
+type PricedProduct = {
+  usd_price: number | null | undefined;
+  /** When usd_price was recorded; the day alone is enough. */
+  price_recorded_at?: string | null;
+};
+
+/**
+ * A product's price history (oldest first), up to the day of the price that is
+ * shown.
+ *
+ * Price and returns come from the catalog, the history from a read of its own.
+ * While the scraper runs, and when only one of the two could be read, the
+ * history already has a price that the catalog does not: the chart, CAGR and
+ * the other figures would end on another price than the one beside them. So
+ * whatever is drawn or measured next to a price goes through here.
+ *
+ * By days, because the history has one price a day. Without a current price
+ * there is nothing to agree with, and without its date nothing to cut at: the
+ * history then stays whole.
+ */
+export function historyUpToPrice<T extends { recorded_at: string }>(
+  history: T[],
+  product: PricedProduct
+): T[] {
+  const lastDay = hasCurrentPrice(product) ? recordedDayKey(product.price_recorded_at) : null;
+  if (lastDay === null) return history;
+  const last = history.findLastIndex(({ recorded_at }) => (recordedDayKey(recorded_at) ?? "") <= lastDay);
+  return last === history.length - 1 ? history : history.slice(0, last + 1);
+}
+
+/**
+ * Why a product without a current price (hasCurrentPrice) shows none, from when
+ * its last one was recorded. `short` is for a card.
+ */
+export function missingPriceNote(
+  recordedAt: string | null | undefined,
+  { short = false }: { short?: boolean } = {}
+): string {
+  if (isPriceFresh(recordedAt)) {
+    // Recorded recently, so it is not old: the scraper stored it and then could
+    // not update the product. Its next run repairs that.
+    return short
+      ? "Price being checked, back within a few hours"
+      : "The latest price is still being checked. It should be back within a few hours.";
+  }
+  if (recordedAt) return `No current price, last recorded ${formatRecordedDate(recordedAt)}`;
+  // Undefined: the read could not tell, so this claims nothing.
+  if (recordedAt === undefined) return "No current price";
+  return short ? "No current price yet" : "No current price: this product has never been priced";
 }

@@ -125,9 +125,8 @@ export default function MarketView({
     urlWriter.schedule(serializeMarketState(next));
   };
 
-  // Before the first paint after hydration: apply the URL, keep what the
-  // visitor entered or clicked while React was not running yet, and show the
-  // table again where hideUnfilteredResults hid it.
+  // Before the first paint after hydration: apply the URL and keep what the
+  // visitor entered or clicked while React was not running yet.
   const rootRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const [, renderAgain] = useReducer((count: number) => count + 1, 0);
@@ -149,10 +148,19 @@ export default function MarketView({
       });
       setTyping(false);
     }
-    resultsRef.current?.removeAttribute("data-url-pending");
     replayEarlyClicks(rootRef.current);
   });
   useLayoutEffect(() => finishHydration(), []);
+  // Then show the table again where hideUnfilteredResults hid it.
+  useLayoutEffect(() => {
+    const results = resultsRef.current;
+    if (!hydrated || !results?.hasAttribute("data-url-pending")) return;
+    // Lays out the rows while the page is still long. Safari's engine would
+    // otherwise first make it short without them, and lose the visitor's place.
+    results.setAttribute("data-url-pending", "shown");
+    results.getBoundingClientRect();
+    results.removeAttribute("data-url-pending");
+  }, [hydrated]);
 
   // The search field renders `searchTerm`, which updates at discrete priority,
   // so every keystroke paints immediately and no characters are dropped.

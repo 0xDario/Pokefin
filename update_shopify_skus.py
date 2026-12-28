@@ -502,9 +502,14 @@ def doubtful_skus(rows: list, sku_mapping: list[dict]) -> list[dict]:
     each with a reason. Earlier versions gave a case the box's SKU, and every
     variant the SKU of the first.
     """
+    return doubtful_listings(rows_with_skus(rows), sku_mapping)
+
+
+def doubtful_listings(listings: list[dict], sku_mapping: list[dict]) -> list[dict]:
+    """doubtful_skus() for listings that are read already: title with options, tags, handle and SKU."""
     catalogue = {entry["sku"] for entry in sku_mapping}
     doubtful = []
-    for listing in rows_with_skus(rows):
+    for listing in listings:
         if listing["sku"] not in catalogue:
             continue
         fits = best_matches(listing, sku_mapping)

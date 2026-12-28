@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { formatDateOnly, formatMoney, formatSignedPercent } from "../../../lib/format";
+import { formatDateOnly, formatInteger, formatMoney, formatSignedPercent } from "../../../lib/format";
 import { calculateHoldingPerformance, holdingNameParts, purchaseName } from "../../../lib/portfolio";
 import { paidPrice, type MoneyView } from "../../../lib/purchaseCurrency";
 import IntentLink from "../../IntentLink";
@@ -98,7 +98,7 @@ export default function HoldingCard({ holding, view, onEdit, onDelete }: Holding
         <div className="col-span-3 @sm:col-span-1 @sm:col-start-2">
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
             <span>
-              Qty: <span className="font-medium text-slate-900">{holding.quantity}</span>
+              Qty: <span className="font-medium text-slate-900">{formatInteger(holding.quantity)}</span>
             </span>
             <span>
               Paid:{" "}

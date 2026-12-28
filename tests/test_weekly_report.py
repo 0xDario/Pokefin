@@ -45,7 +45,7 @@ class _Tables(HTMLParser):
 
 
 def _category(name, n_1y=4):
-    return {"category": name, "n": 120,
+    return {"type": name.lower().replace(" ", "_"), "category": name, "n": 120,
             "1m": 1.2, "n_1m": 120, "3m": -0.2, "n_3m": 61,
             "6m": 11.0, "n_6m": 8, "1y": None, "n_1y": n_1y}
 
@@ -95,8 +95,8 @@ META = {"n_products": 40, "n_sets": 12, "n_obs": 1000, "earliest": "Feb 3, 2025"
 
 
 def _set_products(name, m6, y1, n=3, kind="Main Series"):
-    return [{"pid": f"{name}{i}", "set_name": name, "category": "Booster Box", "variant": None,
-             "release_date": "2024-01-01", "expansion_type": kind, "set_id": name, "end_price": 100.0,
+    return [{"pid": f"{name}{i}", "set_name": name, "type": "booster_box", "category": "Booster Box",
+             "variant": None, "release_date": "2024-01-01", "expansion_type": kind, "set_id": name, "end_price": 100.0,
              "distinct_prices": 50, "1m": 1.0, "3m": 2.0, "6m": m6, "1y": y1} for i in range(n)]
 
 
@@ -166,6 +166,28 @@ def test_claims_come_from_the_table():
         assert claim not in text
 
 
+@pytest.mark.parametrize("labels", [
+    {"booster_bundle": "Booster Bundle", "etb": "Elite Trainer Box", "booster_box": "Booster Box"},
+    {"booster_bundle": "Bundle", "etb": "ETB", "booster_box": "Booster Box Display"},
+    {"booster_bundle": None, "etb": None, "booster_box": None},
+])
+def test_rewording_a_product_type_keeps_the_front_page_figures(labels):
+    """The three figures went by the label, so a new wording printed n/a in their place."""
+    today = report.utc_today()
+    # What a product costs now, half a year and a year after it cost 100.
+    prices = {"booster_bundle": (117.0, 100.0, 90.0), "etb": (126.0, 110.0, 100.0), "booster_box": (111.0, 100.0, 80.0)}
+    types = {i: {"id": i, "name": name, "label": label} for i, (name, label) in enumerate(labels.items())}
+    products = {i: {"id": i, "set_id": 1, "product_type_id": i % 3, "active": True} for i in range(9)}
+    history = [{"product_id": i, "usd_price": price, "recorded_at": str(today - timedelta(days=days))}
+               for i in products for days, price in zip((0, 180, 365), prices[types[i % 3]["name"]])]
+    anchor, per_product = report.compute_returns(types, {1: {"id": 1, "name": "Evolutions"}}, products, history)
+    cats = report.category_table(per_product)
+    text = _text(report.build_html(anchor, per_product, cats, report.set_table(per_product),
+                                   {w: report.top_products(per_product, w) for w in ("1y", "6m")}, META))
+    assert "+17% Bundle 6-Mo" in text and "+26% ETB 1-Year" in text and "+11% Booster Box 6-Mo" in text
+    assert [c["category"] for c in cats] == [labels[c["type"]] or c["type"] for c in cats]
+
+
 def test_no_set_qualifies():
     doc, _ = _edition(_set_products("Tiny", 30.0, 10.0, n=2))
     assert "Too few sets cleared the sample threshold" in doc
@@ -195,7 +217,7 @@ class TestStalePrices:
             {"product_id": i, "usd_price": 100.0 + age, "recorded_at": str(today - timedelta(days=age))}
             for i in products for age in ((0, 40) if i < current else (days, days + 40))
         ]
-        data = ({1: "Booster Box"}, {1: {"id": 1, "name": "Evolutions"}}, products, history)
+        data = ({1: {"id": 1, "name": "booster_box", "label": "Booster Box"}}, {1: {"id": 1, "name": "Evolutions"}}, products, history)
         with patch.object(report, "load_data", return_value=data), \
              patch.object(report, "OUT_DIR", str(tmp_path)), \
              patch.object(report, "render_pdf", side_effect=lambda _, pdf: bool(open(pdf, "w").close()) or True):

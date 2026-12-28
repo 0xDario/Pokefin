@@ -21,6 +21,9 @@
  *   (getCachedExchangeRate). When it could not, exchangeRate is null, currency
  *   is "USD" whatever the visitor chose, CurrencyNotice says why, and this
  *   provider keeps trying in the browser.
+ * - In a page that stays open the rate is renewed together with the prices, and
+ *   never alone: an old price at today's rate looks like today's price. See
+ *   components/FreshFigures.tsx and usePortfolioData.ts.
  * - For amounts a person typed in some currency (the box calculator), use
  *   convertUsd and formatUsd from lib/currency.ts with that currency.
  */
@@ -49,14 +52,8 @@ import { logCaughtError } from "../lib/logger";
 
 export const CURRENCY_STORAGE_KEY = "pokefin.currency";
 
-/** How long to wait before asking for the rate again after a failure. */
+/** How long to wait before asking for the rate again while there is none. */
 export const RATE_RETRY_MS = 60_000;
-
-/**
- * How long a tab uses one rate before it looks for a newer one. The layout, and
- * this provider with it, stays mounted while the visitor moves between pages.
- */
-export const RATE_REFRESH_MS = 6 * 60 * 60 * 1000;
 
 export type CurrencyContextValue = {
   /** The currency prices are shown in. "USD" while there is no exchange rate. */
@@ -65,6 +62,8 @@ export type CurrencyContextValue = {
   preferredCurrency: Currency;
   /** Remember the visitor's choice for the whole site. */
   setCurrency: (currency: Currency) => void;
+  /** A newer rate, from whoever loads newer prices in the browser. Take both in one render. */
+  takeExchangeRate: (rate: ExchangeRateSnapshot) => void;
   /** CAD for one USD, or null when no real rate could be read. */
   exchangeRate: number | null;
   /** The day that rate is for, YYYY-MM-DD. Print it with formatDateOnly. */
@@ -140,6 +139,7 @@ export function resetCurrencyPreferenceForTests(): void {
 function buildValue(
   preference: Currency,
   setCurrency: (currency: Currency) => void,
+  takeExchangeRate: (rate: ExchangeRateSnapshot) => void,
   snapshot: ExchangeRateSnapshot | null,
   failed: boolean
 ): CurrencyContextValue {
@@ -149,6 +149,7 @@ function buildValue(
     currency,
     preferredCurrency: preference,
     setCurrency,
+    takeExchangeRate,
     exchangeRate: rate,
     exchangeRateDate: snapshot?.date ?? null,
     exchangeRateStatus: snapshot ? "ready" : failed ? "unavailable" : "loading",
@@ -160,7 +161,7 @@ function buildValue(
 // Outside the provider (a unit test of one component) nothing is known about
 // the rate, so prices are the stored USD amounts.
 const CurrencyContext = createContext<CurrencyContextValue>(
-  buildValue(DEFAULT_CURRENCY, writePreference, null, false)
+  buildValue(DEFAULT_CURRENCY, writePreference, () => {}, null, false)
 );
 
 export function CurrencyProvider({
@@ -182,13 +183,14 @@ export function CurrencyProvider({
   const [attempt, tryAgain] = useReducer((count: number) => count + 1, 0);
   const snapshot =
     initialRate && browserRate
-      ? browserRate.date > initialRate.date
+      ? browserRate.date >= initialRate.date
         ? browserRate
         : initialRate
       : (initialRate ?? browserRate);
   const missing = snapshot === null;
 
   useEffect(() => {
+    if (!missing) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
@@ -202,14 +204,12 @@ export function CurrencyProvider({
         })
         .then((rate) => {
           if (cancelled) return;
-          // A failed refresh keeps the rate the tab has.
-          if (rate) setBrowserRate(rate);
-          else setFailed(true);
-          timer = setTimeout(load, missing && !rate ? RATE_RETRY_MS : RATE_REFRESH_MS);
+          if (rate) return setBrowserRate(rate);
+          setFailed(true);
+          timer = setTimeout(load, RATE_RETRY_MS);
         });
     };
-    if (missing) load();
-    else timer = setTimeout(load, RATE_REFRESH_MS);
+    load();
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -226,7 +226,7 @@ export function CurrencyProvider({
   );
 
   const value = useMemo(
-    () => buildValue(preference, setCurrency, snapshot, failed),
+    () => buildValue(preference, setCurrency, setBrowserRate, snapshot, failed),
     [preference, setCurrency, snapshot, failed]
   );
 

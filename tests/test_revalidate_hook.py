@@ -10,9 +10,10 @@ URL = "https://pokefin.example/api/revalidate"
 
 
 class FakeResponse:
-    def __init__(self, status_code, headers=None):
+    def __init__(self, status_code, headers=None, text=""):
         self.status_code = status_code
         self.headers = headers or {}
+        self.text = text
 
 
 class FakeSession:
@@ -60,6 +61,23 @@ def test_only_a_refusal_that_repeats_is_an_error(configured, caplog, status, out
     assert hook.trigger_site_revalidation(session=FakeSession(FakeResponse(status))) == outcome
     assert [r.levelname for r in caplog.records] == ["ERROR" if outcome == hook.REFUSED else "WARNING"]
     assert str(status) in caplog.text
+
+
+def test_a_website_without_the_secret_looks_for_itself(configured, caplog):
+    caplog.set_level(logging.INFO)
+    answer = FakeResponse(503, text='{"error":"Revalidation is not configured"}')
+    assert hook.trigger_site_revalidation(session=FakeSession(answer)) == hook.SKIPPED
+    assert [r.levelname for r in caplog.records] == ["INFO"]
+    assert "every five minutes" in caplog.text
+
+
+@pytest.mark.parametrize("missing", ["REVALIDATE_URL", "REVALIDATE_SECRET"])
+def test_half_of_the_setting_is_an_error(configured, monkeypatch, caplog, missing):
+    monkeypatch.delenv(missing)
+    session = FakeSession(FakeResponse(200))
+    assert hook.trigger_site_revalidation(session=session) == hook.REFUSED
+    assert session.calls == []
+    assert f"{missing} is not set" in caplog.text
 
 
 @pytest.mark.parametrize("exc", [requests.ConnectionError("boom"), requests.Timeout("slow")])

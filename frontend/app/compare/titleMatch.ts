@@ -8,7 +8,7 @@
  * wrong price beside a seller's product.
  */
 import { ERA_PREFIX, normalizeEraNumber } from "../lib/eraNumber";
-import { TYPE_ALIASES, rankBySearch, toTokens, toWords } from "../lib/productSearch";
+import { OPTIONAL_WORDS, TYPE_ALIASES, rankBySearch, toTokens, toWords } from "../lib/productSearch";
 import { marketProductName, type MarketProduct } from "./marketProducts";
 
 export type TitleMatch = {
@@ -855,7 +855,9 @@ export function createTitleMatcher(
       );
     const withSetName = telling();
     spans.forEach(mark);
-    const query = telling();
+    // The search ignores "product" and "sets", so they say nothing about the product.
+    // On their own they would find every one.
+    const query = telling().filter((word) => !OPTIONAL_WORDS.has(word));
 
     /** The products the words fit when the title names no set, or null. */
     const withoutSet = (pool: MarketProduct[]): TitleMatch | null => {

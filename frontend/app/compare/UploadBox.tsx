@@ -1,15 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
 import FormAlert from "../components/ui/FormAlert";
+import { CSV_ACCEPT, whyNotCsv } from "../lib/csv";
+import { formatInteger } from "../lib/format";
 import { logCaughtError } from "../lib/logger";
 import { MAX_FILE_BYTES, decodeCsvBytes, parseShopifyCsv } from "./shopifyCsv";
 import { PAGE_ROWS, clearUpload, updateSellerSession, type SellerSession } from "./sellerSession";
 
 /** Chooses or receives the Shopify export and reads it. A file that cannot be read changes nothing. */
-export default function UploadBox({ upload }: { upload: SellerSession["upload"] }) {
+export default function UploadBox({ upload, wasSignedOut, picks }: Pick<SellerSession, "upload" | "wasSignedOut" | "picks">) {
   const [error, setError] = useState<{ fileName: string; message: string } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [isRemoving, setIsRemoving] = useState(false);
+  const choices = Object.keys(picks).length;
+  // Signed out in another tab: the file went without an answer.
+  if (isRemoving && !upload) setIsRemoving(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const read = async (file: File) => {
@@ -18,15 +25,20 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
       fail("The file is larger than 20 MB. Export fewer products at a time.");
       return;
     }
-    let text: string;
+    let bytes: Uint8Array;
     try {
-      text = decodeCsvBytes(new Uint8Array(await file.arrayBuffer()));
+      bytes = new Uint8Array(await file.arrayBuffer());
     } catch (err: unknown) {
       logCaughtError("compare_file_unreadable", err);
       fail("Your browser could not open the file. Check that it still exists, then choose it again.");
       return;
     }
-    const { rows, pictureRows, error: problem } = parseShopifyCsv(text);
+    const notCsv = whyNotCsv(bytes);
+    if (notCsv) {
+      fail(notCsv);
+      return;
+    }
+    const { rows, pictureRows, error: problem } = parseShopifyCsv(decodeCsvBytes(bytes));
     if (problem) {
       fail(problem);
       return;
@@ -34,6 +46,7 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
     setError(null);
     updateSellerSession({
       upload: { fileName: file.name, rows, pictureRows },
+      wasSignedOut: false,
       acceptedTogether: null,
       search: "",
       shownRows: PAGE_ROWS,
@@ -47,6 +60,13 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
     void read(file);
     // So a corrected file under the same name counts as a change.
     input.value = "";
+  };
+  const remove = () => {
+    setIsRemoving(false);
+    setError(null);
+    clearUpload();
+    // The button that was pressed goes away with the file.
+    inputRef.current?.focus();
   };
   // A file can be chosen before the page's scripts are here to notice.
   useEffect(readChosen, []);
@@ -75,11 +95,17 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
         <input
           ref={inputRef}
           type="file"
-          accept=".csv,text/csv"
+          accept={CSV_ACCEPT}
           className="sr-only"
           onChange={readChosen}
         />
       </label>
+      {wasSignedOut && (
+        <FormAlert
+          message="Your session ended, so we removed your file and the choices you made. Choose the file again to go on."
+          className="text-sm font-medium text-amber-800"
+        />
+      )}
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           <p className="break-all font-semibold">{`Could not use ${error.fileName}`}</p>
@@ -94,12 +120,7 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
             {" "}
             <button
               type="button"
-              onClick={() => {
-                setError(null);
-                clearUpload();
-                // This button goes away with the file.
-                inputRef.current?.focus();
-              }}
+              onClick={() => (choices > 0 ? setIsRemoving(true) : remove())}
               className="font-semibold text-[var(--pf-pokeblue)] underline underline-offset-2 hover:no-underline"
             >
               Remove the file
@@ -107,6 +128,22 @@ export default function UploadBox({ upload }: { upload: SellerSession["upload"] 
           </>
         )}
       </p>
+      {isRemoving && (
+        <ConfirmDialog
+          title="Remove the file?"
+          confirmLabel="Remove the file"
+          cancelLabel="Keep the file"
+          fallbackFocusRef={inputRef}
+          onConfirm={remove}
+          onDismiss={() => setIsRemoving(false)}
+        >
+          <p>
+            {`You decided about ${formatInteger(choices)} ${choices === 1 ? "row" : "rows"}. ${
+              choices === 1 ? "That choice goes" : "Those choices go"
+            } with the file. To keep ${choices === 1 ? "it" : "them"}, upload a corrected file without removing this one.`}
+          </p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

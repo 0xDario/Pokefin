@@ -5,7 +5,7 @@
  * Nothing is guessed: a cost, quantity or date that cannot be read comes back
  * as null with the text of the file, and the preview asks for it.
  */
-import { parseCsv } from "./csv";
+import { openQuoteText, readCsv } from "./csv";
 import type { Currency } from "./currency";
 import { formatInteger } from "./format";
 import {
@@ -95,10 +95,10 @@ function findColumns(header: string[]): Partial<Record<Column, number>> {
 const isBlank = (record: string[]) => record.every((field) => field.trim() === "");
 
 /** The records, split at whichever separator makes the header readable. */
-function split(text: string): { records: string[][]; columns: Partial<Record<Column, number>>; delimiter: string } {
+function split(text: string) {
   const read = (delimiter: string) => {
-    const records = parseCsv(text, delimiter);
-    return { records, delimiter, columns: findColumns(records.find((record) => !isBlank(record)) ?? []) };
+    const { rows: records, openQuoteRow } = readCsv(text, delimiter);
+    return { records, openQuoteRow, delimiter, columns: findColumns(records.find((record) => !isBlank(record)) ?? []) };
   };
   const known = ({ columns }: ReturnType<typeof read>) => Object.keys(columns).length;
   let best = read(",");
@@ -125,8 +125,8 @@ const bareNumber = (text: string) =>
 
 /** What a number says about its own decimal sign: "352,07" and "1.234,5" have a comma. */
 function decimalSign(bare: string): "," | "." | null {
-  if (/^\d+,(?:\d{1,2}|\d{4,})$|\d\.\d{3},\d/.test(bare)) return ",";
-  if (/^\d*\.(?:\d{1,2}|\d{4,})$|\d,\d{3}\.\d/.test(bare)) return ".";
+  if (/^\d+,(?:\d{1,2}|\d{4,})$|^0,\d+$|\d\.\d{3},\d/.test(bare)) return ",";
+  if (/^\d*\.(?:\d{1,2}|\d{4,})$|^0\.\d+$|\d,\d{3}\.\d/.test(bare)) return ".";
   return null; // "1,234" and "1.234" can be either
 }
 
@@ -137,7 +137,7 @@ function parseAmount(text: string, comma: boolean): number | null {
   const decimal = own ?? (comma ? "," : ".");
   // Now "1,234.56" and "1.234,56" are written the same way.
   const plain = decimal === "," ? bare.replace(/[.,]/g, (sign) => (sign === "," ? "." : ",")) : bare;
-  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$|^\.\d+$/.test(plain)) return null;
+  if (!/^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?$|^\.\d+$/.test(plain)) return null;
   return Number(plain.replaceAll(",", ""));
 }
 
@@ -193,14 +193,15 @@ function dateOrderOf(dates: ReturnType<typeof parseDate>[]): DateOrder | null {
 /** Collectr writes "; ; ; ;" for empty notes. */
 const cleanNotes = (text: string) => (/^[\s;,.|/-]*$/.test(text) ? "" : text);
 
-const listOf = (labels: string[]) =>
+/** "a, b and c". */
+export const listOf = (labels: string[]) =>
   labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
 
 export function readCollectrFile(text: string): ReadResult {
   const fail = (error: string): ReadResult => ({ ok: false, error });
   if (text.trim() === "") return fail("The file is empty. Export it from Collectr again.");
 
-  const { records, columns, delimiter } = split(text);
+  const { records, openQuoteRow, columns, delimiter } = split(text);
   const missing = COLUMN_KEYS.filter((key) => COLUMNS[key].required && columns[key] === undefined);
   if (missing.length > 0) {
     const names = listOf(missing.map((key) => `"${COLUMNS[key].label}"`));
@@ -208,6 +209,8 @@ export function readCollectrFile(text: string): ReadResult {
       `We can't read this file. Its first line must name the columns, and ${names} ${missing.length === 1 ? "is" : "are"} missing. Export your collection from Collectr again, as CSV.`
     );
   }
+
+  if (openQuoteRow !== null) return fail(openQuoteText(openQuoteRow));
 
   const headerAt = records.findIndex((record) => !isBlank(record));
   const data = records

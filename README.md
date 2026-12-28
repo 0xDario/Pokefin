@@ -135,9 +135,9 @@ is not told about new prices.
 
 After each run that writes something the site shows (a price, picture, exchange
 rate, sales or listings), the scraper POSTs to `REVALIDATE_URL` so the site
-refreshes its caches at once; leave both `REVALIDATE_*` lines out locally to skip
-it. Use the `www` address: `pokefin.ca` redirects there, and the hook does
-not follow redirects.
+refreshes its caches at once. Leave both `REVALIDATE_*` lines out to skip it: the
+live site also looks for new prices by itself, every five minutes. Use the `www`
+address: `pokefin.ca` redirects there, and the hook does not follow redirects.
 
 `secrets_loader` reads `os.environ` and falls back to `secretsFile.py`. It does
 **not** read the env file itself — `run_scraper.sh` is what sources it. So if
@@ -197,9 +197,8 @@ Two reasons have a line of their own:
   (`exchange_rate_stale`).
 - The website refuses the refresh after the run (`Site revalidation refused`): a
   wrong `REVALIDATE_SECRET`, or a `REVALIDATE_URL` that redirects, does not exist
-  or is not https. The prices are stored, but the site shows them up to a day
-  late until the setting is corrected. A refresh that fails for a moment is only
-  a warning; the next run repairs it.
+  or is not https. The prices are stored, and the site finds them by itself within
+  five minutes. A refresh that fails for a moment is only a warning.
 
 **Chrome** is only started when TCGplayer's image server does not have a
 product's picture. Run the scraper as an unprivileged user: Chrome keeps its
@@ -228,6 +227,29 @@ order does not matter: apply 0030 before or after the update.
 
 If anything goes wrong, `git checkout <previous commit>` brings the old scraper
 back; it works with 0030 applied.
+
+### When you add a set or a product
+
+Add the row in Supabase: the set in `sets`, the product in `products` with its set,
+type and TCGplayer address. Two products of the same set and type need different
+variants; the database refuses the second one otherwise. Then, with the environment
+of the scraper (`set -a && source ~/.config/pokefin/env && set +a`):
+
+```bash
+python generate_skus.py                                   # a dry run: shows the new SKUs
+python generate_skus.py --apply                           # stores them
+python backfill_historical_prices.py --products 503,504   # the ids of the new products
+python backfill_sales_volume.py --products 503,504
+./run_scraper.sh                                          # today's prices and the pictures
+```
+
+Until `generate_skus.py --apply` has run, a new product is missing from the SKU list
+in Seller Tools, and the page says how many are.
+
+Do the same after you correct the variant of a product. Its SKU changes with it, and
+the script prints the old and the new one: change it in your shop too. The script does
+not remember old SKUs, so a later product of the same set and type may get the old one,
+and your listing would then be compared with that product.
 
 ### When a new era starts
 
@@ -314,6 +336,10 @@ The report and the CSV give the exchange rate and its date. Without a rate from
 the database the script stops with exit code 1 and compares nothing. The CSV has
 one row for every listing in the report: `NO MARKET PRICE` marks a product
 without a current price, `NO MATCH` a SKU that Pokéfin does not know.
+
+Prices are compared by SKU alone. A listing whose title does not fit the product its
+SKU stands for is named at the top of the report and in the column `SKU Check`. Look
+at those before you change a price.
 
 ### 📰 The Pokéfin Weekly
 
@@ -469,13 +495,18 @@ To test without waiting for Friday:
 
 ## 🗄 Database
 
+**Lost the database, or moving to a new Supabase project?** Follow
+[restore/README.md](restore/README.md). It also says how to make the dump that you
+need for it, so read its first part before the bad day.
+
 Schema reference lives in `schema.sql` (context only — not meant to be run).
 
 Migrations are hand-written SQL in `migrations/`, applied via the Supabase SQL
 editor or MCP, and tracked in `audits/HARDENING_FOLLOWUPS.md`.
 
 They are applied **incrementally to the live project**. This directory is not a
-from-scratch bootstrap and cannot rebuild the database on its own:
+from-scratch bootstrap and cannot rebuild the database on its own (a dump and
+`restore/` can):
 
 - Nothing here creates the core tables (`products`, `sets`, `product_types`,
   `generations`, `product_price_history`) — they predate the directory and are
@@ -649,6 +680,10 @@ re-defines `0027`'s function, `0054` re-defines `get_market_product_returns` and
 The editor's own trap is worth knowing: it runs **the selected text** when
 there is a selection, so a stray click before Run silently applies a fragment.
 Select all first, or prefer MCP `apply_migration`.
+
+**A migration that adds a trigger to `auth.users`, or takes a right away from `anon`
+or `authenticated`,** needs the same line in `restore/after_restore.sql`, because a
+dump leaves both out. `frontend/e2e/restore.test.mjs` fails when it is missing.
 
 The ordering constraints that matter when applying a *new* migration, or
 replaying a subset:

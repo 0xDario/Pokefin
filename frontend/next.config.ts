@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
 import { PAGE_EXPIRE_SECONDS } from "./app/lib/cachePeriod";
@@ -94,11 +95,15 @@ const securityHeaders = [
   },
   {
     key: "Permissions-Policy",
-    value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+    value: "camera=(), microphone=(), geolocation=()",
   },
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
   { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
 ];
+
+// Names this build, in the scripts and at /build-id (FreshFigures.tsx). The
+// other processes of the build get it from this one.
+process.env.NEXT_PUBLIC_BUILD_ID ??= randomUUID();
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,

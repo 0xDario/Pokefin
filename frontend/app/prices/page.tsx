@@ -6,6 +6,7 @@ import {
   getCachedVolumeMetrics,
 } from "../lib/serverMarketData";
 import { toCatalogProducts, toVolumeSummaries } from "../lib/catalogProjection";
+import { formatInteger } from "../lib/format";
 
 export const metadata: Metadata = {
   title: "Sealed Product Prices",
@@ -33,7 +34,7 @@ export default async function PricesPage() {
           Sealed Product Price Catalog
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          {products.length} products tracked · prices updated daily from TCGplayer.
+          {`${formatInteger(products.length)} products tracked · prices updated daily from TCGplayer.`}
         </p>
       </div>
       <ProductPrices

@@ -14,13 +14,15 @@ const BUTTON =
 
 /** On the page, for an import whose dialog was closed while it ran: how far it is, and how it ended. */
 export default function ImportNotice({ view, preview, onShow, onClose }: ImportNoticeProps) {
-  const { progress, failure, result } = preview;
+  const { progress, failure, result, isChecking } = preview;
   const { imported, failed } = result;
-  const isRunning = view === "importing";
+  const isRunning = view === "importing" || isChecking;
   const isClean = view === "complete" && failed.length === 0;
   const total = imported + failed.length;
   const text = progress
     ? `Importing ${formatInteger(progress.done)} of ${formatInteger(progress.total)}… Keep this page open until it is done.`
+    : isChecking
+      ? "Checking your portfolio… Keep this page open until the import is done."
     : (failure ??
       (isClean
         ? `Import complete. ${formatInteger(imported)} ${imported === 1 ? "holding" : "holdings"} added to your portfolio.`

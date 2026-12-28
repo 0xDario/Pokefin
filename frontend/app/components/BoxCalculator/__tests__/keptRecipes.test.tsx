@@ -76,6 +76,8 @@ const click = (label: string | RegExp) =>
   act(async () => {
     fireEvent.click(screen.getByRole("button", { name: label }));
   });
+/** navigator.locks.request, which grants every lock at once. */
+const request = async (_name: string, ...rest: unknown[]) => (rest.at(-1) as () => Promise<unknown>)();
 const settle = () => act(async () => {});
 const addPack = () => {
   fireEvent.change(screen.getByLabelText("Booster pack set"), { target: { value: "7" } });
@@ -533,6 +535,48 @@ describe("a shared link does not touch the visitor's own recipe", () => {
 });
 
 describe("a shared recipe that a visitor changed before signing up", () => {
+  it("is not replaced by the shared one when that arrives before the next render", async () => {
+    signedIn(null);
+    const page = await visit(CODE);
+    type(retail(), "66");
+    page.unmount();
+    const answers: Array<() => void> = [];
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request, query: () => new Promise((r) => { answers.push(() => r({ held: [] })); }) },
+    });
+    try {
+      await visit(CODE);
+      // React draws at the end of act(), after both answers.
+      await act(async () => {
+        answers.shift()!();
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+      expect(retail()).toHaveValue("66");
+      expect(screen.getByText(/The shared recipe “Theirs” is ready/)).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    }
+  });
+
+  it("says that a shared recipe is another one only when the visitor's own list is there", async () => {
+    signedIn("u1");
+    const own = { ...SAVED, shareCode: CODE, isPublic: true };
+    Object.assign(hook, { savedRecipes: [own] });
+    hook.loadSharedRecipe.mockResolvedValue({ status: "found", recipe: { ...own, id: undefined } });
+    const page = await visit(CODE);
+    type(retail(), "66");
+    page.unmount();
+    Object.assign(hook, { savedRecipes: [], recipesLoading: true });
+    try {
+      await visit(CODE);
+      expect(retail()).toHaveValue("66");
+      expect(screen.queryByText(/The shared recipe/)).toBeNull();
+    } finally {
+      Object.assign(hook, { savedRecipes: [SAVED], recipesLoading: false });
+    }
+  });
+
   it("is on the plain page afterwards", async () => {
     signedIn(null);
     const page = await visit(CODE);
@@ -545,7 +589,7 @@ describe("a shared recipe that a visitor changed before signing up", () => {
     expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
   });
 
-  it.each(["Sign up", "Sign in to save", "Sign Up in the header"])("stays too when nothing was changed, after %s", async (label) => {
+  it.each(["sign up", "Sign in to save", "Sign Up in the header"])("stays too when nothing was changed, after %s", async (label) => {
     signedIn(null);
     const header = document.body.appendChild(document.createElement("header"));
     header.innerHTML = '<a href="/auth/signup"><span>Sign Up in the header</span></a>';
@@ -1160,5 +1204,88 @@ describe("the visitor's own share link (boxbuyer-4)", () => {
     await visit(CODE);
     expect(name()).toHaveValue("Theirs");
     expect(isOwn()).toBe(false);
+  });
+});
+
+describe("Back brings the page from the browser's memory (monday-4)", () => {
+  const PREFIX = "pokefin.boxDraft.";
+  const show = async (type: "pagehide" | "pageshow") => {
+    act(() => void window.dispatchEvent(Object.assign(new Event(type), { persisted: true })));
+    await settle();
+  };
+  const stored = () => Object.keys(window.localStorage).filter((key) => key.startsWith(PREFIX));
+  /** What the other tab did with the recipe while this page was away. */
+  const elsewhere = (change: (raw: string) => string | null) => {
+    const [key] = stored();
+    const next = change(window.localStorage.getItem(key)!);
+    if (next === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, next);
+  };
+  /** The other tab has the lock of this recipe. */
+  const openInOtherTab = (id: string | null) =>
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: id === null ? undefined : {
+        request,
+        query: async () => ({ held: [{ name: PREFIX + id, clientId: "another tab" }] }),
+      },
+    });
+  afterEach(() => openInOtherTab(null));
+
+  it("goes on with the newer version that another tab left", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    elsewhere((raw) => raw.replace("Christmas box", "Newer box"));
+    await show("pageshow");
+    expect(name()).toHaveValue("Newer box");
+    expect(screen.getByText(/We kept the recipe you were working on/)).toBeInTheDocument();
+    addPack();
+    expect(stored()).toHaveLength(1);
+    expect(window.localStorage.getItem(stored()[0])).toContain("Newer box");
+  });
+
+  it("says so when it is open in another tab, and leaves it alone", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    openInOtherTab(stored()[0].slice(PREFIX.length));
+    elsewhere((raw) => raw.replace("Christmas box", "Newer box"));
+    await show("pageshow");
+    expect(name()).toHaveValue(EMPTY);
+    expect(screen.getByText(/Your recipe “Christmas box” is open in another tab/)).toBeInTheDocument();
+    build("Another");
+    expect(stored().map((key) => /Newer box|Another/.exec(window.localStorage.getItem(key)!)?.[0]).sort()).toEqual(["Another", "Newer box"]);
+  });
+
+  it("does not bring back a recipe that was saved or discarded there", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    elsewhere(() => null);
+    await show("pageshow");
+    expect(name()).toHaveValue(EMPTY);
+    expect(screen.getByText(/“Christmas box” .* was saved or removed there/)).toBeInTheDocument();
+    expect(stored()).toEqual([]);
+  });
+
+  it("changes nothing when nobody touched it", async () => {
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    await show("pageshow");
+    expect(name()).toHaveValue("Christmas box");
+    expect(screen.queryByText(/We kept the recipe/)).toBeNull();
+    type(name(), "Christmas box 2");
+    expect(window.localStorage.getItem(stored()[0])).toContain("Christmas box 2");
+  });
+
+  it("keeps the recipe on the page when the browser stores nothing", async () => {
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    await visit();
+    build("Christmas box");
+    await show("pagehide");
+    await show("pageshow");
+    expect(name()).toHaveValue("Christmas box");
   });
 });

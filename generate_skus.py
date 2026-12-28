@@ -213,7 +213,9 @@ def generate_all_skus(products: list) -> list:
 
     A product keeps the SKU it has as long as that SKU still fits its set, type
     and variant (with or without a "-2" style number), so a SKU that is already
-    printed on a label or listed in Shopify never moves to another product.
+    printed on a label or listed in Shopify stays with it. When one is replaced,
+    because the variant was corrected, nothing remembers the old SKU, and a later
+    product may get it. So print_replaced() asks to change it in the shop.
     Only products without a fitting SKU get a new one: the plain form when it
     is free, the next free number otherwise.
     """
@@ -309,6 +311,7 @@ def apply_skus(sku_results: list) -> tuple[int, int]:
             }).eq("id", result["id"]).execute()
 
             updated += 1
+            result["stored"] = True
             logger.info(f"Updated product {result['id']}: {result['new_sku']}")
         except Exception as e:
             errors += 1
@@ -382,6 +385,21 @@ def print_summary(sku_results: list):
     print()
 
 
+def print_replaced(sku_results: list, applied: bool):
+    """The products whose old SKU a shop may still use: what to change it to."""
+    replaced = [r for r in sku_results
+                if r["needs_update"] and r["current_sku"] and (r.get("stored") or not applied)]
+    if not replaced:
+        return
+    print(f"\n{len(replaced)} SKU(s) {'were' if applied else 'would be'} replaced:")
+    for result in replaced:
+        variant = f" ({result['variant']})" if result["variant"] else ""
+        print(f"  old SKU {result['current_sku']}, new SKU {result['new_sku']}: "
+              f"{result['set_name']} {result['product_type']}{variant}")
+    print(f"{'Change' if applied else 'After --apply, change'} them in your shop too. A listing that keeps the old SKU "
+          "is not compared any more,\nor is compared with another product once a new one gets that SKU.")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Generate SKUs for Pokéfin products",
@@ -436,9 +454,11 @@ def main():
         print("Applying SKU updates to database...")
         updated, errors = apply_skus(sku_results)
         print(f"Updated: {updated}, Errors: {errors}")
+        print_replaced(sku_results, applied=True)
         if errors:
             sys.exit(f"{errors} SKU(s) were not stored, see the errors above. Run this again to retry them.")
     else:
+        print_replaced(sku_results, applied=False)
         print("DRY RUN - No changes made. Use --apply to update the database.")
         print("Use --export to generate a CSV for Shopify import.")
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import LazyChart from "../../components/charts/LazyChart";
 import RetryNotice from "../../components/RetryNotice";
 import { EarlyClickRecorder, replayEarlyClicks } from "../../components/EarlyClicks";
@@ -8,10 +8,12 @@ import { TimeframeRadios } from "../../components/ProductPrices/controls/ChartTi
 import {
   ChartTimeframe,
   PriceHistoryEntry,
+  Product,
   ProductReturnMetrics,
   SalesHistoryEntry,
 } from "../../components/ProductPrices/types";
 import { logCaughtError } from "../../lib/logger";
+import { hasCurrentPrice, historyUpToPrice } from "../../lib/priceGuard";
 
 interface ProductDetailChartProps {
   productId: number;
@@ -22,7 +24,8 @@ interface ProductDetailChartProps {
   /** The figures in the tiles above, which the chart repeats (see PriceChart). */
   returns?: ProductReturnMetrics | null;
   maxDrawdown1Y: number | null;
-  priceWithheld: boolean;
+  /** The price above the chart, which ends with it. */
+  product: Pick<Product, "usd_price" | "price_recorded_at">;
 }
 
 export default function ProductDetailChart({
@@ -32,14 +35,17 @@ export default function ProductDetailChart({
   salesHistory,
   returns,
   maxDrawdown1Y,
-  priceWithheld,
+  product,
 }: ProductDetailChartProps) {
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("3M");
   const rootRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => replayEarlyClicks(rootRef.current), []);
   const [loadedHistory, setLoadedHistory] = useState<PriceHistoryEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
-  const history = serverHistory ?? loadedHistory;
+  const history = useMemo(
+    () => serverHistory ?? (loadedHistory && historyUpToPrice(loadedHistory, product)),
+    [serverHistory, loadedHistory, product]
+  );
 
   const loadHistory = async () => {
     setLoading(true);
@@ -74,7 +80,7 @@ export default function ProductDetailChart({
               salesHistory={salesHistory}
               returns={returns}
               maxDrawdown1Y={maxDrawdown1Y}
-              priceWithheld={priceWithheld}
+              priceWithheld={!hasCurrentPrice(product)}
             />
           )}
         </LazyChart>

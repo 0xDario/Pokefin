@@ -13,8 +13,8 @@ export const metadata: Metadata = {
 /**
  * Server-fed like /market (review F143): the catalog comes from the shared
  * server cache instead of each browser running get_market_product_summaries.
- * The page is ISR: it inherits the caches' period and is refreshed by the
- * scraper hook.
+ * The page is ISR: it inherits the caches' period and is refreshed when there are
+ * new prices (server/expireMarketData.ts).
  */
 export default async function ComparePage() {
   // Caught so a failed read degrades to the browser fetch instead of failing

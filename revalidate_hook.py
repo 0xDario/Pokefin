@@ -4,8 +4,9 @@ Tell the website that the scraper has written new data.
 The Next.js app caches every market read (frontend/app/lib/serverMarketData.ts)
 and serves the public pages from ISR. After a run that changed something,
 main.py calls trigger_site_revalidation(), which POSTs to the app's
-/api/revalidate route; the site then refreshes each page on its next visit
-instead of waiting for the daily backstop.
+/api/revalidate route; the site then refreshes each page on its next visit.
+Without that call it finds the new data by itself within five minutes
+(/api/refresh, which Vercel calls).
 
 Configuration (environment; run_scraper.sh sources ~/.config/pokefin/env):
   REVALIDATE_URL     https://<canonical host>/api/revalidate
@@ -15,7 +16,7 @@ With either unset, revalidation is skipped (local development). No failure
 raises. One that passes (a time-out, a 429, a 5xx) is a warning, because the
 next run repairs it. A refusal that every later run would get too (a redirect,
 a wrong secret, a wrong address) is an error, and main.py fails the run:
-otherwise each run looks fine while the site stays a day behind.
+otherwise nobody would learn that the setting is wrong.
 """
 
 import logging
@@ -32,10 +33,13 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
 # What trigger_site_revalidation returns.
 DONE = "done"
-SKIPPED = "skipped"  # not configured
+SKIPPED = "skipped"  # not configured, here or on the website
 FAILED = "failed"  # this time; the next run tries again
 REFUSED = "refused"  # and will be until somebody corrects the settings
 _REFUSAL_STATUSES = {401, 403, 404}
+# What the website answers while it has no secret (frontend/app/api/revalidate/route.ts).
+# With a 503, like an outage, which passes by itself.
+_SITE_HAS_NO_SECRET = "Revalidation is not configured"
 
 
 def should_revalidate_site(rate_stored: bool, prices_ok: bool, updated_count: int,
@@ -66,9 +70,13 @@ def trigger_site_revalidation(session=None) -> str:
     try:
         url = os.environ.get("REVALIDATE_URL", "").strip()
         secret = os.environ.get("REVALIDATE_SECRET", "").strip()
-        if not url or not secret:
-            logger.info("Site revalidation skipped: REVALIDATE_URL or REVALIDATE_SECRET is not set.")
+        if not url and not secret:
+            logger.info("Site revalidation skipped: REVALIDATE_URL and REVALIDATE_SECRET are not set.")
             return SKIPPED
+        if not url or not secret:
+            missing = "REVALIDATE_SECRET" if url else "REVALIDATE_URL"
+            logger.error(f"Site revalidation refused: {missing} is not set. It takes both REVALIDATE_* settings.")
+            return REFUSED
         # requests refuses such a value with a message that quotes it.
         if not (secret.isascii() and secret.isprintable()):
             logger.error(
@@ -105,6 +113,12 @@ def trigger_site_revalidation(session=None) -> str:
                 "and that REVALIDATE_SECRET is the same here and in Vercel."
             )
             return REFUSED
+        if status == 503 and _SITE_HAS_NO_SECRET in response.text:
+            logger.info(
+                "Site revalidation skipped: the website has no REVALIDATE_SECRET. "
+                "It looks for new prices by itself, every five minutes."
+            )
+            return SKIPPED
         logger.warning(f"Site revalidation failed: HTTP {status}")
         return FAILED
     except Exception as e:  # noqa: BLE001 - a failed hook must never raise into the run
