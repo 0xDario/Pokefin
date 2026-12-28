@@ -68,10 +68,14 @@ The public pages are static files that Next.js regenerates in the background
 - After a run that wrote data, the scraper calls `POST /api/revalidate` with
   `REVALIDATE_SECRET`. The next request for each page then renders it anew,
   prefetches included. Ten seconds later the route does the same again, for
-  pages that were being rendered with the old prices when the call came. A daily
-  limit covers a run that never reported.
-- While `REVALIDATE_SECRET` is not set, the route refuses every call and pages
-  refresh every hour.
+  pages that were being rendered with the old prices when the call came.
+- Vercel calls `GET /api/refresh` every five minutes (`crons` in `vercel.json`).
+  When the database has a newer reading than at the last call, or a release has
+  gone live, it does the same as the scraper's call. So the site also works
+  without `REVALIDATE_SECRET`: `/api/revalidate` then refuses every call, and new
+  prices show within five minutes instead of at once.
+- A time limit covers what both of them miss: a day, or an hour while
+  `REVALIDATE_SECRET` is not set.
 - A page older than two refresh periods is rendered again before it is served
   (`app/lib/cachePeriod.ts`). Between one and two periods the next visitor still
   gets the old copy, and only a full page load, not a prefetch, renews it.

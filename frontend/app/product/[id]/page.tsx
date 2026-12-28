@@ -51,9 +51,9 @@ import {
 } from "./productMeta";
 
 // ISR (review F147). Each product page is rendered on its first request, then
-// served from the CDN until the scraper hook (POST /api/revalidate) reports a
-// run, or until this daily backstop. After twice this time the copy is no longer
-// served at all (PAGE_EXPIRE_SECONDS).
+// served from the CDN until there are new prices (server/expireMarketData.ts), or
+// until this daily backstop. After twice this time the copy is no longer served
+// at all (PAGE_EXPIRE_SECONDS).
 // Must stay a number literal: Next reads segment config statically.
 // serverMarketData.ts lowers it: to an hour while REVALIDATE_SECRET is not set,
 // and to minutes when a page had to render without some of its data.

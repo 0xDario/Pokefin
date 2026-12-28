@@ -9,8 +9,8 @@ import { getRevalidateSecret } from "./revalidateSecret";
 /**
  * How long a market cache may be served without a refresh when the scraper
  * reports its runs. main.py calls POST /api/revalidate after every run that
- * wrote data, so this is only the backstop for a run that never reported
- * (scraper host down, hook misconfigured). One day, not an hour: a product is
+ * wrote data, and Vercel calls /api/refresh for one that did not report, so
+ * this is only the backstop for both. One day, not an hour: a product is
  * re-priced once per UTC day, so an hourly clock re-ran the heaviest
  * queries many times a day for identical output (review F151, F123).
  *
@@ -20,9 +20,9 @@ import { getRevalidateSecret } from "./revalidateSecret";
 const DAILY_BACKSTOP_SECONDS = 24 * 60 * 60;
 
 /**
- * Without REVALIDATE_SECRET nothing can tell the site about a scrape, and a
- * day-long cache would show yesterday's prices. An hour is what the site used
- * before the hook existed.
+ * Without REVALIDATE_SECRET the scraper cannot report. /api/refresh finds its
+ * runs then, but only Vercel calls that: anywhere else a day-long cache would
+ * show yesterday's prices.
  */
 const NO_HOOK_SECONDS = 60 * 60;
 
@@ -45,8 +45,8 @@ export const MARKET_CACHE_SECONDS =
  *
  * Not lower than this: for a page past this age, Next also ignores the stored
  * market data, so each such page runs its queries again and has nothing to fall
- * back on when the database fails. The scraper hook drops pages without that
- * cost (app/api/revalidate/route.ts).
+ * back on when the database fails. expireMarketData.ts drops pages without that
+ * cost.
  *
  * Values that depend on the clock, not on new data (the 14-day cutoff, "days
  * since release"), can lag by this much when the scraper stops.
@@ -54,7 +54,7 @@ export const MARKET_CACHE_SECONDS =
 export const PAGE_EXPIRE_SECONDS = 2 * MARKET_CACHE_SECONDS;
 
 /**
- * How long after a report the hook expires everything once more.
+ * How long after a report everything expires once more (expireMarketData.ts).
  *
  * Next dates what it stores by the end of the work (file-system-cache.js, set).
  * A page or a reading that began with the old prices and ended after the report

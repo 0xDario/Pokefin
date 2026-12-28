@@ -54,6 +54,8 @@ test("without a scraper secret the hook refuses, and pages refresh every hour", 
     headers: { "x-revalidate-secret": "" },
   });
   assert.equal(hook.status, 503);
+  // It looks for new prices by itself.
+  assert.deepEqual(await (await fetch(`${BASE_URL}/api/refresh`)).json(), { refreshed: true });
   for (const path of ["/", "/prices", "/market", "/compare", "/box-calculator", "/product/1"]) {
     const { headers } = await fetch(`${BASE_URL}${path}`);
     assert.match(headers.get("cache-control"), /s-maxage=3600\b/, path);

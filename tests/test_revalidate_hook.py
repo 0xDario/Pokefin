@@ -63,11 +63,12 @@ def test_only_a_refusal_that_repeats_is_an_error(configured, caplog, status, out
     assert str(status) in caplog.text
 
 
-def test_a_website_without_the_secret_is_an_error_that_says_what_to_do(configured, caplog):
+def test_a_website_without_the_secret_looks_for_itself(configured, caplog):
+    caplog.set_level(logging.INFO)
     answer = FakeResponse(503, text='{"error":"Revalidation is not configured"}')
-    assert hook.trigger_site_revalidation(session=FakeSession(answer)) == hook.REFUSED
-    assert [r.levelname for r in caplog.records] == ["ERROR"]
-    assert "Vercel" in caplog.text
+    assert hook.trigger_site_revalidation(session=FakeSession(answer)) == hook.SKIPPED
+    assert [r.levelname for r in caplog.records] == ["INFO"]
+    assert "every five minutes" in caplog.text
 
 
 @pytest.mark.parametrize("missing", ["REVALIDATE_URL", "REVALIDATE_SECRET"])

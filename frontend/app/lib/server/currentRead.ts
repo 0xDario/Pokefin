@@ -18,8 +18,8 @@ export const CURRENT_READ_WAIT_MS = 8_000;
  * route handler it hands out the stale entry, however old, and refreshes it
  * afterwards: the first portfolio after a scrape showed the prices from before
  * it. So this keeps an entry of its own that is never stale, only there or not:
- * the scraper hook drops it (CACHE_TAGS.currentData), and the period in its key
- * does when the hook did not come. `kept` is the ordinary cache of the same
+ * expireMarketData.ts drops it (CACHE_TAGS.currentData), and the period in its key
+ * does when nothing else did. `kept` is the ordinary cache of the same
  * data. Its entry, of any age, is the answer when the database gives none.
  *
  * Rejects when neither has an answer.

@@ -135,9 +135,9 @@ is not told about new prices.
 
 After each run that writes something the site shows (a price, picture, exchange
 rate, sales or listings), the scraper POSTs to `REVALIDATE_URL` so the site
-refreshes its caches at once; leave both `REVALIDATE_*` lines out locally to skip
-it. Use the `www` address: `pokefin.ca` redirects there, and the hook does
-not follow redirects.
+refreshes its caches at once. Leave both `REVALIDATE_*` lines out to skip it: the
+live site also looks for new prices by itself, every five minutes. Use the `www`
+address: `pokefin.ca` redirects there, and the hook does not follow redirects.
 
 `secrets_loader` reads `os.environ` and falls back to `secretsFile.py`. It does
 **not** read the env file itself — `run_scraper.sh` is what sources it. So if
@@ -196,10 +196,9 @@ Two reasons have a line of their own:
 - The newest exchange rate is more than 4 business days old
   (`exchange_rate_stale`).
 - The website refuses the refresh after the run (`Site revalidation refused`): a
-  wrong `REVALIDATE_SECRET`, none in Vercel, or a `REVALIDATE_URL` that redirects,
-  does not exist or is not https. The prices are stored, but the site shows them
-  up to a day late until the setting is corrected. A refresh that fails for a
-  moment is only a warning; the next run repairs it.
+  wrong `REVALIDATE_SECRET`, or a `REVALIDATE_URL` that redirects, does not exist
+  or is not https. The prices are stored, and the site finds them by itself within
+  five minutes. A refresh that fails for a moment is only a warning.
 
 **Chrome** is only started when TCGplayer's image server does not have a
 product's picture. Run the scraper as an unprivileged user: Chrome keeps its
