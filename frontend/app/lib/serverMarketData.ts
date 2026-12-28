@@ -63,7 +63,7 @@ import { currentRead } from "./server/currentRead";
 const RETRY_SECONDS = 5 * 60;
 /**
  * The same when the database was not even asked, during a pause (PAUSE_MS). It
- * may be well again by now, and the scraper hook may have come already.
+ * may be well again by now, and there may be new prices already.
  */
 const RETRY_AFTER_PAUSE_SECONDS = 60;
 
@@ -131,20 +131,21 @@ function sharedRead<T>(
 }
 
 // Reading one of these inside a render caps that page's own ISR period at its
-// own period; unstable_cache has no other way to say so.
+// own period; unstable_cache has no other way to say so. The tag lets the page be
+// dropped when the database is well again (api/refresh).
 const readRetryMarker = unstable_cache(
   async () => true,
   ["market-read-retry"],
-  { revalidate: RETRY_SECONDS }
+  { revalidate: RETRY_SECONDS, tags: [CACHE_TAGS.incompletePages] }
 );
 const readRetryAfterPauseMarker = unstable_cache(
   async () => true,
   ["market-read-retry-after-pause"],
-  { revalidate: RETRY_AFTER_PAUSE_SECONDS }
+  { revalidate: RETRY_AFTER_PAUSE_SECONDS, tags: [CACHE_TAGS.incompletePages] }
 );
 
 // Reading this inside a render puts the market-pages tag on that page and on
-// nothing else. The scraper hook expires that tag, so the next request renders
+// nothing else. expireMarketData.ts expires that tag, so the next request renders
 // the page anew, while the market data itself is only marked stale and stays
 // available for when the database fails. cache(): once per render is enough.
 const markMarketPage = cache(
@@ -717,7 +718,7 @@ async function loadProductDetail(
   // Deliberately NOT compared against the newest history row's VALUE here,
   // though the SQL and the fallbacks both do that. `summary` and `history`
   // come from two different cache entries. Both carry the market-products tag
-  // and are refreshed together by the scraper hook, but the time limit can
+  // and are refreshed together (expireMarketData.ts), but the time limit can
   // expire one before the other, so for a while after a scrape the summary may
   // lag the history. Comparing them would then withhold the price AND every
   // return for a healthy product until the next refresh.

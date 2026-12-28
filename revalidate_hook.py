@@ -4,8 +4,9 @@ Tell the website that the scraper has written new data.
 The Next.js app caches every market read (frontend/app/lib/serverMarketData.ts)
 and serves the public pages from ISR. After a run that changed something,
 main.py calls trigger_site_revalidation(), which POSTs to the app's
-/api/revalidate route; the site then refreshes each page on its next visit
-instead of waiting for the daily backstop.
+/api/revalidate route; the site then refreshes each page on its next visit.
+Without that call it finds the new data by itself within five minutes
+(/api/refresh, which Vercel calls).
 
 Configuration (environment; run_scraper.sh sources ~/.config/pokefin/env):
   REVALIDATE_URL     https://<canonical host>/api/revalidate
@@ -15,7 +16,7 @@ With either unset, revalidation is skipped (local development). No failure
 raises. One that passes (a time-out, a 429, a 5xx) is a warning, because the
 next run repairs it. A refusal that every later run would get too (a redirect,
 a wrong secret, a wrong address) is an error, and main.py fails the run:
-otherwise each run looks fine while the site stays a day behind.
+otherwise nobody would learn that the setting is wrong.
 """
 
 import logging

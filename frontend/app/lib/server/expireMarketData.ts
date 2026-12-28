@@ -33,3 +33,8 @@ export function expireMarketData(): void {
     expire();
   });
 }
+
+/** Only the pages that were made while the database failed. All others stay. */
+export function expireIncompletePages(): void {
+  revalidateTag(CACHE_TAGS.incompletePages, { expire: 0 });
+}

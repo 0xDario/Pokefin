@@ -417,10 +417,11 @@ describe("failed reads", () => {
     expect(await getCachedExchangeRate()).toEqual({ rate: 1.41, date: "2026-09-25" });
     expect(nextCache.__reads).toContain(RETRY_AFTER_PAUSE);
     expect(nextCache.__reads).not.toContain(RETRY);
-    const periods = [RETRY_AFTER_PAUSE, RETRY].map(
-      (key) => nextCache.__registry.find(({ keyParts }) => keyParts[0] === key)?.options.revalidate
+    const options = [RETRY_AFTER_PAUSE, RETRY].map(
+      (key) => nextCache.__registry.find(({ keyParts }) => keyParts[0] === key)?.options
     );
-    expect(periods).toEqual([60, 300]);
+    // The tag tells api/refresh which pages to make again when the database is back.
+    expect(options).toEqual([60, 300].map((revalidate) => ({ revalidate, tags: ["incomplete-pages"] })));
   });
 
   it("does not cache a failed volume read", async () => {
