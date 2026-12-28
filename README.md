@@ -196,10 +196,10 @@ Two reasons have a line of their own:
 - The newest exchange rate is more than 4 business days old
   (`exchange_rate_stale`).
 - The website refuses the refresh after the run (`Site revalidation refused`): a
-  wrong `REVALIDATE_SECRET`, or a `REVALIDATE_URL` that redirects, does not exist
-  or is not https. The prices are stored, but the site shows them up to a day
-  late until the setting is corrected. A refresh that fails for a moment is only
-  a warning; the next run repairs it.
+  wrong `REVALIDATE_SECRET`, none in Vercel, or a `REVALIDATE_URL` that redirects,
+  does not exist or is not https. The prices are stored, but the site shows them
+  up to a day late until the setting is corrected. A refresh that fails for a
+  moment is only a warning; the next run repairs it.
 
 **Chrome** is only started when TCGplayer's image server does not have a
 product's picture. Run the scraper as an unprivileged user: Chrome keeps its

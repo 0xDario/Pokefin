@@ -44,10 +44,10 @@ async function scrape(factor, rate) {
 }
 beforeEach(() => scrape(1, 1.38));
 
-async function open(path, { translated = false, ...options } = {}) {
+async function open(path, { translated = false, ahead = 0, ...options } = {}) {
   const page = await app.newPage(options);
   if (translated) await installTranslator(page);
-  await page.clock.install();
+  await page.clock.install({ time: Date.now() + ahead });
   await page.goto(path);
   await page.waitForLoadState("networkidle");
   // The figures count as loaded when the page's scripts start. On a slow machine that is later.
@@ -428,7 +428,8 @@ for (const path of ["/", "/prices?view=flat", "/market", "/analytics", "/product
     // Screen readers also hear that the count has changed; a new page has nothing to tell them.
     const isSpoken = (line) => /^\d+ products found$/.test(line);
     const words = async (it) => (await it.locator("main").innerText()).split(/\n+/).map((line) => line.trim()).filter((line) => line && !isSpoken(line));
-    const fresh = await open(path);
+    // At the same time as the old one: shortly before midnight UTC that is the next day, where its charts end.
+    const fresh = await open(path, { ahead: HOUR });
     // Either of them can still be drawing a chart.
     const both = async () => [await words(page), await words(fresh)];
     for (let i = 0; i < 20 && !isDeepStrictEqual(...(await both())); i += 1) await fresh.waitForTimeout(500);
