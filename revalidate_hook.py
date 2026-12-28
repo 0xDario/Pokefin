@@ -32,7 +32,7 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
 # What trigger_site_revalidation returns.
 DONE = "done"
-SKIPPED = "skipped"  # not configured
+SKIPPED = "skipped"  # not configured, here or on the website
 FAILED = "failed"  # this time; the next run tries again
 REFUSED = "refused"  # and will be until somebody corrects the settings
 _REFUSAL_STATUSES = {401, 403, 404}
@@ -113,12 +113,11 @@ def trigger_site_revalidation(session=None) -> str:
             )
             return REFUSED
         if status == 503 and _SITE_HAS_NO_SECRET in response.text:
-            logger.error(
-                "Site revalidation refused: the website has no REVALIDATE_SECRET, or one shorter "
-                "than 32 characters, and shows new prices up to two hours late. Set the value from "
-                "here in Vercel, for Production, and redeploy."
+            logger.info(
+                "Site revalidation skipped: the website has no REVALIDATE_SECRET. "
+                "It looks for new prices by itself, every five minutes."
             )
-            return REFUSED
+            return SKIPPED
         logger.warning(f"Site revalidation failed: HTTP {status}")
         return FAILED
     except Exception as e:  # noqa: BLE001 - a failed hook must never raise into the run

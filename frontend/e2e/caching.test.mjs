@@ -70,6 +70,24 @@ test("new prices appear everywhere once the scraper reports, and not before", as
   for (const [path, price] of [...pages, ["/box-calculator", "12.34"]]) assert.ok((await text(path)).includes(price), path);
 });
 
+test("a run that never reports is found within minutes", async () => {
+  const check = async () => (await (await fetch(`${BASE_URL}/api/refresh`)).json()).refreshed;
+  // The first call after a release always has everything read again, and once more after 10 s.
+  assert.equal(await check(), true);
+  await new Promise((resolve) => setTimeout(resolve, 10_500));
+  const pages = [["/prices", "888.88"], ["/market", "888.88"], ["/product/15", "C$1,226.65"]];
+  for (const [path] of pages) await text(path);
+  scrape(15, 888.88);
+  app.stack.sql("UPDATE public.products SET last_updated = now() AT TIME ZONE 'utc' WHERE id = 15");
+  for (const [path, price] of pages) assert.ok(!(await text(path)).includes(price), path);
+
+  assert.equal(await check(), true);
+  for (const [path, price] of pages) assert.ok((await text(path)).includes(price), path);
+  // Nothing new since then, so the stored pages stay.
+  assert.equal(await check(), false);
+  assert.equal((await fetch(`${BASE_URL}/product/15`)).headers.get("x-nextjs-cache"), "HIT");
+});
+
 test("a page that was in the making when the scraper reports does not keep the old price", async () => {
   await fetch(`${BASE_URL}/prices`);
   scrape(13, 777.77);
