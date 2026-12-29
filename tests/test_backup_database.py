@@ -298,6 +298,14 @@ class TestEveryDay:
         assert computer.module.main(["--now"]) == 0
         assert len(computer.files()) == 2 and by_hand.read_text() == "made by hand"
 
+    def test_two_in_the_same_minute_both_stay(self, computer):
+        settings = computer.set_up()
+        first, _ = computer.module.make_backup(settings, NOW)
+        before = first.read_bytes()
+        second, _ = computer.module.make_backup(settings, NOW)
+        assert first != second and first.read_bytes() == before
+        assert computer.files() == sorted([first.name, second.name]) and len(computer.module.backups()) == 2
+
     @pytest.mark.parametrize("line, said", [
         ("", True), ("40 6 * * * {}/run_backup.sh >/dev/null\n", False), ("0 9 * * 1 {}/run_backup.sh\n", False),
         ("# 40 6 * * * {}/run_backup.sh >/dev/null\n", True), ("40 6 * * * /old/pokefin/run_backup.sh >/dev/null\n", True)])

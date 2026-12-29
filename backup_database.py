@@ -227,6 +227,8 @@ def check(folder: Path) -> str:
 def make_backup(settings: dict, now: datetime) -> tuple[Path, str]:
     """The finished file, and what is in it."""
     environment, database, passphrase = settings["environment"], settings["database"], settings["passphrase"]
+    while (DUMPS / f"{now:%Y-%m-%d-%H%M}.tar.gz.gpg").exists():
+        now += timedelta(minutes=1)  # two in one minute, for example around a migration: both stay
     name = f"{now:%Y-%m-%d-%H%M}"
     work = Path(tempfile.mkdtemp(prefix=".work-", dir=DUMPS))
     try:
