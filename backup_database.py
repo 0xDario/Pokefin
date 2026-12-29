@@ -8,7 +8,8 @@ The daily backup of the database, made on the computer that runs the scraper.
                                is none of today (UTC) yet
     ./run_backup.sh --now      makes one at once, for example before a migration
 
-After two days without a new backup the owner gets an email.
+After two failed days the owner gets an email. While the computer is off, nothing runs
+and nobody is told.
 
 A backup is one file in ~/pokefin-dumps, such as 2026-12-28-0640.tar.gz.gpg, with the
 four files that restore/README.md starts from. Before it counts, the rows in it are
@@ -315,16 +316,17 @@ def last_email() -> datetime | None:
 
 
 def failed(reason: str, settings: dict, now: datetime) -> None:
-    """On the second day without a new backup the owner gets an email, and then one a week."""
+    """On the second failed day the owner gets an email, and then one a week."""
     say(f"No backup: {reason}", error=True)
     newest = next((made for made, _ in backups()), None)
-    if newest and (now.date() - newest.date()).days < 2:  # there is one of yesterday, so this is the first bad day
+    days = (now.date() - newest.date()).days if newest else None
+    if newest and days < 2:  # there is one of yesterday, so this is the first bad day
         return
     mailed = last_email()
     if mailed and now - mailed < REMIND:
         return
     text = f"""The daily backup of the Pokéfin database does not work.
-{f"The newest good one is from {newest:%Y-%m-%d}, {(now - newest).days} days ago." if newest else "There is no good one."}
+{f"The newest good one is from {newest:%Y-%m-%d}, {days} days ago." if newest else "There is no good one."}
 
 The reason: {reason}
 

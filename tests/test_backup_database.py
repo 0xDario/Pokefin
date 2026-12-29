@@ -399,6 +399,14 @@ class TestTheOwnerHearsOfIt:
         assert "The reason: the network is down" in text and f"cd {computer.repo} && ./run_backup.sh --now" in text
         assert server == ("smtp", 465, "resend", "re_right")
 
+    def test_it_counts_days_and_not_hours(self, computer):
+        """The newest one was made in the afternoon, and cron fails on the next two mornings."""
+        settings = computer.set_up()
+        computer.made(timedelta(days=2) - timedelta(hours=10, minutes=23))
+        computer.module.failed("the network is down", settings, NOW - timedelta(days=1))
+        computer.module.failed("the network is down", settings, NOW)
+        assert [", 2 days ago." in mail[2] for mail in computer.mails] == [True]
+
     def test_an_email_when_it_works_again_but_not_after_one_bad_day(self, computer):
         settings = computer.set_up()
         self.days(computer, 0)

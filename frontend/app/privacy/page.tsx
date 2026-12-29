@@ -126,7 +126,7 @@ export default function PrivacyPage() {
       <p className="mt-3">
         Every day we make an encrypted backup of the database, in case it is
         ever lost. What you delete on the site is still in the backups made
-        before that day. Each backup is deleted within 90 days. Only if no newer
+        before then. Each backup is deleted within 90 days. Only if no newer
         one could be made does the last one stay longer. The operator keeps the
         backups, not another company, and only uses them to restore the
         database.

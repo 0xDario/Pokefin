@@ -22,7 +22,8 @@ go on. Do not skip step 5 when you are in a hurry: without it nobody can sign up
 Without a backup nothing on this page works. The computer that runs the scraper
 makes one every day: `run_backup.sh`, which cron starts at 06:40. Each backup is
 one encrypted file in `~/pokefin-dumps`, such as `2026-12-28-0640.tar.gz.gpg`, and
-is deleted after 10 weeks. When there is no new one for two days, you get an email.
+is deleted after 10 weeks. When it fails two days in a row, you get an email. While the
+computer is off, nothing runs and no email comes.
 
 **Set it up** once, and again on a new computer or when you have changed the
 database password or the key of the email server. You need this repository, Node.js,
@@ -232,10 +233,10 @@ Then let the daily backup take the new project: `./run_backup.sh --setup`.
 4. Open a product and look at its chart.
 
 Everybody has to sign in once more. The old passwords work. What members entered
-after the backup was made is lost: tell them which day that is. An account that was
-deleted after that day is back, with its old password. Say that in the same message, so
-that its owner can delete it again on `/account`. (Not you in the dashboard: that leaves
-the email address in the sign-in log.)
+after the backup was made is lost: tell them the day and the time (UTC, both are in the
+name of the file). An account that was deleted since then is back, with its old password.
+Say that in the same message, so that its owner can delete it again on `/account`. (Not
+you in the dashboard: that leaves the email address in the sign-in log.)
 
 Delete the unpacked files (`rm -r $DUMP`). Leave the old project alone for a week if
 it still exists, and then delete it.
