@@ -76,26 +76,27 @@ These are configured in the project dashboard (not in code):
 | Leaked password protection | Auth → Configuration → Attack Protection | Enable HIBP check | Deferred (Supabase Pro+ only) | L-2 |
 | Minimum password length and requirements | Auth → Configuration → Password Security | 12, with lowercase, uppercase, digits and symbols (app enforces the same rule since WP02: `app/lib/validation.ts` `passwordProblem`; change both together) | Done | L-2 |
 | Require current password on password change | Auth → Providers → Email (or Sign In / Providers → Email) | On; fallback: "Secure password change". `/api/auth/update-password` now checks the current password itself, so this is a second lock, for anyone who calls Supabase directly | Pending (WP02 owner action 6) | F078 |
-| Rate limits | Auth → Rate Limits | Defaults are conservative — verify. "Rate limit for sending emails" counts for the whole site: with your own SMTP it starts at 30 an hour, and every sign-up and reset link needs one. Raise it before sharing a link widely (see section 2b) | Check the email limit | H-5 |
+| Rate limits | Auth → Rate Limits | Defaults are conservative — verify. "Rate limit for sending emails" counts for the whole site, and every sign-up and reset link needs one (see section 2b). The others count per address, and to Supabase all visitors have our server's. Emails: 100 an hour. In 5 minutes: 1500 sign-ins and token refreshes, 300 token verifications, 300 sign-ups, recoveries and resends | Done (2026-12-28) | H-5 |
+| Email server | Auth → Emails → SMTP Settings | Resend: sender `noreply@pokefin.ca`, name `Pokéfin`, host `smtp.resend.com`, port `465`, user `resend`, password: an API key with "Sending access". The weekly backup has its own copy of the key: after a change, run `./run_backup.sh --setup`. `pokefin.ca` is verified there through its DNS at Cloudflare. The free plan sends 100 emails a day. With Supabase's own server the whole site gets 2 emails an hour | Done (2026-12-28) | |
 | Email confirmation | Auth → Providers | Email confirmation enabled | Done | M-2 |
 | Email templates | Auth → Email Templates | "Confirm signup" and "Reset password" as in section 2a, so that the links work on every device | Done (2026-12-24) | auth-1 |
-| Email templates for what you send yourself | Auth → Email Templates | "Magic Link" and "Invite user" as in section 2a. Until then, "Send password recovery" is the only button in the dashboard whose link signs anybody in | Pending | newcomer-4 |
+| Email templates for what you send yourself | Auth → Email Templates | "Magic Link" and "Invite user" as in section 2a. The buttons "Send magic link" and "Invite user" in the dashboard send them | Done (2026-12-28) | newcomer-4 |
 | Auth audit logs in the database | Auth → Audit Logs | Either value works. Off stops new rows in `auth.audit_log_entries`; migration 0048 removes an account's rows when it is deleted | Optional | auth-17 |
 
-### 2a. Email templates (two done on 2026-12-24, two pending)
+### 2a. Email templates (done)
 
 Supabase's default emails link through Supabase with a code that only the
 browser that asked for the email can use. Opened on a phone, a reset link fails,
 and a confirmation link confirms the address but does not sign in. The templates
 below link to `/auth/confirm`, which works in any browser. The app handles both
-kinds. "Confirm signup" and "Reset password" are in place since 2026-12-24. When
-one changes, deploy the code first and paste afterwards: a template must never
-link to a page that is not live yet.
+kinds. "Confirm signup" and "Reset password" are in place since 2026-12-24, "Magic
+Link" and "Invite user" since 2026-12-28. When one changes, deploy the code first and
+paste afterwards: a template must never link to a page that is not live yet.
 
-"Magic Link" and "Invite user" are pending. The site never sends them, but the
-dashboard does, when you press "Send magic link" or "Invite user" to help
-somebody. With Supabase's default templates those links lead to the home page,
-signed out, without a word, and are used up. The page they need is live already.
+The site never sends "Magic Link" and "Invite user", but the dashboard does, when you
+press "Send magic link" or "Invite user" to help somebody. With Supabase's default
+templates those links lead to the home page, signed out, without a word, and are
+used up.
 
 1. Supabase dashboard, Authentication, Email Templates.
 2. Open "Confirm signup", replace the message body (source view) with the first
@@ -205,10 +206,9 @@ signing out works in the browser without Supabase. The button behind an email
 link (`POST /auth/confirm`) has 5 per minute and IP, because Supabase checks 30
 tokens at once and then 6 a minute, again for all visitors together.
 
-**Owner action (optional):** in Supabase under Authentication, Rate Limits,
-raise "token refreshes", "token verifications" and "sign-ups and sign-ins" well above the defaults, so
-that a rush or somebody with several addresses cannot use them up. Our own
-limits and the captcha stand in front of them.
+These are Supabase's defaults. Since 2026-12-28 its limits are ten times higher
+(section 2, "Rate limits"), so that a rush or somebody with several addresses cannot
+use them up. Our own limits and the captcha stand in front of them.
 
 Upgrade path: when scale or attacker volume justifies it, swap to
 Upstash Redis:
@@ -235,6 +235,10 @@ that needs no code change.
 - Correction (2026-09-25 review, F020): the export RPC failed on every call
   until migration `0024`, because `0011` declared it `STABLE` while it
   inserts the `data_exported` audit row. No export succeeded before `0024`.
+- Backups (since 2026-12-28): `run_backup.sh` makes an encrypted one every week and
+  deletes each after 10 weeks. `/privacy` promises 90 days, so change both together
+  (`tests/test_backup_database.py` compares them). It names Resend, which sends the
+  site's emails, as a sub-processor.
 - `auth_events` table populated by a trigger on `auth.users` (created
   / deleted / password_changed / email_confirmed) plus explicit
   `account_deletion_requested` and `data_exported` rows from the
