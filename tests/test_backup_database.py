@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 PASSPHRASE = "five random words and more"
 PASSWORD = "p@ss w/%rd$x"
-NOW = datetime.now(timezone.utc)
+NOW = datetime(2027, 3, 4, 6, 40, tzinfo=timezone.utc)
 GPG, GPGCONF = shutil.which("gpg"), shutil.which("gpgconf")
 
 DUMP = {
@@ -58,6 +58,15 @@ STAND_INS = {
     "crontab": 'if [ "$1" = -l ]; then cat "$HOME/crontab" 2>/dev/null || { echo "no crontab for owner" >&2; exit 1; }\n'
                'else cat > "$HOME/crontab"; fi',
 }
+
+
+class Clock(datetime):
+    """Stands still, except for programs that are started on their own."""
+    moment = NOW
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.moment.astimezone(tz) if tz else cls.moment.replace(tzinfo=None)
 
 
 class Computer:
@@ -92,6 +101,8 @@ class Computer:
         spec.loader.exec_module(self.module)
         self.mails = []
         monkeypatch.setattr(self.module, "deliver", self.deliver)
+        monkeypatch.setattr(self.module, "datetime", Clock)
+        monkeypatch.setattr(Clock, "moment", NOW)
         self.dumps.mkdir()
 
     def deliver(self, message, host, port, user, password):
@@ -275,11 +286,12 @@ class TestOneBackup:
 class TestEveryDay:
     @pytest.mark.parametrize("ages, due", [
         ([], True),
-        ([timedelta(days=6)], False),
-        ([timedelta(days=7) - timedelta(minutes=5)], True),  # last week it took a few minutes
-        ([timedelta(days=30), timedelta(days=1)], False),
+        ([timedelta(hours=6)], False),
+        ([timedelta(hours=7)], True),  # by hand, late last evening
+        ([timedelta(days=1) - timedelta(minutes=2)], True),  # yesterday cron was a little late
+        ([timedelta(days=30), timedelta(minutes=1)], False),
     ])
-    def test_a_backup_is_made_when_the_newest_is_a_week_old(self, computer, ages, due):
+    def test_a_backup_is_made_when_there_is_none_of_today(self, computer, ages, due):
         computer.set_up()
         computer.made(*ages)
         assert computer.module.main([]) == 0
@@ -287,13 +299,14 @@ class TestEveryDay:
 
     def test_one_made_by_hand_counts(self, computer, capsys):
         computer.set_up()
-        (computer.dumps / f"{NOW - timedelta(days=2):%Y-%m-%d}.tar.gz.gpg").write_text("")
+        (computer.dumps / f"{NOW:%Y-%m-%d}.tar.gz.gpg").write_text("")
         assert computer.module.main([]) == 0
-        assert "is less than a week old" in capsys.readouterr().out and computer.read("arguments") == ""
+        assert f"Today's backup is there: {NOW:%Y-%m-%d}.tar.gz.gpg" in capsys.readouterr().out
+        assert computer.read("arguments") == ""
 
     def test_now_makes_one_next_to_the_one_made_by_hand_today(self, computer):
         computer.set_up()
-        by_hand = computer.dumps / f"{datetime.now(timezone.utc):%Y-%m-%d}.tar.gz.gpg"
+        by_hand = computer.dumps / f"{NOW:%Y-%m-%d}.tar.gz.gpg"
         by_hand.write_text("made by hand")
         assert computer.module.main(["--now"]) == 0
         assert len(computer.files()) == 2 and by_hand.read_text() == "made by hand"
@@ -311,7 +324,7 @@ class TestEveryDay:
         ("# 40 6 * * * {}/run_backup.sh >/dev/null\n", True), ("40 6 * * * /old/pokefin/run_backup.sh >/dev/null\n", True)])
     def test_in_a_terminal_it_says_when_cron_has_no_line(self, computer, monkeypatch, capsys, line, said):
         computer.set_up()
-        computer.made(timedelta(days=1))
+        computer.made(timedelta(hours=1))
         (computer.home / "crontab").write_text(line.format(computer.repo))
         for terminal in (True, False):
             monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
@@ -320,19 +333,19 @@ class TestEveryDay:
 
     def test_old_ones_go_and_other_files_stay(self, computer):
         computer.set_up()
-        weeks = [timedelta(weeks=n, minutes=1) for n in range(16)]
-        computer.made(*weeks)
+        ages = [timedelta(days=n, minutes=1) for n in range(100)]
+        computer.made(*ages)
         others = ["2020-01-01.tar.gz", "2020-01-01", "2020-13-45.tar.gz.gpg", "copy of 2020-01-01.tar.gz.gpg", "notes.gpg"]
         for name in [*others, "2020-01-01.tar.gz.gpg"]:
             (computer.dumps / name).write_text("")
         assert computer.module.main([]) == 0
-        kept = [f"{NOW - age:%Y-%m-%d-%H%M}.tar.gz.gpg" for age in weeks[:10]]
+        kept = [f"{NOW - age:%Y-%m-%d-%H%M}.tar.gz.gpg" for age in ages[:70]]
         assert computer.files() == sorted(others + kept)
 
     def test_the_newest_one_stays_when_no_new_ones_are_made(self, computer):
         computer.set_up()
         (computer.home / "broken").write_text("error")
-        ages = [timedelta(weeks=n) for n in range(20, 26)]
+        ages = [timedelta(days=n) for n in range(100, 106)]
         computer.made(*ages)
         assert computer.module.main([]) == 1
         assert computer.files() == [f"{NOW - ages[0]:%Y-%m-%d-%H%M}.tar.gz.gpg"]
@@ -347,7 +360,7 @@ class TestEveryDay:
 
     def test_what_a_power_cut_left_is_deleted_also_when_nothing_is_due(self, computer):
         computer.set_up()
-        computer.made(timedelta(days=1))
+        computer.made(timedelta(hours=1))
         (computer.dumps / ".work-x/2026-12-28-0640").mkdir(parents=True)
         (computer.dumps / ".work-x/2026-12-28-0640/data.sql").write_text("members")
         assert computer.module.main([]) == 0
@@ -367,9 +380,9 @@ class TestEveryDay:
 
 class TestTheOwnerHearsOfIt:
     def days(self, computer, *days):
-        """How many emails each day brings on which it fails. On day 0 the newest backup is a week old."""
+        """How many emails each day brings on which it fails. On day 0 the newest backup is the one of the day before."""
         settings = computer.set_up()
-        computer.made(timedelta(days=7))
+        computer.made(timedelta(days=1))
         sent = []
         for day in days:
             before = len(computer.mails)
@@ -380,11 +393,19 @@ class TestTheOwnerHearsOfIt:
     def test_an_email_on_the_second_day_and_then_one_a_week(self, computer):
         assert self.days(computer, 0, 1, 2, 7, 8, 9, 15) == [0, 1, 0, 0, 1, 0, 1]
         to, subject, text, server = computer.mails[0]
-        newest = f"{NOW - timedelta(days=7):%Y-%m-%d}"
+        newest = f"{NOW - timedelta(days=1):%Y-%m-%d}"
         assert (to, subject) == ("owner@example.com", f"Pokéfin: no backup since {newest}")
-        assert f"The newest good one is from {newest}, 8 days ago." in text
+        assert f"The newest good one is from {newest}, 2 days ago." in text
         assert "The reason: the network is down" in text and f"cd {computer.repo} && ./run_backup.sh --now" in text
         assert server == ("smtp", 465, "resend", "re_right")
+
+    def test_it_counts_days_and_not_hours(self, computer):
+        """The newest one was made in the afternoon, and cron fails on the next two mornings."""
+        settings = computer.set_up()
+        computer.made(timedelta(days=2) - timedelta(hours=10, minutes=23))
+        computer.module.failed("the network is down", settings, NOW - timedelta(days=1))
+        computer.module.failed("the network is down", settings, NOW)
+        assert [", 2 days ago." in mail[2] for mail in computer.mails] == [True]
 
     def test_an_email_when_it_works_again_but_not_after_one_bad_day(self, computer):
         settings = computer.set_up()
@@ -423,7 +444,7 @@ class TestTheOwnerHearsOfIt:
 
     def test_a_failure_by_hand_soon_after_a_good_backup_is_not_worth_an_email(self, computer):
         settings = computer.set_up()
-        computer.made(timedelta(days=3))
+        computer.made(timedelta(hours=3))
         for minutes in (0, 5):
             computer.module.failed("the network is down", settings, NOW + timedelta(minutes=minutes))
         assert computer.mails == [] and not computer.alarm.exists()
@@ -456,7 +477,7 @@ class TestTheOwnerHearsOfIt:
 
     def test_an_email_that_could_not_be_sent_is_tried_again_the_next_day(self, computer, capsys):
         settings = computer.set_up()
-        computer.made(timedelta(days=8))
+        computer.made(timedelta(days=2))
         settings["mail"]["password"] = "re_wrong"
         computer.module.failed("the network is down", settings, NOW)
         assert "The email to the owner could not be sent" in capsys.readouterr().err
@@ -468,22 +489,14 @@ class TestTheOwnerHearsOfIt:
         """The computer is off for two weeks from day 70 on, and nothing works for three from day 140 on."""
         computer.set_up()
 
-        class Clock(datetime):
-            moment = NOW
-
-            @classmethod
-            def now(cls, tz=None):
-                return cls.moment.astimezone(tz) if tz else cls.moment.replace(tzinfo=None)
-
         def quick(settings, now):
-            if 140 <= day < 161:
+            if 140 <= day < 161 or day == 200:
                 raise computer.module.BackupError("the network is down")
             path = computer.dumps / f"{now:%Y-%m-%d-%H%M}.tar.gz.gpg"
             path.write_text("")
             made.append(day)
             return path, "40 products"
 
-        monkeypatch.setattr(computer.module, "datetime", Clock)
         monkeypatch.setattr(computer.module, "make_backup", quick)
         made, most, oldest, told = [], 0, timedelta(0), []
         for day in range(365):
@@ -495,8 +508,8 @@ class TestTheOwnerHearsOfIt:
             told += [(day, mail[1].split(" ")[1]) for mail in computer.mails[before:]]
             ages = [Clock.moment - age for age, _ in computer.module.backups()]
             most, oldest = max(most, len(ages)), max(oldest, *ages)
-        assert made == [*range(0, 70, 7), *range(84, 140, 7), *range(161, 365, 7)]
-        assert most == 11 and oldest <= timedelta(days=90)
+        assert made == [*range(0, 70), *range(84, 140), *range(161, 200), *range(201, 365)]
+        assert most == 71 and oldest <= timedelta(days=90)
         assert told == [(141, "no"), (148, "no"), (155, "no"), (161, "the")]  # "no backup since", "the backup works again"
 
     def test_without_an_address_it_only_logs(self, computer):

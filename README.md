@@ -171,7 +171,7 @@ ends it at once.
 **Cron.** One line runs it every 4 hours:
 `0 */4 * * * /home/you/pokefin/run_scraper.sh >/dev/null`. The script writes its
 own `scraper.log`, and prints a line with the reason to stderr when a run fails,
-so on a host that can send mail, cron then mails failures only. The weekly backup of
+so on a host that can send mail, cron then mails failures only. The daily backup of
 the database has a line of its own, which `./run_backup.sh --setup` adds
 ([restore/README.md](restore/README.md)).
 
@@ -509,7 +509,7 @@ To test without waiting for Friday:
 
 **Lost the database, or moving to a new Supabase project?** Follow
 [restore/README.md](restore/README.md). The backup that you need for it is made every
-week by `run_backup.sh`, on the computer that runs the scraper. The guide's first part
+day by `run_backup.sh`, on the computer that runs the scraper. The guide's first part
 says how to set that up, so read it before the bad day.
 
 Schema reference lives in `schema.sql` (context only — not meant to be run).

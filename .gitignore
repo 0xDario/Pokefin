@@ -24,7 +24,7 @@ page_source.html
 .scraper.lock
 scraper.log
 
-# Weekly backup (run_backup.sh): its log, and in case somebody copies a backup here
+# Daily backup (run_backup.sh): its log, and in case somebody copies a backup here
 backup.log
 *.gpg
 
