@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: "How Pokéfin collects, uses, and protects your data.",
 };
 
-const LAST_UPDATED = "2026-12-28";
+const LAST_UPDATED = "2026-12-29";
 
 // Where privacy requests go. The owner should replace this with a mailto:
 // link (see the WP15 owner actions); a public issue is the fallback channel.
@@ -124,7 +124,7 @@ export default function PrivacyPage() {
       </p>
       {/* backup_database.py deletes them after 10 weeks (KEEP). */}
       <p className="mt-3">
-        Once a week we make an encrypted backup of the database, in case it is
+        Every day we make an encrypted backup of the database, in case it is
         ever lost. What you delete on the site is still in the backups made
         before that day. Each backup is deleted within 90 days. Only if no newer
         one could be made does the last one stay longer. The operator keeps the

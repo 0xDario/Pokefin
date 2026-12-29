@@ -15,19 +15,19 @@ go on. Do not skip step 5 when you are in a hurry: without it nobody can sign up
   backup from before the damage.)
 - The project is gone or locked: go on.
 - You want to move to a new project: run `./run_backup.sh --now` first, so that
-  nothing that was entered this week is lost. Then go on.
+  nothing that was entered today is lost. Then go on.
 
-## Before the bad day: the weekly backup
+## Before the bad day: the daily backup
 
 Without a backup nothing on this page works. The computer that runs the scraper
-makes one every week: `run_backup.sh`, which cron starts once a day. Each backup is
+makes one every day: `run_backup.sh`, which cron starts at 06:40. Each backup is
 one encrypted file in `~/pokefin-dumps`, such as `2026-12-28-0640.tar.gz.gpg`, and
-is deleted after 10 weeks. When the backup fails two days in a row, you get an email.
+is deleted after 10 weeks. When there is no new one for two days, you get an email.
 
 **Set it up** once, and again on a new computer or when you have changed the
-database password or the key of the email server. You need this repository, Node.js, Docker (running), `psql` and
-`gpg` (`sudo apt install postgresql-client gnupg` on Ubuntu,
-`brew install libpq gnupg && brew link --force libpq` on a Mac). Then:
+database password or the key of the email server. You need this repository, Node.js,
+Docker (running), `psql` and `gpg` (`sudo apt install postgresql-client gnupg` on
+Ubuntu, `brew install libpq gnupg && brew link --force libpq` on a Mac). Then:
 
 ```bash
 ./run_backup.sh --setup
@@ -35,19 +35,21 @@ database password or the key of the email server. You need this repository, Node
 
 It asks for three things, tries each one at once, and makes the first backup:
 
-1. The database password. If you do not have it, set a new one in Supabase under
-   Database, Settings: the site and the scraper do not use it.
+1. The password of the database, which is not the one of your account on pokefin.ca or
+   in Supabase. If you do not have it, set a new one in Supabase under Database,
+   Settings: the site and the scraper do not use it.
 2. The passphrase of the backups. **Keep it in your password manager.** The computer
    knows it too, but on the bad day that may be gone as well, and without the
    passphrase nobody can open a backup.
-3. Your email address and the key of the email server (Resend).
+3. Your email address, and the key of the email server (Resend) if the weekly report
+   does not have one already.
 
 The answers are in `~/.config/pokefin/backup.json`, which only you can read.
 
 **Before a migration** make one at once: `./run_backup.sh --now`.
 
-**Is it working?** `./run_backup.sh` names the newest backup, makes one if it is due,
-and says so if cron does not start it every day. The whole story is in `backup.log`.
+**Is it working?** `./run_backup.sh` names today's backup (or makes it, if there is none
+yet), and says so if cron does not start it every day. The whole story is in `backup.log`.
 
 **A second copy** on another computer does not hurt. The second line deletes what is
 older than 10 weeks there. Nothing else does, and `/privacy` promises that no backup
@@ -216,7 +218,7 @@ python backfill_historical_prices.py --gaps-only
 python backfill_sales_volume.py
 ```
 
-Then let the weekly backup take the new project: `./run_backup.sh --setup`.
+Then let the daily backup take the new project: `./run_backup.sh --setup`.
 
 ## 8. Try it as a visitor
 

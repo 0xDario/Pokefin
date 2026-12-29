@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Makes the weekly backup of the database. cron calls it once a day, and
+# Makes the daily backup of the database. cron calls it once a day, and
 # backup_database.py says what it does. The first time, run it with --setup.
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

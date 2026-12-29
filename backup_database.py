@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """
-The weekly backup of the database, made on the computer that runs the scraper.
+The daily backup of the database, made on the computer that runs the scraper.
 
     ./run_backup.sh --setup    once: asks for the passwords, makes the first backup
                                and adds the line to cron
-    ./run_backup.sh            what cron runs every day: makes a backup when the
-                               newest one is a week old
+    ./run_backup.sh            what cron runs every day: makes a backup when there
+                               is none of today (UTC) yet
     ./run_backup.sh --now      makes one at once, for example before a migration
 
-A day on which the computer was off, or on which the backup failed, is made up for
-on the next. After two failed days the owner gets an email.
+After two days without a new backup the owner gets an email.
 
 A backup is one file in ~/pokefin-dumps, such as 2026-12-28-0640.tar.gz.gpg, with the
 four files that restore/README.md starts from. Before it counts, the rows in it are
@@ -67,7 +66,7 @@ PARTS = {
 }
 POOLER = "aws-0-us-east-2.pooler.supabase.com"
 
-DUE = timedelta(days=6, hours=12)  # less than 7 days, or every backup would come a day later than the last
+REMIND = timedelta(days=6, hours=12)  # the next email a week after the last, although cron is not punctual
 KEEP = timedelta(weeks=10)  # /privacy promises 90 days, and the computer may be off for a while
 CRON_TIME = "40 6 * * *"  # between two runs of the scraper
 COMMAND = shlex.quote(str(REPO / "run_backup.sh"))
@@ -316,16 +315,15 @@ def last_email() -> datetime | None:
 
 
 def failed(reason: str, settings: dict, now: datetime) -> None:
-    """On the second day on which it fails the owner gets an email, and then one a week."""
+    """On the second day without a new backup the owner gets an email, and then one a week."""
     say(f"No backup: {reason}", error=True)
     newest = next((made for made, _ in backups()), None)
-    # The age of the newest backup says which day it is.
-    if newest and now - newest < DUE + timedelta(days=1):
+    if newest and (now.date() - newest.date()).days < 2:  # there is one of yesterday, so this is the first bad day
         return
     mailed = last_email()
-    if mailed and now - mailed < DUE:
+    if mailed and now - mailed < REMIND:
         return
-    text = f"""The weekly backup of the Pokéfin database does not work.
+    text = f"""The daily backup of the Pokéfin database does not work.
 {f"The newest good one is from {newest:%Y-%m-%d}, {(now - newest).days} days ago." if newest else "There is no good one."}
 
 The reason: {reason}
@@ -376,8 +374,8 @@ def back_up(settings: dict, at_once: bool) -> int:
                 shutil.rmtree(leftover, ignore_errors=True)
             tidy(now)
             newest = next(iter(backups()), None)
-            if newest and now - newest[0] < DUE and not at_once:
-                print(f"The newest backup, {newest[1].name}, is less than a week old. (--now makes another one.)")
+            if newest and newest[0].date() >= now.date() and not at_once:
+                print(f"Today's backup is there: {newest[1].name}. (--now makes another one.)")
             else:
                 path, content = make_backup(settings, now)
                 say(f"Backup {path.name}, {path.stat().st_size / 1e6:.1f} MB: {content}. Opened again and compared.")
@@ -404,8 +402,9 @@ def hidden(question: str, old: str | None = None) -> str:
 
 
 def ask_for_database(old: dict | None, environment: dict[str, str]) -> dict:
-    print("\n1. The database password. (Supabase shows it only once. You can set a new one there under\n"
-          "   Database, Settings: the site and the scraper do not use it.)")
+    print("\n1. The password of the database. It is not the one that you sign in with on pokefin.ca or in Supabase.\n"
+          "   If you do not have it, set a new one in Supabase under Database, Settings: the site and the scraper\n"
+          "   do not use it.")
     try:
         project = urlsplit(load_supabase_credentials()[0]).hostname.split(".")[0]
         database = {"host": POOLER, "port": 5432, "user": f"postgres.{project}", "name": "postgres"}
@@ -497,7 +496,7 @@ def ask_for_mail(old: dict | None) -> dict | None:
             mail["password"] = hidden("API key of Resend, starts with re_", (old or {}).get("password")).strip()
         try:
             send_mail(mail, "Pokéfin: test of the backup's email",
-                      "This is a test. You get an email like this one when the weekly backup of the\n"
+                      "This is a test. You get an email like this one when the daily backup of the\n"
                       "database has failed two days in a row, and one when it works again.\n")
             print(f"  A test email is on its way to {address}.")
             return mail
@@ -540,7 +539,7 @@ def setup() -> int:
         return 1
     old = read_settings() or {}
     DUMPS.mkdir(exist_ok=True)
-    print("The setup of the weekly backup. You do not see passwords while you type or paste them.")
+    print("The setup of the daily backup. You do not see passwords while you type or paste them.")
     save(SETTINGS, {
         "database": ask_for_database(old.get("database"), environment),
         "passphrase": ask_for_passphrase(old.get("passphrase"), environment),
@@ -565,8 +564,8 @@ def setup() -> int:
     if not scheduled:
         print("\nThe backup works. Only the line for cron is missing, see above.")
         return 1
-    print(f"\nDone. cron looks every day whether a backup is due and makes one a week. They are in {DUMPS},\n"
-          f"and each one is deleted after {KEEP.days // 7} weeks.")
+    print(f"\nDone. cron makes a backup every day. They are in {DUMPS}, and each one is deleted\n"
+          f"after {KEEP.days // 7} weeks.")
     return 0
 
 
@@ -588,10 +587,10 @@ def main(argv: list[str]) -> int:
     for name in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(name) != signal.SIG_IGN:  # nohup
             signal.signal(name, cut_off)
-    parser = argparse.ArgumentParser(prog="run_backup.sh", description="The weekly backup of the database.")
+    parser = argparse.ArgumentParser(prog="run_backup.sh", description="The daily backup of the database.")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--setup", action="store_true", help="ask for the passwords, make the first backup, add the line to cron")
-    choice.add_argument("--now", action="store_true", help="make a backup even if none is due")
+    choice.add_argument("--now", action="store_true", help="make a backup even if there is one of today")
     chosen = parser.parse_args(argv)
     os.umask(0o077)
     if chosen.setup:
