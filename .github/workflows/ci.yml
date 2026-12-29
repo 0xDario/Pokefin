@@ -174,7 +174,7 @@ jobs:
       # Scanner image version, used by both steps below. Dependabot does NOT
       # bump this: keep it equal to the version comment on the trufflehog
       # action pin (no leading "v") whenever the SHA pin changes.
-      TRUFFLEHOG_VERSION: "3.100.1"
+      TRUFFLEHOG_VERSION: "3.101.0"
     steps:
       - uses: actions/checkout@v7
         with:
