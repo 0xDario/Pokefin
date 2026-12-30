@@ -25,8 +25,11 @@ overrides:
   terser: ^5.51.3
   # DoS and escape() advisories with no fix below 11 (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4).
   # Dev only: jest -> test-exclude / glob, and typescript-eslint -> typescript-estree.
-  minimatch@9: ^11.0.8
-  minimatch@10: ^11.0.8
+  # The 11.x releases below 11.0.25 have their own compile-time DoS (GHSA-p9q2-3w37-w9wr);
+  # glob 14 asks for minimatch 11 directly, hence the third entry.
+  minimatch@9: ^11.0.25
+  minimatch@10: ^11.0.25
+  minimatch@11: ^11.0.25
   # Unbounded brace expansion in `ignore` patterns, 13.0.5-14.0.5 (GHSA-qxr8-q827-836c).
   # Dev only, via jest. glob 10 moves too because it expects minimatch 9.
   glob@10: ^14.0.6
